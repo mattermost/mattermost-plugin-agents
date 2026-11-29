@@ -715,7 +715,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
 
     // Approved tool runs are not a stream the Stop endpoint can cancel.
     const approvalRunActive = Boolean(knownConversation?.turns.some((turn) => turn.post_id === props.post.id && turn.status === 'streaming' && turn.content.some((block) => block.type === 'tool_use' && block.status === 'accepted')));
-    const showStopGeneratingButton = (isGenerationInProgress || (liveStreamFromTurn && !approvalRunActive)) && requesterIsCurrentUser;
+
+    // In the agent chat views the composer's send button turns into Stop, so the post has none.
+    const showStopGeneratingButton = !isAgentChat && (isGenerationInProgress || (liveStreamFromTurn && !approvalRunActive)) && requesterIsCurrentUser;
     const hasContent = renderedRounds.length > 0;
 
     // Only the anchor round gets a real approval stage: the latest persisted
