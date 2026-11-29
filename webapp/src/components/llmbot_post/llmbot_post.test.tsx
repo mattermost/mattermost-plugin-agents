@@ -15,7 +15,7 @@ import type {ConversationResponse, Turn} from '@/types/conversation';
 import {ToolCallStatus} from '../tool_types';
 
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from '../agent_chat/agent_chat_surface_context';
-import {requestComposerStop, withdrawComposerStop} from '../agent_chat/composer_stop_requests';
+import {failComposerStop, requestComposerStop, withdrawComposerStop} from '../agent_chat/composer_stop_requests';
 
 import {LLMBotPost, PostUpdateWebsocketMessage} from './llmbot_post';
 import {advanceAnimation} from './test_support';
@@ -1540,7 +1540,7 @@ describe('LLMBotPost stopped generation notice', () => {
         act(() => requestComposerStop('post_1'));
         expect(stoppedNotice()).toBe('You stopped generating this response.');
 
-        act(() => withdrawComposerStop('post_1'));
+        act(() => failComposerStop('post_1'));
         expect(stoppedNotice()).toBeNull();
         act(() => {
             listener?.(postUpdateMessage({post_id: 'post_1', next: ' more'}));

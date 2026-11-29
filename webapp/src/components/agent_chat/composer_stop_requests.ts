@@ -4,10 +4,12 @@
 import {useSyncExternalStore} from 'react';
 
 // Posts whose generation the user stopped from the host composer's Stop. The post follows it the
-// way it follows its own Stop (stopped notice, no more streamed text); a failed cancel withdraws
-// the request so the post resumes. Ids stay after a successful stop; the set is bounded.
+// way it follows its own Stop (stopped notice, no more streamed text). A new generation or the end
+// of one withdraws the request (withdrawComposerStop); a failed cancel reports a failure
+// (failComposerStop) so the post resumes. Both collections are bounded.
 const MAX_REQUESTS = 100;
 const requests = new Set<string>();
+const failures = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 const notify = () => Array.from(listeners).forEach((listener) => listener());
@@ -27,6 +29,16 @@ export const withdrawComposerStop = (postId: string) => {
     }
 };
 
+// The cancel call failed: withdraw the request and tell the post to resume.
+export const failComposerStop = (postId: string) => {
+    requests.delete(postId);
+    failures.set(postId, (failures.get(postId) ?? 0) + 1);
+    if (failures.size > MAX_REQUESTS) {
+        failures.delete(failures.keys().next().value as string);
+    }
+    notify();
+};
+
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => {
@@ -35,3 +47,6 @@ const subscribe = (listener: () => void) => {
 };
 
 export const useComposerStopRequested = (postId: string): boolean => useSyncExternalStore(subscribe, () => requests.has(postId));
+
+// How many cancels for this post have failed so far; a change means the post should resume.
+export const useComposerStopFailures = (postId: string): number => useSyncExternalStore(subscribe, () => failures.get(postId) ?? 0);

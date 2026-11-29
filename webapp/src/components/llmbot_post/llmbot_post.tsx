@@ -32,7 +32,7 @@ import {needsViewerDecision, selectDecisionToolCalls} from '../tool_decisions';
 import {ToolApprovalStage, ToolCall, ToolCallPhase, ToolCallStatus} from '../tool_types';
 import {Annotation} from '../citations/types';
 import {AgentChatSurfaceContext} from '../agent_chat/agent_chat_surface_context';
-import {useComposerStopRequested, withdrawComposerStop} from '../agent_chat/composer_stop_requests';
+import {useComposerStopFailures, useComposerStopRequested, withdrawComposerStop} from '../agent_chat/composer_stop_requests';
 
 import {
     Round,
@@ -187,12 +187,20 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
             setGenerating(false);
             setAwaitingEnd(true);
             setIsReasoningLoading(false);
-        } else if (!composerStopRequested && composerStopSeenRef.current) {
-            setStopped(false);
-            setAwaitingEnd(false);
         }
         composerStopSeenRef.current = composerStopRequested;
     }, [composerStopRequested]);
+
+    // A cancel that failed: resume. (A finished or restarted generation only withdraws the request.)
+    const composerStopFailures = useComposerStopFailures(props.post.id);
+    const composerStopFailuresRef = useRef(composerStopFailures);
+    useEffect(() => {
+        if (composerStopFailures !== composerStopFailuresRef.current) {
+            composerStopFailuresRef.current = composerStopFailures;
+            setStopped(false);
+            setAwaitingEnd(false);
+        }
+    }, [composerStopFailures]);
 
     // Suppresses persistedRounds while regenerating so the prior generation
     // doesn't render alongside the new stream.
