@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useRef} from 'react';
+import React, {useCallback, useRef} from 'react';
 import {useIntl} from 'react-intl';
 import styled, {keyframes} from 'styled-components';
 
@@ -10,6 +10,8 @@ import {noMotionWhenReduced} from '@/components/llmbot_post/motion';
 
 import JumpToLatest from './jump_to_latest';
 import {useIsThreadGenerating} from './use_thread_generating';
+import StopGeneratingButton from './stop_generating_button';
+import {useStopGenerating} from './use_stop_generating';
 import {useThreadProfiles} from './use_thread_profiles';
 import {useThreadScroll} from './use_thread_scroll';
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from './agent_chat_surface_context';
@@ -51,6 +53,27 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     const {scrolledUp, scrollToBottom, bottomInset} = useThreadScroll(viewerRef);
     const generating = useIsThreadGenerating(rootId);
 
+    const focusTextbox = useCallback(() => {
+        viewerRef.current?.querySelector<HTMLElement>('textarea, [role="textbox"]')?.focus();
+    }, []);
+    const {generating: canStop, stop, failed: stopFailed} = useStopGenerating(rootId, focusTextbox);
+
+    // The host composer's send button, or Stop while the agent answers. Never null: that would
+    // remove send.
+    const renderSendButton = useCallback((sendButton: React.ReactNode) => {
+        return canStop ? <StopGeneratingButton onStop={stop}/> : sendButton;
+    }, [canStop, stop]);
+
+    // Enter in the host textbox submits through the host's key handler, outside the button slot.
+    // While the agent answers, a send is blocked (Shift+Enter still makes a newline); the draft is
+    // kept, and Stop or the end of the answer frees it.
+    const blockSendWhileGenerating = useCallback((e: React.KeyboardEvent) => {
+        if (canStop && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.target as Element).closest?.('textarea, [role="textbox"]')) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+    }, [canStop]);
+
     // The host reply composer's @mention list needs the posters' profiles.
     useThreadProfiles(rootId);
 
@@ -67,11 +90,13 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
                 <ViewerArea
                     ref={viewerRef}
                     onClickCapture={blockTimePermalink}
+                    onKeyDownCapture={blockSendWhileGenerating}
                 >
                     <ThreadViewer
                         data-testid={viewerTestId}
                         rootPostId={rootId}
                         isThreadView={isThreadView}
+                        renderSendButton={renderSendButton}
                         useRelativeTimestamp={false}
                         inputPlaceholder={agentName ? intl.formatMessage({defaultMessage: 'Reply to {name}'}, {name: agentName}) : intl.formatMessage({defaultMessage: 'Reply…'})}
 
@@ -80,6 +105,15 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
                         agentMode={true}
                         hiddenControls={AGENT_HIDDEN_COMPOSER_CONTROLS}
                     />
+                    {stopFailed && (
+                        <StopError
+                            role='alert'
+                            $bottomInset={bottomInset}
+                            data-testid='stop-generating-error'
+                        >
+                            {intl.formatMessage({defaultMessage: 'Could not stop the response. Try again.'})}
+                        </StopError>
+                    )}
                     <JumpToLatest
                         visible={scrolledUp}
                         responding={generating}
@@ -100,6 +134,17 @@ const fadeIn = keyframes`
 
 const ThreadViewer = UnstyledThreadViewer && styled(UnstyledThreadViewer)`
     height: 100%;
+`;
+
+const StopError = styled.div<{$bottomInset: number}>`
+    position: absolute;
+    right: var(--spacing-m);
+    bottom: calc(${({$bottomInset}) => $bottomInset}px + var(--spacing-m));
+    padding: var(--spacing-xs) var(--spacing-s);
+    border-radius: var(--radius-s);
+    background: var(--error-text);
+    color: var(--button-color);
+    font-size: 12px;
 `;
 
 const ThreadPane = styled.div<{$layout: AgentNewChatLayout}>`

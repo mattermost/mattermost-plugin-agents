@@ -131,3 +131,24 @@ export const useIsThreadGenerating = (rootId: string): boolean => {
     const roots = useGeneratingThreadRoots();
     return Boolean(rootId) && roots.has(rootId);
 };
+
+// The id of the requester's most recently updated generating post in the thread rooted at rootId,
+// or '' when none: the post the stop endpoint takes. Per thread, so one thread's Stop never shows
+// in another.
+export const useThreadGeneratingPostId = (rootId: string): string => {
+    useSyncExternalStore(subscribe, getVersion);
+    return useSelector<GlobalState, string>((state) => {
+        if (!rootId || generating.size === 0) {
+            return '';
+        }
+        const posts = (state.entities?.posts?.posts ?? {}) as Record<string, PostLike | undefined>;
+        let found = '';
+        generating.forEach((_seen, postId) => {
+            const post = posts[postId];
+            if (post && (post.root_id || post.id) === rootId && isRequestedByCurrentUser(state, post)) {
+                found = postId;
+            }
+        });
+        return found;
+    });
+};
