@@ -1548,6 +1548,28 @@ describe('LLMBotPost stopped generation notice', () => {
         expect(screen.queryByTestId('stop-generating-button')).not.toBeNull();
     });
 
+    test('a cancel failure reported after the generation ended does not resume the post', () => {
+        mockUseConversation.mockReturnValue({conversation: makeConversation([]), loading: false, error: null});
+        let listener: PostUpdateHandler | undefined;
+        renderPost(makePost(), (postID, listenerID, handler) => {
+            listener = handler;
+        });
+        act(() => {
+            listener?.(postUpdateMessage({post_id: 'post_1', control: 'start'}));
+            listener?.(postUpdateMessage({post_id: 'post_1', next: 'Partial'}));
+        });
+        act(() => requestComposerStop('post_1'));
+        act(() => {
+            listener?.(postUpdateMessage({post_id: 'post_1', control: 'end'}));
+        });
+
+        // The request is gone: a late failure is ignored, so a following stop starts clean.
+        act(() => failComposerStop('post_1'));
+        act(() => requestComposerStop('post_1'));
+        expect(stoppedNotice()).toBe('You stopped generating this response.');
+        act(() => withdrawComposerStop('post_1'));
+    });
+
     test('a composer stop left from an earlier run is not re-applied when the post mounts, and a new run clears it', () => {
         mockUseConversation.mockReturnValue({conversation: makeConversation([]), loading: false, error: null});
         act(() => requestComposerStop('post_1'));

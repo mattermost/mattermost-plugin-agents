@@ -29,9 +29,12 @@ export const withdrawComposerStop = (postId: string) => {
     }
 };
 
-// The cancel call failed: withdraw the request and tell the post to resume.
+// The cancel call failed: withdraw the request and tell the post to resume. Does nothing once the
+// request is already gone (the generation ended or restarted meanwhile).
 export const failComposerStop = (postId: string) => {
-    requests.delete(postId);
+    if (!requests.delete(postId)) {
+        return;
+    }
     failures.set(postId, (failures.get(postId) ?? 0) + 1);
     if (failures.size > MAX_REQUESTS) {
         failures.delete(failures.keys().next().value as string);
