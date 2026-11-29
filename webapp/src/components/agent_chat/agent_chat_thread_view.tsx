@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useRef} from 'react';
+import React, {useCallback, useMemo, useRef, useState} from 'react';
 import {useIntl} from 'react-intl';
 import styled, {keyframes} from 'styled-components';
 
@@ -60,9 +60,20 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
 
     // The host composer's send button, or Stop while the agent answers. Never null: that would
     // remove send.
+    // Sticky: once the composer has shown Stop, posts keep dropping theirs, so the post's Stop does
+    // not flash back between the click and the cancel event.
+    const [composerStop, setComposerStop] = useState(false);
+    const markComposerStop = useCallback(() => setComposerStop(true), []);
+    const surface = useMemo(() => ({...AGENT_CHAT_SURFACE, composerStop}), [composerStop]);
+
     const renderSendButton = useCallback((sendButton: React.ReactNode) => {
-        return canStop ? <StopGeneratingButton onStop={stop}/> : sendButton;
-    }, [canStop, stop]);
+        return canStop ? (
+            <StopGeneratingButton
+                onStop={stop}
+                onShown={markComposerStop}
+            />
+        ) : sendButton;
+    }, [canStop, stop, markComposerStop]);
 
     // Enter in the host textbox submits through the host's key handler, outside the button slot.
     // While the agent answers, a send is blocked (Shift+Enter still makes a newline); the draft is
@@ -82,7 +93,7 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     }
 
     return (
-        <AgentChatSurfaceContext.Provider value={AGENT_CHAT_SURFACE}>
+        <AgentChatSurfaceContext.Provider value={surface}>
             <ThreadPane
                 $layout={layout}
                 data-testid={testId}

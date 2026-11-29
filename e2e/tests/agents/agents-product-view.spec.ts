@@ -720,7 +720,7 @@ test.describe('Agents product view', () => {
         await expect(reply).toHaveValue('');
     });
 
-    test('while the agent replies, the composer\'s Stop control stops it', async ({page}) => {
+    test('while the agent replies, the Stop control stops it', async ({page}) => {
         const rootId = await seedThread(STOP_CHAT);
         await login(page);
         await page.goto(threadUrl(rootId), {waitUntil: 'domcontentloaded'});
@@ -732,11 +732,10 @@ test.describe('Agents product view', () => {
         await reply.press('Enter');
 
         const stoppedPost = thread.getByTestId('llm-bot-post').last();
-        const stop = thread.getByTestId('StopGeneratingButton');
-        await expect(stop).toBeVisible({timeout: 30000});
 
-        // Stop lives in the composer, not in the post.
-        await expect(stoppedPost.getByTestId('stop-generating-button')).toHaveCount(0);
+        // Stop is the composer's where the host supports it, the post's otherwise.
+        const stop = thread.getByTestId('StopGeneratingButton').or(stoppedPost.getByTestId('stop-generating-button'));
+        await expect(stop).toBeVisible({timeout: 30000});
         await stop.click();
 
         await expect(stoppedPost.getByTestId('llm-bot-generation-stopped')).toBeVisible({timeout: 15000});

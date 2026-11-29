@@ -1550,8 +1550,9 @@ describe('LLMBotPost stopped generation notice', () => {
 describe('LLMBotPost Stop in agent chat surfaces', () => {
     test.each([
         {name: 'no surface (Channels DM, host RHS)', wrap: false, wantStop: true},
-        {name: 'an agent chat view (the composer has Stop)', wrap: true, wantStop: false},
-    ])('while generating, $name: post Stop shown is $wantStop', ({wrap, wantStop}) => {
+        {name: 'an agent chat view on a host without the composer Stop', wrap: true, wantStop: true},
+        {name: 'an agent chat view whose composer shows Stop', wrap: true, composerStop: true, wantStop: false},
+    ])('while generating, $name: post Stop shown is $wantStop', ({wrap, wantStop, composerStop}) => {
         mockUseConversation.mockReturnValue({conversation: makeConversation([]), loading: false, error: null});
         let listener: PostUpdateHandler | undefined;
         const post = (
@@ -1565,7 +1566,7 @@ describe('LLMBotPost Stop in agent chat surfaces', () => {
         );
         render(
             <IntlProvider locale='en'>
-                {wrap ? <AgentChatSurfaceContext.Provider value={AGENT_CHAT_SURFACE}>{post}</AgentChatSurfaceContext.Provider> : post}
+                {wrap ? <AgentChatSurfaceContext.Provider value={{...AGENT_CHAT_SURFACE, composerStop: Boolean(composerStop)}}>{post}</AgentChatSurfaceContext.Provider> : post}
             </IntlProvider>,
         );
         act(() => {

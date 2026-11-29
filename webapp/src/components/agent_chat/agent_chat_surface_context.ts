@@ -11,6 +11,11 @@ export interface AgentChatSurface {
     // offer Copy. Anywhere else (the Channels DM, channel threads in the host
     // RHS) posts keep the plain host behavior.
     isAgentChat: boolean;
+
+    // True once the host composer has rendered the plugin's Stop in its send slot (a host that
+    // supports renderSendButton). Posts then drop their own Stop; on an older host it stays false
+    // and the post's Stop is the only one.
+    composerStop?: boolean;
 }
 
 // Provided by the agent chat views around the host ThreadViewer, whose posts

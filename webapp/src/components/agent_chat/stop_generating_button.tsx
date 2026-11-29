@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React from 'react';
+import React, {useEffect} from 'react';
 import {useIntl} from 'react-intl';
 import styled from 'styled-components';
 
@@ -10,13 +10,21 @@ import {WithTooltip} from '@mattermost/shared/components/tooltip';
 
 interface StopGeneratingButtonProps {
     onStop: () => void;
+
+    // Called once the button is on screen: the host composer supports the send slot.
+    onShown?: () => void;
 }
 
 // Takes the place of the host's send button in the agent composer while the agent is answering.
 // Styled to match the host send button (44x32, --radius-s, --button-bg); a plain button because the
 // host's own class names are internal. Always enabled, whatever the draft holds.
-const StopGeneratingButton = ({onStop}: StopGeneratingButtonProps) => {
+const StopGeneratingButton = ({onStop, onShown}: StopGeneratingButtonProps) => {
     const intl = useIntl();
+
+    useEffect(() => {
+        onShown?.();
+    }, [onShown]);
+
     const label = intl.formatMessage({defaultMessage: 'Stop generating'});
 
     return (

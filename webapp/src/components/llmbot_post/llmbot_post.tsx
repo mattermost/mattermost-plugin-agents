@@ -158,7 +158,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     const [reasoningSummary, setReasoningSummary] = useState('');
     const [isReasoningLoading, setIsReasoningLoading] = useState(false);
 
-    const {isAgentChat} = useContext(AgentChatSurfaceContext);
+    const {isAgentChat, composerStop} = useContext(AgentChatSurfaceContext);
 
     const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
 
@@ -716,8 +716,8 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     // Approved tool runs are not a stream the Stop endpoint can cancel.
     const approvalRunActive = Boolean(knownConversation?.turns.some((turn) => turn.post_id === props.post.id && turn.status === 'streaming' && turn.content.some((block) => block.type === 'tool_use' && block.status === 'accepted')));
 
-    // In the agent chat views the composer's send button turns into Stop, so the post has none.
-    const showStopGeneratingButton = !isAgentChat && (isGenerationInProgress || (liveStreamFromTurn && !approvalRunActive)) && requesterIsCurrentUser;
+    // Where the host composer's send button turns into Stop, the post has none.
+    const showStopGeneratingButton = !composerStop && (isGenerationInProgress || (liveStreamFromTurn && !approvalRunActive)) && requesterIsCurrentUser;
     const hasContent = renderedRounds.length > 0;
 
     // Only the anchor round gets a real approval stage: the latest persisted
