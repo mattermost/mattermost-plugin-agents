@@ -231,25 +231,33 @@ export const hostComposerInset = (inset: string) => css`
     }
 `;
 
+// The widths above a phone, where the plugin places the host reply composer. On a phone the host
+// sets the composer's inset, width and bottom space itself (an empty agent composer is an inset
+// card; once it has content it runs edge to edge), so the plugin leaves them alone there.
+const ABOVE_PHONE = '@media (min-width: 769px)';
+
 // The ThreadViewer's reply composer, lined up with the posts above it: with a column it is capped,
 // centered and inset like the column (centeredColumn); in a panel it keeps the host Thread RHS
 // vertical inset (no extra bottom padding) and only the panel's side padding (paddedRows). The
-// archived / deactivated-user notices the host renders instead are left alone.
+// archived / deactivated-user notices the host renders instead are left alone. All of this applies
+// above a phone only (ABOVE_PHONE).
 const hostReplyComposerStyles = ({columnMaxWidth}: HostThreadChatStylesOptions) => css`
     ${HOST_REPLY_COMPOSER} {
         box-sizing: border-box;
 
-        /* Product view: match the channel composer's 24px bottom. RHS panel: match the host
-         * Thread RHS, which leaves comment-create without a bottom pad. */
-        padding-bottom: ${columnMaxWidth ? 'var(--spacing-xxl)' : '0'};
+        ${ABOVE_PHONE} {
+            /* Product view: match the channel composer's 24px bottom. RHS panel: match the host
+             * Thread RHS, which leaves comment-create without a bottom pad. */
+            padding-bottom: ${columnMaxWidth ? 'var(--spacing-xxl)' : '0'};
 
-        ${columnMaxWidth && css`
-            width: calc(100% - 2 * var(--spacing-m));
-            max-width: ${columnMaxWidth};
-            margin-inline: auto;
-        `}
+            ${columnMaxWidth && css`
+                width: calc(100% - 2 * var(--spacing-m));
+                max-width: ${columnMaxWidth};
+                margin-inline: auto;
+            `}
 
-        ${hostComposerInset(columnMaxWidth ? CHAT_COLUMN_PADDING : CHAT_PANEL_PADDING)}
+            ${hostComposerInset(columnMaxWidth ? CHAT_COLUMN_PADDING : CHAT_PANEL_PADDING)}
+        }
     }
 `;
 
