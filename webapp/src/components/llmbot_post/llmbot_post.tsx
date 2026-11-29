@@ -32,7 +32,7 @@ import {needsViewerDecision, selectDecisionToolCalls} from '../tool_decisions';
 import {ToolApprovalStage, ToolCall, ToolCallPhase, ToolCallStatus} from '../tool_types';
 import {Annotation} from '../citations/types';
 import {AgentChatSurfaceContext} from '../agent_chat/agent_chat_surface_context';
-import {useComposerStopRequested} from '../agent_chat/composer_stop_requests';
+import {useComposerStopRequested, withdrawComposerStop} from '../agent_chat/composer_stop_requests';
 
 import {
     Round,
@@ -177,14 +177,17 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     // The host composer's Stop was pressed for this post: follow it like the post's own Stop. A
     // failed cancel withdraws it, and the next streamed chunk resumes the post.
     const composerStopRequested = useComposerStopRequested(props.post.id);
-    const composerStopSeenRef = useRef(false);
+
+    // A request left from before this mount is not re-applied: the server's generation_stopped
+    // marks a persisted stop. A new generation withdraws the request.
+    const composerStopSeenRef = useRef(composerStopRequested);
     useEffect(() => {
-        if (composerStopRequested) {
+        if (composerStopRequested && !composerStopSeenRef.current) {
             setStopped(true);
             setGenerating(false);
             setAwaitingEnd(true);
             setIsReasoningLoading(false);
-        } else if (composerStopSeenRef.current) {
+        } else if (!composerStopRequested && composerStopSeenRef.current) {
             setStopped(false);
             setAwaitingEnd(false);
         }
@@ -508,6 +511,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setError('');
                 setPrecontent(false);
                 setStopped(false);
+                withdrawComposerStop(props.post.id);
                 setIsReasoningLoading(false);
                 setAwaitingEnd(false);
                 setPendingRefetch(true);
@@ -525,6 +529,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setGenerating(false);
                 setPrecontent(false);
                 setStopped(false);
+                withdrawComposerStop(props.post.id);
                 setIsReasoningLoading(false);
                 setAwaitingEnd(true);
 
@@ -544,6 +549,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setAwaitingEnd(false);
                 setPrecontent(true);
                 setStopped(false);
+                withdrawComposerStop(props.post.id);
                 setReasoningSummary('');
                 setIsReasoningLoading(false);
                 setToolCalls([]);
@@ -568,6 +574,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setAwaitingEnd(false);
                 setPrecontent(true);
                 setStopped(false);
+                withdrawComposerStop(props.post.id);
                 setMessage('');
                 setReasoningSummary('');
                 setIsReasoningLoading(false);
@@ -637,6 +644,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
         setAwaitingEnd(false);
         setPrecontent(true);
         setStopped(false);
+        withdrawComposerStop(props.post.id);
         setReasoningSummary('');
         setIsReasoningLoading(false);
         setAnnotations([]);

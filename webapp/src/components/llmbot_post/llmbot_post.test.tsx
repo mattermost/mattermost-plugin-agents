@@ -1548,6 +1548,27 @@ describe('LLMBotPost stopped generation notice', () => {
         expect(screen.queryByTestId('stop-generating-button')).not.toBeNull();
     });
 
+    test('a composer stop left from an earlier run is not re-applied when the post mounts, and a new run clears it', () => {
+        mockUseConversation.mockReturnValue({conversation: makeConversation([]), loading: false, error: null});
+        act(() => requestComposerStop('post_1'));
+        let listener: PostUpdateHandler | undefined;
+        renderPost(makePost(), (postID, listenerID, handler) => {
+            listener = handler;
+        });
+        expect(stoppedNotice()).toBeNull();
+
+        act(() => {
+            listener?.(postUpdateMessage({post_id: 'post_1', control: 'start'}));
+            listener?.(postUpdateMessage({post_id: 'post_1', next: 'Fresh'}));
+        });
+        expect(stoppedNotice()).toBeNull();
+
+        // The earlier request is gone: stopping again later still works through the composer.
+        act(() => requestComposerStop('post_1'));
+        expect(stoppedNotice()).toBe('You stopped generating this response.');
+        act(() => withdrawComposerStop('post_1'));
+    });
+
     test('tells the requester right away when they stop a regenerate', () => {
         mockUseConversation.mockReturnValue({
             conversation: makeConversation([makeTurn({content: [{type: 'text', text: 'Old answer'}]})]),
