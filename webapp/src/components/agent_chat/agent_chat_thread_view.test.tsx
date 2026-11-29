@@ -10,24 +10,36 @@ import AgentChatThreadView from './agent_chat_thread_view';
 import {AGENT_HIDDEN_COMPOSER_CONTROLS} from './host_composer_controls';
 
 const mockGetProfilesByIds = jest.fn();
+const mockDoStopGenerating = jest.fn();
 jest.mock('@/client', () => ({
     getProfilesByIds: (ids: string[]) => mockGetProfilesByIds(ids),
+    doStopGenerating: (id: string) => mockDoStopGenerating(id),
+}));
+
+jest.mock('@mattermost/shared/components/tooltip', () => ({
+    WithTooltip: ({children}: {children: React.ReactNode}) => children,
 }));
 
 const mockThreadViewerProps = jest.fn();
+const mockHostKeyDown = jest.fn();
 jest.mock('@/mm_webapp', () => {
     const ReactActual = jest.requireActual<typeof import('react')>('react');
     return {
         ThreadViewer: (props: Record<string, unknown>) => {
             mockThreadViewerProps(props);
-            return ReactActual.createElement('div', {'data-testid': 'thread-viewer'});
+            const renderSend = props.renderSendButton as (b: React.ReactNode) => React.ReactNode;
+            return ReactActual.createElement('div', {'data-testid': 'thread-viewer'},
+                ReactActual.createElement('textarea', {'data-testid': 'textbox', onKeyDown: mockHostKeyDown}),
+                renderSend(ReactActual.createElement('button', {'data-testid': 'host-send'}, 'send')));
         },
     };
 });
 
 let mockGenerating = false;
+let mockPostId = '';
 jest.mock('./use_thread_generating', () => ({
     useIsThreadGenerating: () => mockGenerating,
+    useThreadGeneratingPostId: () => mockPostId,
 }));
 
 jest.mock('react-intl', () => {
@@ -59,6 +71,8 @@ describe('AgentChatThreadView', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockGenerating = false;
+        mockPostId = '';
+        mockDoStopGenerating.mockResolvedValue({});
     });
 
     // The host's scroll container does not exist in the mocked ThreadViewer: render one by hand.
@@ -167,5 +181,95 @@ describe('AgentChatThreadView', () => {
         });
         expect(mockGetProfilesByIds).toHaveBeenCalledWith(['bot1']);
         expect(actions).toContainEqual({type: 'RECEIVED_PROFILES', data: [{id: 'bot1', username: 'matty'}]});
+    });
+    describe('stop generating', () => {
+        const generatingNow = () => {
+            mockGenerating = true;
+            mockPostId = 'reply1';
+        };
+
+        test('passes agentMode and a renderSendButton to the host', () => {
+            renderView();
+            expect(mockThreadViewerProps).toHaveBeenLastCalledWith(expect.objectContaining({agentMode: true, renderSendButton: expect.any(Function)}));
+        });
+
+        test('idle: the host send button renders and Stop does not', () => {
+            renderView();
+            expect(screen.getByTestId('host-send')).toBeTruthy();
+            expect(screen.queryByTestId('StopGeneratingButton')).toBeNull();
+        });
+
+        test('generating: Stop replaces send, and clicking it cancels the generating post and refocuses the textbox', async () => {
+            generatingNow();
+            renderView();
+            expect(screen.queryByTestId('host-send')).toBeNull();
+            const stop = screen.getByTestId('StopGeneratingButton');
+            expect(stop.getAttribute('aria-label')).toBe('Stop generating');
+
+            await act(async () => {
+                fireEvent.click(stop);
+                fireEvent.click(stop);
+            });
+
+            expect(mockDoStopGenerating).toHaveBeenCalledTimes(1);
+            expect(mockDoStopGenerating).toHaveBeenCalledWith('reply1');
+            expect(document.activeElement).toBe(screen.getByTestId('textbox'));
+
+            // Optimistic: send is back before the cancel event arrives.
+            expect(screen.getByTestId('host-send')).toBeTruthy();
+        });
+
+        test('a failed cancel restores Stop and shows an error', async () => {
+            generatingNow();
+            mockDoStopGenerating.mockRejectedValue(new Error('boom'));
+            renderView();
+
+            await act(async () => {
+                fireEvent.click(screen.getByTestId('StopGeneratingButton'));
+            });
+
+            expect(screen.getByTestId('StopGeneratingButton')).toBeTruthy();
+            expect(screen.getByTestId('stop-generating-error')).toBeTruthy();
+        });
+
+        test('generation ending brings send back', () => {
+            generatingNow();
+            const {rerender} = renderView();
+            expect(screen.getByTestId('StopGeneratingButton')).toBeTruthy();
+
+            mockGenerating = false;
+            mockPostId = '';
+            rerender(
+                <Provider store={store}>
+                    <AgentChatThreadView
+                        rootId='root1'
+                        agentName='Matty'
+                        layout='panel'
+                        isThreadView={false}
+                        testId='thread-pane'
+                    />
+                </Provider>,
+            );
+            expect(screen.getByTestId('host-send')).toBeTruthy();
+            expect(screen.queryByTestId('StopGeneratingButton')).toBeNull();
+        });
+
+        test('Enter in the textbox is blocked from the host while generating, Shift+Enter is not', () => {
+            generatingNow();
+            renderView();
+            const box = screen.getByTestId('textbox');
+
+            fireEvent.keyDown(box, {key: 'Enter'});
+            expect(mockHostKeyDown).not.toHaveBeenCalled();
+
+            fireEvent.keyDown(box, {key: 'Enter', shiftKey: true});
+            expect(mockHostKeyDown).toHaveBeenCalledTimes(1);
+        });
+
+        test('Enter reaches the host when idle', () => {
+            renderView();
+            fireEvent.keyDown(screen.getByTestId('textbox'), {key: 'Enter'});
+            expect(mockHostKeyDown).toHaveBeenCalledTimes(1);
+        });
     });
 });

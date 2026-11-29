@@ -13,6 +13,7 @@ import {
     recordPostUpdate,
     useGeneratingThreadRoots,
     useIsThreadGenerating,
+    useThreadGeneratingPostId,
 } from './use_thread_generating';
 
 const post = (id: string, rootId: string, requester: string) => ({
@@ -133,5 +134,23 @@ describe('useIsThreadGenerating', () => {
         const {result} = renderHook(() => useIsThreadGenerating(rootId), {wrapper});
         act(() => update('reply1', 'start'));
         expect(result.current).toBe(expected);
+    });
+});
+
+describe('useThreadGeneratingPostId', () => {
+    beforeEach(() => {
+        act(() => clearGeneratingPosts());
+    });
+
+    test('is the generating post of that thread only, and empty once it ends', () => {
+        const a = renderHook(() => useThreadGeneratingPostId('rootA'), {wrapper});
+        const b = renderHook(() => useThreadGeneratingPostId('rootB'), {wrapper});
+
+        act(() => update('reply1', 'start'));
+        expect(a.result.current).toBe('reply1');
+        expect(b.result.current).toBe('');
+
+        act(() => update('reply1', 'end'));
+        expect(a.result.current).toBe('');
     });
 });
