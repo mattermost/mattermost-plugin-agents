@@ -32,6 +32,7 @@ import {needsViewerDecision, selectDecisionToolCalls} from '../tool_decisions';
 import {ToolApprovalStage, ToolCall, ToolCallPhase, ToolCallStatus} from '../tool_types';
 import {Annotation} from '../citations/types';
 import {AgentChatSurfaceContext} from '../agent_chat/agent_chat_surface_context';
+import {useComposerStopRequested} from '../agent_chat/composer_stop_requests';
 
 import {
     Round,
@@ -172,6 +173,23 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     // Stop and cancel arrive before the server finalizes the turn and sends
     // end; until then the live round is newer than any cached snapshot.
     const [awaitingEnd, setAwaitingEnd] = useState(false);
+
+    // The host composer's Stop was pressed for this post: follow it like the post's own Stop. A
+    // failed cancel withdraws it, and the next streamed chunk resumes the post.
+    const composerStopRequested = useComposerStopRequested(props.post.id);
+    const composerStopSeenRef = useRef(false);
+    useEffect(() => {
+        if (composerStopRequested) {
+            setStopped(true);
+            setGenerating(false);
+            setAwaitingEnd(true);
+            setIsReasoningLoading(false);
+        } else if (composerStopSeenRef.current) {
+            setStopped(false);
+            setAwaitingEnd(false);
+        }
+        composerStopSeenRef.current = composerStopRequested;
+    }, [composerStopRequested]);
 
     // Suppresses persistedRounds while regenerating so the prior generation
     // doesn't render alongside the new stream.

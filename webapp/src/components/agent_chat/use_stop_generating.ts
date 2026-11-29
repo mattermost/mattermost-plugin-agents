@@ -5,6 +5,7 @@ import {useCallback, useRef, useState} from 'react';
 
 import {doStopGenerating} from '@/client';
 
+import {requestComposerStop, withdrawComposerStop} from './composer_stop_requests';
 import {useThreadGeneratingPostId} from './use_thread_generating';
 
 // Stop state for one thread's composer. `generating` is true while the requester's agent is
@@ -26,8 +27,10 @@ export const useStopGenerating = (rootId: string, onStopped?: () => void) => {
         inFlight.current.add(postId);
         setFailedPostId('');
         setStoppedPostId(postId);
+        requestComposerStop(postId);
         onStopped?.();
         doStopGenerating(postId).catch(() => {
+            withdrawComposerStop(postId);
             setStoppedPostId((current) => (current === postId ? '' : current));
             setFailedPostId(postId);
         }).finally(() => {

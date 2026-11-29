@@ -15,6 +15,7 @@ import type {ConversationResponse, Turn} from '@/types/conversation';
 import {ToolCallStatus} from '../tool_types';
 
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from '../agent_chat/agent_chat_surface_context';
+import {requestComposerStop, withdrawComposerStop} from '../agent_chat/composer_stop_requests';
 
 import {LLMBotPost, PostUpdateWebsocketMessage} from './llmbot_post';
 import {advanceAnimation} from './test_support';
@@ -1523,6 +1524,28 @@ describe('LLMBotPost stopped generation notice', () => {
         fireEvent.click(screen.getByTestId('stop-generating-button'));
 
         expect(stoppedNotice()).toBe('You stopped generating this response.');
+    });
+
+    test('follows the host composer\'s Stop, and resumes when that cancel fails', () => {
+        mockUseConversation.mockReturnValue({conversation: makeConversation([]), loading: false, error: null});
+        let listener: PostUpdateHandler | undefined;
+        renderPost(makePost(), (postID, listenerID, handler) => {
+            listener = handler;
+        });
+        act(() => {
+            listener?.(postUpdateMessage({post_id: 'post_1', control: 'start'}));
+            listener?.(postUpdateMessage({post_id: 'post_1', next: 'Partial'}));
+        });
+
+        act(() => requestComposerStop('post_1'));
+        expect(stoppedNotice()).toBe('You stopped generating this response.');
+
+        act(() => withdrawComposerStop('post_1'));
+        expect(stoppedNotice()).toBeNull();
+        act(() => {
+            listener?.(postUpdateMessage({post_id: 'post_1', next: ' more'}));
+        });
+        expect(screen.queryByTestId('stop-generating-button')).not.toBeNull();
     });
 
     test('tells the requester right away when they stop a regenerate', () => {
