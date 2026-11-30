@@ -346,23 +346,6 @@ func (a *API) validateAgentServiceID(c *gin.Context, serviceID string) (*config.
 	return cfg, true
 }
 
-// defaultNativeTools is the native tool set for a new agent whose request did
-// not specify one: provider web search when the service delivers it and the
-// license allows it.
-func (a *API) defaultNativeTools(cfg *config.Config, serviceID string) []string {
-	svc, ok := cfg.GetServiceByID(serviceID)
-	if !ok || !a.licenseChecker.Allows(enterprise.CapProviderWebSearch) {
-		return nil
-	}
-	if !slices.Contains(bifrost.SupportedNativeToolsForServiceType(svc.Type), llm.NativeToolWebSearch) {
-		return nil
-	}
-	if (svc.Type == llm.ServiceTypeOpenAICompatible || svc.Type == llm.ServiceTypeAzure) && !llm.ServiceUsesResponsesAPI(svc) {
-		return nil
-	}
-	return []string{llm.NativeToolWebSearch}
-}
-
 // buildAgentConfigForCreate builds a new llm.BotConfig from req and the new bot/user IDs.
 func buildAgentConfigForCreate(req CreateAgentRequest, userID, botUserID string) *llm.BotConfig {
 	cfg := &llm.BotConfig{
@@ -594,7 +577,8 @@ func (a *API) handleCreateAgent(c *gin.Context) {
 	}
 
 	if req.EnabledNativeTools == nil {
-		req.EnabledNativeTools = a.defaultNativeTools(pluginCfg, req.ServiceID)
+		svc, _ := pluginCfg.GetServiceByID(req.ServiceID)
+		req.EnabledNativeTools = bots.DefaultEnabledNativeTools(svc, a.licenseChecker.Allows(enterprise.CapProviderWebSearch))
 	}
 
 	proposed := buildAgentConfigForCreate(req, userID, "")

@@ -71,23 +71,37 @@ func (b *Bot) WithConfig(cfg llm.BotConfig) *Bot {
 	return &derived
 }
 
-// hasNativeToolEnabled is true only if the tool is enabled and the resolved
-// provider can actually deliver it. Callers use this to suppress Mattermost
+// serviceDeliversNativeTool is true only if the service's provider can
+// actually deliver the native tool. Callers use this to suppress Mattermost
 // fallbacks; trusting persisted config alone would leave them with neither.
-func (b *Bot) hasNativeToolEnabled(name string) bool {
+func serviceDeliversNativeTool(service llm.ServiceConfig, name string) bool {
 	// SupportedNativeToolsForServiceType is the single source of truth for
 	// which providers deliver native tools; it is empty for the rest.
-	if !slices.Contains(bifrost.SupportedNativeToolsForServiceType(b.service.Type), name) {
+	if !slices.Contains(bifrost.SupportedNativeToolsForServiceType(service.Type), name) {
 		return false
 	}
-	switch b.service.Type {
+	switch service.Type {
 	case llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
 		// Native tools only reach these providers over the Responses API.
-		if !llm.ServiceUsesResponsesAPI(b.service) {
-			return false
-		}
+		return llm.ServiceUsesResponsesAPI(service)
 	}
-	return slices.Contains(b.cfg.EnabledNativeTools, name)
+	return true
+}
+
+// DefaultEnabledNativeTools is the native tool set for a new agent whose
+// creator did not choose one: provider web search when the service delivers it
+// and the license allows it, otherwise none.
+func DefaultEnabledNativeTools(service llm.ServiceConfig, licenseAllowsProviderWebSearch bool) []string {
+	if !licenseAllowsProviderWebSearch || !serviceDeliversNativeTool(service, llm.NativeToolWebSearch) {
+		return nil
+	}
+	return []string{llm.NativeToolWebSearch}
+}
+
+// hasNativeToolEnabled is true only if the tool is enabled and the resolved
+// provider can actually deliver it.
+func (b *Bot) hasNativeToolEnabled(name string) bool {
+	return serviceDeliversNativeTool(b.service, name) && slices.Contains(b.cfg.EnabledNativeTools, name)
 }
 
 // HasNativeWebSearchEnabled is used to suppress Mattermost's built-in web search fallback.
