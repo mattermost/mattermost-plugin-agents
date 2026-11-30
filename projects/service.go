@@ -302,16 +302,17 @@ func (s *Service) CreateProject(ctx context.Context, actorID string, req CreateR
 		return nil, errors.New("the project agent is not running")
 	}
 	purpose := strings.TrimSpace(channel.Purpose)
+	// Only someone who just created the project from the dialog is looking at
+	// the setup thread; a project started from a DM is not.
+	present := req.CreatedFrom == store.ProjectCreatedFromModal
 	thread, err := s.deps.Threads.StartAgentThread(ctx, conversations.AgentThreadRequest{
-		Bot:         bot,
-		User:        actor,
-		Channel:     channel,
-		Operation:   llm.OperationAgentSetup,
-		Message:     s.setupRootMessage(actor, channel.DisplayName, purpose),
-		Instruction: setupKickoffInstruction(purpose),
-		// Only someone who just created the project from the dialog is
-		// looking at the setup thread; a project started from a DM is not.
-		RequesterPresent: req.CreatedFrom == store.ProjectCreatedFromModal,
+		Bot:              bot,
+		User:             actor,
+		Channel:          channel,
+		Operation:        llm.OperationAgentSetup,
+		Message:          s.setupRootMessage(actor, channel.DisplayName, purpose),
+		Instruction:      setupKickoffInstruction(purpose, present),
+		RequesterPresent: present,
 		RootProps: map[string]any{
 			conversations.ProjectThreadOperationProp: llm.OperationAgentSetup,
 			agentsetup.RootPostAgentIDProp:           agent.ID,

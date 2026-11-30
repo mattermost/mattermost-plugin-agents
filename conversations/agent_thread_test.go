@@ -307,3 +307,29 @@ func TestStartAgentThreadPostAsUserInTheirExplicitDM(t *testing.T) {
 	assert.Equal(t, env.userID, thread.RootPost.UserId)
 	assert.Equal(t, env.channelID, thread.RootPost.ChannelId)
 }
+
+// Conversations stored before operations were recorded have none; replies in
+// them are ordinary conversation turns and keep skills.
+func TestReplyInConversationWithoutOperationKeepsSkills(t *testing.T) {
+	env, _ := setupSearchTestEnv(t, nil, nil, dmMakeTextStream("Hi."), dmMakeTextStream("Again."))
+	env.builder.SetSkillProvider(catalogSkillProvider{})
+
+	root := &model.Post{Id: model.NewId(), UserId: env.userID, ChannelId: env.channelID, Message: "Hello bot"}
+	env.conversations.MessageHasBeenPosted(nil, root)
+	waitForStreamFinished(t, env)
+	conv := searchConversation(t, env, root.Id)
+	env.convStore.conversations[conv.ID].Operation = ""
+	env.mmClient.posts = map[string]*model.Post{root.Id: root}
+
+	env.conversations.MessageHasBeenPosted(nil, &model.Post{
+		Id:        model.NewId(),
+		UserId:    env.userID,
+		ChannelId: env.channelID,
+		RootId:    root.Id,
+		Message:   "Tell me more",
+	})
+	waitForStreamFinished(t, env)
+
+	assert.Contains(t, requestToolNames(t, env, 0), "load_skill")
+	assert.Contains(t, requestToolNames(t, env, 1), "load_skill", "a reply in a conversation stored without an operation keeps skills")
+}

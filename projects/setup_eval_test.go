@@ -214,7 +214,7 @@ func runSetupEval(e *evals.EvalT, c setupEvalCase) {
 	result, err := toolrunner.New(e.LLM).Run(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{
 			{Role: llm.PostRoleSystem, Message: systemPrompt},
-			{Role: llm.PostRoleUser, Message: setupKickoffInstruction(c.purpose)},
+			{Role: llm.PostRoleUser, Message: setupKickoffInstruction(c.purpose, true)},
 		},
 		Context:   llmCtx,
 		Operation: llm.OperationAgentSetup,

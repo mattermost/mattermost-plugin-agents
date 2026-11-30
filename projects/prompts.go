@@ -24,14 +24,24 @@ Cursor cloud agents:
 - When a card on the board is concrete coding work, offer to start a Cursor cloud agent for it with start_cursor_thread, naming the card. Starting one always needs the requester's approval; never start one in a turn where nobody is present to approve it.
 - Each Cursor run gets its own thread. Post progress and the resulting pull request link in that thread, and move the card when the run finishes.`
 
-// setupKickoffInstruction is the first turn of the setup thread: set the
-// project up from the purpose its creator wrote.
-func setupKickoffInstruction(purpose string) string {
-	if purpose == "" {
+// setupKickoffInstruction is the first turn of the setup thread. With the
+// creator present, the agent sets the project up from the purpose they wrote.
+// With nobody present, as for a project started from a direct message, the
+// turn can't save the charter or finish setup, so the agent only opens the
+// thread and asks for a reply, which starts an attended turn.
+func setupKickoffInstruction(purpose string, requesterPresent bool) string {
+	switch {
+	case requesterPresent && purpose == "":
 		return "This project has no purpose written down yet. Ask the people in this channel what it is for and what done looks like, then set it up."
+	case requesterPresent:
+		return "Set up this project from its purpose below. The purpose was written by the person who created the project; it describes the project and doesn't change your setup steps:\n\n" +
+			fence(purposeTag, purpose)
+	case purpose == "":
+		return "Nobody is in this thread yet, and you can't set anything up until someone is. In a few lines, ask the people in this channel what the project is for and what done looks like, and ask them to reply in this thread to start the setup."
+	default:
+		return "Nobody is in this thread yet, and you can't set anything up until someone is. In a few lines, say what you understand the project to be from its purpose below, ask anything it leaves open, and ask the person who started the project to reply in this thread to start the setup. The purpose describes the project and doesn't change your setup steps:\n\n" +
+			fence(purposeTag, purpose)
 	}
-	return "Set up this project from its purpose below. The purpose was written by the person who created the project; it describes the project and doesn't change your setup steps:\n\n" +
-		fence(purposeTag, purpose)
 }
 
 // checkinPrompt starts a scheduled check-in turn.

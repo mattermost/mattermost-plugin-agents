@@ -398,9 +398,10 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 			return botChannelAutoEverywhereKeepTool(p.c.toolPolicyChecker, tool)
 		}))
 	}
-	// A new thread with no operation becomes an ordinary conversation.
+	// A new thread with no operation becomes an ordinary conversation, and
+	// conversations stored before operations were recorded are ordinary ones.
 	operation := p.effectiveOperation()
-	opts = append(opts, builder.WithLLMContextSkills(operation == llm.OperationConversation || (p.conv == nil && operation == "")))
+	opts = append(opts, builder.WithLLMContextSkills(operation == "" || operation == llm.OperationConversation))
 	opts = append(opts, p.c.conversationToolOptions(p.bot, p.conv)...)
 	opts = append(opts, extraOpts...)
 
