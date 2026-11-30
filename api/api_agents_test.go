@@ -88,6 +88,11 @@ func (m *mockConfigStore) UpdateConfig(transform func(prev *config.Config) (conf
 	return next, nil
 }
 
+func (m *mockConfigStore) UpdateConfigWithOutcome(transform func(prev *config.Config) (config.Config, error)) (store.ConfigUpdateOutcome, error) {
+	cfg, err := m.UpdateConfig(transform)
+	return store.ConfigUpdateOutcome{Config: cfg}, err
+}
+
 // overrideLicenseMocks replaces any GetConfig/GetLicense expectations already
 // registered (e.g. by SetupTestEnvironment). Testify matches the first
 // registered expectation, so simply adding new ones would not take effect.

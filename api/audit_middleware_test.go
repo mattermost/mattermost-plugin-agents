@@ -281,6 +281,8 @@ func TestAuditRegistryAllRoutesEmit(t *testing.T) {
 		{event: AuditEventEndProject, method: http.MethodPost, path: "/projects/channelid/end"},
 		{event: AuditEventTransferProjectLead, method: http.MethodPost, path: "/projects/channelid/transfer-lead"},
 		{event: AuditEventUpdateProjectSchedule, method: http.MethodPut, path: "/projects/channelid/schedule"},
+		{event: AuditEventCreateDictationSession, method: http.MethodPost, path: "/dictation/session"},
+		{event: AuditEventEndDictationSession, method: http.MethodDelete, path: "/dictation/session/sessionid"},
 	}
 
 	// One case per registry row, no more and no fewer (the session grant is
