@@ -23,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 )
@@ -480,19 +481,27 @@ func (s *Service) createAgent(actor *model.User, channel *model.Channel) (*llm.B
 	if err != nil {
 		return nil, err
 	}
+	serviceID, modelName := s.deps.Config.ProjectDefaultServiceID(), s.deps.Config.ProjectDefaultModel()
 	agent := &llm.BotConfig{
 		BotUserID:             mmBot.UserId,
 		CreatorID:             actor.Id,
 		Name:                  mmBot.Username,
 		DisplayName:           mmBot.DisplayName,
-		ServiceID:             s.deps.Config.ProjectDefaultServiceID(),
-		Model:                 s.deps.Config.ProjectDefaultModel(),
+		ServiceID:             serviceID,
+		Model:                 modelName,
 		ProjectChannelID:      channel.Id,
+		ChannelAccessLevel:    llm.ChannelAccessLevelAll,
+		UserAccessLevel:       llm.UserAccessLevelAll,
+		EnableVision:          true,
+		MCPDynamicToolLoading: true,
 		UseServiceAccountAuth: true,
 		ScopedChannelMode:     true,
 		MaxToolTurns:          projectAgentMaxToolTurns,
 		EnabledMCPTools:       ProjectEmbeddedTools(),
 		EnabledNativeTools:    s.newAgentNativeTools(),
+	}
+	if service, ok := s.deps.Config.GetServiceByID(serviceID); ok {
+		agent.ReasoningEnabled, agent.ReasoningEffort = bifrost.NewAgentReasoning(service, modelName)
 	}
 	if err := s.deps.Store.CreateAgent(agent, store.AgentVersionMeta{ActorID: actor.Id, Source: store.AgentVersionSourceCreate}); err != nil {
 		if deactivateErr := s.deps.Platform.DeactivateBot(mmBot.UserId); deactivateErr != nil {
@@ -1172,6 +1181,7 @@ func (s *Service) Scope(_ context.Context, bot *bots.Bot, channel *model.Channel
 		WriteChannelIDs:        []string{project.ChannelID},
 		BotPluginOrigins:       []string{BoardsOrigin, PlaybooksOrigin},
 		RequesterPluginOrigins: []string{CursorOrigin},
+		PreloadedMCPTools:      []llm.EnabledMCPTool{{ServerOrigin: mcp.EmbeddedClientKey, ToolName: createBookmarkToolName}},
 	}
 	if project.BoardChannelID != "" {
 		scope.ExtraChannelIDs = []string{project.BoardChannelID}

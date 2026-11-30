@@ -30,6 +30,7 @@ type nameBindingRuntime struct {
 	bound     []string
 	received  []string
 	channelID string
+	preload   []llm.EnabledMCPTool
 }
 
 func (r *nameBindingRuntime) Scope(stdcontext.Context, *bots.Bot, *model.Channel) (ProjectScope, error) {
@@ -37,6 +38,7 @@ func (r *nameBindingRuntime) Scope(stdcontext.Context, *bots.Bot, *model.Channel
 		WriteChannelIDs:        []string{cmp.Or(r.channelID, "project")},
 		BotPluginOrigins:       []string{testBoardsOrigin, testPlaybooksOrigin},
 		RequesterPluginOrigins: []string{testCursorOrigin},
+		PreloadedMCPTools:      r.preload,
 	}, nil
 }
 
@@ -157,6 +159,63 @@ func TestProjectCursorToolsRunAsTheRequester(t *testing.T) {
 			result, err := llmContext.Tools.ResolveTool(stdcontext.Background(), "cursor__launch_agent", func(any) error { return nil }, llmContext)
 			require.NoError(t, err)
 			assert.Equal(t, "ran as "+requester.Id, result)
+		})
+	}
+}
+
+// The projects service adds bookmarks through the turn's embedded bookmark
+// tool, so the scope keeps it loaded when the agent loads tools on demand.
+func TestProjectScopeKeepsItsToolsLoaded(t *testing.T) {
+	tests := []struct {
+		name         string
+		dynamic      bool
+		wantUnloaded bool
+	}{
+		{name: "tools loaded on demand", dynamic: true, wantUnloaded: true},
+		{name: "every tool sent"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			readTool := testMCPTool("mattermost__read_channel", mcp.EmbeddedClientKey, "read")
+			readTool.ReadOnly = true
+			catalog := []llm.Tool{readTool, testMCPTool("mattermost__create_channel_bookmark", mcp.EmbeddedClientKey, "bookmark")}
+			provider := newScopedCatalogProvider(t, &recordingScopedMinter{}, catalog)
+			builder, _ := newScopedTestBuilder(t, defaultScopedTestEnv(), &emptyToolProvider{}, provider)
+			projectChannelID := model.NewId()
+			builder.SetProjectRuntime(&nameBindingRuntime{
+				channelID: projectChannelID,
+				preload:   []llm.EnabledMCPTool{{ServerOrigin: mcp.EmbeddedClientKey, ToolName: "create_channel_bookmark"}},
+			})
+
+			cfg := scopedTestBotConfig()
+			cfg.ProjectChannelID = projectChannelID
+			cfg.ScopedExtraChannelIDs = nil
+			cfg.MCPDynamicToolLoading = tt.dynamic
+			cfg.EnabledMCPTools = []llm.EnabledMCPTool{
+				{ServerOrigin: mcp.EmbeddedClientKey, ToolName: "read_channel"},
+				{ServerOrigin: mcp.EmbeddedClientKey, ToolName: "create_channel_bookmark"},
+			}
+			bot := newScopedTestBot(cfg)
+			requester := &model.User{Id: model.NewId(), Username: "alice"}
+			channel := &model.Channel{Id: projectChannelID, TeamId: scopedTestTeamID, Type: model.ChannelTypeOpen}
+
+			llmContext := builder.BuildLLMContextUserRequest(bot, requester, channel,
+				builder.WithLLMContextScopedChannelTurn(llm.ScopedTurn{TriggerPostID: model.NewId(), ThreadRootID: model.NewId(), ConversationID: model.NewId()}),
+				builder.WithLLMContextTools(stdcontext.Background(), bot),
+			)
+			defer llmContext.ReleaseScopedSession()
+			require.True(t, llmContext.ToolsScoped)
+
+			_, ok := llmContext.Tools.LookupTool("create_channel_bookmark", mcp.EmbeddedClientKey)
+			assert.True(t, ok, "the bookmark tool is in the turn's catalog")
+			assert.Equal(t, tt.wantUnloaded, llmContext.Tools.IsUnloadedMCPTool("mattermost__read_channel"))
+			var bookmarkTools int
+			for _, tool := range llmContext.Tools.GetTools() {
+				if llm.BareMCPToolName(tool.Name) == "create_channel_bookmark" {
+					bookmarkTools++
+				}
+			}
+			assert.Equal(t, 1, bookmarkTools, "the model sees the bookmark tool once")
 		})
 	}
 }

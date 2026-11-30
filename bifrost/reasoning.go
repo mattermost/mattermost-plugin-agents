@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/maximhq/bifrost/core/providers/anthropic"
 	"github.com/maximhq/bifrost/core/providers/openai"
@@ -18,6 +19,68 @@ import (
 // thinkingOff reports whether this request should run without reasoning.
 func (b *LLM) thinkingOff(cfg llm.LanguageModelConfig) bool {
 	return !b.reasoningEnabled || cfg.ReasoningDisabled
+}
+
+// NewAgentReasoning returns the reasoning settings for a new agent on service
+// with model (the service's default model when empty): on, at the provider's
+// default effort, only where requests carry reasoning and the model is known
+// to accept it. Anywhere else it is off, so an unknown model never gets a
+// reasoning parameter it could reject.
+func NewAgentReasoning(service llm.ServiceConfig, model string) (enabled bool, effort string) {
+	model = strings.ToLower(cmp.Or(model, service.DefaultModel))
+	switch service.Type {
+	case llm.ServiceTypeAnthropic:
+		return anthropicModelThinks(model), ""
+	case llm.ServiceTypeVertex:
+		if schemas.IsAnthropicModel(model) {
+			return anthropicModelThinks(model), ""
+		}
+		return withEffort(geminiModelThinks(model))
+	case llm.ServiceTypeGemini:
+		return withEffort(geminiModelThinks(model))
+	case llm.ServiceTypeOpenAI, llm.ServiceTypeNorth, llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
+		if !llm.ServiceUsesResponsesAPI(service) {
+			return false, ""
+		}
+		if service.Type == llm.ServiceTypeAzure && schemas.IsAnthropicModel(model) {
+			return anthropicModelThinks(model), ""
+		}
+		return withEffort(openai.IsOpenAIReasoningModel(model))
+	default:
+		return false, ""
+	}
+}
+
+// withEffort pairs reasoning that is on with the default effort of OpenAI
+// and Gemini.
+func withEffort(enabled bool) (bool, string) {
+	if !enabled {
+		return false, ""
+	}
+	return true, "medium"
+}
+
+var legacyClaudePattern = regexp.MustCompile(`claude-(?:instant|2|3-(?:[0-6]\b|opus|sonnet|haiku))`)
+
+// anthropicModelThinks reports whether a Claude model supports extended
+// thinking: every model from Claude 3.7 on. An unset model gets the
+// service's current default, which does.
+func anthropicModelThinks(model string) bool {
+	return !legacyClaudePattern.MatchString(model)
+}
+
+var geminiVersionPattern = regexp.MustCompile(`gemini-(\d+)(?:\.(\d+))?`)
+
+// geminiModelThinks reports whether a Gemini model takes a thinking config:
+// Gemini 2.5 and later.
+func geminiModelThinks(model string) bool {
+	m := geminiVersionPattern.FindStringSubmatch(model)
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	return major > 2 || (major == 2 && minor >= 5)
 }
 
 // reasoningParams is the provider-neutral reasoning block shared by the chat

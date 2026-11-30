@@ -30,6 +30,9 @@ type ProjectScope struct {
 	// RequesterPluginOrigins are the plugin MCP servers connected as the
 	// human requester, whose calls are credited to that person.
 	RequesterPluginOrigins []string
+	// PreloadedMCPTools stay loaded when the agent loads MCP tools on demand,
+	// because the projects service calls them from the turn's catalog itself.
+	PreloadedMCPTools []llm.EnabledMCPTool
 }
 
 // ProjectRuntime supplies what project agents' turns need from the projects
@@ -69,7 +72,8 @@ func (b *Builder) projectScope(ctx stdcontext.Context, bot *bots.Bot, channel *m
 
 // projectPluginTools connects the project's plugin MCP servers, the binder
 // ones as the bot and the rest as the requester, and returns their tools
-// wrapped in the project's argument binder. The binder is the allowlist for
+// wrapped in the project's argument binder. When the agent loads MCP tools on
+// demand, it also adds the scope's preloaded MCP tools to c. The binder is the allowlist for
 // these servers, so the agent's EnabledMCPTools does not narrow them; admin,
 // license, and user-disabled server rules in selection still apply.
 func (b *Builder) projectPluginTools(ctx stdcontext.Context, c *llm.Context, bot *bots.Bot, requesterID string, selection mcp.ToolSelection) []llm.Tool {
@@ -80,6 +84,9 @@ func (b *Builder) projectPluginTools(ctx stdcontext.Context, c *llm.Context, bot
 	scope, err := runtime.Scope(ctx, bot, c.Channel)
 	if err != nil {
 		return nil
+	}
+	if bot.GetConfig().MCPDynamicToolLoading {
+		c.ToolCatalog.PreloadedMCPTools = append(slices.Clone(c.ToolCatalog.PreloadedMCPTools), scope.PreloadedMCPTools...)
 	}
 	serverRules := selection
 	serverRules.AllowedOrigins = nil

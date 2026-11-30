@@ -36,7 +36,7 @@ The agent is limited to its project:
 - It reads and writes only the project channel and its board channel. If its bot account is found in any other channel, every turn is refused until it is removed. The exception is the team's default channel (usually Town Square), which Mattermost keeps every team member in; the agent still can't read it.
 - When someone in the project channel is talking to it, it saves and removes artifacts there without asking for approval. On check-ins and other turns with nobody present, it can't save or remove artifacts.
 - Its Mattermost tools are reading the project's channels, posts, users, bookmarks and artifacts, adding reactions, and creating and updating bookmarks in the project channel. New project agents get this list when they're created, and existing ones get it when the plugin starts.
-- Board tools are bound to the project's board, and checklist tools to the project's run. It can create one board and one checklist, and can't delete cards, list other boards, or change views and fields.
+- Board tools are bound to the project's board, and checklist tools to the project's run. It can create one board and one checklist, and can't delete cards, list other boards, or change views and fields. It can add cards or checklist items in the same turn that creates the board or checklist.
 - Members of the project channel are added to the board channel when the board is created, and as they join, so they can open the board. People who leave the project channel are removed from the board channel.
 - After saving the charter to the channel's artifacts, it links the charter to the project so the project pane shows it.
 - Opening a Cursor run thread, starting a Cursor run and adding a follow-up always ask the person who requested them. Cursor tools run as that person once approved, and are never offered when nobody is present to approve them. Until someone replies in a new run thread, the agent can only read there.
@@ -46,6 +46,23 @@ The agent is limited to its project:
 - Project agents don't appear in agent lists, pickers, the LLM Bridge or the Mattermost MCP server's agent list. Their bot accounts are regular Mattermost bot accounts, so the Mattermost MCP server's `list_bots` and `get_bot` tools still return them. A project agent can't be deleted while its project is running; end the project instead. If a project agent remains after its project ended, it can be deleted from the agent settings.
 
 ## Configure the project agent
+
+A new project agent starts with the defaults of an agent created in **Agents**, plus the settings that bind it to its project:
+
+| Setting | New project agent |
+| --- | --- |
+| Service and model | **Project agent service** and **Project agent model** (`projectDefaultServiceID`, `projectDefaultModel`) |
+| **Enable Vision** | On |
+| **Dynamic tool loading** | On. The bookmark tool stays loaded, because Agents uses it to add the project's bookmarks. |
+| **Extended Thinking** | On when the service and model support it: Anthropic models from Claude 3.7 on (effort is the model's default), Gemini 2.5 and later (Medium), and OpenAI reasoning models such as the o-series and GPT-5 on the Responses API (Medium). Off for every other service or model, including deployments whose names don't identify the model, so a model never gets a reasoning setting it rejects. |
+| Provider-native web search | See **Provider web search for new project agents** above. |
+| **Max tool turns** | 60 |
+| Access | Every channel and user. The agent still works only in its project channel. |
+| MCP tools | The Mattermost tools listed in [What a project agent can do](#what-a-project-agent-can-do), with **Automatically enable all MCP tools** off |
+| Skills | On, as for any new agent |
+
+These defaults apply when the project is created. Changing them later is a regular agent save, and existing project agents keep their settings.
+
 
 People who can manage the channel's roles (its channel admins, and team and System Admins) see **Configure agent** in the project pane while the project is running. It opens the same agent settings as **Agents**, where they can change the agent's display name, instructions, service and model, tools, provider-native tools such as web search, access, MCP tools and skills. Each save is a version they can restore from the version history. Guests and deactivated users can't configure a project agent, even as channel admins.
 

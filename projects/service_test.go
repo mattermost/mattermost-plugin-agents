@@ -533,11 +533,13 @@ type fakeConfig struct {
 	webSearch *bool
 	// service is the project service; nil is a missing service.
 	service *llm.ServiceConfig
+	// model is the project model; empty uses the service's default.
+	model string
 }
 
 func (f fakeConfig) EnableProjectChannels() bool   { return f.enabled }
 func (fakeConfig) ProjectDefaultServiceID() string { return "svc" }
-func (fakeConfig) ProjectDefaultModel() string     { return "" }
+func (f fakeConfig) ProjectDefaultModel() string   { return f.model }
 func (f fakeConfig) GetBots() []llm.BotConfig      { return f.bots }
 func (f fakeConfig) ProjectAgentWebSearch() bool   { return f.webSearch == nil || *f.webSearch }
 func (f fakeConfig) GetServiceByID(id string) (llm.ServiceConfig, bool) {
@@ -654,7 +656,7 @@ func TestProjectTurnFailsClosed(t *testing.T) {
 			channel := &model.Channel{Id: tc.channel}
 
 			turnErr := f.svc.CheckTurn(context.Background(), f.bot, channel, user)
-			_, scopeErr := f.svc.Scope(context.Background(), f.bot, channel)
+			scope, scopeErr := f.svc.Scope(context.Background(), f.bot, channel)
 			if tc.userOnly {
 				assert.Error(t, turnErr)
 				return
@@ -667,6 +669,8 @@ func TestProjectTurnFailsClosed(t *testing.T) {
 			}
 			assert.NoError(t, turnErr)
 			assert.NoError(t, scopeErr)
+			assert.Contains(t, scope.PreloadedMCPTools, llm.EnabledMCPTool{ServerOrigin: mcp.EmbeddedClientKey, ToolName: createBookmarkToolName},
+				"server-made bookmarks need the bookmark tool loaded when tools load on demand")
 		})
 	}
 }
