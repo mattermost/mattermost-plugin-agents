@@ -1,0 +1,118 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package bots
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEnsureBotsResolvesModelOverrideTokenLimits(t *testing.T) {
+	var modelsHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+			modelsHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"object": "list",
+				"data": [
+					{"id": "small-model", "max_model_len": 8192, "max_output_tokens": 2048},
+					{"id": "large-model", "max_model_len": 131072, "max_output_tokens": 16384},
+					{"id": "medium-model", "max_model_len": 32768, "max_output_tokens": 4096}
+				]
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	agents := dbAgents(3, "compat-svc")
+	agents[0].Model = ""              // inherits service default
+	agents[1].Model = "large-model"   // overrides to a larger window
+	agents[2].Model = "unknown-model" // overrides to model without metadata -> falls back to service
+
+	store := &stubAgentStore{agents: agents}
+	cfg := &mockConfig{services: []llm.ServiceConfig{{
+		ID:               "compat-svc",
+		Name:             "Local vLLM",
+		Type:             llm.ServiceTypeOpenAICompatible,
+		APIURL:           upstream.URL + "/v1",
+		DefaultModel:     "small-model",
+		InputTokenLimit:  8192,
+		OutputTokenLimit: 2048,
+	}}}
+
+	mmBots := newEnsureBotsHarness(t, cfg, store, enterpriseAdvancedLicense())
+	require.NoError(t, mmBots.EnsureBots())
+
+	assert.Equal(t, int32(1), modelsHits.Load(), "/v1/models must be fetched once per service per EnsureBots pass")
+
+	defaultBot := mmBots.GetBotByUsername("agent1")
+	require.NotNil(t, defaultBot)
+	assert.Equal(t, 8192, defaultBot.LLM().InputTokenLimit())
+	assert.Equal(t, 2048, defaultBot.LLM().OutputTokenLimit())
+	assert.Equal(t, 8192, defaultBot.GetService().InputTokenLimit)
+	assert.Equal(t, 2048, defaultBot.GetService().OutputTokenLimit)
+
+	overrideBot := mmBots.GetBotByUsername("agent2")
+	require.NotNil(t, overrideBot)
+	assert.Equal(t, 131072, overrideBot.LLM().InputTokenLimit())
+	assert.Equal(t, 16384, overrideBot.LLM().OutputTokenLimit())
+	assert.Equal(t, 131072, overrideBot.GetService().InputTokenLimit)
+	assert.Equal(t, 16384, overrideBot.GetService().OutputTokenLimit)
+
+	unknownBot := mmBots.GetBotByUsername("agent3")
+	require.NotNil(t, unknownBot)
+	assert.Equal(t, 8192, unknownBot.LLM().InputTokenLimit())
+	assert.Equal(t, 2048, unknownBot.LLM().OutputTokenLimit())
+
+	// Unchanged EnsureBots must take the optimistic fast path and skip /v1/models.
+	require.NoError(t, mmBots.EnsureBots())
+	assert.Equal(t, int32(1), modelsHits.Load())
+
+	// RefreshAgent picks up a new model override's limits too.
+	store.agents[1].BotUserID = overrideBot.GetMMBot().UserId
+	store.agents[1].Model = "medium-model"
+	require.NoError(t, mmBots.RefreshAgent(store.agents[1].ID))
+
+	refreshed := mmBots.GetBotByUsername("agent2")
+	require.NotNil(t, refreshed)
+	assert.Equal(t, 32768, refreshed.LLM().InputTokenLimit())
+	assert.Equal(t, 4096, refreshed.LLM().OutputTokenLimit())
+}
+
+func TestEnsureBotsFallsBackToServiceLimitsWhenModelFetchFails(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+
+	agents := dbAgents(1, "compat-svc")
+	agents[0].Model = "large-model"
+	store := &stubAgentStore{agents: agents}
+	cfg := &mockConfig{services: []llm.ServiceConfig{{
+		ID:               "compat-svc",
+		Name:             "Local vLLM",
+		Type:             llm.ServiceTypeOpenAICompatible,
+		APIURL:           upstream.URL + "/v1",
+		DefaultModel:     "small-model",
+		InputTokenLimit:  8192,
+		OutputTokenLimit: 0,
+	}}}
+
+	mmBots := newEnsureBotsHarness(t, cfg, store, enterpriseAdvancedLicense())
+	require.NoError(t, mmBots.EnsureBots())
+
+	bot := mmBots.GetBotByUsername("agent1")
+	require.NotNil(t, bot)
+	assert.Equal(t, 8192, bot.LLM().InputTokenLimit())
+	assert.Equal(t, 0, bot.LLM().OutputTokenLimit())
+}

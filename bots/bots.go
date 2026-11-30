@@ -5,6 +5,7 @@ package bots
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
@@ -20,6 +22,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bifrost"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/loadtest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -30,7 +33,10 @@ import (
 )
 
 // botOwnerID owns the Mattermost bot accounts the plugin creates.
-const botOwnerID = "mattermost-ai"
+const (
+	botOwnerID             = "mattermost-ai"
+	agentModelFetchTimeout = 5 * time.Second
+)
 
 type Config interface {
 	GetBots() []llm.BotConfig
@@ -94,6 +100,10 @@ type MMBots struct {
 	// SetBaseLLMBuilderForTest is the only supported entry point.
 	baseLLMBuilderForTest func(svc llm.ServiceConfig, fallbacks []llm.ServiceConfig) (llm.LanguageModel, func(), error)
 
+	// modelFetcher lists models for a service when resolving token limits for
+	// per-agent model overrides. Defaults to bifrost.FetchModelsForService.
+	modelFetcher func(ctx context.Context, svc llm.ServiceConfig) ([]llm.ModelInfo, error)
+
 	// lastEnsuredBotCfgs stores the bot configs that were last successfully ensured.
 	// This is used for optimistic checking to avoid unnecessary cluster mutex acquisition.
 	lastEnsuredBotCfgs []llm.BotConfig
@@ -110,6 +120,12 @@ type MMBots struct {
 // wrapper chain around it stays the production one.
 func (b *MMBots) SetBaseLLMBuilderForTest(builder func(svc llm.ServiceConfig, fallbacks []llm.ServiceConfig) (llm.LanguageModel, func(), error)) {
 	b.baseLLMBuilderForTest = builder
+}
+
+// SetModelFetcherForTest overrides the model-list fetcher used to resolve
+// token limits for per-agent model overrides.
+func (b *MMBots) SetModelFetcherForTest(fn func(ctx context.Context, svc llm.ServiceConfig) ([]llm.ModelInfo, error)) {
+	b.modelFetcher = fn
 }
 
 // New builds the bot registry. accessChecker must be non-nil; tests that want
@@ -139,6 +155,7 @@ func New(mutexPluginAPI cluster.MutexPluginAPI, pluginAPI *pluginapi.Client, lic
 		llmUpstreamHTTPClient:  llmUpstreamHTTPClient,
 		tokenUsageSinks:        tokenUsageSinks,
 		metrics:                metrics,
+		modelFetcher:           bifrost.FetchModelsForService,
 	}
 }
 
@@ -444,7 +461,7 @@ func (b *MMBots) EnsureBots() error {
 	// Optimistic check: if bot and service configuration hasn't changed since last ensure,
 	// skip the expensive cluster mutex acquisition. This prevents HA timeout issues
 	// when multiple nodes all try to acquire the mutex simultaneously on config changes.
-	_, _, _, unchanged, err := b.snapshotForEnsure()
+	optimisticBotCfgs, _, optimisticServiceCfgs, unchanged, err := b.snapshotForEnsure()
 	if err != nil {
 		return err
 	}
@@ -452,6 +469,10 @@ func (b *MMBots) EnsureBots() error {
 		b.pluginAPI.Log.Debug("EnsureBots: skipping - bot/service configuration unchanged")
 		return nil
 	}
+
+	// Pre-fetch model lists for services that have agents overriding BotConfig.Model
+	// before taking the cluster mutex or ensureMu so network I/O stays outside locks.
+	fetchedModels := b.fetchModelsForOverrideServices(lifecycle.Context(), optimisticBotCfgs, optimisticServiceCfgs)
 
 	mtx, err := cluster.NewMutex(b.ensureBotsClusterMutex, "ai_ensure_bots")
 	if err != nil {
@@ -527,7 +548,9 @@ func (b *MMBots) EnsureBots() error {
 	ensuredBots := make([]*Bot, 0, len(bots))
 	accountSyncFailed := false
 	for _, bot := range bots {
-		if err := b.syncBot(bot, matchedMMBots[bot], servicesByID[bot.service.ID]); err != nil {
+		configuredSvc := servicesByID[bot.service.ID]
+		limitOverride := resolveModelOverrideLimits(bot.cfg, configuredSvc, fetchedModels)
+		if err := b.syncBot(bot, matchedMMBots[bot], configuredSvc, limitOverride); err != nil {
 			if errors.Is(err, errBotAccountSync) {
 				accountSyncFailed = true
 				continue
@@ -599,7 +622,7 @@ var errBotAccountSync = errors.New("bot account sync failed")
 // including the username when the agent was renamed, or creates an account
 // when existing is nil. It then builds the bot's LLM from configuredService,
 // the bot's service as configured. bot must not be in the registry yet.
-func (b *MMBots) syncBot(bot *Bot, existing *model.Bot, configuredService llm.ServiceConfig) error {
+func (b *MMBots) syncBot(bot *Bot, existing *model.Bot, configuredService llm.ServiceConfig, limitOverride bifrost.ModelTokenLimits) error {
 	description := poweredByDescription(bot.service.Type, bot.service.DefaultModel)
 	var user *model.User
 	if existing != nil {
@@ -653,8 +676,15 @@ func (b *MMBots) syncBot(bot *Bot, existing *model.Bot, configuredService llm.Se
 		}
 	}
 
+	if limitOverride.InputTokenLimit > 0 {
+		bot.service.InputTokenLimit = limitOverride.InputTokenLimit
+	}
+	if limitOverride.OutputTokenLimit > 0 {
+		bot.service.OutputTokenLimit = limitOverride.OutputTokenLimit
+	}
+
 	var err error
-	bot.llm, bot.providerServices, err = b.getLLM(configuredService, bot.cfg, fallbackServices)
+	bot.llm, bot.providerServices, err = b.getLLM(configuredService, bot.cfg, fallbackServices, limitOverride)
 	return err
 }
 
@@ -670,17 +700,31 @@ func (b *MMBots) RefreshAgent(agentID string) error {
 		return errors.New("refresh agent: empty agent ID")
 	}
 
+	// Pre-fetch override model limits outside ensureMu so network I/O does not
+	// block concurrent rebuilds.
+	var fetchedModels map[string][]llm.ModelInfo
+	if b.config != nil {
+		if preBots, _, preServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
+			for _, cfg := range preBots {
+				if cfg.ID == agentID {
+					fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), []llm.BotConfig{cfg}, preServices)
+					break
+				}
+			}
+		}
+	}
+
 	b.ensureMu.Lock()
 	defer b.ensureMu.Unlock()
 
-	bot, err := b.rebuildAgentBot(agentID)
+	bot, err := b.rebuildAgentBot(agentID, fetchedModels)
 	b.replaceAgentBot(agentID, bot)
 	return err
 }
 
 // rebuildAgentBot returns agentID's freshly synced bot, or nil when the agent
 // is not an active DB-backed agent.
-func (b *MMBots) rebuildAgentBot(agentID string) (*Bot, error) {
+func (b *MMBots) rebuildAgentBot(agentID string, fetchedModels map[string][]llm.ModelInfo) (*Bot, error) {
 	if b.config == nil {
 		return nil, fmt.Errorf("refresh agent %s: bots are not configured", agentID)
 	}
@@ -719,7 +763,8 @@ func (b *MMBots) rebuildAgentBot(agentID string) (*Bot, error) {
 		return nil, fmt.Errorf("refresh agent %s: bot account is not owned by this plugin", agentID)
 	}
 
-	if err := b.syncBot(bot, account, configuredService); err != nil {
+	limitOverride := resolveModelOverrideLimits(bot.cfg, configuredService, fetchedModels)
+	if err := b.syncBot(bot, account, configuredService, limitOverride); err != nil {
 		return nil, fmt.Errorf("refresh agent %s: %w", agentID, err)
 	}
 	return bot, nil
@@ -770,13 +815,76 @@ func (b *MMBots) ensureDefaultProfileImage(bot *Bot, user *model.User) {
 	}
 }
 
+// fetchModelsForOverrideServices fetches model metadata once per unique
+// service that has at least one agent overriding BotConfig.Model to a model
+// different from the service's default. Callers invoke this outside locks.
+func (b *MMBots) fetchModelsForOverrideServices(
+	ctx context.Context,
+	botCfgs []llm.BotConfig,
+	services map[string]llm.ServiceConfig,
+) map[string][]llm.ModelInfo {
+	if b.modelFetcher == nil {
+		return nil
+	}
+
+	var fetched map[string][]llm.ModelInfo
+	for _, botCfg := range botCfgs {
+		if botCfg.Model == "" {
+			continue
+		}
+		svc, ok := services[botCfg.ServiceID]
+		if !ok || botCfg.Model == svc.DefaultModel || !bifrost.SupportsModelLimitAutoDetect(svc) {
+			continue
+		}
+		if _, already := fetched[svc.ID]; already {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+
+		fetchCtx, cancel := context.WithTimeout(ctx, agentModelFetchTimeout)
+		models, err := b.modelFetcher(fetchCtx, svc)
+		cancel()
+		if fetched == nil {
+			fetched = make(map[string][]llm.ModelInfo)
+		}
+		if err != nil {
+			if b.pluginAPI != nil {
+				b.pluginAPI.Log.Debug("Skipping model override token limit detection: failed to fetch models",
+					"service_id", svc.ID,
+					"service_type", svc.Type,
+					"model", botCfg.Model,
+					"error", err.Error(),
+				)
+			}
+			fetched[svc.ID] = nil
+			continue
+		}
+		fetched[svc.ID] = models
+	}
+	return fetched
+}
+
+func resolveModelOverrideLimits(botCfg llm.BotConfig, configuredService llm.ServiceConfig, fetched map[string][]llm.ModelInfo) bifrost.ModelTokenLimits {
+	if botCfg.Model == "" || botCfg.Model == configuredService.DefaultModel {
+		return bifrost.ModelTokenLimits{}
+	}
+	models := fetched[configuredService.ID]
+	if len(models) == 0 {
+		return bifrost.ModelTokenLimits{}
+	}
+	limits, _ := bifrost.FindModelTokenLimits(models, botCfg.Model)
+	return limits
+}
+
 // getLLM returns an agent's wrapped model plus provider services resolved from
 // the unwrapped model. Wrappers expose only LanguageModel, so capabilities not
 // captured here cannot be recovered later.
 //
 // serviceConfig must be the service as configured, without the agent's model
 // override: agents on the same service share the provider client cached for it.
-func (b *MMBots) getLLM(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig) (llm.LanguageModel, *llm.ProviderServices, error) {
+func (b *MMBots) getLLM(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig, limitOverrides ...bifrost.ModelTokenLimits) (llm.LanguageModel, *llm.ProviderServices, error) {
 	entry, err := b.leaseServiceLLM(serviceConfig, fallbackServices)
 	if err != nil {
 		return nil, nil, err
@@ -785,7 +893,7 @@ func (b *MMBots) getLLM(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig
 
 	base, providerServices := entry.client.model, &llm.ProviderServices{}
 	if serviceClient := entry.client.bifrost; serviceClient != nil {
-		agentLLM, err := serviceClient.ForAgent(botConfig)
+		agentLLM, err := serviceClient.ForAgent(botConfig, limitOverrides...)
 		if err != nil {
 			return nil, nil, err
 		}

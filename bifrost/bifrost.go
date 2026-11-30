@@ -37,7 +37,6 @@ import (
 )
 
 const (
-	DefaultMaxTokens        = 8192
 	MaxToolResolutionDepth  = 10
 	DefaultStreamingTimeout = 5 * time.Minute
 	// CountTokensTimeout caps the count-tokens preflight so a wedged provider
@@ -307,16 +306,13 @@ func (b *LLM) redactionKeys() []string {
 }
 
 // GetDefaultConfig returns the default language model configuration.
-// MaxGeneratedTokens substitutes DefaultMaxTokens when unset because some
-// providers (Anthropic) require it.
+// MaxGeneratedTokens stays 0 when unset (unlimited), letting non-Anthropic
+// providers omit max_tokens and letting Bifrost apply the model's ceiling on
+// providers that require it (Anthropic/Bedrock Claude).
 func (b *LLM) GetDefaultConfig() llm.LanguageModelConfig {
-	maxGenerated := b.outputTokenLimit
-	if maxGenerated == 0 {
-		maxGenerated = DefaultMaxTokens
-	}
 	return llm.LanguageModelConfig{
 		Model:              b.defaultModel,
-		MaxGeneratedTokens: maxGenerated,
+		MaxGeneratedTokens: b.outputTokenLimit,
 	}
 }
 
@@ -397,7 +393,8 @@ func (b *LLM) InputTokenLimit() int {
 }
 
 // OutputTokenLimit returns the configured maximum number of output tokens.
-// Zero means the request-building layer falls back to DefaultMaxTokens.
+// Zero means unlimited (no explicit cap is sent; Bifrost applies the model's
+// ceiling on providers that require max_tokens).
 func (b *LLM) OutputTokenLimit() int {
 	return b.outputTokenLimit
 }

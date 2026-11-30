@@ -212,10 +212,20 @@ func (c *ServiceClient) Shutdown() {
 	c.model.Shutdown()
 }
 
+// ModelTokenLimits carries resolved per-model token limits to override a
+// service's default limits when an agent selects a different model. Zero leaves
+// the service's configured limit unchanged.
+type ModelTokenLimits struct {
+	InputTokenLimit  int
+	OutputTokenLimit int
+}
+
 // ForAgent returns an LLM that sends requests with the agent's model, native
 // tools, and reasoning settings over the service's client. Every agent setting
 // is per request, so no worker pool is started. Shut down c, never the result.
-func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
+// An optional ModelTokenLimits overrides the service's token limits for agents
+// that use a different model than the service's defaultModel.
+func (c *ServiceClient) ForAgent(botConfig llm.BotConfig, overrides ...ModelTokenLimits) (*LLM, error) {
 	nativeTools := filterNativeToolsForServiceType(c.serviceConfig.Type, botConfig.EnabledNativeTools)
 	if len(nativeTools) > 0 {
 		for _, fbSvc := range c.fallbackServices {
@@ -228,6 +238,14 @@ func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 	agent := *c.model
 	if botConfig.Model != "" {
 		agent.defaultModel = botConfig.Model
+	}
+	for _, ov := range overrides {
+		if ov.InputTokenLimit > 0 {
+			agent.inputTokenLimit = ov.InputTokenLimit
+		}
+		if ov.OutputTokenLimit > 0 {
+			agent.outputTokenLimit = ov.OutputTokenLimit
+		}
 	}
 	agent.enabledNativeTools = nativeTools
 	agent.reasoningEnabled = botConfig.ReasoningEnabled

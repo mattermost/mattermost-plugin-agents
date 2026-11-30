@@ -385,6 +385,40 @@ func TestForAgentSharesServiceClient(t *testing.T) {
 	assert.False(t, serviceLLM.reasoningEnabled)
 }
 
+func TestForAgentOverridesTokenLimitsWithoutMutatingService(t *testing.T) {
+	service := llm.ServiceConfig{
+		ID:               "svc-compat",
+		Type:             llm.ServiceTypeOpenAICompatible,
+		APIURL:           "http://localhost:8000/v1",
+		DefaultModel:     "small-model",
+		InputTokenLimit:  8192,
+		OutputTokenLimit: 2048,
+	}
+	client, err := NewServiceClient(service, nil)
+	require.NoError(t, err)
+	defer client.Shutdown()
+
+	overrideAgent, err := client.ForAgent(llm.BotConfig{
+		Model: "large-model",
+	}, ModelTokenLimits{
+		InputTokenLimit:  131072,
+		OutputTokenLimit: 16384,
+	})
+	require.NoError(t, err)
+
+	defaultAgent, err := client.ForAgent(llm.BotConfig{})
+	require.NoError(t, err)
+
+	assert.Equal(t, 131072, overrideAgent.InputTokenLimit())
+	assert.Equal(t, 16384, overrideAgent.OutputTokenLimit())
+	assert.Equal(t, 16384, overrideAgent.GetDefaultConfig().MaxGeneratedTokens)
+
+	assert.Equal(t, 8192, client.LLM().InputTokenLimit(), "service LLM input limit must stay unchanged")
+	assert.Equal(t, 2048, client.LLM().OutputTokenLimit(), "service LLM output limit must stay unchanged")
+	assert.Equal(t, 8192, defaultAgent.InputTokenLimit())
+	assert.Equal(t, 2048, defaultAgent.OutputTokenLimit())
+}
+
 func TestNewFromServiceConfigNorthFallbackCompatibility(t *testing.T) {
 	northFallback := llm.ServiceConfig{
 		ID:           "svc-north",

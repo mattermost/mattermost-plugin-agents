@@ -228,6 +228,7 @@ type API struct {
 	accessChecker         *accesscontrol.Checker
 	mcpRequestLimiter     *mcpRequestLimiter
 	dictationService      *dictation.Service
+	tokenLimitBackfiller  *TokenLimitBackfiller
 
 	// artifactSecretCache caches the HTML artifact bridge secret after
 	// its first load from the KV store.
@@ -246,6 +247,12 @@ type API struct {
 // SetExternalRebuilderForTest installs a test-only externalServerRebuilder.
 func (a *API) SetExternalRebuilderForTest(rb externalServerRebuilder) {
 	a.externalRebuilderForTest = rb
+}
+
+// SetTokenLimitBackfiller installs the asynchronous service token-limit
+// backfiller triggered after config saves.
+func (a *API) SetTokenLimitBackfiller(b *TokenLimitBackfiller) {
+	a.tokenLimitBackfiller = b
 }
 
 // New creates a new API instance
