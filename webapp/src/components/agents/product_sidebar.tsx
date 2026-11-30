@@ -12,6 +12,7 @@ import {Icon} from '@mattermost/compass-ui/components/icon';
 import {Scrollbar} from '@mattermost/compass-ui/components/scrollbar';
 
 import {useBotlist, type LLMBot} from '@/bots';
+import {useAgentSidebarExpanded} from '@/hooks/use_agent_sidebar_expanded';
 import {useUnreadThreadRoots} from '@/hooks/use_agent_thread_read';
 import {useAgentThreads} from '@/hooks/use_agent_threads';
 
@@ -66,20 +67,22 @@ interface AgentThreadsSectionProps {
     onSelectThread: (botId: string, rootId: string) => void;
     onNewChat: (botId: string) => void;
 
-    // Lists the chats without a heading or a row per agent (where the agent is already clear from the context).
-    hideAgentRows?: boolean;
+    // The host renders the agent row above this list (e.g. a DM item in the Channels sidebar).
+    hostAgentRow?: boolean;
 }
 
 // Data wiring for an agent chats list: DM threads (the shared stored list, kept current over the
-// websocket), the generating and unread markers, and the chat actions' dialogs. The product sidebar
-// lists every agent; an agent's DM in the Channels app lists only that agent.
-export const AgentThreadsSection = ({bots, activeBotId, activeRootId, onSelectThread, onNewChat, hideAgentRows}: AgentThreadsSectionProps) => {
+// websocket), the generating and unread markers, the persisted expand/collapse state, and the chat
+// actions' dialogs. The product sidebar lists every agent; an agent's DM in the Channels app lists
+// only that agent.
+export const AgentThreadsSection = ({bots, activeBotId, activeRootId, onSelectThread, onNewChat, hostAgentRow}: AgentThreadsSectionProps) => {
     const {threadsByBot, loading, error, refresh} = useAgentThreads(bots);
+    const {expandedBots, setExpanded} = useAgentSidebarExpanded();
 
     // Agents the user created or has chats with, plus the one whose chat is open (all of them where
     // the caller already chose the agents). The thread list is a single page, so hasChats covers
     // agents whose chats fall outside it.
-    const yourAgents = useMemo(() => (hideAgentRows ? bots ?? [] : (bots ?? []).filter((bot) => bot.isCreator || bot.hasChats || Boolean(threadsByBot[bot.id]?.length) || bot.id === activeBotId)), [bots, threadsByBot, activeBotId, hideAgentRows]);
+    const yourAgents = useMemo(() => (hostAgentRow ? bots ?? [] : (bots ?? []).filter((bot) => bot.isCreator || bot.hasChats || Boolean(threadsByBot[bot.id]?.length) || bot.id === activeBotId)), [bots, threadsByBot, activeBotId, hostAgentRow]);
     const generatingRoots = useGeneratingThreadRoots();
     const listedRoots = useMemo(() => Object.values(threadsByBot).flat().map((t) => t.root_post_id).filter((id): id is string => Boolean(id)), [threadsByBot]);
     const unreadRoots = useUnreadThreadRoots(listedRoots, activeRootId ?? '');
@@ -100,7 +103,9 @@ export const AgentThreadsSection = ({bots, activeBotId, activeRootId, onSelectTh
                 onNewChat={onNewChat}
                 onRetry={refresh}
                 chatActions={chatActions}
-                hideAgentRows={hideAgentRows}
+                expandedBots={expandedBots}
+                onSetExpanded={setExpanded}
+                hostAgentRow={hostAgentRow}
             />
             <ChatActionsDialogs actions={chatActions}/>
         </>

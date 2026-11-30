@@ -11,7 +11,7 @@ import type {Channel} from '@mattermost/types/channels';
 import manifest from '@/manifest';
 
 import AgentDMChannelView from './agent_dm_channel_view';
-import {dmChannelPath} from './agent_dm_route';
+import {buildAgentDMPath, dmChannelPath} from './agent_dm_route';
 import {ALL_AGENTS_PATH, buildChatPath} from './use_agents_route';
 
 const mockGetPost = jest.fn();
@@ -344,5 +344,14 @@ describe('dmChannelPath', () => {
         ['missing', '', ''],
     ])('%s', (_name, pathname, expected) => {
         expect(dmChannelPath(pathname)).toBe(expected);
+    });
+});
+
+describe('buildAgentDMPath', () => {
+    test.each([
+        ['bare DM', 'team1', 'agent1', undefined, '/team1/messages/@agent1'], // eslint-disable-line no-undefined
+        ['DM with root post', 'team1', 'agent1', 'root 1', '/team1/messages/@agent1/root%201'],
+    ])('%s', (_name, team, username, rootId, expected) => {
+        expect(buildAgentDMPath(team, username, rootId)).toBe(expected);
     });
 });

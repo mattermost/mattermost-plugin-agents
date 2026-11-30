@@ -16,7 +16,7 @@ import {useBotlist} from '@/bots';
 import {getPost} from '@/client';
 
 import AgentChatPage from './agent_chat_page';
-import {dmChannelPath, dmPostId, navigationAction} from './agent_dm_route';
+import {buildAgentDMPath, dmChannelPath, dmPostId, navigationAction} from './agent_dm_route';
 import {ALL_AGENTS_PATH, buildChatPath, getHistory} from './use_agents_route';
 
 // The props the host passes a registerChannelViewComponent component.
@@ -33,10 +33,7 @@ export interface AgentDMChannelViewProps {
 export {dmChannelPath};
 
 // The DM URL for another agent (its username), on the same team as `dmPath`.
-const otherAgentDMPath = (dmPath: string, username: string): string => {
-    const team = dmPath.split('/')[1];
-    return `/${team}/messages/@${encodeURIComponent(username)}`;
-};
+const otherAgentDMPath = (dmPath: string, username: string): string => buildAgentDMPath(dmPath.split('/')[1], username);
 
 // What the chat pane shows: a chat (its root post id), a new chat (undefined), or, while a
 // permalinked post is being looked up, nothing yet.

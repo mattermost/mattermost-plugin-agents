@@ -20,7 +20,7 @@ interface SectionProps {
     activeRootId?: string;
     onSelectThread: (botId: string, rootId: string) => void;
     onNewChat: (botId: string) => void;
-    hideAgentRows?: boolean;
+    hostAgentRow?: boolean;
 }
 const mockSectionProps = jest.fn();
 jest.mock('./product_sidebar', () => ({
@@ -111,11 +111,11 @@ afterEach(() => {
 });
 
 describe('AgentDMSidebarChats', () => {
-    test('lists the DM agent\'s chats without an agent row', () => {
+    test('lists the DM agent\'s chats using the host agent row', () => {
         renderChats();
 
         expect(screen.getByTestId('chat-list')).toBeTruthy();
-        expect(lastSection()).toMatchObject({bots: [expect.objectContaining({id: 'agent1'})], activeBotId: 'agent1', activeRootId: '', hideAgentRows: true});
+        expect(lastSection()).toMatchObject({bots: [expect.objectContaining({id: 'agent1'})], activeBotId: 'agent1', activeRootId: '', hostAgentRow: true});
     });
 
     test('lists nothing for a DM whose agent is not loaded', () => {
@@ -212,6 +212,19 @@ describe('AgentDMSidebarChats', () => {
             act(() => lastSection().onSelectThread('agent1', 'root1'));
 
             expect(lastSection().activeRootId).toBe('root1');
+        });
+
+        test('clicking new chat in the sidebar clears an open permalinked chat even after the URL is bare', () => {
+            history.location.pathname = '/team1/messages/@agent1-name/reply1';
+            renderBoth('reply1');
+            act(() => {
+                history.location.pathname = '/team1/messages/@agent1-name';
+                listeners.forEach((listener) => listener(history.location, 'REPLACE'));
+            });
+            expect(lastSection().activeRootId).toBe('root1');
+
+            act(() => lastSection().onNewChat('agent1'));
+            expect(lastSection().activeRootId).toBe('');
         });
     });
 });

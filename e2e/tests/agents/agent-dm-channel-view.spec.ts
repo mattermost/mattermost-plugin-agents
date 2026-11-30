@@ -49,6 +49,18 @@ const dmUrl = (postId?: string) => `${mattermost.url()}/${teamName}/messages/@${
 const agentView = (page: Page) => page.getByTestId('agent-dm-channel-view');
 const chatList = (page: Page) => page.getByRole('list', {name: `${botDisplayName} chats`});
 const chatThread = (page: Page) => agentView(page).getByTestId('agent-chat-thread');
+const expandChatsButton = (page: Page) => page.getByRole('button', {name: `Expand ${botDisplayName} chats`});
+const collapseChatsButton = (page: Page) => page.getByRole('button', {name: `Collapse ${botDisplayName} chats`});
+const newChatSidebarButton = (page: Page) => page.getByRole('button', {name: `New chat with ${botDisplayName}`});
+
+// Ensures the agent's chats are expanded in the Channels sidebar (collapsed by default when unset).
+async function ensureChatsExpanded(page: Page): Promise<void> {
+    await expect(collapseChatsButton(page).or(expandChatsButton(page))).toBeVisible({timeout: 30000});
+    if (await expandChatsButton(page).isVisible()) {
+        await expandChatsButton(page).click();
+    }
+    await expect(collapseChatsButton(page)).toBeVisible();
+}
 
 // Opens the agent DM (optionally a permalink in it) and skips the test on hosts that keep it as plain messages.
 async function openAgentDM(page: Page, postId?: string): Promise<void> {
@@ -91,11 +103,27 @@ test.describe('Agent DM channel view', () => {
         await seedChat(LIST_CHAT);
     });
 
-    test('an agent DM shows the agent chat in place of the host header, with its chats under the agent in the sidebar', async ({page}) => {
+    test('an agent DM shows the agent chat in place of the host header, with collapsible chats and [+] under the agent in the sidebar', async ({page}) => {
         await openAgentDM(page);
 
-        await expect(chatList(page).getByRole('button', {name: LIST_CHAT.title, exact: true})).toBeVisible({timeout: 30000});
         await expect(new AgentChatPage(page).newChatTextbox()).toBeEnabled({timeout: 30000});
+
+        // Collapsed by default until the user expands it; [+] is on the agent row.
+        await expect(expandChatsButton(page)).toHaveAttribute('aria-expanded', 'false', {timeout: 30000});
+        await expect(chatList(page)).toHaveCount(0);
+        await expect(newChatSidebarButton(page)).toBeVisible();
+
+        // Expanding shows the agent's chats and persists across reloads; collapsing hides them.
+        await expandChatsButton(page).click();
+        await expect(collapseChatsButton(page)).toHaveAttribute('aria-expanded', 'true');
+        await expect(chatList(page).getByRole('button', {name: LIST_CHAT.title, exact: true})).toBeVisible({timeout: 30000});
+
+        await page.reload({waitUntil: 'domcontentloaded'});
+        await expect(chatList(page).getByRole('button', {name: LIST_CHAT.title, exact: true})).toBeVisible({timeout: 30000});
+
+        await collapseChatsButton(page).click();
+        await expect(chatList(page)).toHaveCount(0);
+        await expect(expandChatsButton(page)).toHaveAttribute('aria-expanded', 'false');
 
         // One header: the chat's own title bar names the agent, the host's channel header is hidden.
         await expect(page.locator('#channel-header')).toBeHidden();
@@ -109,6 +137,7 @@ test.describe('Agent DM channel view', () => {
     test('picking a chat opens it in place and puts it in the URL, which survives a reload', async ({page}) => {
         const {rootId} = await seedChat(PICK_CHAT);
         await openAgentDM(page);
+        await ensureChatsExpanded(page);
 
         await chatList(page).getByRole('button', {name: PICK_CHAT.title, exact: true}).click({timeout: 30000});
         await expect(chatThread(page).getByText(PICK_CHAT.reply)).toBeVisible({timeout: 30000});
@@ -118,7 +147,14 @@ test.describe('Agent DM channel view', () => {
         await page.reload({waitUntil: 'domcontentloaded'});
         await expect(chatThread(page).getByText(PICK_CHAT.reply)).toBeVisible({timeout: 30000});
 
-        // New chat leaves the chat and takes it out of the URL.
+        // Sidebar [+] leaves the open chat for a new chat and takes it out of the URL.
+        await newChatSidebarButton(page).click();
+        await expect(new AgentChatPage(page).newChatComposer()).toBeVisible();
+        await expect(page).toHaveURL(new RegExp(`/${teamName}/messages/@${AIMOCK_BOT_NAME}$`));
+
+        // Re-open the chat and confirm the title bar's New chat button does the same.
+        await chatList(page).getByRole('button', {name: PICK_CHAT.title, exact: true}).click({timeout: 30000});
+        await expect(chatThread(page).getByText(PICK_CHAT.reply)).toBeVisible({timeout: 30000});
         await agentView(page).getByTestId('agent-chat-new-chat-button').click();
         await expect(new AgentChatPage(page).newChatComposer()).toBeVisible();
         await expect(page).toHaveURL(new RegExp(`/${teamName}/messages/@${AIMOCK_BOT_NAME}$`));
@@ -126,6 +162,7 @@ test.describe('Agent DM channel view', () => {
 
     test('a chat started in the DM opens there and joins the list', async ({page}) => {
         await openAgentDM(page);
+        await ensureChatsExpanded(page);
 
         const chat = new AgentChatPage(page);
         await expect(chat.newChatTextbox()).toBeEnabled({timeout: 30000});

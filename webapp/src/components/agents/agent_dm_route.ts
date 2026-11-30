@@ -16,6 +16,12 @@ const parseDMPath = (pathname: string | undefined): {path: string; postId: strin
 // This DM's Channels URL without a post id, or '' when the current location is not one.
 export const dmChannelPath = (pathname: string | undefined): string => parseDMPath(pathname)?.path ?? '';
 
+// A DM's Channels URL for an agent (by username), optionally pointing at a chat's root post.
+export const buildAgentDMPath = (teamName: string, username: string, rootId?: string): string => {
+    const dm = `/${encodeURIComponent(teamName)}/messages/@${encodeURIComponent(username)}`;
+    return rootId ? `${dm}/${encodeURIComponent(rootId)}` : dm;
+};
+
 // The post id in a DM URL ('' when it has none); null when the pathname is not a Channels DM route.
 export const dmPostId = (pathname: string | undefined): string | null => parseDMPath(pathname)?.postId ?? null;
 
