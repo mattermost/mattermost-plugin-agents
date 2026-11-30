@@ -253,6 +253,11 @@ function mergeProject(byChannelId: Record<string, Project>, project: Project): R
     if (current && current.update_at > project.update_at) {
         return byChannelId;
     }
+
+    // Broadcasts leave out what only one viewer may know.
+    if (typeof project.can_manage_agent !== 'boolean' && typeof current?.can_manage_agent === 'boolean') {
+        return {...byChannelId, [project.channel_id]: {...project, can_manage_agent: current.can_manage_agent}};
+    }
     return {...byChannelId, [project.channel_id]: project};
 }
 

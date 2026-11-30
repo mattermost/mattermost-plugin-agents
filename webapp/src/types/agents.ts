@@ -92,6 +92,9 @@ export type UserAgent = {
     useServiceAccountAuth: boolean;
     scopedChannelMode?: boolean;
     scopedExtraChannelIDs?: string[] | null;
+
+    // Set on the agent that leads a project channel.
+    projectChannelID?: string;
     reasoningEnabled: boolean;
     reasoningEffort: string;
     thinkingBudget: number;

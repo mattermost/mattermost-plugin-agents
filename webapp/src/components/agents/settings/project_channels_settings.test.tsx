@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {fireEvent, render, screen, within} from '@testing-library/react';
 
 import {chooseOption, getSelect, selectedLabel} from '../../../../tests/compass_select';
 
@@ -73,6 +73,19 @@ describe('ProjectChannelsSettings', () => {
         fireEvent.change(model, {target: {value: 'gpt-y'}});
 
         expect(updateConfig).toHaveBeenCalledWith({projectDefaultModel: 'gpt-y'});
+    });
+
+    test.each([
+        {name: 'unset means on', saved: {}, checked: 0, click: 1, expected: false},
+        {name: 'off stays off', saved: {projectAgentWebSearch: false}, checked: 1, click: 0, expected: true},
+    ])('provider web search for new project agents: $name', ({saved, checked, click, expected}) => {
+        const updateConfig = renderSettings({enableProjectChannels: true, ...saved});
+
+        const radios = within(screen.getByRole('radiogroup', {name: 'Provider web search for new project agents'})).getAllByRole('radio') as HTMLInputElement[];
+        expect(radios[checked].checked).toBe(true);
+        fireEvent.click(radios[click]);
+
+        expect(updateConfig).toHaveBeenCalledWith({projectAgentWebSearch: expected});
     });
 
     test('warns when the saved service no longer exists', () => {

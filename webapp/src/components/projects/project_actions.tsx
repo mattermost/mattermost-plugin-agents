@@ -14,6 +14,7 @@ import ConfirmationDialog from '@/components/confirmation_dialog';
 import type {Project} from '@/types/projects';
 
 import CheckInScheduleModal from './check_in_schedule_modal';
+import ConfigureProjectAgent from './configure_project_agent';
 import {receiveProject} from './project_state';
 import TransferLeadModal from './transfer_lead_modal';
 
@@ -71,6 +72,7 @@ const ProjectActions = ({project}: Props) => {
             >
                 <FormattedMessage defaultMessage='Transfer lead'/>
             </Button>
+            <ConfigureProjectAgent project={project}/>
             <Button
                 size='small'
                 emphasis='tertiary'

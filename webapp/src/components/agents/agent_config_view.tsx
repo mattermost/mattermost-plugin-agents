@@ -279,6 +279,9 @@ const AgentConfigView = (props: Props) => {
     const inModal = Boolean(renderFrame);
     const intl = useIntl();
 
+    // The server keeps a project agent's identity and channel scoping fixed; the editor hides those controls.
+    const projectAgent = mode === 'edit' && Boolean(agent?.projectChannelID);
+
     const isSystemAdmin = useCurrentUserHasSystemPermission('manage_system');
 
     // Mirrors api.canManageServiceAccounts: system admins and read/write Agents settings delegates,
@@ -694,16 +697,20 @@ const AgentConfigView = (props: Props) => {
                     />
                 </TooltipAboveModals>
             )}
-            <Button
-                emphasis='tertiary'
-                leadingIcon={<Icon glyph={<ImportIcon/>}/>}
-                onClick={filePicker.open}
-                loading={importing}
-                disabled={saving}
-            >
-                <FormattedMessage defaultMessage='Import'/>
-            </Button>
-            {filePicker.input}
+            {!projectAgent && (
+                <>
+                    <Button
+                        emphasis='tertiary'
+                        leadingIcon={<Icon glyph={<ImportIcon/>}/>}
+                        onClick={filePicker.open}
+                        loading={importing}
+                        disabled={saving}
+                    >
+                        <FormattedMessage defaultMessage='Import'/>
+                    </Button>
+                    {filePicker.input}
+                </>
+            )}
             {mode === 'edit' && agent && (
                 <Button
                     emphasis='tertiary'
@@ -803,7 +810,11 @@ const AgentConfigView = (props: Props) => {
                 <div role='status'>
                     <Notice
                         type='warning'
-                        title={<FormattedMessage defaultMessage='This agent uses service account authentication. Access and MCP tool grants require a system administrator or read and write access to the Agents settings while that setting is enabled. Other settings can still be saved, or turn the setting off on the MCPs tab.'/>}
+                        title={projectAgent ? (
+                            <FormattedMessage defaultMessage='This agent uses service account authentication. Access and MCP tool grants require a system administrator or read and write access to the Agents settings. Other settings can still be saved.'/>
+                        ) : (
+                            <FormattedMessage defaultMessage='This agent uses service account authentication. Access and MCP tool grants require a system administrator or read and write access to the Agents settings while that setting is enabled. Other settings can still be saved, or turn the setting off on the MCPs tab.'/>
+                        )}
                     />
                 </div>
             )}
@@ -823,6 +834,8 @@ const AgentConfigView = (props: Props) => {
                         services={services}
                         errors={errors}
                         savedUsername={savedUsername}
+                        identityLocked={projectAgent}
+                        {...(projectAgent && agent ? {modelsAgentId: agent.id} : {})}
                     />
                 </div>
             )}
@@ -859,6 +872,7 @@ const AgentConfigView = (props: Props) => {
                         hasUnsavedChanges={isDirty}
                         serviceAccountFieldsLocked={serviceAccountFieldsLocked}
                         canEditServiceAccountAuth={canEditServiceAccountAuth}
+                        projectAgent={projectAgent}
                         onChange={(updates) => updateDraft(updates)}
                         onReconcileEnabledTools={reconcileEnabledTools}
                     />

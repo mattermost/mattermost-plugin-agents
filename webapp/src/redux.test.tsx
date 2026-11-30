@@ -115,6 +115,18 @@ describe('projects reducer', () => {
         expect(Object.values(state.byChannelId).map((p) => `${p.channel_id}:${p.state}`).sort()).toEqual(expected);
     });
 
+    test.each([
+        {name: 'a broadcast without the flag keeps it', next: {}, expected: true},
+        {name: 'a response for this viewer replaces it', next: {can_manage_agent: false}, expected: false},
+    ])('can_manage_agent: $name', ({next, expected}) => {
+        const state = apply([
+            {type: ProjectReceived, project: project('c1', {can_manage_agent: true})},
+            {type: ProjectReceived, project: project('c1', {update_at: 11, ...next})},
+        ]);
+        expect(state.byChannelId.c1.can_manage_agent).toBe(expected);
+        expect(state.byChannelId.c1.update_at).toBe(11);
+    });
+
     test('a project arriving clears the not-a-project mark of its channel', () => {
         const state = apply([{type: ProjectMissing, channelId: 'c1'}, {type: ProjectReceived, project: project('c1')}]);
         expect(state.notProject).toEqual({});

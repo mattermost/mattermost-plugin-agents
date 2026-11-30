@@ -19,6 +19,10 @@ export type Project = {
     agent_display_name: string;
     agent_username: string;
     setup_completed: boolean;
+
+    // Whether the viewer may configure the agent. Only responses to one
+    // viewer carry it, never broadcasts.
+    can_manage_agent?: boolean;
     state: ProjectState;
     lead_user_id: string;
     reply_mode: ProjectReplyMode;

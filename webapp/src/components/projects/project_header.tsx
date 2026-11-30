@@ -14,6 +14,7 @@ import {getProfilesByIds} from '@/client';
 import type {Project} from '@/types/projects';
 
 import ProjectActions from './project_actions';
+import ProjectAgentHandle from './project_agent_handle';
 import ProjectStateBadge from './project_state_badge';
 import {useProjectChecklist} from './use_project';
 
@@ -131,6 +132,7 @@ const ProjectHeader = ({project, onOpenChecklist}: {project: Project; onOpenChec
                 <AgentName data-testid='project-agent-name'>{project.agent_display_name || project.agent_username}</AgentName>
                 <ProjectStateBadge state={project.state}/>
             </TitleRow>
+            <ProjectAgentHandle username={project.agent_username}/>
             {lead && (
                 <Muted data-testid='project-lead'>
                     <FormattedMessage

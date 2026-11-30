@@ -1642,6 +1642,10 @@ export async function createAgent(agent: CreateAgentRequest): Promise<UserAgent>
     });
 }
 
+export function getAgent(id: string): Promise<UserAgent> {
+    return fetchAgentJSON(agentRoute(id), {method: 'GET'});
+}
+
 export async function updateAgent(id: string, agent: UpdateAgentRequest): Promise<UserAgent> {
     const url = agentRoute(id);
     const response = await fetch(url, Client4.getOptions({
@@ -1759,8 +1763,10 @@ export async function uploadAgentAvatar(agentId: string, file: File): Promise<vo
     });
 }
 
-export async function getServices(): Promise<ServiceInfo[]> {
-    const url = `${baseRoute()}/services`;
+// agentId names an agent the caller manages, for people who may configure it
+// without permission to configure agents in general.
+export async function getServices(agentId?: string): Promise<ServiceInfo[]> {
+    const url = `${baseRoute()}/services${agentId ? `?agent_id=${encodeURIComponent(agentId)}` : ''}`;
     const response = await fetch(url, Client4.getOptions({
         method: 'GET',
     }));
@@ -1782,12 +1788,12 @@ export type ModelListItem = {
 }
 
 /** Fetches models for a configured service using server-stored credentials (POST /agents/models/fetch). */
-export async function fetchModelsForAgentService(serviceId: string, signal?: AbortSignal): Promise<ModelListItem[]> {
+export async function fetchModelsForAgentService(serviceId: string, signal?: AbortSignal, agentId?: string): Promise<ModelListItem[]> {
     const url = `${baseRoute()}/agents/models/fetch`;
     const response = await fetch(url, {
         ...Client4.getOptions({
             method: 'POST',
-            body: JSON.stringify({serviceID: serviceId}),
+            body: JSON.stringify({serviceID: serviceId, ...(agentId ? {agentID: agentId} : {})}),
         }),
         signal,
     });

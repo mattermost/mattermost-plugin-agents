@@ -83,6 +83,7 @@ type RenderOpts = {
     scopedChannelMode?: boolean;
     serviceAccountFieldsLocked?: boolean;
     canEditServiceAccountAuth?: boolean;
+    projectAgent?: boolean;
 };
 
 function renderTab({
@@ -93,6 +94,7 @@ function renderTab({
     scopedChannelMode = false,
     serviceAccountFieldsLocked = false,
     canEditServiceAccountAuth = true,
+    projectAgent = false,
 }: RenderOpts = {}) {
     const onChange = jest.fn();
     const onReconcileEnabledTools = jest.fn();
@@ -109,6 +111,7 @@ function renderTab({
                     hasUnsavedChanges={false}
                     serviceAccountFieldsLocked={serviceAccountFieldsLocked}
                     canEditServiceAccountAuth={canEditServiceAccountAuth}
+                    projectAgent={projectAgent}
                     onChange={onChange}
                     onReconcileEnabledTools={onReconcileEnabledTools}
                 />
@@ -154,6 +157,29 @@ describe('McpsTab', () => {
         mockedRefreshUserMCPTools.mockReset();
         const {useIsLicensedFor} = jest.requireMock('@/license') as {useIsLicensedFor: jest.Mock};
         useIsLicensedFor.mockReturnValue(true);
+    });
+
+    test.each([
+        {name: 'system admin', canEditServiceAccountAuth: true, serviceAccountFieldsLocked: false},
+        {name: 'channel admin', canEditServiceAccountAuth: false, serviceAccountFieldsLocked: true},
+    ])('a project agent offers no way to leave service accounts, scoped mode or the explicit tool list: $name', async ({canEditServiceAccountAuth, serviceAccountFieldsLocked}) => {
+        mockedGetUserMCPTools.mockResolvedValue({servers: [mattermostServer]});
+        renderTab({
+            agentId: 'agent_1',
+            enabledTools: [{server_origin: 'embedded://mattermost', tool_name: 'read_post'}],
+            autoEnableNewMCPTools: false,
+            useServiceAccountAuth: true,
+            scopedChannelMode: true,
+            serviceAccountFieldsLocked,
+            canEditServiceAccountAuth,
+            projectAgent: true,
+        });
+
+        await screen.findByText('Mattermost');
+        expect(screen.queryByText(/This agent leads a project channel/)).not.toBeNull();
+        expect(screen.queryByRole('checkbox', {name: serviceAccountToggleName})).toBeNull();
+        expect(screen.queryByRole('checkbox', {name: /^Automatically enable all MCP tools/})).toBeNull();
+        expect(screen.queryByText('Run tools in channels without asking')).toBeNull();
     });
 
     // MM-69185 regression: when the live MCP catalog drops entries that were

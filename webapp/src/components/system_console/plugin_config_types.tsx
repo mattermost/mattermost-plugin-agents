@@ -38,6 +38,9 @@ export type PluginConfig = {
     enableProjectChannels?: boolean,
     projectDefaultServiceID?: string,
     projectDefaultModel?: string,
+
+    // Unset means on.
+    projectAgentWebSearch?: boolean,
     allowNativeWebSearchInChannels: boolean,
     embeddingSearchConfig: EmbeddingSearchConfig,
     mcp: MCPConfig,

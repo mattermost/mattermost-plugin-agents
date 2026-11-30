@@ -48,6 +48,9 @@ type Props = {
 
     /** From parent: whether the current user may enable service account auth (system admin or read/write settings delegate). */
     canEditServiceAccountAuth: boolean;
+
+    /** A project agent always uses service accounts in scoped channel mode, with an explicit tool list. */
+    projectAgent?: boolean;
     onChange: (updates: {
         enabledTools?: EnabledTool[];
         autoEnableNewMCPTools?: boolean;
@@ -145,6 +148,7 @@ const McpsTab = (props: Props) => {
         hasUnsavedChanges,
         serviceAccountFieldsLocked,
         canEditServiceAccountAuth,
+        projectAgent = false,
         onChange,
         onReconcileEnabledTools,
     } = props;
@@ -406,6 +410,16 @@ const McpsTab = (props: Props) => {
     // the catalog is loading, failed or empty. Non-admins see the checkbox only
     // while the draft still has the flag on, so they can turn it off; unchecking
     // unmounts the section (Cancel restores the persisted value).
+    const projectAgentSection = (
+        <ServiceAccountSection>
+            <div role='status'>
+                <SectionNotice
+                    type='info'
+                    title={<FormattedMessage defaultMessage='This agent leads a project channel. It always uses service accounts for external MCP servers, works only in its project channel, and uses only the tools listed below.'/>}
+                />
+            </div>
+        </ServiceAccountSection>
+    );
     const serviceAccountSection = (!canEditServiceAccountAuth && !useServiceAccountAuth) ? null : (
         <ServiceAccountSection>
             <CheckboxRow>
@@ -469,8 +483,8 @@ const McpsTab = (props: Props) => {
 
     const beforeSearch = (
         <>
-            {serviceAccountSection}
-            {hasServers && (
+            {projectAgent ? projectAgentSection : serviceAccountSection}
+            {hasServers && !projectAgent && (
                 <CheckboxRow>
                     <Checkbox
                         id='mcp-auto-enable'

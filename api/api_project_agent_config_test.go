@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -98,9 +99,7 @@ func (e *projectAgentEnv) putBody(overrides map[string]any) map[string]any {
 		"scopedChannelMode":     stored.ScopedChannelMode,
 		"scopedExtraChannelIDs": stored.ScopedExtraChannelIDs,
 	})
-	for k, v := range overrides {
-		body[k] = v
-	}
+	maps.Copy(body, overrides)
 	return body
 }
 

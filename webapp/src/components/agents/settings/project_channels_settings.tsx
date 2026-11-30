@@ -59,6 +59,12 @@ const ProjectChannelsSettings = ({value, updateConfig}: Props) => {
                         onChange={(e) => updateConfig({projectDefaultModel: e.target.value})}
                         helptext={intl.formatMessage({defaultMessage: 'Optional. Leave empty to use the service\'s default model.'})}
                     />
+                    <BooleanItem
+                        label={intl.formatMessage({defaultMessage: 'Provider web search for new project agents'})}
+                        value={value.projectAgentWebSearch !== false}
+                        onChange={(projectAgentWebSearch) => updateConfig({projectAgentWebSearch})}
+                        helpText={intl.formatMessage({defaultMessage: 'New project agents start with the provider\'s native web search turned on when the service supports it and the license allows it. Existing project agents keep their setting; channel admins can change it in the agent\'s settings.'})}
+                    />
                 </>
             )}
         </>
