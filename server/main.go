@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -727,6 +728,10 @@ type telemetryOTLPSettings struct {
 // services provisioned headlessly before this release). It runs off the
 // activation critical path so a slow or unreachable provider never blocks boot.
 func (p *Plugin) backfillServiceTokenLimitsOnActivate(backfiller *api.TokenLimitBackfiller) {
+	p.backfillServiceTokenLimits(backfiller, p.store)
+}
+
+func (p *Plugin) backfillServiceTokenLimits(backfiller *api.TokenLimitBackfiller, configStore api.ConfigStore) {
 	ctx := lifecycle.Context()
 	if ctx.Err() != nil {
 		return
@@ -746,12 +751,23 @@ func (p *Plugin) backfillServiceTokenLimitsOnActivate(backfiller *api.TokenLimit
 	}
 
 	// Re-read from the database under the cluster lock so a follower node skips
-	// services the leader already backfilled.
-	dbCfg, err := p.store.GetConfig()
+	// services the leader already backfilled. When Backfill makes no write,
+	// reload the latest DB config into memory so a follower that missed the
+	// leader's cluster event during OnActivate still converges.
+	dbCfg, err := configStore.GetConfig()
 	if err != nil || dbCfg == nil {
 		return
 	}
-	backfiller.Backfill(ctx, dbCfg.Services)
+	if backfiller.Backfill(ctx, dbCfg.Services) {
+		return
+	}
+	latestCfg, err := configStore.GetConfig()
+	if err != nil || latestCfg == nil {
+		return
+	}
+	if !reflect.DeepEqual(p.configuration.GetServices(), latestCfg.Services) {
+		p.configuration.Update(latestCfg)
+	}
 }
 
 // applyAgentVersionRetention applies the configured number of agent versions
