@@ -18,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/agentsetup"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -100,6 +101,21 @@ func setupAgentSetupEnv(t *testing.T, enabled bool) *setupTestEnv {
 		EnabledMCPTools:    []llm.EnabledMCPTool{{ServerOrigin: "https://mcp.example.com", ToolName: "search"}},
 	}
 	e.agentStore.agents[setupAgentID] = agent
+	e.api.configStore = &mockConfigStore{cfg: &config.Config{
+		Services: []llm.ServiceConfig{
+			{ID: "svc-1", Name: "OpenAI", Type: llm.ServiceTypeOpenAI, APIKey: "SENTINEL-API-KEY"},
+			{ID: "svc-north", Name: "North", Type: llm.ServiceTypeNorth},
+			{ID: "svc-compat", Name: "Compatible", Type: llm.ServiceTypeOpenAICompatible},
+			{ID: "svc-compat-responses", Name: "Compatible Responses", Type: llm.ServiceTypeOpenAICompatible, UseResponsesAPI: true},
+		},
+		MCP: config.MCPConfig{
+			Enabled: true,
+			Servers: []config.MCPServerConfig{
+				{Name: "Example", Enabled: true, BaseURL: "https://mcp.example.com", ToolConfigs: []config.MCPToolConfig{{Name: "blocked", Enabled: false}}},
+				{Name: "Off", Enabled: false, BaseURL: "https://off.example.com"},
+			},
+		},
+	}}
 	bot := bots.NewBot(*agent, llm.ServiceConfig{ID: "svc-1"}, &model.Bot{UserId: setupBotUserID, Username: "my-agent", DisplayName: "My Agent"}, nil)
 	e.setBots(bot)
 
@@ -113,6 +129,7 @@ func setupAgentSetupEnv(t *testing.T, enabled bool) *setupTestEnv {
 		Bots:    e.bots,
 		Store:   e.agentStore,
 		Config:  cfg,
+		License: e.api.licenseChecker,
 		Prompts: llmPrompts,
 		I18n:    i18n.Init(),
 		Audit:   &e.client.Audit,
@@ -270,7 +287,9 @@ func TestListAgentsCanSetUp(t *testing.T) {
 }
 
 func TestSetupOperationTools(t *testing.T) {
-	allTools := []string{agentsetup.ToolGetMyConfig, agentsetup.ToolUpdateMyInstructions, agentsetup.ToolSetMyDisplayName, agentsetup.ToolDisableMyTools, agentsetup.ToolCompleteSetup}
+	allTools := []string{agentsetup.ToolGetMyConfig, agentsetup.ToolUpdateMyInstructions, agentsetup.ToolSetMyDisplayName, agentsetup.ToolDisableMyTools, agentsetup.ToolCompleteSetup, agentsetup.ToolUpdateMyConfig}
+	guest := requesterDMContext(testUserID)
+	guest.RequestingUser.Roles = model.SystemGuestRoleId
 	tests := []struct {
 		name      string
 		enabled   bool
@@ -279,7 +298,8 @@ func TestSetupOperationTools(t *testing.T) {
 		creatorID string
 		wantTools []string
 	}{
-		{name: "interactive DM: every setup tool runs without approval", enabled: true, llmCtx: requesterDMContext(testUserID), wantTools: allTools},
+		{name: "interactive DM: every setup tool", enabled: true, llmCtx: requesterDMContext(testUserID), wantTools: allTools},
+		{name: "a guest requester: only get_my_config", enabled: true, llmCtx: guest, wantTools: []string{agentsetup.ToolGetMyConfig}},
 		{name: "unattended DM turn: only get_my_config", enabled: true, llmCtx: unattendedDMContext(testUserID), wantTools: []string{agentsetup.ToolGetMyConfig}},
 		{name: "setting off", llmCtx: requesterDMContext(testUserID)},
 		{name: "an extension adds its tools", extension: &testExtension{}, llmCtx: requesterDMContext(testUserID),
@@ -316,7 +336,8 @@ func TestSetupOperationTools(t *testing.T) {
 				names = append(names, tool.Name)
 				assert.Empty(t, tool.ServerOrigin, "setup tools are built-ins")
 				if tool.Name != "extension_tool" {
-					assert.True(t, tool.AutoExecute, "%s runs without approval", tool.Name)
+					assert.Equal(t, tool.Name != agentsetup.ToolUpdateMyConfig, tool.AutoExecute,
+						"only update_my_config, which can give the agent more access, needs approval")
 				}
 			}
 			assert.ElementsMatch(t, tt.wantTools, names)
@@ -546,6 +567,8 @@ func TestGetMyConfigAndCompleteSetup(t *testing.T) {
 	env := setupAgentSetupEnv(t, true)
 	defer env.Cleanup(t)
 	records := env.CaptureAuditRecords()
+	notifier := &recordingAgentNotifier{}
+	env.api.clusterAgentNotifier = notifier
 	tools := env.setup.OperationTools(context.Background(), env.bot, requesterDMContext(testUserID))
 
 	result, err := callSetupTool(t, setupTool(t, tools, agentsetup.ToolGetMyConfig), requesterDMContext(testUserID), map[string]any{})
@@ -564,6 +587,11 @@ func TestGetMyConfigAndCompleteSetup(t *testing.T) {
 	require.Len(t, *records, 1)
 	assert.Equal(t, agentsetup.AuditEventAgentSelfSetup, (*records)[0].EventName)
 	assert.Equal(t, agentsetup.ToolCompleteSetup, (*records)[0].EventData.Parameters[audit.KeyToolName])
+	assert.Equal(t, []string{setupAgentID}, notifier.published, "every node reloads the agent so setup_completed is current")
+
+	_, err = callSetupTool(t, setupTool(t, tools, agentsetup.ToolCompleteSetup), requesterDMContext(testUserID), map[string]any{})
+	require.NoError(t, err)
+	assert.Len(t, notifier.published, 1, "completing setup again changes nothing to reload")
 
 	env.agentStore.agents[setupAgentID].CreatorID = "someoneelse000000000000000"
 	_, err = callSetupTool(t, setupTool(t, tools, agentsetup.ToolGetMyConfig), requesterDMContext(testUserID), map[string]any{})

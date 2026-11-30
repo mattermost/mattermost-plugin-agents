@@ -66,8 +66,10 @@ var (
 	ErrServiceAccountAuthRequiresAdmin = errors.New("only system administrators and people with read and write access to the Agents settings can save an agent with service account authentication enabled; turn the setting off to make other changes")
 
 	// ErrSelfSetupFieldNotAllowed is wrapped by KindForbidden errors when a
-	// self_setup write changes a field outside SelfSetupFields, or widens one.
-	ErrSelfSetupFieldNotAllowed = errors.New("an agent can only change its own display name and instructions, or turn its own tools off")
+	// self_setup write changes a field outside SelfSetupFields, or widens one,
+	// without the user's confirmation, or a field outside
+	// SelfSetupConfirmedFields with it.
+	ErrSelfSetupFieldNotAllowed = errors.New("an agent can only change its own display name, instructions, tools, model and service, and anything that gives it more access needs the user's confirmation")
 
 	// ErrInvalidUsername is wrapped by KindInvalid errors.
 	ErrInvalidUsername = errors.New("invalid username: must start with a lowercase letter and contain only lowercase letters, numbers, dots, hyphens, or underscores")

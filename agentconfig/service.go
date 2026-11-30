@@ -135,6 +135,25 @@ func (s *Service) SetAuthorizer(authorizer Authorizer) {
 	s.authorizer = authorizer
 }
 
+// AgentChanged refreshes agentID on every node after a change made outside
+// Update, such as recording that its setup is complete.
+func (s *Service) AgentChanged(agentID string) {
+	s.deps.Notifier.AgentChanged(agentID)
+}
+
+// PluginConfig returns the stored plugin configuration, failing when none is
+// stored.
+func (s *Service) PluginConfig() (*config.Config, error) {
+	cfg, err := s.deps.Settings.PluginConfig()
+	if err != nil {
+		return nil, newError(KindInternal, fmt.Errorf("failed to read config: %w", err))
+	}
+	if cfg == nil {
+		return nil, newError(KindInternal, errors.New("no plugin configuration available"))
+	}
+	return cfg, nil
+}
+
 // Get loads agentID for actorID, failing with KindNotFound or KindForbidden.
 func (s *Service) Get(ctx context.Context, actorID, agentID string) (*llm.BotConfig, error) {
 	cfg, err := s.deps.Store.GetAgent(agentID)
@@ -167,6 +186,11 @@ type UpdateRequest struct {
 	// Username, when set and different, renames the agent's bot account.
 	Username *string
 	Meta     store.AgentVersionMeta
+	// SelfSetupConfirmed marks a self_setup write whose exact change the
+	// acting user approved. It may widen the fields in
+	// SelfSetupConfirmedFields; without it a self_setup write may only change
+	// SelfSetupFields, narrowing tools.
+	SelfSetupConfirmed bool
 }
 
 // UpdateResult is a successful write.
@@ -233,8 +257,13 @@ func (s *Service) update(ctx context.Context, req UpdateRequest) (result *Update
 		if usernameChanged {
 			return nil, newError(KindForbidden, ErrSelfSetupFieldNotAllowed)
 		}
-		if selfErr := checkSelfSetupChange(stored, &proposed); selfErr != nil {
+		if selfErr := checkSelfSetupChange(stored, &proposed, req.SelfSetupConfirmed); selfErr != nil {
 			return nil, newError(KindForbidden, selfErr)
+		}
+		if checker, ok := authorizer.(SelfSetupChecker); ok {
+			if checkErr := checker.CheckSelfSetupChange(ctx, req.ActorID, stored, &proposed, req.SelfSetupConfirmed); checkErr != nil {
+				return nil, newError(KindForbidden, checkErr)
+			}
 		}
 	}
 	if req.Validate != nil {
@@ -356,12 +385,9 @@ func (s *Service) update(ctx context.Context, req UpdateRequest) (result *Update
 }
 
 func (s *Service) validateServiceID(serviceID string) error {
-	cfg, err := s.deps.Settings.PluginConfig()
+	cfg, err := s.PluginConfig()
 	if err != nil {
-		return newError(KindInternal, fmt.Errorf("failed to read config: %w", err))
-	}
-	if cfg == nil {
-		return newError(KindInternal, errors.New("no plugin configuration available"))
+		return err
 	}
 	if _, ok := cfg.GetServiceByID(serviceID); !ok {
 		return newError(KindInvalid, fmt.Errorf("service %q not found in configuration", serviceID))

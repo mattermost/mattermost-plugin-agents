@@ -81,19 +81,8 @@ func (b *Bot) WithConfig(cfg llm.BotConfig) *Bot {
 // provider can actually deliver it. Callers use this to suppress Mattermost
 // fallbacks; trusting persisted config alone would leave them with neither.
 func (b *Bot) hasNativeToolEnabled(name string) bool {
-	// SupportedNativeToolsForServiceType is the single source of truth for
-	// which providers deliver native tools; it is empty for the rest.
-	if !slices.Contains(bifrost.SupportedNativeToolsForServiceType(b.service.Type), name) {
-		return false
-	}
-	switch b.service.Type {
-	case llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
-		// Native tools only reach these providers over the Responses API.
-		if !llm.ServiceUsesResponsesAPI(b.service) {
-			return false
-		}
-	}
-	return slices.Contains(b.cfg.EnabledNativeTools, name)
+	return slices.Contains(bifrost.AvailableNativeTools(b.service), name) &&
+		slices.Contains(b.cfg.EnabledNativeTools, name)
 }
 
 // HasNativeWebSearchEnabled is used to suppress Mattermost's built-in web search fallback.

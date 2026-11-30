@@ -424,6 +424,7 @@ type fakeStreamingService struct {
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
+	batches []llm.ToolCallBatch
 }
 
 func (s *fakeStreamingService) StreamToNewPost(_ context.Context, _ string, _ string, _ *llm.TextStreamResult, post *model.Post, _ string) error {
@@ -439,15 +440,25 @@ func (s *fakeStreamingService) consume(stream *llm.TextStreamResult) {
 	if stream == nil {
 		return
 	}
-	if !s.stopAtExecuting {
-		_, _ = stream.ReadAll()
-		return
-	}
 	for event := range stream.Stream {
-		if batch, ok := event.Value.(llm.ToolCallBatch); ok && batch.Phase == llm.ToolCallPhaseExecuting {
+		batch, ok := event.Value.(llm.ToolCallBatch)
+		if !ok {
+			continue
+		}
+		s.mu.Lock()
+		s.batches = append(s.batches, batch)
+		s.mu.Unlock()
+		if s.stopAtExecuting && batch.Phase == llm.ToolCallPhaseExecuting {
 			return
 		}
 	}
+}
+
+// toolCallBatches returns every tool call batch the streamed runs emitted.
+func (s *fakeStreamingService) toolCallBatches() []llm.ToolCallBatch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.batches)
 }
 
 func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {

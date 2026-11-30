@@ -144,8 +144,10 @@ func TestSelfSetupWrites(t *testing.T) {
 		prepare  func(cfg *llm.BotConfig)
 		apply    func(cfg *llm.BotConfig)
 		username string
-		wantKind Kind
-		wantErr  error
+		// confirmed marks a change the acting user approved.
+		confirmed bool
+		wantKind  Kind
+		wantErr   error
 	}{
 		{name: "instructions", apply: func(cfg *llm.BotConfig) { cfg.CustomInstructions = "new" }},
 		{name: "display name", apply: func(cfg *llm.BotConfig) { cfg.DisplayName = "Helper" }},
@@ -191,6 +193,55 @@ func TestSelfSetupWrites(t *testing.T) {
 		{
 			name: "the username", wantKind: KindForbidden, wantErr: ErrSelfSetupFieldNotAllowed, username: "renamed",
 		},
+		{name: "confirmed: adding a native tool", confirmed: true, apply: func(cfg *llm.BotConfig) {
+			cfg.EnabledNativeTools = append(cfg.EnabledNativeTools, "web_fetch")
+		}},
+		{name: "confirmed: adding an MCP tool", confirmed: true, apply: func(cfg *llm.BotConfig) {
+			cfg.EnabledMCPTools = append(cfg.EnabledMCPTools, llm.EnabledMCPTool{ServerOrigin: "https://b", ToolName: "x"})
+		}},
+		{name: "confirmed: every MCP tool", confirmed: true, apply: func(cfg *llm.BotConfig) { cfg.AutoEnableNewMCPTools = true }},
+		{name: "confirmed: turning tools back on", confirmed: true,
+			prepare: func(cfg *llm.BotConfig) { cfg.DisableTools = true },
+			apply:   func(cfg *llm.BotConfig) { cfg.DisableTools = false }},
+		{name: "confirmed: model, reasoning and vision", confirmed: true, apply: func(cfg *llm.BotConfig) {
+			cfg.Model = "other"
+			cfg.ReasoningEnabled = true
+			cfg.ReasoningEffort = "high"
+			cfg.EnableVision = true
+			cfg.MaxToolTurns = 12
+			cfg.MCPDynamicToolLoading = true
+		}},
+		{
+			name: "confirmed: access lists", confirmed: true, wantKind: KindForbidden, wantErr: ErrSelfSetupFieldNotAllowed,
+			apply: func(cfg *llm.BotConfig) { cfg.UserAccessLevel = llm.UserAccessLevelAllow; cfg.UserIDs = []string{"x"} },
+		},
+		{
+			name: "confirmed: the agent's admins", confirmed: true, wantKind: KindForbidden, wantErr: ErrSelfSetupFieldNotAllowed,
+			apply: func(cfg *llm.BotConfig) { cfg.AdminUserIDs = []string{"attacker"} },
+		},
+		{
+			name: "confirmed: the creator", confirmed: true, wantKind: KindForbidden, wantErr: ErrSelfSetupFieldNotAllowed,
+			apply: func(cfg *llm.BotConfig) { cfg.CreatorID = "attacker" },
+		},
+		{
+			name: "confirmed: the agent ID", confirmed: true, wantKind: KindForbidden, wantErr: ErrSelfSetupFieldNotAllowed,
+			apply: func(cfg *llm.BotConfig) { cfg.BotUserID = "other-bot" },
+		},
+		{
+			name: "confirmed: the username", confirmed: true, wantKind: KindForbidden, wantErr: ErrSelfSetupFieldNotAllowed, username: "renamed",
+		},
+		{
+			name: "confirmed: service account auth", confirmed: true, wantKind: KindForbidden,
+			apply: func(cfg *llm.BotConfig) { cfg.UseServiceAccountAuth = true },
+		},
+		{
+			name: "confirmed: MCP grants while service account auth is on need an admin", confirmed: true,
+			wantKind: KindForbidden, wantErr: ErrServiceAccountAuthRequiresAdmin,
+			prepare: func(cfg *llm.BotConfig) { cfg.UseServiceAccountAuth = true },
+			apply: func(cfg *llm.BotConfig) {
+				cfg.EnabledMCPTools = append(cfg.EnabledMCPTools, llm.EnabledMCPTool{ServerOrigin: "https://b", ToolName: "x"})
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -199,7 +250,7 @@ func TestSelfSetupWrites(t *testing.T) {
 				tt.prepare(backend.agents[testAgentID])
 			}
 			before := *backend.agents[testAgentID]
-			req := UpdateRequest{ActorID: testManager, AgentID: testAgentID, Meta: selfSetup(testManager)}
+			req := UpdateRequest{ActorID: testManager, AgentID: testAgentID, Meta: selfSetup(testManager), SelfSetupConfirmed: tt.confirmed}
 			if tt.apply != nil {
 				req.Apply = func(cfg *llm.BotConfig) error { tt.apply(cfg); return nil }
 			}
@@ -222,6 +273,60 @@ func TestSelfSetupWrites(t *testing.T) {
 			require.Len(t, backend.metas, 1)
 			assert.Equal(t, selfSetup(testManager), backend.metas[0])
 			assert.Equal(t, []string{testAgentID}, backend.changed, "the change is applied on every node")
+		})
+	}
+}
+
+// guardedAuthorizer refuses self_setup writes that change the model, as an
+// authorizer keeping an invariant of the agents it handles would.
+type guardedAuthorizer struct {
+	*fakeBackend
+	calls []bool
+}
+
+func (g *guardedAuthorizer) CheckSelfSetupChange(_ context.Context, _ string, stored, proposed *llm.BotConfig, confirmed bool) error {
+	g.calls = append(g.calls, confirmed)
+	if stored.Model != proposed.Model {
+		return errors.New("this agent's model is fixed")
+	}
+	return nil
+}
+
+func TestSelfSetupCheckerAddsRefusals(t *testing.T) {
+	tests := []struct {
+		name      string
+		meta      store.AgentVersionMeta
+		apply     func(cfg *llm.BotConfig)
+		wantKind  Kind
+		wantCalls []bool
+	}{
+		{name: "the checker refuses a confirmed change", meta: selfSetup(testManager),
+			apply: func(cfg *llm.BotConfig) { cfg.Model = "other" }, wantKind: KindForbidden, wantCalls: []bool{true}},
+		{name: "the checker allows other confirmed changes", meta: selfSetup(testManager),
+			apply: func(cfg *llm.BotConfig) { cfg.EnableVision = true }, wantCalls: []bool{true}},
+		{name: "the checker is not consulted for manager saves", meta: store.AgentVersionMeta{ActorID: testManager, Source: store.AgentVersionSourceUpdate},
+			apply: func(cfg *llm.BotConfig) { cfg.Model = "other" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := newFakeBackend()
+			guard := &guardedAuthorizer{fakeBackend: backend}
+			svc := newTestService(backend)
+			svc.SetAuthorizer(guard)
+
+			_, err := svc.Update(context.Background(), UpdateRequest{
+				ActorID: testManager, AgentID: testAgentID, Meta: tt.meta, SelfSetupConfirmed: true,
+				Apply: func(cfg *llm.BotConfig) error { tt.apply(cfg); return nil },
+			})
+			assert.Equal(t, tt.wantCalls, guard.calls)
+			if tt.wantKind != KindInternal {
+				require.Error(t, err)
+				assert.Equal(t, tt.wantKind, KindOf(err))
+				assert.Empty(t, backend.metas)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, backend.metas, 1)
 		})
 	}
 }

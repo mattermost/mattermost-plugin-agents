@@ -146,15 +146,28 @@ In that thread, and only there, the agent has these tools. Only the setup tools 
 
 | Tool | What it does | Approval |
 |---|---|---|
-| `get_my_config` | Reads its display name, username, instructions, and tool settings. | Runs without approval. |
+| `get_my_config` | Reads its display name, username, instructions, tools, service, model, and reasoning settings. It also lists what it could be given: native tools its AI service supports and the license allows, enabled MCP servers, and the AI services it can run on. | Runs without approval. |
 | `update_my_instructions` | Replaces its custom instructions. | Runs without approval in your direct message. |
 | `set_my_display_name` | Changes its display name (up to 64 characters). The username never changes. | Runs without approval in your direct message. |
-| `disable_my_tools` | Turns off all of its tools, or specific native or MCP tools. It can't turn tools on. | Runs without approval in your direct message. |
+| `disable_my_tools` | Turns off all of its tools, or specific native or MCP tools. | Runs without approval in your direct message. |
+| `update_my_config` | Changes what the agent can do: turns its tools on or off, sets its native tools and MCP tools, gives it every MCP tool, and changes image understanding, MCP tool search, its AI service, model, reasoning, thinking budget, and tool call rounds. | Always asks for your approval. The approval card lists the exact values the agent asks for. |
 | `complete_setup` | Marks setup as complete. | Runs without approval in your direct message. |
 
-The writes save as soon as the agent calls them, so the agent confirms the full instructions with you in the conversation first. The writes are offered only on turns you are present for. When the agent resumes on its own, for example after waiting for async work, it can read its settings but not change them. The tools work even when the agent's tools are turned off, and they can't change anything else: not access, agent admins, the service, the model, the username, or MCP grants beyond removing tools. An agent that gets every MCP tool can turn off all its tools but not single MCP tools. While **Use service accounts for authentication** is on, removing MCP tools still needs a System Admin. Each call checks again that you can manage the agent, so removing your access stops the setup.
+Instructions, the display name, and turning tools off save as soon as the agent calls them, so the agent confirms the full instructions with you in the conversation first. Anything that gives the agent more access goes through `update_my_config` and waits for you to approve or reject it. If you mentioned a task that needs web search and native web search is available, the agent offers to turn it on.
 
-Every change to the display name, instructions, or tools is saved as a version labeled **Self-setup**, made by you. Restore an earlier version to undo it. `complete_setup` only records that setup is complete and doesn't create a version. See [Version history](#version-history). New instructions apply to new conversations, not to the setup thread itself. Turning **Enable agent auto-setup** off removes the menu item and the setup tools from existing setup threads.
+When you approve, the change is checked again as you:
+
+- You must still be able to manage the agent. Guests and deactivated users can't change agents, and the setup tools aren't offered to them.
+- A native tool must be supported by the agent's AI service. OpenAI-compatible and Azure services support native tools only with **Use Responses API** on. Native web search needs a license that includes it.
+- An MCP tool must be on an enabled MCP server, and not turned off by a System Admin. Giving the agent every MCP tool needs MCP turned on.
+- The AI service must exist and be covered by the license.
+- License gates and the service account rules apply as for any save. While **Use service accounts for authentication** is on, changing MCP tool grants still needs a System Admin.
+
+Changes that keep a tool the agent already has don't check it again, so an existing native web search setting stays when the license changes.
+
+The writes are offered only on turns you are present for. When the agent resumes on its own, for example after waiting for async work, it can read its settings but not change them. The tools work even when the agent's tools are turned off. They never change the username, who can use the agent, agent admins, the creator, or the service account setting, and they can't delete the agent. Each call checks again that you can manage the agent, so removing your access stops the setup.
+
+Every change is saved as a version labeled **Self-setup**, made by you. Restore an earlier version to undo it. `complete_setup` only records that setup is complete and doesn't create a version. See [Version history](#version-history). New settings apply to new conversations, not to the setup thread itself. Turning **Enable agent auto-setup** off removes the menu item and the setup tools from existing setup threads.
 
 ## Version history
 

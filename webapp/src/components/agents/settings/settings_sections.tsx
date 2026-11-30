@@ -352,7 +352,7 @@ const SettingsSectionContent = ({section, value, savedConfig, runtimeBots, runti
                         onChange={(to) => {
                             updateConfig({enableAgentAutoSetup: to});
                         }}
-                        helpText={intl.formatMessage({defaultMessage: 'Adds “Set up with agent” to the actions of agents people manage. It opens a direct message in which the agent asks about its purpose and then sets its own display name and instructions, and can turn off its own tools. Changes are saved as soon as the agent makes them, each as a version in the agent’s history that can be restored.'})}
+                        helpText={intl.formatMessage({defaultMessage: 'Adds “Set up with agent” to the actions of agents people manage. It opens a direct message in which the agent asks about its purpose and then sets its own display name and instructions. It can also change its tools, model, and service, but anything that gives it more access waits for the person’s approval. Each change is saved as a version in the agent’s history that can be restored.'})}
                     />
                     <ProjectChannelsSettings
                         value={value}

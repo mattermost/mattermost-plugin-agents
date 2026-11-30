@@ -2,8 +2,9 @@
 // See LICENSE.txt for license information.
 
 // Package agentsetup runs agent auto-setup: a conversation in which an agent
-// interviews the person managing it and writes its own display name,
-// instructions, and tool settings with setup-only tools.
+// interviews the person managing it and configures itself with setup-only
+// tools. Changes that give the agent more access wait for that person's
+// approval.
 package agentsetup
 
 import (
@@ -16,6 +17,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/agentconfig"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
@@ -60,6 +62,12 @@ type Threads interface {
 	StartAgentThread(ctx context.Context, req conversations.AgentThreadRequest) (*conversations.AgentThread, error)
 }
 
+// License reports what the server's license includes.
+type License interface {
+	Level() enterprise.Level
+	Allows(capability enterprise.Capability) bool
+}
+
 // AuditRecorder emits server audit records.
 type AuditRecorder interface {
 	Record(rec *model.AuditRecord)
@@ -72,6 +80,7 @@ type Deps struct {
 	Bots    Bots
 	Store   Store
 	Config  Config
+	License License
 	Prompts *llm.Prompts
 	I18n    *i18n.Bundle
 	Audit   AuditRecorder
@@ -89,7 +98,7 @@ type Service struct {
 // llm.OperationAgentSetup so setup conversations get their tools.
 func New(deps Deps) *Service {
 	if deps.Configs == nil || deps.Threads == nil || deps.Bots == nil || deps.Store == nil ||
-		deps.Config == nil || deps.Prompts == nil || deps.I18n == nil || deps.Audit == nil {
+		deps.Config == nil || deps.License == nil || deps.Prompts == nil || deps.I18n == nil || deps.Audit == nil {
 		panic("agentsetup: New requires every dependency")
 	}
 	return &Service{deps: deps}
@@ -237,8 +246,9 @@ func (s *Service) OperationTools(ctx context.Context, bot *bots.Bot, llmCtx *llm
 	}
 
 	tools := s.setupTools(agent.ID)
-	if !llmCtx.ToolCatalog.InteractiveUserPresent {
-		// The writes run without approval, so they need the requester present.
+	_, writerErr := writer(llmCtx)
+	if !llmCtx.ToolCatalog.InteractiveUserPresent || writerErr != nil {
+		// Most writes run without approval, so they need the requester present.
 		tools = slices.DeleteFunc(tools, func(tool llm.Tool) bool { return tool.Name != ToolGetMyConfig })
 	}
 	if ext != nil {

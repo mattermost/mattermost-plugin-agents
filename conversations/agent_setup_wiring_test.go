@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
@@ -33,6 +36,7 @@ type setupBackend struct {
 	mu       sync.Mutex
 	agent    llm.BotConfig
 	versions []store.AgentVersionMeta
+	changed  []string
 }
 
 func (b *setupBackend) GetAgent(id string) (*llm.BotConfig, error) {
@@ -58,7 +62,7 @@ func (b *setupBackend) UpdateAgentIfUnchanged(cfg *llm.BotConfig, _ int64, meta 
 }
 
 func (b *setupBackend) PluginConfig() (*config.Config, error) {
-	return &config.Config{Services: []llm.ServiceConfig{{ID: "svc-1"}}}, nil
+	return &config.Config{Services: []llm.ServiceConfig{{ID: "svc-1", Type: llm.ServiceTypeAnthropic}}}, nil
 }
 
 func (b *setupBackend) CheckAgentTransition(llm.BotConfig, *llm.BotConfig) error { return nil }
@@ -77,7 +81,12 @@ func (b *setupBackend) PatchBot(string, *model.BotPatch) error { return nil }
 
 func (b *setupBackend) BindAgentConfigReferences(string, string) error { return nil }
 
-func (b *setupBackend) AgentChanged(string) bool { return true }
+func (b *setupBackend) AgentChanged(agentID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.changed = append(b.changed, agentID)
+	return true
+}
 
 func (b *setupBackend) CanManage(_ context.Context, actorID string, agent *llm.BotConfig) bool {
 	return actorID == agent.CreatorID
@@ -89,7 +98,15 @@ func (b *setupBackend) CanManageServiceAccounts(context.Context, string, *llm.Bo
 
 func (b *setupBackend) Error(string, ...any) {}
 
-func (b *setupBackend) MarkAgentSetupCompleted(string, int64) (bool, error) { return true, nil }
+func (b *setupBackend) MarkAgentSetupCompleted(_ string, completedAt int64) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.agent.SetupCompletedAt != 0 {
+		return false, nil
+	}
+	b.agent.SetupCompletedAt = completedAt
+	return true, nil
+}
 
 func (b *setupBackend) EnableAgentAutoSetup() bool { return true }
 
@@ -99,6 +116,12 @@ func (b *setupBackend) storedAgent() llm.BotConfig {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.agent
+}
+
+func (b *setupBackend) changedAgents() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.changed)
 }
 
 func (b *setupBackend) versionMetas() []store.AgentVersionMeta {
@@ -142,6 +165,7 @@ func setupAgentSetupWiring(t *testing.T, responses ...*llm.TextStreamResult) (*d
 	backend := &setupBackend{agent: llm.BotConfig{
 		ID: wiringAgentID, BotUserID: "bot1", CreatorID: env.userID, ServiceID: "svc-1",
 		Name: "ai", DisplayName: "AI", CustomInstructions: "Be brief.",
+		EnabledNativeTools: []string{llm.NativeToolWebSearch, llm.NativeToolWebFetch},
 	}}
 	configs := agentconfig.New(agentconfig.Deps{
 		Store: backend, Settings: backend, License: backend, Access: backend, Accounts: backend,
@@ -151,7 +175,7 @@ func setupAgentSetupWiring(t *testing.T, responses ...*llm.TextStreamResult) (*d
 	require.NoError(t, err)
 	setup := agentsetup.New(agentsetup.Deps{
 		Configs: configs, Threads: env.conversations, Bots: env.botService, Store: backend,
-		Config: backend, Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
+		Config: backend, License: enterprisetest.CheckerAt(enterprise.LevelEnterprise), Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
 	})
 	setup.RegisterExtension(wiringExtension{})
 	env.conversations.RegisterOperation(llm.OperationAgentSetup, setup)
@@ -206,6 +230,50 @@ func TestAgentSetupWritesRunInTheRequestersDMWithoutApproval(t *testing.T) {
 	assert.True(t, sawUse && sawResult, "the stored turn records the tool round")
 }
 
+func TestAgentSetupConfigChangeWaitsForApproval(t *testing.T) {
+	env, backend, setup := setupAgentSetupWiring(t,
+		dmMakeToolCallStream([]llm.ToolCall{{
+			ID: "call_config", Name: agentsetup.ToolUpdateMyConfig,
+			Arguments: json.RawMessage(`{"native_tools":["web_search","web_fetch","code_interpreter"]}`),
+		}}),
+	)
+
+	_, err := setup.Start(context.Background(), env.user, wiringAgentID)
+	require.NoError(t, err)
+	waitForStreamFinished(t, env)
+
+	assert.Equal(t, []string{llm.NativeToolWebSearch, llm.NativeToolWebFetch}, backend.storedAgent().EnabledNativeTools,
+		"nothing changes before the user approves")
+	assert.Empty(t, backend.versionMetas())
+	assert.Empty(t, backend.changedAgents())
+
+	batches := env.streamService.toolCallBatches()
+	require.NotEmpty(t, batches)
+	last := batches[len(batches)-1]
+	assert.Equal(t, llm.ToolCallPhaseAwaitingDecision, last.Phase, "the run stops for the user's decision")
+	require.Len(t, last.Calls, 1)
+	assert.Equal(t, agentsetup.ToolUpdateMyConfig, last.Calls[0].Name)
+	assert.Equal(t, llm.ToolCallStatusPending, last.Calls[0].Status, "the user gets an approval card")
+	for _, batch := range batches {
+		assert.NotEqual(t, llm.ToolCallPhaseExecuting, batch.Phase, "update_my_config never runs on its own")
+	}
+}
+
+func TestAgentSetupCompleteRefreshesTheAgent(t *testing.T) {
+	env, backend, setup := setupAgentSetupWiring(t,
+		dmMakeToolCallStream([]llm.ToolCall{{ID: "call_done", Name: agentsetup.ToolCompleteSetup, Arguments: json.RawMessage(`{}`)}}),
+		dmMakeTextStream("All set."),
+	)
+
+	_, err := setup.Start(context.Background(), env.user, wiringAgentID)
+	require.NoError(t, err)
+	waitForStreamFinished(t, env)
+
+	assert.NotZero(t, backend.storedAgent().SetupCompletedAt)
+	assert.Empty(t, backend.versionMetas(), "completing setup is not a configuration version")
+	assert.Equal(t, []string{wiringAgentID}, backend.changedAgents(), "the bot registry reloads the agent so setup_completed is current")
+}
+
 func TestAgentSetupTurnSendsSetupAndExtensionToolsOnly(t *testing.T) {
 	env, _, setup := setupAgentSetupWiring(t, dmMakeTextStream("Hello."))
 
@@ -215,7 +283,7 @@ func TestAgentSetupTurnSendsSetupAndExtensionToolsOnly(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{
 		agentsetup.ToolGetMyConfig, agentsetup.ToolUpdateMyInstructions, agentsetup.ToolSetMyDisplayName,
-		agentsetup.ToolDisableMyTools, agentsetup.ToolCompleteSetup, wiringExtensionTool,
+		agentsetup.ToolDisableMyTools, agentsetup.ToolCompleteSetup, agentsetup.ToolUpdateMyConfig, wiringExtensionTool,
 	}, requestToolNames(t, env, 0), "the catalog's web search, fetch and other tools stay out of a turn that saves on its own")
 }
 
