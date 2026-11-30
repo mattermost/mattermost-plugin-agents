@@ -1323,6 +1323,12 @@ describe('AgentConfigView history and export', () => {
         expect(screen.queryByRole('tab', {name: 'History'})).toBeNull();
     });
 
+    test('a project agent offers Export but not Import, which could replace its fixed settings', async () => {
+        renderEdit(jest.fn(), {...existingAgent, projectChannelID: 'channel_1'});
+        expect(screen.queryByRole('button', {name: 'Import'})).toBeNull();
+        expect(screen.queryByRole('button', {name: 'Export'})).not.toBeNull();
+    });
+
     test('the version history button to the left of Import and Export opens the version history', async () => {
         renderEdit();
 

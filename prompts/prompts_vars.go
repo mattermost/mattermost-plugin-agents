@@ -5,6 +5,7 @@ package prompts
 
 // Automatically generated convenience vars for the filenames in prompts/
 const (
+	PromptAgentSetupSystem                 = "agent_setup_system"
 	PromptAmbientClassifierSystem          = "ambient_classifier_system"
 	PromptCitationFormat                   = "citation_format"
 	PromptDirectMessageQuestionSystem      = "direct_message_question_system"
@@ -17,6 +18,7 @@ const (
 	PromptMeetingSummaryGeneral            = "meeting_summary_general"
 	PromptMeetingSummarySystem             = "meeting_summary_system"
 	PromptMeetingSummaryUser               = "meeting_summary_user"
+	PromptProjectSetupSystem               = "project_setup_system"
 	PromptSearchSystem                     = "search_system"
 	PromptSkillSummarizeConversations      = "skill_summarize_conversations"
 	PromptStandardPersonality              = "standard_personality"

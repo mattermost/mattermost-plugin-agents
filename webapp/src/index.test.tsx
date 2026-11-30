@@ -67,8 +67,9 @@ type WebSocketHandlers = Map<string, (msg: unknown) => void>;
 // Only the registry members initialize() calls unconditionally, plus the
 // channel-settings tab (its presence is what makes the bots cache load-bearing
 // for a synchronous shouldRender).
-function makeRegistry(websocketHandlers: WebSocketHandlers) {
+function makeRegistry(websocketHandlers: WebSocketHandlers, extra: Record<string, unknown> = {}) {
     return {
+        ...extra,
         registerReducer: jest.fn(),
         registerDesktopNotificationHook: jest.fn(),
         registerTranslations: jest.fn(),
@@ -96,7 +97,7 @@ function makeStore(dispatch: jest.Mock, siteURL = 'http://localhost:8065', state
     };
 }
 
-async function initializePlugin(siteURL?: string, state?: Record<string, unknown>) {
+async function initializePlugin(siteURL?: string, state?: Record<string, unknown>, registryExtras: Record<string, unknown> = {}) {
     const websocketHandlers: WebSocketHandlers = new Map();
     const dispatch = jest.fn();
 
@@ -105,7 +106,7 @@ async function initializePlugin(siteURL?: string, state?: Record<string, unknown
 
     // eslint-disable-next-line global-require
     const Plugin = require('./index').default;
-    const registry = makeRegistry(websocketHandlers);
+    const registry = makeRegistry(websocketHandlers, registryExtras);
     await new Plugin().initialize(registry, makeStore(dispatch, siteURL, state));
 
     return {websocketHandlers, dispatch, registry};
@@ -291,5 +292,97 @@ describe('agent thread list websocket handlers', () => {
         await jest.advanceTimersByTimeAsync(1000);
 
         expect(mockGetAIThreads).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('project channels registration', () => {
+    beforeEach(() => {
+        jest.resetModules();
+        mockGetAIBots.mockResolvedValue({bots: [], searchEnabled: false, allowUnsafeLinks: false});
+    });
+
+    const stateWith = (projectChannelsEnabled: boolean) => ({
+        entities: {
+            general: {config: {SiteURL: 'http://localhost:8065'}},
+            users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
+            teams: {currentTeamId: 'team1', myMembers: {team1: {roles: 'team_user'}}},
+            roles: {roles: {team_user: {name: 'team_user', permissions: ['create_public_channel', 'create_private_channel']}}},
+            i18n: {locale: 'en'},
+        },
+        'plugins-mattermost-ai': {projectChannelsEnabled},
+    });
+
+    afterEach(() => {
+        delete window.WebappUtils;
+    });
+
+    const publishNewChannelModal = () => {
+        window.WebappUtils = {modals: {
+            canOpenModalId: (id: string) => id === 'new_channel_modal',
+            openModalById: (id: string, props: Record<string, unknown>) => ({type: 'MODAL_OPEN', id, props}),
+        }} as never;
+    };
+
+    test.each([
+        {name: 'offers the Public and Private Project tiles while project channels are on', enabled: true},
+        {name: 'hides the Project tiles while project channels are off', enabled: false},
+    ])('$name', async ({enabled}) => {
+        const registerChannelTypeOption = jest.fn();
+        await initializePlugin('http://localhost:8065', stateWith(enabled), {registerChannelTypeOption});
+
+        expect(registerChannelTypeOption).toHaveBeenCalledTimes(2);
+        for (const [option] of registerChannelTypeOption.mock.calls) {
+            expect(option.isAvailable(stateWith(enabled))).toBe(enabled);
+            expect(option.onCreate).toEqual(expect.any(Function));
+        }
+    });
+
+    test('where the host publishes its new channel dialog, adds Create new project to the + menu and keeps the tiles out of the channel dialog', async () => {
+        publishNewChannelModal();
+        const registerChannelTypeOption = jest.fn();
+        const registerSidebarBrowseOrAddChannelMenuAction = jest.fn(() => 'menu1');
+        await initializePlugin('http://localhost:8065', stateWith(true), {registerChannelTypeOption, registerSidebarBrowseOrAddChannelMenuAction});
+
+        expect(registerChannelTypeOption.mock.calls.map(([option]) => option.showInNewChannelModal)).toEqual([false, false]);
+        expect(registerSidebarBrowseOrAddChannelMenuAction).toHaveBeenCalledWith(expect.objectContaining({text: 'Create new project', placement: 'afterCreateChannel'}));
+    });
+
+    test.each([
+        {name: 'the host does not publish its new channel dialog', publish: false, menu: true},
+        {name: 'the host has no + menu actions for plugins', publish: true, menu: false},
+    ])('when $name, shows the tiles in the regular channel dialog and adds no menu item', async ({publish, menu}) => {
+        if (publish) {
+            publishNewChannelModal();
+        }
+        const registerChannelTypeOption = jest.fn();
+        const registerSidebarBrowseOrAddChannelMenuAction = jest.fn(() => 'menu1');
+        await initializePlugin('http://localhost:8065', stateWith(true), {
+            registerChannelTypeOption,
+            ...(menu ? {registerSidebarBrowseOrAddChannelMenuAction} : {}),
+        });
+
+        expect(registerChannelTypeOption).toHaveBeenCalledTimes(2);
+        for (const [option] of registerChannelTypeOption.mock.calls) {
+            expect(Object.keys(option)).not.toContain('showInNewChannelModal');
+        }
+        expect(registerSidebarBrowseOrAddChannelMenuAction).not.toHaveBeenCalled();
+    });
+
+    test('a project update event is stored for the channel', async () => {
+        const {websocketHandlers, dispatch} = await initializePlugin('http://localhost:8065', stateWith(true));
+        const project = {channel_id: 'chan1', state: 'active', update_at: 5};
+
+        fireWebSocketEvent(websocketHandlers, 'custom_mattermost-ai_project_updated', {data: project});
+
+        expect(dispatch).toHaveBeenCalledWith({type: 'PROJECT_RECEIVED', project});
+    });
+
+    test('an event that is not a project is ignored', async () => {
+        const {websocketHandlers, dispatch} = await initializePlugin('http://localhost:8065', stateWith(true));
+        dispatch.mockClear();
+
+        fireWebSocketEvent(websocketHandlers, 'custom_mattermost-ai_project_updated', {data: {state: 'active'}});
+
+        expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({type: 'PROJECT_RECEIVED'}));
     });
 });

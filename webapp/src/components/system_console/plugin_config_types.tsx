@@ -29,8 +29,18 @@ export type PluginConfig = {
     allowUnsafeLinks: boolean,
     allowedLinkDomains: string,
     enableHTMLArtifacts?: boolean,
+    enableChannelArtifacts?: boolean,
+    channelArtifactsMaxPerChannel?: number,
+    channelArtifactVersionsToKeep?: number,
     enableChannelMentionToolCalling: boolean,
     enableAmbientAutoReply?: boolean,
+    enableAgentAutoSetup?: boolean,
+    enableProjectChannels?: boolean,
+    projectDefaultServiceID?: string,
+    projectDefaultModel?: string,
+
+    // Unset means on.
+    projectAgentWebSearch?: boolean,
     allowNativeWebSearchInChannels: boolean,
     embeddingSearchConfig: EmbeddingSearchConfig,
     mcp: MCPConfig,

@@ -130,6 +130,19 @@ func SupportedNativeToolsForServiceType(serviceType string) []string {
 	}
 }
 
+// AvailableNativeTools returns the native tool ids an agent on service can
+// use: those its type supports, and none for OpenAI-compatible and Azure
+// services that do not use the Responses API.
+func AvailableNativeTools(service llm.ServiceConfig) []string {
+	switch service.Type {
+	case llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
+		if !llm.ServiceUsesResponsesAPI(service) {
+			return nil
+		}
+	}
+	return SupportedNativeToolsForServiceType(service.Type)
+}
+
 // filterNativeToolsForServiceType keeps only the native tool ids the service
 // type supports, so a stale or hand-edited bot config can't send a tool the
 // provider path would reject or silently drop.

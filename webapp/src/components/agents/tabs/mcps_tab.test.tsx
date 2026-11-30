@@ -38,6 +38,10 @@ jest.mock('@/hooks/use_mcp_connection_events', () => ({
     useMCPConnectionEvents: jest.fn(),
 }));
 
+jest.mock('@/hooks/use_server_supports_scoped_sessions', () => ({
+    useServerSupportsScopedSessions: jest.fn(() => true),
+}));
+
 // WithTooltip renders its title alongside children so tests can assert the tooltip text.
 jest.mock('@mattermost/shared/components/tooltip', () => ({
     WithTooltip: ({children, title}: {children: React.ReactNode; title?: React.ReactNode}) => (
@@ -76,8 +80,10 @@ type RenderOpts = {
     enabledTools?: Array<{server_origin: string; tool_name: string}>;
     autoEnableNewMCPTools?: boolean;
     useServiceAccountAuth?: boolean;
+    scopedChannelMode?: boolean;
     serviceAccountFieldsLocked?: boolean;
     canEditServiceAccountAuth?: boolean;
+    projectAgent?: boolean;
 };
 
 function renderTab({
@@ -85,8 +91,10 @@ function renderTab({
     enabledTools = [],
     autoEnableNewMCPTools = true,
     useServiceAccountAuth = false,
+    scopedChannelMode = false,
     serviceAccountFieldsLocked = false,
     canEditServiceAccountAuth = true,
+    projectAgent = false,
 }: RenderOpts = {}) {
     const onChange = jest.fn();
     const onReconcileEnabledTools = jest.fn();
@@ -98,8 +106,12 @@ function renderTab({
                     enabledTools={enabledTools}
                     autoEnableNewMCPTools={autoEnableNewMCPTools}
                     useServiceAccountAuth={useServiceAccountAuth}
+                    scopedChannelMode={scopedChannelMode}
+                    scopedExtraChannelIds={[]}
+                    hasUnsavedChanges={false}
                     serviceAccountFieldsLocked={serviceAccountFieldsLocked}
                     canEditServiceAccountAuth={canEditServiceAccountAuth}
+                    projectAgent={projectAgent}
                     onChange={onChange}
                     onReconcileEnabledTools={onReconcileEnabledTools}
                 />
@@ -124,6 +136,9 @@ function renderWithOrphanedTool(useServiceAccountAuth: boolean) {
                     ]}
                     autoEnableNewMCPTools={false}
                     useServiceAccountAuth={useServiceAccountAuth}
+                    scopedChannelMode={false}
+                    scopedExtraChannelIds={[]}
+                    hasUnsavedChanges={false}
                     serviceAccountFieldsLocked={false}
                     canEditServiceAccountAuth={true}
                     onChange={onChange}
@@ -142,6 +157,29 @@ describe('McpsTab', () => {
         mockedRefreshUserMCPTools.mockReset();
         const {useIsLicensedFor} = jest.requireMock('@/license') as {useIsLicensedFor: jest.Mock};
         useIsLicensedFor.mockReturnValue(true);
+    });
+
+    test.each([
+        {name: 'system admin', canEditServiceAccountAuth: true, serviceAccountFieldsLocked: false},
+        {name: 'channel admin', canEditServiceAccountAuth: false, serviceAccountFieldsLocked: true},
+    ])('a project agent offers no way to leave service accounts, scoped mode or the explicit tool list: $name', async ({canEditServiceAccountAuth, serviceAccountFieldsLocked}) => {
+        mockedGetUserMCPTools.mockResolvedValue({servers: [mattermostServer]});
+        renderTab({
+            agentId: 'agent_1',
+            enabledTools: [{server_origin: 'embedded://mattermost', tool_name: 'read_post'}],
+            autoEnableNewMCPTools: false,
+            useServiceAccountAuth: true,
+            scopedChannelMode: true,
+            serviceAccountFieldsLocked,
+            canEditServiceAccountAuth,
+            projectAgent: true,
+        });
+
+        await screen.findByText('Mattermost');
+        expect(screen.queryByText(/This agent leads a project channel/)).not.toBeNull();
+        expect(screen.queryByRole('checkbox', {name: serviceAccountToggleName})).toBeNull();
+        expect(screen.queryByRole('checkbox', {name: /^Automatically enable all MCP tools/})).toBeNull();
+        expect(screen.queryByText('Run tools in channels without asking')).toBeNull();
     });
 
     // MM-69185 regression: when the live MCP catalog drops entries that were
@@ -164,6 +202,9 @@ describe('McpsTab', () => {
                     ]}
                     autoEnableNewMCPTools={false}
                     useServiceAccountAuth={false}
+                    scopedChannelMode={false}
+                    scopedExtraChannelIds={[]}
+                    hasUnsavedChanges={false}
                     serviceAccountFieldsLocked={false}
                     canEditServiceAccountAuth={true}
                     onChange={onChange}
@@ -243,7 +284,7 @@ describe('McpsTab', () => {
         expect(screen.getByText(serviceAccountWarning)).not.toBeNull();
 
         fireEvent.click(toggle);
-        expect(on.onChange).toHaveBeenCalledWith({useServiceAccountAuth: false});
+        expect(on.onChange).toHaveBeenCalledWith({useServiceAccountAuth: false, scopedChannelMode: false, scopedExtraChannelIds: []});
     });
 
     // Soft-lock mirrors the server sensitive-field ACL: auto-enable and tool
@@ -258,6 +299,9 @@ describe('McpsTab', () => {
                     enabledTools={[]}
                     autoEnableNewMCPTools={false}
                     useServiceAccountAuth={true}
+                    scopedChannelMode={false}
+                    scopedExtraChannelIds={[]}
+                    hasUnsavedChanges={false}
                     serviceAccountFieldsLocked={true}
                     canEditServiceAccountAuth={false}
                     onChange={onChange}
@@ -417,6 +461,59 @@ describe('McpsTab', () => {
 
         fireEvent.click(toolToggle);
         expect(onChange).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        {name: 'grants every tool of a server that lists none yet', scopedChannelMode: false, expected: [{server_origin: 'https://jira.example.com/mcp', tool_name: '*'}]},
+        {name: 'grants nothing for such a server to a scoped agent', scopedChannelMode: true, expected: null},
+    ])('$name', async ({scopedChannelMode, expected}) => {
+        mockedGetUserMCPTools.mockResolvedValue({
+            servers: [{
+                name: 'Jira',
+                serverOrigin: 'https://jira.example.com/mcp',
+                kind: 'remote',
+                authenticated: true,
+                needsOAuth: false,
+                serviceAccountConfigured: true,
+                tools: [],
+            }],
+        });
+
+        const {onChange} = renderTab({useServiceAccountAuth: true, autoEnableNewMCPTools: false, scopedChannelMode});
+
+        await screen.findByText('Jira');
+        fireEvent.click(screen.getByRole('switch', {name: serverToggleName}));
+        if (expected) {
+            expect(onChange).toHaveBeenCalledWith({enabledTools: expected});
+        } else {
+            expect(onChange).not.toHaveBeenCalled();
+        }
+    });
+
+    test('lets a scoped agent pick built-in web search by name', async () => {
+        mockedGetUserMCPTools.mockResolvedValue({
+            servers: [{
+                name: 'Built-in tools',
+                serverOrigin: 'builtin://mattermost-agents',
+                kind: 'builtin',
+                authenticated: true,
+                needsOAuth: false,
+                serviceAccountConfigured: false,
+                tools: [
+                    {name: 'WebSearch', description: 'Search the web', enabled: true, policy: 'ask'},
+                    {name: 'WebSearchFetchSource', description: 'Read a page', enabled: true, policy: 'ask'},
+                ],
+            }],
+        });
+
+        const {onChange} = renderTab({useServiceAccountAuth: true, autoEnableNewMCPTools: false, scopedChannelMode: true});
+
+        await screen.findByText('Built-in tools');
+        expect(screen.queryByText('Connected')).toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: /Press to expand or collapse tools/}));
+        fireEvent.click(screen.getAllByRole('switch', {name: toolToggleName})[0]);
+
+        expect(onChange).toHaveBeenCalledWith({enabledTools: [{server_origin: 'builtin://mattermost-agents', tool_name: 'WebSearch'}]});
     });
 
     test('does not strip saved grants when an unavailable server lists no tools', async () => {

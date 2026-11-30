@@ -209,7 +209,7 @@ func TestRunMigrations(t *testing.T) {
 				err := s.db.Get(&count, `
 					SELECT COUNT(*) FROM Agents_DB_Migrations`)
 				require.NoError(t, err)
-				assert.Equal(t, 17, count, "Should have 17 migration records")
+				assert.Equal(t, 26, count, "Should have 26 migration records")
 			},
 		},
 		{
@@ -372,4 +372,40 @@ func TestMigrationVersionsAreUnique(t *testing.T) {
 		}
 		seen[version] = name
 	}
+}
+
+// Earlier builds of the project channels branch shipped some migrations under
+// other numbers. Morph matches applied migrations by name, so a database
+// migrated by such a build upgrades without running anything twice.
+func TestRunMigrationsAfterEarlierNumbering(t *testing.T) {
+	s := setupTestStore(t)
+	require.NoError(t, s.RunMigrations())
+
+	earlier := map[string]int{
+		"user_agent_setup_completed_at":     22,
+		"create_channel_artifacts":          19,
+		"channel_artifacts_last_version":    20,
+		"channel_artifacts_format":          21,
+		"create_projects":                   23,
+		"user_agents_project_channel_index": 24,
+		"projects_next_checkin_index":       25,
+		"project_threads_channel_index":     26,
+	}
+	for name := range earlier {
+		result, err := s.db.Exec(`UPDATE Agents_DB_Migrations SET Version = -Version WHERE Name = $1`, name)
+		require.NoError(t, err)
+		rows, err := result.RowsAffected()
+		require.NoError(t, err)
+		require.Equal(t, int64(1), rows, "migration %s is recorded once", name)
+	}
+	for name, version := range earlier {
+		_, err := s.db.Exec(`UPDATE Agents_DB_Migrations SET Version = $1 WHERE Name = $2`, version, name)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, s.RunMigrations())
+
+	var count int
+	require.NoError(t, s.db.Get(&count, `SELECT COUNT(*) FROM Agents_DB_Migrations`))
+	assert.Equal(t, 26, count, "no migration runs again under its new number")
 }

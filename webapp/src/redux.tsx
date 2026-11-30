@@ -6,11 +6,12 @@ import {GlobalState} from '@mattermost/types/store';
 
 import {makeCallsPostButtonClickedHandler} from './calls_button';
 import {dictationAvailability} from './dictation/availability';
-import {getCustomPrompts as fetchCustomPromptsAPI, getCustomPromptPins} from './client';
+import {ChannelArtifactEntry, getCustomPrompts as fetchCustomPromptsAPI, getCustomPromptPins} from './client';
 import {licenseAllows} from './license';
 import manifest from './manifest';
 import {CustomPrompt} from './types';
 import type {AIThread} from './types/ai_thread';
+import type {Project, ProjectPaneMode, ProjectPaneState, ProjectTab} from './types/projects';
 import {LinkPolicy, PLAIN_TEXT_LINK_POLICY} from './utils/link_allowlist';
 
 type WebappStore = Store<GlobalState, UnknownAction>
@@ -23,20 +24,7 @@ export const ShowCustomPromptsModalHandler = 'SHOW_CUSTOM_PROMPTS_MODAL';
 export const SetLinkPolicyHandler = 'SET_LINK_POLICY';
 
 export async function setupRedux(registry: any, store: WebappStore) {
-    const reducer = combineReducers({
-        callsPostButtonClickedTranscription,
-        bots,
-        selectedPostId,
-        rhsTab,
-        aiThreads,
-        linkPolicy,
-        htmlArtifactsEnabled,
-        customPrompts,
-        pinnedPromptIds,
-        showCustomPromptsModal,
-        dictationAvailability,
-    });
-    registry.registerReducer(reducer);
+    registry.registerReducer(pluginReducer);
 
     if (licenseAllows(store.getState(), 'meetings')) {
         store.dispatch({
@@ -96,6 +84,268 @@ function htmlArtifactsEnabled(state = false, action: any) {
     switch (action.type) {
     case 'SET_HTML_ARTIFACTS_ENABLED':
         return action.htmlArtifactsEnabled;
+    default:
+        return state;
+    }
+}
+
+function channelArtifactsEnabled(state = false, action: any) {
+    switch (action.type) {
+    case 'SET_CHANNEL_ARTIFACTS_ENABLED':
+        return action.channelArtifactsEnabled;
+    default:
+        return state;
+    }
+}
+
+// A change that arrived while the list was loading; it is replayed over the
+// response so a save or websocket event during the fetch is not lost.
+type PendingChange = {upsert: ChannelArtifactEntry} | {remove: string};
+
+export type ChannelLibraryState = {
+    status: 'loading' | 'ready' | 'error';
+    pending?: PendingChange[];
+    entries: ChannelArtifactEntry[];
+    canAdd: boolean;
+    canEdit: boolean;
+    canDelete: boolean;
+    maxPerChannel: number;
+};
+
+export type ChannelArtifactLibrary = Record<string, ChannelLibraryState>;
+
+function upsertEntry(entries: ChannelArtifactEntry[], entry: ChannelArtifactEntry): ChannelArtifactEntry[] {
+    return entries.some((e) => e.id === entry.id) ? entries.map((e) => (e.id === entry.id ? entry : e)) : [entry, ...entries];
+}
+
+const emptyLibrary: ChannelLibraryState = {status: 'loading', entries: [], canAdd: false, canEdit: false, canDelete: false, maxPerChannel: 0};
+
+// One cached library per channel, shared by every card, panel and badge.
+// Websocket events and local changes keep it current; a failed load is kept so
+// the next consumer that asks retries it.
+function channelArtifactLibrary(state: ChannelArtifactLibrary = {}, action: any): ChannelArtifactLibrary {
+    switch (action.type) {
+    case 'CHANNEL_ARTIFACTS_LOADING': {
+        const current = state[action.channelId];
+        return {...state, [action.channelId]: {...(current || emptyLibrary), status: 'loading', pending: []}};
+    }
+    case 'CHANNEL_ARTIFACTS_LOADED': {
+        let entries: ChannelArtifactEntry[] = action.list.entries || [];
+        for (const change of state[action.channelId]?.pending ?? []) {
+            entries = 'upsert' in change ? upsertEntry(entries, change.upsert) : entries.filter((entry) => entry.id !== change.remove);
+        }
+        return {
+            ...state,
+            [action.channelId]: {
+                status: 'ready',
+                entries,
+                canAdd: Boolean(action.list.can_add),
+                canEdit: Boolean(action.list.can_edit),
+                canDelete: Boolean(action.list.can_delete),
+                maxPerChannel: action.list.max_per_channel || 0,
+            },
+        };
+    }
+    case 'CHANNEL_ARTIFACTS_FAILED': {
+        const current = state[action.channelId] || emptyLibrary;
+        return {...state, [action.channelId]: {...current, status: 'error', pending: []}};
+    }
+    case 'CHANNEL_ARTIFACT_UPSERT': {
+        const current = state[action.entry.channel_id];
+        if (!current || current.status === 'error') {
+            return state;
+        }
+        const pending = current.status === 'loading' ? [...(current.pending ?? []), {upsert: action.entry}] : current.pending;
+        return {...state, [action.entry.channel_id]: {...current, pending, entries: upsertEntry(current.entries, action.entry)}};
+    }
+    case 'CHANNEL_ARTIFACT_REMOVE': {
+        const current = state[action.channelId];
+        if (!current) {
+            return state;
+        }
+        const pending = current.status === 'loading' ? [...(current.pending ?? []), {remove: action.id as string}] : current.pending;
+        return {...state, [action.channelId]: {...current, pending, entries: current.entries.filter((entry) => entry.id !== action.id)}};
+    }
+    case 'SET_CHANNEL_ARTIFACTS_ENABLED':
+        return action.channelArtifactsEnabled ? state : {};
+    default:
+        return state;
+    }
+}
+
+function channelArtifactsLoaded(state = false, action: any) {
+    switch (action.type) {
+    case 'SET_CHANNEL_ARTIFACTS_ENABLED':
+        return true;
+    default:
+        return state;
+    }
+}
+
+function channelArtifactsLoadFailed(state = false, action: any) {
+    switch (action.type) {
+    case 'SET_CHANNEL_ARTIFACTS_ENABLED':
+        return false;
+    case 'SET_CHANNEL_ARTIFACTS_LOAD_FAILED':
+        return true;
+    default:
+        return state;
+    }
+}
+
+function scopedSessionsSupported(state: boolean | null = null, action: any) {
+    switch (action.type) {
+    case 'SET_SCOPED_SESSIONS_SUPPORTED':
+        return action.scopedSessionsSupported;
+    default:
+        return state;
+    }
+}
+
+export const ProjectChannelsEnabledSet = 'SET_PROJECT_CHANNELS_ENABLED';
+export const ProjectAgentsSet = 'SET_PROJECT_AGENTS';
+export const ProjectsReceived = 'PROJECTS_RECEIVED';
+export const ProjectReceived = 'PROJECT_RECEIVED';
+export const ProjectMissing = 'PROJECT_MISSING';
+export const ProjectPaneOpened = 'PROJECT_PANE_OPENED';
+export const ProjectPaneClosed = 'PROJECT_PANE_CLOSED';
+export const ProjectPaneTabSet = 'PROJECT_PANE_TAB_SET';
+export const ProjectPaneModeSet = 'PROJECT_PANE_MODE_SET';
+export const ProjectPaneRestored = 'PROJECT_PANE_RESTORED';
+
+function projectChannelsEnabled(state = false, action: any) {
+    switch (action.type) {
+    case ProjectChannelsEnabledSet:
+        return Boolean(action.projectChannelsEnabled);
+    default:
+        return state;
+    }
+}
+
+// Hidden project agents: kept apart from `bots` so the pickers never list them, while posts they
+// author are still recognized as agent posts.
+function projectAgents(state: ProjectAgentInfo[] = [], action: any): ProjectAgentInfo[] {
+    switch (action.type) {
+    case ProjectAgentsSet:
+        return Array.isArray(action.projectAgents) ? action.projectAgents : [];
+    case ProjectChannelsEnabledSet:
+        return action.projectChannelsEnabled ? state : [];
+    default:
+        return state;
+    }
+}
+
+export type ProjectAgentInfo = {id: string; displayName?: string; username?: string; dmChannelID?: string};
+
+export type ProjectsState = {
+    byChannelId: Record<string, Project>;
+
+    // Channels the server said are not projects, so they are not asked about again.
+    notProject: Record<string, true>;
+    loadedTeams: Record<string, true>;
+};
+
+export const initialProjectsState: ProjectsState = {byChannelId: {}, notProject: {}, loadedTeams: {}};
+
+// A response older than the stored copy (a late fetch overtaken by a websocket event) is dropped.
+function mergeProject(byChannelId: Record<string, Project>, project: Project): Record<string, Project> {
+    const current = byChannelId[project.channel_id];
+    if (current && current.update_at > project.update_at) {
+        return byChannelId;
+    }
+
+    // Broadcasts leave out what only one viewer may know.
+    if (typeof project.can_manage_agent !== 'boolean' && typeof current?.can_manage_agent === 'boolean') {
+        return {...byChannelId, [project.channel_id]: {...project, can_manage_agent: current.can_manage_agent}};
+    }
+    return {...byChannelId, [project.channel_id]: project};
+}
+
+export function projects(state: ProjectsState = initialProjectsState, action: any): ProjectsState {
+    switch (action.type) {
+    case ProjectsReceived: {
+        const received: Project[] = action.projects ?? [];
+        const receivedIds = new Set(received.map((p) => p.channel_id));
+        let byChannelId: Record<string, Project> = {};
+        for (const [id, project] of Object.entries(state.byChannelId)) {
+            if (project.team_id !== action.teamId || receivedIds.has(id)) {
+                byChannelId[id] = project;
+            }
+        }
+        for (const project of received) {
+            byChannelId = mergeProject(byChannelId, project);
+        }
+        const notProject = {...state.notProject};
+        for (const id of receivedIds) {
+            delete notProject[id];
+        }
+        return {byChannelId, notProject, loadedTeams: {...state.loadedTeams, [action.teamId]: true}};
+    }
+    case ProjectReceived: {
+        const notProject = {...state.notProject};
+        delete notProject[action.project.channel_id];
+        return {...state, byChannelId: mergeProject(state.byChannelId, action.project), notProject};
+    }
+    case ProjectMissing:
+        if (state.byChannelId[action.channelId]) {
+            return state;
+        }
+        return {...state, notProject: {...state.notProject, [action.channelId]: true}};
+    case ProjectChannelsEnabledSet:
+        return action.projectChannelsEnabled ? state : initialProjectsState;
+    default:
+        return state;
+    }
+}
+
+const PANE_TABS: readonly ProjectTab[] = ['setup', 'board', 'checklist', 'artifacts'];
+const PANE_MODES: readonly ProjectPaneMode[] = ['split', 'pane', 'fullscreen'];
+
+function onlyKnown<T extends string>(values: unknown, known: readonly T[]): Record<string, T> {
+    const out: Record<string, T> = {};
+    if (values && typeof values === 'object') {
+        for (const [key, value] of Object.entries(values)) {
+            if (known.includes(value as T)) {
+                out[key] = value as T;
+            }
+        }
+    }
+    return out;
+}
+
+// Which project channels have their pane open, on which tab, and how wide the pane is laid out.
+// The project pane host saves it per user, so a reload reopens what was open.
+export function projectPane(state: ProjectPaneState = {open: {}, tab: {}, mode: 'split'}, action: any): ProjectPaneState {
+    switch (action.type) {
+    case ProjectPaneOpened: {
+        const tab = PANE_TABS.includes(action.tab) ? {...state.tab, [action.channelId]: action.tab} : state.tab;
+        return {...state, open: {...state.open, [action.channelId]: true}, tab};
+    }
+    case ProjectPaneClosed: {
+        const open = {...state.open};
+        delete open[action.channelId];
+        return {...state, open};
+    }
+    case ProjectPaneTabSet:
+        return PANE_TABS.includes(action.tab) ? {...state, tab: {...state.tab, [action.channelId]: action.tab}} : state;
+    case ProjectPaneModeSet:
+        return PANE_MODES.includes(action.mode) ? {...state, mode: action.mode} : state;
+    case ProjectPaneRestored: {
+        const restored = action.state ?? {};
+        const open: Record<string, boolean> = {};
+        if (restored.open && typeof restored.open === 'object') {
+            for (const [key, value] of Object.entries(restored.open)) {
+                if (value === true) {
+                    open[key] = true;
+                }
+            }
+        }
+        return {
+            open: {...open, ...state.open},
+            tab: {...onlyKnown(restored.tab, PANE_TABS), ...state.tab},
+            mode: PANE_MODES.includes(restored.mode) ? restored.mode : state.mode,
+        };
+    }
     default:
         return state;
     }
@@ -240,3 +490,26 @@ export function fetchPinnedPromptIds() {
         }
     };
 }
+
+export const pluginReducer = combineReducers({
+    callsPostButtonClickedTranscription,
+    bots,
+    selectedPostId,
+    rhsTab,
+    aiThreads,
+    linkPolicy,
+    htmlArtifactsEnabled,
+    channelArtifactsEnabled,
+    channelArtifactsLoaded,
+    channelArtifactsLoadFailed,
+    channelArtifactLibrary,
+    scopedSessionsSupported,
+    projectChannelsEnabled,
+    projectAgents,
+    projects,
+    projectPane,
+    customPrompts,
+    pinnedPromptIds,
+    showCustomPromptsModal,
+    dictationAvailability,
+});

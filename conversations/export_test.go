@@ -5,6 +5,7 @@ package conversations
 
 import (
 	"context"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -19,3 +20,7 @@ func (c *Conversations) ProcessDMRequest(ctx context.Context, convID string, bot
 // AmbientChannelBurst is the number of posts an ambient channel may classify
 // before its rate limit applies.
 const AmbientChannelBurst = ambientChannelBurst
+
+func init() {
+	ambientClassifierRetryDelay = time.Millisecond
+}

@@ -68,6 +68,8 @@ export type AgentDraft = {
     autoEnableNewMCPTools: boolean;
     mcpDynamicToolLoading: boolean;
     useServiceAccountAuth: boolean;
+    scopedChannelMode: boolean;
+    scopedExtraChannelIds: string[];
     model: string;
     enableVision: boolean;
     disableTools: boolean;
@@ -94,6 +96,8 @@ const emptyDraft: AgentDraft = {
     autoEnableNewMCPTools: true,
     mcpDynamicToolLoading: true,
     useServiceAccountAuth: false,
+    scopedChannelMode: false,
+    scopedExtraChannelIds: [],
     model: '',
     enableVision: true,
     disableTools: false,
@@ -114,6 +118,7 @@ function cloneDraft(draft: AgentDraft): AgentDraft {
         adminUserIds: [...draft.adminUserIds],
         enabledTools: [...draft.enabledTools],
         enabledNativeTools: [...draft.enabledNativeTools],
+        scopedExtraChannelIds: [...draft.scopedExtraChannelIds],
         skills: normalizeSkillsConfig(draft.skills),
     };
 }
@@ -142,6 +147,8 @@ function draftToCreateAgentPayload(draft: AgentDraft): CreateAgentRequest {
         autoEnableNewMCPTools: draft.autoEnableNewMCPTools,
         mcpDynamicToolLoading: draft.mcpDynamicToolLoading,
         useServiceAccountAuth: draft.useServiceAccountAuth,
+        scopedChannelMode: draft.scopedChannelMode,
+        scopedExtraChannelIDs: draft.scopedExtraChannelIds,
         model: draft.model,
         enableVision: draft.enableVision,
         disableTools: draft.disableTools,
@@ -174,6 +181,8 @@ function draftToUpdateAgentPayload(draft: AgentDraft): UpdateAgentRequest {
         autoEnableNewMCPTools: draft.autoEnableNewMCPTools,
         mcpDynamicToolLoading: draft.mcpDynamicToolLoading,
         useServiceAccountAuth: draft.useServiceAccountAuth,
+        scopedChannelMode: draft.scopedChannelMode,
+        scopedExtraChannelIDs: draft.scopedExtraChannelIds,
         model: draft.model,
         enableVision: draft.enableVision,
         disableTools: draft.disableTools,
@@ -203,6 +212,8 @@ function agentToDraft(agent: UserAgent, services: ServiceInfo[]): AgentDraft {
         autoEnableNewMCPTools: agent.autoEnableNewMCPTools ?? false,
         mcpDynamicToolLoading: agent.mcpDynamicToolLoading ?? true,
         useServiceAccountAuth: agent.useServiceAccountAuth ?? false,
+        scopedChannelMode: agent.scopedChannelMode ?? false,
+        scopedExtraChannelIds: agent.scopedExtraChannelIDs ?? [],
         model: agent.model ?? '',
         enableVision: agent.enableVision ?? true,
         disableTools: agent.disableTools ?? false,
@@ -267,6 +278,9 @@ const AgentConfigView = (props: Props) => {
     const {mode, agent, services, onBack, onSaved, onRestored, importedDocument, closeRequestRef, renderFrame} = props;
     const inModal = Boolean(renderFrame);
     const intl = useIntl();
+
+    // The server keeps a project agent's identity and channel scoping fixed; the editor hides those controls.
+    const projectAgent = mode === 'edit' && Boolean(agent?.projectChannelID);
 
     const isSystemAdmin = useCurrentUserHasSystemPermission('manage_system');
 
@@ -683,16 +697,20 @@ const AgentConfigView = (props: Props) => {
                     />
                 </TooltipAboveModals>
             )}
-            <Button
-                emphasis='tertiary'
-                leadingIcon={<Icon glyph={<ImportIcon/>}/>}
-                onClick={filePicker.open}
-                loading={importing}
-                disabled={saving}
-            >
-                <FormattedMessage defaultMessage='Import'/>
-            </Button>
-            {filePicker.input}
+            {!projectAgent && (
+                <>
+                    <Button
+                        emphasis='tertiary'
+                        leadingIcon={<Icon glyph={<ImportIcon/>}/>}
+                        onClick={filePicker.open}
+                        loading={importing}
+                        disabled={saving}
+                    >
+                        <FormattedMessage defaultMessage='Import'/>
+                    </Button>
+                    {filePicker.input}
+                </>
+            )}
             {mode === 'edit' && agent && (
                 <Button
                     emphasis='tertiary'
@@ -792,7 +810,11 @@ const AgentConfigView = (props: Props) => {
                 <div role='status'>
                     <Notice
                         type='warning'
-                        title={<FormattedMessage defaultMessage='This agent uses service account authentication. Access and MCP tool grants require a system administrator or read and write access to the Agents settings while that setting is enabled. Other settings can still be saved, or turn the setting off on the MCPs tab.'/>}
+                        title={projectAgent ? (
+                            <FormattedMessage defaultMessage='This agent uses service account authentication. Access and MCP tool grants require a system administrator or read and write access to the Agents settings. Other settings can still be saved.'/>
+                        ) : (
+                            <FormattedMessage defaultMessage='This agent uses service account authentication. Access and MCP tool grants require a system administrator or read and write access to the Agents settings while that setting is enabled. Other settings can still be saved, or turn the setting off on the MCPs tab.'/>
+                        )}
                     />
                 </div>
             )}
@@ -812,6 +834,8 @@ const AgentConfigView = (props: Props) => {
                         services={services}
                         errors={errors}
                         savedUsername={savedUsername}
+                        identityLocked={projectAgent}
+                        {...(projectAgent && agent ? {modelsAgentId: agent.id} : {})}
                     />
                 </div>
             )}
@@ -843,8 +867,12 @@ const AgentConfigView = (props: Props) => {
                         enabledTools={draft.enabledTools}
                         autoEnableNewMCPTools={draft.autoEnableNewMCPTools}
                         useServiceAccountAuth={draft.useServiceAccountAuth}
+                        scopedChannelMode={draft.scopedChannelMode}
+                        scopedExtraChannelIds={draft.scopedExtraChannelIds}
+                        hasUnsavedChanges={isDirty}
                         serviceAccountFieldsLocked={serviceAccountFieldsLocked}
                         canEditServiceAccountAuth={canEditServiceAccountAuth}
+                        projectAgent={projectAgent}
                         onChange={(updates) => updateDraft(updates)}
                         onReconcileEnabledTools={reconcileEnabledTools}
                     />

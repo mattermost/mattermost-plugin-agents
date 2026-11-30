@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -447,7 +448,9 @@ type dmTestLLM struct {
 	responses []*llm.TextStreamResult
 	callIdx   int
 	requests  []llm.CompletionRequest
-	onChat    func()
+	// configs records the options of each ChatCompletion, parallel to requests.
+	configs []llm.LanguageModelConfig
+	onChat  func()
 	// callTraces records the trace each call ran under, in call order.
 	callTraces []trace.TraceID
 	// titleDone, when set, is signaled after each title ChatCompletionNoStream.
@@ -462,6 +465,14 @@ type dmTestLLM struct {
 	lastNoStreamReq llm.CompletionRequest
 	lastNoStreamCfg llm.LanguageModelConfig
 	classifierCalls int
+	// classifierSeq, when set, answers classifier calls in order and takes
+	// precedence over noStreamResponseByOp and noStreamErrByOp.
+	classifierSeq []classifierResult
+}
+
+type classifierResult struct {
+	resp string
+	err  error
 }
 
 func newDMTestLLM(responses ...*llm.TextStreamResult) *dmTestLLM {
@@ -472,6 +483,11 @@ func (f *dmTestLLM) ChatCompletion(ctx context.Context, request llm.CompletionRe
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, request)
+	var cfg llm.LanguageModelConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	f.configs = append(f.configs, cfg)
 	f.callTraces = append(f.callTraces, trace.SpanContextFromContext(ctx).TraceID())
 	if f.onChat != nil {
 		f.onChat()
@@ -504,6 +520,10 @@ func (f *dmTestLLM) ChatCompletionNoStream(ctx context.Context, request llm.Comp
 	}
 	opErr := f.noStreamErrByOp[request.Operation]
 	resp, hasResp := f.noStreamResponseByOp[request.Operation]
+	if isClassifier && f.classifierCalls <= len(f.classifierSeq) {
+		next := f.classifierSeq[f.classifierCalls-1]
+		opErr, resp, hasResp = next.err, next.resp, next.err == nil
+	}
 	done := f.titleDone
 	onTitle := f.onTitle
 	f.mu.Unlock()
@@ -594,6 +614,8 @@ type dmTestEnv struct {
 	mmClient      *fakeMMClient
 	mcpMgr        *testMCPClientManager
 	botService    *bots.MMBots
+	builder       *llmcontext.Builder
+	toolProvider  *testToolProvider
 	botID         string
 	userID        string
 	channelID     string
@@ -712,6 +734,8 @@ func setupDMTestEnv(t *testing.T, llmResponses ...*llm.TextStreamResult) *dmTest
 		mmClient:      mmClient,
 		mcpMgr:        mcpMgr,
 		botService:    botsService,
+		builder:       contextBuilder,
+		toolProvider:  tp,
 		botID:         botID,
 		userID:        userID,
 		channelID:     channelID,
@@ -725,6 +749,12 @@ type testMCPClientManager struct {
 	tools      []llm.Tool
 	errors     *mcp.Errors
 	onGetTools func()
+
+	// scoped, when set, mints scoped sessions for agents in scoped channel
+	// mode.
+	scoped           *mcp.ClientManager
+	scopedCatalogs   atomic.Int32
+	unscopedCatalogs atomic.Int32
 	// dmOnly mirrors ServerConfig.DMOnly: these servers are left out of
 	// selections that exclude DM-only servers and described instead.
 	dmOnly []llm.DMOnlyMCPServer
@@ -754,9 +784,25 @@ func (m *testMCPClientManager) DescribeDMOnlyMCPServers(_ context.Context, _ mcp
 	return described
 }
 
-func (m *testMCPClientManager) GetToolsWithSelection(_ context.Context, _ mcp.CatalogRequest, selection mcp.ToolSelection) ([]llm.Tool, *mcp.Errors) {
+func (m *testMCPClientManager) MintScopedSession(ctx context.Context, req mcp.ScopedSessionRequest) (*mcp.ScopedRun, error) {
+	if m.scoped == nil {
+		return nil, mcp.ErrScopedSessionsUnavailable
+	}
+	return m.scoped.MintScopedSession(ctx, req)
+}
+
+func (m *testMCPClientManager) ScopedSessionsAvailable() bool {
+	return m.scoped != nil && m.scoped.ScopedSessionsAvailable()
+}
+
+func (m *testMCPClientManager) GetToolsWithSelection(_ context.Context, req mcp.CatalogRequest, selection mcp.ToolSelection) ([]llm.Tool, *mcp.Errors) {
 	if m.onGetTools != nil {
 		m.onGetTools()
+	}
+	if req.Scoped != nil {
+		m.scopedCatalogs.Add(1)
+	} else {
+		m.unscopedCatalogs.Add(1)
 	}
 
 	tools := make([]llm.Tool, 0, len(m.tools))
