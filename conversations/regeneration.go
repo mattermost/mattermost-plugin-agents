@@ -159,7 +159,7 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		return fmt.Errorf("unable to get user to regen post: %w", err)
 	}
 
-	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: user, channel: channel, conv: conv, post: post})
+	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: user, channel: channel, conv: conv, post: post, requesterActing: true})
 	if err != nil {
 		return err
 	}

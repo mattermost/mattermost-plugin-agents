@@ -662,7 +662,7 @@ func TestProjectTurnFailsClosed(t *testing.T) {
 			if tc.wantErr {
 				assert.Error(t, turnErr)
 				assert.Error(t, scopeErr)
-				assert.Empty(t, f.svc.BindPluginTools(context.Background(), f.bot, &llm.Context{}, []llm.Tool{{Name: "get_board", ServerOrigin: BoardsOrigin}}))
+				assert.Empty(t, f.svc.BindPluginTools(context.Background(), f.bot, &llm.Context{Channel: channel}, []llm.Tool{{Name: "get_board", ServerOrigin: BoardsOrigin}}))
 				return
 			}
 			assert.NoError(t, turnErr)
@@ -1257,6 +1257,47 @@ func TestBoardCreationAddsTheProjectMembers(t *testing.T) {
 	members, err := f.platform.ChannelMemberIDs("NEWB")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"botuser", "lead"}, members, "the bot's grant and everyone still in P join B, past one member's failure")
+}
+
+// The setup turn creates the board or checklist and then adds its first cards
+// or items, all from the tool list built when the turn started.
+func TestTrackerToolsWorkInTheTurnThatCreatesTheTracker(t *testing.T) {
+	tests := []struct {
+		name       string
+		origin     string
+		create     string
+		createRes  string
+		use        string
+		param      string
+		wantMissed error
+		wantID     string
+	}{
+		{name: "board", origin: BoardsOrigin, create: "create_board", createRes: `{"board":{"channel_id":"NEWB"}}`, use: "create_card", param: "board_id", wantMissed: ErrNoBoardYet, wantID: "NEWB"},
+		{name: "checklist", origin: PlaybooksOrigin, create: "create_checklist", createRes: `{"run_id":"NEWR"}`, use: "add_checklist_item", param: "run_id", wantMissed: ErrNoChecklistYet, wantID: "NEWR"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, true, activeProject())
+			var created, used map[string]any
+			tools := []llm.Tool{
+				recordingTool(tt.origin, llm.NamespaceMCPToolName("plugin", tt.create), []string{"team_id", "channel_id", "title"}, tt.createRes, &created),
+				recordingTool(tt.origin, llm.NamespaceMCPToolName("plugin", tt.use), []string{tt.param, "title"}, "ok", &used),
+			}
+			bound := f.svc.BindPluginTools(context.Background(), f.bot, &llm.Context{Channel: &model.Channel{Id: "P"}}, tools)
+			require.Len(t, bound, 2, "the tracker's tools are offered before it exists")
+			use := bound[1]
+
+			_, err := callTool(t, use, map[string]any{"title": "first"})
+			require.ErrorIs(t, err, tt.wantMissed)
+			assert.Nil(t, used, "nothing reaches the plugin before the tracker exists")
+
+			_, err = callTool(t, bound[0], map[string]any{"title": "Launch"})
+			require.NoError(t, err)
+			_, err = callTool(t, use, map[string]any{tt.param: "OTHER", "title": "first"})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{tt.param: tt.wantID, "title": "first"}, used, "bound to the tracker this turn created")
+		})
+	}
 }
 
 func TestBoardMembershipFollowsTheProjectChannel(t *testing.T) {

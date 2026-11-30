@@ -117,6 +117,31 @@ func (c *fakeMMClient) CreatePost(post *model.Post) error {
 	return nil
 }
 
+// latestReply returns the last version of the newest reply posted under
+// rootID.
+func (c *fakeMMClient) latestReply(rootID string) *model.Post {
+	var reply *model.Post
+	for _, post := range slices.Concat(c.createdPosts, c.updatedPosts) {
+		if post.RootId != rootID {
+			continue
+		}
+		if reply == nil || post.Id == reply.Id || post.CreateAt >= reply.CreateAt {
+			reply = post
+		}
+	}
+	return reply
+}
+
+// setPosts makes posts readable with GetPost.
+func (c *fakeMMClient) setPosts(posts ...*model.Post) {
+	if c.posts == nil {
+		c.posts = map[string]*model.Post{}
+	}
+	for _, post := range posts {
+		c.posts[post.Id] = post
+	}
+}
+
 func (c *fakeMMClient) DeletePost(string) error {
 	return nil
 }

@@ -78,6 +78,13 @@ var cursorAgentTools = map[string]bool{
 	"get_agent_conversation": true,
 }
 
+// ErrNoBoardYet and ErrNoChecklistYet are returned by a board or checklist
+// tool called before the project has one.
+var (
+	ErrNoBoardYet     = errors.New("the project has no board yet: create it with create_board first")
+	ErrNoChecklistYet = errors.New("the project has no checklist yet: create it with create_checklist first")
+)
+
 // ErrNotInRunThread is returned when create_agent is called outside a run
 // thread that has no Cursor agent yet.
 var ErrNotInRunThread = errors.New("start the Cursor agent in its run thread: open one with start_cursor_thread first")
@@ -242,12 +249,16 @@ func (b *Binder) bindBoards(tool llm.Tool, name string) (llm.Tool, bool) {
 	switch {
 	case boardBoundTools[name]:
 		if boardID == "" {
-			return llm.Tool{}, false
+			return b.bindOnceLinked(tool, "board_id", projectBoard, ErrNoBoardYet), true
 		}
 		return tool.WithBoundParams(map[string]any{"board_id": boardID}), true
 	case boardCardTools[name]:
 		if boardID == "" {
-			return llm.Tool{}, false
+			param := ""
+			if schemaHasProperty(tool.Schema, "board_id") {
+				param = "board_id"
+			}
+			return b.bindOnceLinked(tool, param, projectBoard, ErrNoBoardYet), true
 		}
 		if schemaHasProperty(tool.Schema, "board_id") {
 			return tool.WithBoundParams(map[string]any{"board_id": boardID}), true
@@ -281,7 +292,7 @@ func (b *Binder) bindPlaybooks(tool llm.Tool, name string) (llm.Tool, bool) {
 	switch {
 	case playbookRunTools[name]:
 		if runID == "" {
-			return llm.Tool{}, false
+			return b.bindOnceLinked(tool, "run_id", projectRun, ErrNoChecklistYet), true
 		}
 		return tool.WithBoundParams(map[string]any{"run_id": runID}), true
 	case name == "create_checklist":
@@ -438,6 +449,41 @@ func turnThreadRoot(llmCtx *llm.Context) string {
 		return ""
 	}
 	return llmCtx.ToolCatalog.ScopedTurn.ThreadRootID
+}
+
+func projectBoard(p *store.Project) string { return p.BoardChannelID }
+func projectRun(p *store.Project) string   { return p.PlaybookRunID }
+
+// bindOnceLinked offers a tool that acts on the project's board or checklist
+// before the project has it, so the turn that creates it can use it next.
+// The link is read at call time and, when param is set, bound to param.
+func (b *Binder) bindOnceLinked(tool llm.Tool, param string, link func(*store.Project) string, missing error) llm.Tool {
+	original := tool
+	if param != "" {
+		tool = tool.WithBoundParams(map[string]any{param: ""})
+	}
+	tool.Resolver = func(ctx context.Context, llmCtx *llm.Context, args llm.ToolArgumentGetter) (string, error) {
+		if original.Resolver == nil || b.callbacks.Current == nil {
+			return "", ErrToolOutsideProject
+		}
+		current, err := b.callbacks.Current(b.project.ChannelID)
+		if err != nil {
+			return "", fmt.Errorf("failed to check the project: %w", err)
+		}
+		if !current.Live() {
+			return "", ErrToolOutsideProject
+		}
+		id := link(current)
+		if id == "" {
+			return "", missing
+		}
+		resolver := original.Resolver
+		if param != "" {
+			resolver = original.WithBoundParams(map[string]any{param: id}).Resolver
+		}
+		return resolver(ctx, llmCtx, args)
+	}
+	return tool
 }
 
 // onceOnly lets a create tool succeed at most once per project: once per

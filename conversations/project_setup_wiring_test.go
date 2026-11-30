@@ -22,7 +22,9 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
@@ -84,39 +86,10 @@ func TestProjectSetupThreadRunsChannelAdminWritesWithoutApproval(t *testing.T) {
 					dmMakeTextStream("Renamed."),
 				}
 			}
-			env := setupScopedTestEnv(t, channel, scopedEnvOpts{projectAgent: true}, responses...)
-			env.builder.SetProjectRuntime(projectRunRuntime{})
-
-			backend := &setupBackend{agent: env.botConfig}
-			backend.agent.ServiceID = "svc-1"
-			configs := agentconfig.New(agentconfig.Deps{
-				Store: backend, Settings: backend, License: backend, Access: backend, Accounts: backend,
-				References: backend, Notifier: backend, Authorizer: channelAdminAuthorizer{admins: tt.admins}, Logger: backend,
-			})
-			promptsManager, err := llm.NewPrompts(prompts.PromptsFolder)
+			env, backend := setupProjectSetupEnv(t, channel, tt.admins, scopedEnvOpts{projectAgent: true}, responses...)
+			_, err := startProjectSetupThread(env, channel, true)
 			require.NoError(t, err)
-			setup := agentsetup.New(agentsetup.Deps{
-				Configs: configs, Threads: env.conversations, Bots: singleBot{bot: env.bot}, Store: backend,
-				Config: backend, License: enterprisetest.CheckerAt(enterprise.LevelEnterprise), Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
-			})
-			setup.RegisterExtension(channelAdminExtension{admins: tt.admins})
-			env.conversations.RegisterOperation(llm.OperationAgentSetup, setup)
-
-			_, err = env.conversations.StartAgentThread(context.Background(), conversations.AgentThreadRequest{
-				Bot:              env.bot,
-				User:             env.mm.users[scopedUserID],
-				Channel:          channel,
-				Operation:        llm.OperationAgentSetup,
-				Message:          "Setting up **Launch**.",
-				Instruction:      "Set up this project from its purpose.",
-				RequesterPresent: true,
-			})
-			require.NoError(t, err)
-			select {
-			case <-env.streaming.finished:
-			case <-time.After(10 * time.Second):
-				require.FailNow(t, "the setup turn did not finish")
-			}
+			awaitStreamFinished(t, env, "the setup turn")
 
 			env.lm.mu.Lock()
 			requests := slices.Clone(env.lm.requests)
@@ -144,6 +117,150 @@ func TestProjectSetupThreadRunsChannelAdminWritesWithoutApproval(t *testing.T) {
 			require.NotNil(t, toolResult[0].Shared)
 			assert.True(t, *toolResult[0].Shared)
 		})
+	}
+}
+
+// setupProjectSetupEnv is a project channel whose agent runs setup threads
+// with the production setup service, trusting admins with its setup.
+func setupProjectSetupEnv(t *testing.T, channel *model.Channel, admins []string, opts scopedEnvOpts, responses ...*llm.TextStreamResult) (*scopedTestEnv, *setupBackend) {
+	t.Helper()
+	env := setupScopedTestEnv(t, channel, opts, responses...)
+	env.builder.SetProjectRuntime(projectRunRuntime{})
+
+	backend := &setupBackend{agent: env.botConfig}
+	backend.agent.ServiceID = "svc-1"
+	configs := agentconfig.New(agentconfig.Deps{
+		Store: backend, Settings: backend, License: backend, Access: backend, Accounts: backend,
+		References: backend, Notifier: backend, Authorizer: channelAdminAuthorizer{admins: admins}, Logger: backend,
+	})
+	promptsManager, err := llm.NewPrompts(prompts.PromptsFolder)
+	require.NoError(t, err)
+	setup := agentsetup.New(agentsetup.Deps{
+		Configs: configs, Threads: env.conversations, Bots: singleBot{bot: env.bot}, Store: backend,
+		Config: backend, License: enterprisetest.CheckerAt(enterprise.LevelEnterprise), Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
+	})
+	setup.RegisterExtension(channelAdminExtension{admins: admins})
+	env.conversations.RegisterOperation(llm.OperationAgentSetup, setup)
+	return env, backend
+}
+
+// startProjectSetupThread starts the setup thread the create dialog starts.
+func startProjectSetupThread(env *scopedTestEnv, channel *model.Channel, requesterPresent bool) (*conversations.AgentThread, error) {
+	return env.conversations.StartAgentThread(context.Background(), conversations.AgentThreadRequest{
+		Bot:              env.bot,
+		User:             env.mm.users[scopedUserID],
+		Channel:          channel,
+		Operation:        llm.OperationAgentSetup,
+		Message:          "Setting up **Launch**.",
+		Instruction:      "Set up this project from its purpose.",
+		RequesterPresent: requesterPresent,
+	})
+}
+
+func awaitStreamFinished(t *testing.T, env *scopedTestEnv, what string) {
+	t.Helper()
+	select {
+	case <-env.streaming.finished:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, what+" did not finish")
+	}
+}
+
+// The creator answering the setup question, or regenerating a setup reply,
+// is still the person who started the thread: the continuation keeps the
+// setup and other attended tools of the first turn. A thread the agent
+// started unattended stays unattended.
+func TestProjectSetupThreadStaysAttendedForTheCreatorsDecisions(t *testing.T) {
+	question := llm.ToolCall{
+		ID: "q-1", Name: mmtools.AskUserQuestionToolName,
+		Arguments: json.RawMessage(`{"question":"What does done look like?","options":[{"label":"Full UI parity"},{"label":"Core tools"}]}`),
+	}
+	tests := []struct {
+		name       string
+		responses  []*llm.TextStreamResult
+		unattended bool
+		seed       func(t *testing.T, env *scopedTestEnv, reply *model.Post)
+		act        func(env *scopedTestEnv, reply *model.Post) error
+	}{
+		{
+			name:      "answering the setup question",
+			responses: []*llm.TextStreamResult{dmMakeToolCallStream([]llm.ToolCall{question}), dmMakeTextStream("Charter written.")},
+			seed:      persistPendingQuestion(question),
+			act: func(env *scopedTestEnv, reply *model.Post) error {
+				answers := map[string]mmtools.UserInteractionAnswer{"q-1": {Selected: []string{"Full UI parity"}}}
+				return env.conversations.HandleToolCall(context.Background(), scopedUserID, reply, env.channel, []string{"q-1"}, answers)
+			},
+		},
+		{
+			name:      "regenerating the setup reply",
+			responses: []*llm.TextStreamResult{dmMakeTextStream("Charter written."), dmMakeTextStream("Charter rewritten.")},
+			act: func(env *scopedTestEnv, reply *model.Post) error {
+				return env.conversations.HandleRegenerate(context.Background(), scopedUserID, reply, env.channel)
+			},
+		},
+		{
+			name:       "regenerating a reply in a thread started unattended",
+			unattended: true,
+			responses:  []*llm.TextStreamResult{dmMakeTextStream("Done."), dmMakeTextStream("Done again.")},
+			act: func(env *scopedTestEnv, reply *model.Post) error {
+				return env.conversations.HandleRegenerate(context.Background(), scopedUserID, reply, env.channel)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "launch"}
+			opts := scopedEnvOpts{projectAgent: true, builtinTools: []llm.Tool{mmtools.NewAskUserQuestionTool()}}
+			env, _ := setupProjectSetupEnv(t, channel, []string{scopedUserID}, opts, tt.responses...)
+
+			thread, err := startProjectSetupThread(env, channel, !tt.unattended)
+			require.NoError(t, err)
+			awaitStreamFinished(t, env, "the setup turn")
+
+			reply := env.mm.latestReply(thread.RootPost.Id)
+			require.NotNil(t, reply)
+			env.mm.setPosts(thread.RootPost, reply)
+			if tt.seed != nil {
+				tt.seed(t, env, reply)
+			}
+
+			require.NoError(t, tt.act(env, reply))
+			awaitStreamFinished(t, env, "the continuation")
+
+			env.lm.mu.Lock()
+			requests := slices.Clone(env.lm.requests)
+			env.lm.mu.Unlock()
+			require.Len(t, requests, 2)
+			continuation := requests[1].Context
+			names := visibleToolNames(continuation)
+			if tt.unattended {
+				assert.False(t, continuation.ToolCatalog.InteractiveUserPresent)
+				assert.NotContains(t, names, agentsetup.ToolCompleteSetup)
+				return
+			}
+			assert.True(t, continuation.ToolCatalog.InteractiveUserPresent, "the creator is present for their own decision")
+			for _, name := range []string{agentsetup.ToolCompleteSetup, agentsetup.ToolSetMyDisplayName, agentsetup.ToolUpdateMyInstructions} {
+				assert.Contains(t, names, name)
+			}
+		})
+	}
+}
+
+// persistPendingQuestion stores the reply's unanswered question, as the
+// streaming service does when a run stops for the user's decision.
+func persistPendingQuestion(call llm.ToolCall) func(t *testing.T, env *scopedTestEnv, reply *model.Post) {
+	return func(t *testing.T, env *scopedTestEnv, reply *model.Post) {
+		t.Helper()
+		convs := allConversations(env.convStore)
+		require.Len(t, convs, 1)
+		content, err := json.Marshal([]conversation.ContentBlock{{
+			Type: conversation.BlockTypeToolUse, ID: call.ID, Name: call.Name, Input: call.Arguments,
+			Status: conversation.StatusPending, UserInteraction: llm.UserInteractionSelect, Shared: new(false),
+		}})
+		require.NoError(t, err)
+		require.NoError(t, env.convStore.CreateTurnAutoSequence(&store.Turn{
+			ID: model.NewId(), ConversationID: convs[0].ID, PostID: &reply.Id, Role: "assistant", Content: content,
+		}))
 	}
 }
 

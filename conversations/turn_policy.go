@@ -50,6 +50,10 @@ type turnRequest struct {
 	// requesterPresent marks the first turn of an agent-posted channel thread
 	// user just started and is looking at; see AgentThreadRequest.
 	requesterPresent bool
+	// requesterActing marks a request the conversation's requester just made
+	// on one of its runs: a tool decision, an answer, or a regenerate. A run
+	// of a thread started with requesterPresent stays attended for it.
+	requesterActing bool
 }
 
 // turnPolicy is the resolved behavior of one turn. Every entry point that
@@ -140,7 +144,14 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 		p.toolsEnabled = true
 		p.interactive = initiator != nil && initiatingUser != nil && !isAutomatedInvoker(initiator, initiatingUser)
 	} else {
-		if initiator == nil && req.requesterPresent {
+		present := req.requesterPresent
+		if initiator == nil && !present && req.requesterActing {
+			var err error
+			if present, err = c.startedWithRequesterPresent(req.conv, req.user); err != nil {
+				return nil, err
+			}
+		}
+		if initiator == nil && present {
 			p.setPresentRequesterTools()
 		} else {
 			p.setChannelRunTools(initiator, initiatingUser)
@@ -201,6 +212,23 @@ func (p *turnPolicy) setChannelRunTools(initiator *model.Post, initiatingUser *m
 func (p *turnPolicy) setPresentRequesterTools() {
 	p.toolsEnabled = p.c.channelMentionToolCallingEnabled()
 	p.interactive = true
+}
+
+// startedWithRequesterPresent reports whether conv's thread is one the agent
+// posted for user with AgentThreadRequest.RequesterPresent.
+func (c *Conversations) startedWithRequesterPresent(conv *store.Conversation, user *model.User) (bool, error) {
+	if conv == nil || conv.RootPostID == nil || user == nil || conv.UserID != user.Id {
+		return false, nil
+	}
+	root, err := c.mmClient.GetPost(*conv.RootPostID)
+	if mmapi.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to get the thread's root post: %w", err)
+	}
+	present, _ := root.GetProp(AgentThreadRequesterPresentProp).(bool)
+	return present && root.UserId == conv.BotID && root.DeleteAt == 0, nil
 }
 
 // runInitiator returns the post that started the run which produced post,

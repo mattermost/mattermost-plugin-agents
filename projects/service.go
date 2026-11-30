@@ -1183,10 +1183,10 @@ func (s *Service) Scope(_ context.Context, bot *bots.Bot, channel *model.Channel
 // BindPluginTools implements llmcontext.ProjectRuntime.
 func (s *Service) BindPluginTools(_ context.Context, bot *bots.Bot, llmCtx *llm.Context, tools []llm.Tool) []llm.Tool {
 	project, err := s.liveProjectFor(bot)
-	if err != nil {
+	if err != nil || llmCtx == nil || llmCtx.Channel == nil || llmCtx.Channel.Id != project.ChannelID {
 		return nil
 	}
-	interactive := llmCtx != nil && llmCtx.ToolCatalog.InteractiveUserPresent
+	interactive := llmCtx.ToolCatalog.InteractiveUserPresent
 	return NewBinder(project, interactive, s.binderCallbacks(bot)).Bind(tools)
 }
 

@@ -166,7 +166,7 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 	if err != nil {
 		return fail(fmt.Errorf("unable to get user: %w", err))
 	}
-	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: user, channel: channel, conv: conv, post: post})
+	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: user, channel: channel, conv: conv, post: post, requesterActing: true})
 	if err != nil {
 		return fail(err)
 	}

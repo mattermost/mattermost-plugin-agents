@@ -201,6 +201,8 @@ type scopedEnvOpts struct {
 	// projectAgent makes the agent the project agent of the channel, with a
 	// gate that admits the turn and no project runtime to scope its session.
 	projectAgent bool
+	// builtinTools are offered by the built-in tool provider.
+	builtinTools []llm.Tool
 }
 
 func setupScopedTestEnv(t *testing.T, channel *model.Channel, opts scopedEnvOpts, llmResponses ...*llm.TextStreamResult) *scopedTestEnv {
@@ -262,7 +264,7 @@ func setupScopedTestEnv(t *testing.T, channel *model.Channel, opts scopedEnvOpts
 	for _, name := range opts.namedBuiltins {
 		enabledTools = append(enabledTools, llm.EnabledMCPTool{ServerOrigin: llm.BuiltinToolsOrigin, ToolName: name})
 	}
-	var toolProvider llmcontext.ToolProvider = &testToolProvider{}
+	var toolProvider llmcontext.ToolProvider = &testToolProvider{tools: opts.builtinTools}
 	if opts.webSearchURL != "" {
 		webSearch := mmtools.NewWebSearchService(func() *config.Config {
 			return &config.Config{WebSearch: config.WebSearchConfig{

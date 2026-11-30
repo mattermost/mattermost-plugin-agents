@@ -92,6 +92,11 @@ type AgentThreadRequest struct {
 	SystemPrompt func(llmCtx *llm.Context) (string, error)
 }
 
+// AgentThreadRequesterPresentProp marks the root post of a thread started
+// with RequesterPresent, so the requester's tool decisions, answers, and
+// regenerations on its runs keep the attended tools of its first turn.
+const AgentThreadRequesterPresentProp = "agent_thread_requester_present"
+
 // AgentThread is a started agent thread. Its first turn keeps running in the
 // background after StartAgentThread returns.
 type AgentThread struct {
@@ -158,6 +163,11 @@ func (c *Conversations) StartAgentThread(ctx context.Context, req AgentThreadReq
 	root := &model.Post{ChannelId: channel.Id, Message: req.Message}
 	for key, value := range req.RootProps {
 		root.AddProp(key, value)
+	}
+	if req.RequesterPresent {
+		root.AddProp(AgentThreadRequesterPresentProp, true)
+	} else {
+		root.DelProp(AgentThreadRequesterPresentProp)
 	}
 	turnReq := turnRequest{bot: req.Bot, user: req.User, channel: channel, operation: req.Operation, requesterPresent: req.RequesterPresent}
 	if req.PostAsUser {
