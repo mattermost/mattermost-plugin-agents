@@ -1039,6 +1039,7 @@ func TestCreateProjectFailureUndoesEverything(t *testing.T) {
 			}
 			assert.Equal(t, []string{"agent"}, f.store.deleted)
 			assert.Equal(t, []string{"botuser"}, f.platform.deactivated)
+			assert.Equal(t, []string{channelID}, f.platform.archived, "the channel the create made is archived")
 			assert.Equal(t, []string{"T"}, f.platform.removedTeams, "the team grant is revoked")
 			assert.Empty(t, f.platform.admins, "the channel admin grant is revoked")
 		})

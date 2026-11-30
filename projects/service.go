@@ -234,8 +234,8 @@ type CreateRequest struct {
 	CreatedFrom string `json:"-"`
 }
 
-// CreateProject creates the project channel, its hidden agent, and starts the
-// setup thread. Any failure before the project is recorded undoes it.
+// CreateProject creates the project channel, its agent, and starts the setup
+// thread. A failure undoes it, archiving a channel it created.
 func (s *Service) CreateProject(ctx context.Context, actorID string, req CreateRequest) (project *store.Project, err error) {
 	if !s.enabled() || s.deps.Config.ProjectDefaultServiceID() == "" {
 		return nil, ErrDisabled
@@ -250,6 +250,18 @@ func (s *Service) CreateProject(ctx context.Context, actorID string, req CreateR
 	channel, err := s.projectChannel(actor, req)
 	if err != nil {
 		return nil, err
+	}
+	if req.ChannelID == "" {
+		// A channel this call created doesn't outlive a failed create; one
+		// the actor created and attached is theirs to keep.
+		defer func() {
+			if err == nil {
+				return
+			}
+			if archiveErr := s.deps.Platform.ArchiveChannel(channel.Id); archiveErr != nil {
+				s.deps.Platform.LogError("Failed to archive the channel of a failed project create", "channel_id", channel.Id, "error", archiveErr)
+			}
+		}()
 	}
 	createdFrom := req.CreatedFrom
 	if createdFrom == "" {
