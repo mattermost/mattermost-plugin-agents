@@ -29,7 +29,8 @@ jest.mock('@/mm_webapp', () => {
             mockThreadViewerProps(props);
             const renderSend = props.renderSendButton as (b: React.ReactNode) => React.ReactNode;
             return ReactActual.createElement('div', {'data-testid': 'thread-viewer'},
-                ReactActual.createElement('textarea', {'data-testid': 'textbox', onKeyDown: mockHostKeyDown}),
+                ReactActual.createElement('div', {'data-testid': 'comment-create'},
+                    ReactActual.createElement('textarea', {'data-testid': 'textbox', onKeyDown: mockHostKeyDown})),
                 renderSend(ReactActual.createElement('button', {'data-testid': 'host-send'}, 'send')));
         },
     };

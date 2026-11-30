@@ -216,7 +216,8 @@ const paddedRows = css`
 export const HOST_COMPOSER_CONTAINER_CLASS = 'post-create__container AdvancedTextEditor__ctr';
 
 // The host reply composer under a thread (create_comment.tsx).
-const HOST_REPLY_COMPOSER = "[data-testid='comment-create']";
+export const HOST_REPLY_COMPOSER_SELECTOR = "[data-testid='comment-create']";
+const HOST_REPLY_COMPOSER = HOST_REPLY_COMPOSER_SELECTOR;
 
 // The file input of a host composer in the plugin's views: the reply composer's (its wrapper is a
 // `.post-create__container` too) or the new-chat composer's. Not an edited post's editor.

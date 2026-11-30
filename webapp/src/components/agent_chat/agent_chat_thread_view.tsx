@@ -15,7 +15,7 @@ import {useStopGenerating} from './use_stop_generating';
 import {useThreadProfiles} from './use_thread_profiles';
 import {useThreadScroll} from './use_thread_scroll';
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from './agent_chat_surface_context';
-import {CHAT_CONTENT_MAX_WIDTH, hostThreadChatStyles} from './agent_chat_host_styles';
+import {CHAT_CONTENT_MAX_WIDTH, HOST_REPLY_COMPOSER_SELECTOR, hostThreadChatStyles} from './agent_chat_host_styles';
 import {AGENT_HIDDEN_COMPOSER_CONTROLS} from './host_composer_controls';
 import type {AgentNewChatLayout} from './agent_new_chat';
 
@@ -62,8 +62,10 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     // remove send.
     // Sticky: once the composer has shown Stop, posts keep dropping theirs, so the post's Stop does
     // not flash back between the click and the cancel event.
-    const [composerStop, setComposerStop] = useState(false);
-    const markComposerStop = useCallback(() => setComposerStop(true), []);
+    // Keyed by thread, so a view reused for another thread starts without it.
+    const [composerStopRoot, setComposerStopRoot] = useState('');
+    const composerStop = composerStopRoot === rootId;
+    const markComposerStop = useCallback(() => setComposerStopRoot(rootId), [rootId]);
     const surface = useMemo(() => ({...AGENT_CHAT_SURFACE, composerStop}), [composerStop]);
 
     const renderSendButton = useCallback((sendButton: React.ReactNode) => {
@@ -79,7 +81,15 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     // While the agent answers, a send is blocked (Shift+Enter still makes a newline); the draft is
     // kept, and Stop or the end of the answer frees it.
     const blockSendWhileGenerating = useCallback((e: React.KeyboardEvent) => {
-        if (canStop && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (e.target as Element).closest?.('textarea, [role="textbox"]')) {
+        if (!canStop || e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) {
+            return;
+        }
+
+        // Only the reply composer's own textbox, and not while its @mention / emoji list is open
+        // (Enter picks a suggestion there); inline post edits live outside the composer.
+        const target = e.target as Element;
+        const composer = target.closest?.(HOST_REPLY_COMPOSER_SELECTOR);
+        if (composer && target.closest('textarea, [role="textbox"]') && !composer.querySelector('[role="listbox"], .suggestion-list__main')) {
             e.preventDefault();
             e.stopPropagation();
         }
@@ -155,7 +165,7 @@ const StopError = styled.div<{$bottomInset: number}>`
     border-radius: var(--radius-s);
     background: var(--error-text);
     color: var(--button-color);
-    font-size: 12px;
+    font-size: var(--font-size-75);
 `;
 
 const ThreadPane = styled.div<{$layout: AgentNewChatLayout}>`

@@ -743,6 +743,40 @@ test.describe('Agents product view', () => {
         await expect(stoppedPost).not.toContainText(STOP_TAIL);
     });
 
+    test('while the agent replies, Enter still picks an @mention and a regenerate can be stopped again', async ({page}) => {
+        const rootId = await seedThread(STOP_CHAT);
+        await login(page);
+        await page.goto(threadUrl(rootId), {waitUntil: 'domcontentloaded'});
+
+        const thread = page.getByTestId('agent-chat-thread');
+        const reply = replyComposer(page);
+        await expect(reply).toBeEnabled({timeout: 30000});
+        await reply.fill(STOP_PROMPT);
+        await reply.press('Enter');
+
+        const post = thread.getByTestId('llm-bot-post').last();
+        const stop = thread.getByTestId('StopGeneratingButton').or(post.getByTestId('stop-generating-button'));
+        await expect(stop).toBeVisible({timeout: 30000});
+
+        // Mid-answer, Enter in the composer picks the mention rather than being swallowed.
+        await reply.pressSequentially(`@${AIMOCK_BOT_NAME.slice(0, 3)}`);
+        await expect(page.locator('#suggestionList').getByText(`@${AIMOCK_BOT_NAME}`).first()).toBeVisible({timeout: 15000});
+        await reply.press('Enter');
+        await expect(reply).toHaveValue(`@${AIMOCK_BOT_NAME} `);
+        await reply.fill('');
+
+        // Stop once some text has streamed, so the stopped post keeps its Regenerate control.
+        await expect(post).toContainText('A slow reply', {timeout: 30000});
+        await stop.click();
+        await expect(post.getByTestId('llm-bot-generation-stopped')).toBeVisible({timeout: 15000});
+
+        // Regenerating the same post offers Stop again.
+        await post.getByRole('button', {name: /regenerate/i}).click();
+        await expect(stop).toBeVisible({timeout: 30000});
+        await stop.click();
+        await expect(post.getByTestId('llm-bot-generation-stopped')).toBeVisible({timeout: 15000});
+    });
+
     test('a file dropped on the chat goes to the host composer and out with the first message', async ({page}) => {
         await login(page);
         await page.goto(`${mattermost.url()}/plug/mattermost-ai/agents/chat/${botUserId}`, {waitUntil: 'domcontentloaded'});

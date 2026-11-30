@@ -1,12 +1,14 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {useCallback, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 
 import {doStopGenerating} from '@/client';
 
 import {failComposerStop, requestComposerStop} from './composer_stop_requests';
 import {useThreadGeneratingPostId} from './use_thread_generating';
+
+const FAILURE_NOTICE_MS = 5000;
 
 // Stop state for one thread's composer. `generating` is true while the requester's agent is
 // answering in the thread, and drops optimistically on stop. A failed cancel restores it and sets
@@ -17,6 +19,20 @@ export const useStopGenerating = (rootId: string, onStopped?: () => void) => {
     const [stoppedPostId, setStoppedPostId] = useState('');
     const [failedPostId, setFailedPostId] = useState('');
     const inFlight = useRef(new Set<string>());
+
+    // The post left the generating set (its end or cancel event): a later generation of the same
+    // post, such as a regenerate, starts clean.
+    useEffect(() => {
+        if (!postId) {
+            setStoppedPostId('');
+        }
+    }, [postId]);
+
+    // The failure notice goes away on its own.
+    useEffect(() => {
+        const timer = failedPostId ? setTimeout(() => setFailedPostId(''), FAILURE_NOTICE_MS) : 0;
+        return () => clearTimeout(timer);
+    }, [failedPostId]);
 
     const generating = Boolean(postId) && postId !== stoppedPostId;
 
