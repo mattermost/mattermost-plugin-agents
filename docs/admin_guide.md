@@ -84,6 +84,7 @@ Everything is under **Agents > Settings**, in the **General**, **AI services**, 
 | General | Versions to keep per artifact | `channelArtifactVersionsToKeep` | 20 | [Channel artifacts](channel_artifacts.md#turn-it-on) |
 | General | Enable project channels | `enableProjectChannels` | Off | [Project channels](project_channels.md) |
 | General | Project agent service, Project agent model | `projectDefaultServiceID`, `projectDefaultModel` | Empty | [Project channels](project_channels.md#turn-it-on) |
+| General | Provider web search for new project agents | `projectAgentWebSearch` | On | [Project channels](project_channels.md#turn-it-on) |
 | General | Enable Channel Mention Tool Calling (experimental) | `enableChannelMentionToolCalling` | Off | [Control agents in channels](channel_settings.md) |
 | General | Enable ambient auto-replies (experimental) | `enableAmbientAutoReply` | Off | [Control agents in channels](channel_settings.md#ambient-limits-and-cost) |
 | General | Enable agent auto-setup (experimental) | `enableAgentAutoSetup` | Off | [Create and manage agents](managing_agents.md#set-up-an-agent-by-chatting-with-it) |

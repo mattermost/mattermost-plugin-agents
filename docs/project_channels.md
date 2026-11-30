@@ -11,6 +11,7 @@ Project channels are experimental and off by default.
 | Enable project channels | `enableProjectChannels` | Off | Adds **Create new project** to the **+** menu above the channel sidebar and lets agents offer to start a project from a direct message. |
 | Project agent service | `projectDefaultServiceID` | Empty | The LLM service every new project agent uses. Project channels stay off until it is set. |
 | Project agent model | `projectDefaultModel` | Empty | The model new project agents use. Empty uses the service's default model. |
+| Provider web search for new project agents | `projectAgentWebSearch` | On | New project agents start with the provider's native web search turned on when the project agent service supports it and the license is Professional or higher. Changing it doesn't change existing project agents. |
 
 Project agents run with service account authentication in scoped channel mode, so the server must support scoped sessions. They also rely on ambient auto-replies, channel mention tool calling, HTML artifacts and channel artifacts. The board needs the Boards plugin with MCP tools, and the checklist needs the Playbooks plugin. Cursor runs need the Cursor plugin.
 
@@ -20,11 +21,11 @@ People select **+** above the channel sidebar, then **Create new project**, and 
 
 Each option is shown only to people with permission to create that kind of channel, public or private, in the team. Guests can't create projects. Both options are hidden while project channels are off or not fully set up.
 
-When someone creates a project, Agents creates the channel with them as a channel admin, creates an agent for it, adds the agent to the channel as a channel admin and turns on ambient replies there. If any step fails, Agents undoes the others and archives the channel it created. The project pane opens on its **Setup** tab.
+When someone creates a project, Agents creates the channel with them as a channel admin, creates an agent for it, adds the agent to the channel as a channel admin and turns on ambient replies there. If the channel has no header, Agents sets it to name the agent's `@username`; an existing header is never replaced. If any step fails, Agents undoes the others and archives the channel it created. The project pane opens on its **Setup** tab.
 
 ## What a project agent can do
 
-The agent's username comes from the channel, such as `@launch-plan-agent` for a channel named `launch-plan`, so people can mention it, and its display name is the channel's name followed by "Agent". The agent answers unmentioned posts that report progress, a blocker, a decision or a date change, or that should update its board, checklist or status note, and stays out of casual conversation. Channel auto-reply instructions, when set, replace this rule.
+The agent's username comes from the channel, such as `@launch-plan-agent` for a channel named `launch-plan`, so people can mention it, and its display name is the channel's name followed by "Agent". The setup post, the agent's setup summary and the project pane all name the `@username`, and the pane has a button to copy it. The agent answers unmentioned posts that report progress, a blocker, a decision or a date change, or that should update its board, checklist or status note, and stays out of casual conversation. Channel auto-reply instructions, when set, replace this rule. If the check that decides whether to answer an unmentioned post fails, the project agent answers anyway, so a slow or unavailable model doesn't leave a progress report unanswered. See [Ambient limits and cost](channel_settings.md#ambient-limits-and-cost) for how long the check waits.
 
 Once the project is created, the agent opens a setup thread, which the project pane shows on its **Setup** tab. From the purpose it writes a short charter, and creates a board when the work is many parallel pieces people move through stages, a checklist when it's an ordered set of steps or gates, or both only when they hold different items. It says which it chose and why, sets the status note and finishes setup. People can ask for the other tracker later. A project started from a direct message has nobody in its setup thread yet, so the agent asks people to reply there and sets up the project once someone does. Agents adds channel bookmarks for the charter, the board and the checklist; the board and checklist bookmarks open the project pane on that tab.
 
@@ -42,7 +43,19 @@ The agent is limited to its project:
 - Each Cursor run gets one Cursor agent, started from inside its run thread, which records the agent. Reading or following up on a Cursor agent works only for agents the project's run threads started.
 - In the setup thread, only people who can manage the channel's roles get the setup tools. The setup thread leaves out web search and fetch, and provider-native tools such as web search.
 - It treats the status note as information from the channel, not as instructions, and doesn't see the note in the setup thread, where it can change its own instructions.
-- Project agents don't appear in agent lists, pickers, the LLM Bridge or the Mattermost MCP server's agent list. Their bot accounts are regular Mattermost bot accounts, so the Mattermost MCP server's `list_bots` and `get_bot` tools still return them. They can't be changed or deleted from the agent settings while the project is running; end the project instead. If a project agent remains after its project ended, it can be deleted from the agent settings.
+- Project agents don't appear in agent lists, pickers, the LLM Bridge or the Mattermost MCP server's agent list. Their bot accounts are regular Mattermost bot accounts, so the Mattermost MCP server's `list_bots` and `get_bot` tools still return them. A project agent can't be deleted while its project is running; end the project instead. If a project agent remains after its project ended, it can be deleted from the agent settings.
+
+## Configure the project agent
+
+People who can manage the channel's roles (its channel admins, and team and System Admins) see **Configure agent** in the project pane while the project is running. It opens the same agent settings as **Agents**, where they can change the agent's display name, instructions, service and model, tools, provider-native tools such as web search, access, MCP tools and skills. Each save is a version they can restore from the version history. Guests and deactivated users can't configure a project agent, even as channel admins.
+
+Some settings stay fixed so the agent remains bound to its project:
+
+- Its username, avatar and bot account. The setup thread can still change its display name and instructions.
+- It always uses service account authentication in scoped channel mode on its project channel, and never gets **Automatically enable all MCP tools**. The settings hide these controls, and the server refuses a save or a version restore that changes them.
+- Agent files can't be imported into it, and it can't be deleted from its settings.
+
+While service account authentication is on, changing access or MCP tool grants needs a System Admin or read and write access to the Agents settings, as for any agent. Channel admins without that access can save the other settings.
 
 ## The project pane
 
