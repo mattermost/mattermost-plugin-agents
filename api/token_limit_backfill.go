@@ -103,15 +103,16 @@ func (b *TokenLimitBackfiller) Schedule(services []llm.ServiceConfig) {
 }
 
 type tokenLimitUpdate struct {
-	serviceID    string
+	identity     bifrost.ModelListingIdentity
 	defaultModel string
 	limits       bifrost.ModelTokenLimits
 }
 
 // Backfill fetches provider model metadata for eligible services with unset (0)
 // limits, atomically persists any newly discovered limits back into the active
-// configuration (only for fields still at 0 on the same model), and notifies
-// peer nodes. It returns true when the stored configuration was updated.
+// configuration (only for fields still at 0 on the same model and upstream
+// service identity), and notifies peer nodes. It returns true when the stored
+// configuration was updated.
 func (b *TokenLimitBackfiller) Backfill(ctx context.Context, services []llm.ServiceConfig) bool {
 	if b == nil || b.configStore == nil || b.fetcher == nil {
 		return false
@@ -153,7 +154,7 @@ func (b *TokenLimitBackfiller) Backfill(ctx context.Context, services []llm.Serv
 		}
 
 		updates = append(updates, tokenLimitUpdate{
-			serviceID:    svc.ID,
+			identity:     bifrost.ServiceModelListingIdentity(svc),
 			defaultModel: svc.DefaultModel,
 			limits:       limits,
 		})
@@ -172,7 +173,7 @@ func (b *TokenLimitBackfiller) Backfill(ctx context.Context, services []llm.Serv
 		for _, upd := range updates {
 			for i := range next.Services {
 				svc := &next.Services[i]
-				if svc.ID != upd.serviceID || svc.DefaultModel != upd.defaultModel {
+				if bifrost.ServiceModelListingIdentity(*svc) != upd.identity || svc.DefaultModel != upd.defaultModel {
 					continue
 				}
 				if svc.InputTokenLimit == 0 && upd.limits.InputTokenLimit > 0 {

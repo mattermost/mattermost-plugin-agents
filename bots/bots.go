@@ -34,8 +34,9 @@ import (
 
 // botOwnerID owns the Mattermost bot accounts the plugin creates.
 const (
-	botOwnerID             = "mattermost-ai"
-	agentModelFetchTimeout = 5 * time.Second
+	botOwnerID              = "mattermost-ai"
+	agentModelFetchTimeout  = 5 * time.Second
+	maxModelFetchRetryLoops = 3
 )
 
 type Config interface {
@@ -472,26 +473,49 @@ func (b *MMBots) EnsureBots() error {
 
 	// Pre-fetch model lists for services that have agents overriding BotConfig.Model
 	// before taking the cluster mutex or ensureMu so network I/O stays outside locks.
-	fetchedModels := b.fetchModelsForOverrideServices(lifecycle.Context(), optimisticBotCfgs, optimisticServiceCfgs)
+	// If a concurrent update changes a service's endpoint/type/credentials (or adds a
+	// new override) before we acquire the locks, release the locks, fetch for the new
+	// snapshot, and retry.
+	fetchedModels := b.fetchModelsForOverrideServices(lifecycle.Context(), optimisticBotCfgs, optimisticServiceCfgs, nil)
 
 	mtx, err := cluster.NewMutex(b.ensureBotsClusterMutex, "ai_ensure_bots")
 	if err != nil {
 		return fmt.Errorf("failed to create mutex: %w", err)
 	}
-	mtx.Lock()
-	defer mtx.Unlock()
-	b.ensureMu.Lock()
-	defer b.ensureMu.Unlock()
 
-	// Re-check after acquiring lock - another node may have already handled this
-	currentBotCfgs, activeDBBots, currentServiceCfgs, unchanged, err := b.snapshotForEnsure()
-	if err != nil {
-		return err
+	var (
+		currentBotCfgs     []llm.BotConfig
+		activeDBBots       dbAgentBotSet
+		currentServiceCfgs map[string]llm.ServiceConfig
+	)
+	for attempt := 0; ; attempt++ {
+		mtx.Lock()
+		b.ensureMu.Lock()
+
+		// Re-check after acquiring lock - another node may have already handled this
+		currentBotCfgs, activeDBBots, currentServiceCfgs, unchanged, err = b.snapshotForEnsure()
+		if err != nil {
+			b.ensureMu.Unlock()
+			mtx.Unlock()
+			return err
+		}
+		if unchanged {
+			b.ensureMu.Unlock()
+			mtx.Unlock()
+			b.pluginAPI.Log.Debug("EnsureBots: skipping after lock - bot/service configuration unchanged")
+			return nil
+		}
+
+		if attempt < maxModelFetchRetryLoops && b.hasUnfetchedOverrideServices(currentBotCfgs, currentServiceCfgs, fetchedModels) {
+			b.ensureMu.Unlock()
+			mtx.Unlock()
+			fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), currentBotCfgs, currentServiceCfgs, fetchedModels)
+			continue
+		}
+		break
 	}
-	if unchanged {
-		b.pluginAPI.Log.Debug("EnsureBots: skipping after lock - bot/service configuration unchanged")
-		return nil
-	}
+	defer mtx.Unlock()
+	defer b.ensureMu.Unlock()
 
 	previousMMBots, err := b.pluginAPI.Bot.List(0, 1000, pluginapi.BotOwner(botOwnerID), pluginapi.BotIncludeDeleted())
 	if err != nil {
@@ -701,30 +725,49 @@ func (b *MMBots) RefreshAgent(agentID string) error {
 	}
 
 	// Pre-fetch override model limits outside ensureMu so network I/O does not
-	// block concurrent rebuilds.
-	var fetchedModels map[string][]llm.ModelInfo
-	if b.config != nil {
-		if preBots, _, preServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
-			for _, cfg := range preBots {
-				if cfg.ID == agentID {
-					fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), []llm.BotConfig{cfg}, preServices)
-					break
+	// block concurrent rebuilds; retry if a concurrent config/agent update
+	// changes the service identity before we take ensureMu.
+	var fetchedModels map[bifrost.ModelListingIdentity][]llm.ModelInfo
+	for attempt := 0; ; attempt++ {
+		if b.config != nil && attempt == 0 {
+			if preBots, _, preServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
+				for _, cfg := range preBots {
+					if cfg.ID == agentID {
+						fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), []llm.BotConfig{cfg}, preServices, fetchedModels)
+						break
+					}
 				}
 			}
 		}
+
+		b.ensureMu.Lock()
+		if attempt < maxModelFetchRetryLoops && b.config != nil {
+			if lockedBots, _, lockedServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
+				var target []llm.BotConfig
+				for _, cfg := range lockedBots {
+					if cfg.ID == agentID {
+						target = []llm.BotConfig{cfg}
+						break
+					}
+				}
+				if len(target) > 0 && b.hasUnfetchedOverrideServices(target, lockedServices, fetchedModels) {
+					b.ensureMu.Unlock()
+					fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), target, lockedServices, fetchedModels)
+					continue
+				}
+			}
+		}
+
+		bot, err := b.rebuildAgentBot(agentID, fetchedModels)
+		b.replaceAgentBot(agentID, bot)
+		b.ensureMu.Unlock()
+		return err
 	}
-
-	b.ensureMu.Lock()
-	defer b.ensureMu.Unlock()
-
-	bot, err := b.rebuildAgentBot(agentID, fetchedModels)
-	b.replaceAgentBot(agentID, bot)
-	return err
 }
 
 // rebuildAgentBot returns agentID's freshly synced bot, or nil when the agent
 // is not an active DB-backed agent.
-func (b *MMBots) rebuildAgentBot(agentID string, fetchedModels map[string][]llm.ModelInfo) (*Bot, error) {
+func (b *MMBots) rebuildAgentBot(agentID string, fetchedModels map[bifrost.ModelListingIdentity][]llm.ModelInfo) (*Bot, error) {
 	if b.config == nil {
 		return nil, fmt.Errorf("refresh agent %s: bots are not configured", agentID)
 	}
@@ -815,19 +858,14 @@ func (b *MMBots) ensureDefaultProfileImage(bot *Bot, user *model.User) {
 	}
 }
 
-// fetchModelsForOverrideServices fetches model metadata once per unique
-// service that has at least one agent overriding BotConfig.Model to a model
-// different from the service's default. Callers invoke this outside locks.
-func (b *MMBots) fetchModelsForOverrideServices(
-	ctx context.Context,
+func (b *MMBots) hasUnfetchedOverrideServices(
 	botCfgs []llm.BotConfig,
 	services map[string]llm.ServiceConfig,
-) map[string][]llm.ModelInfo {
+	fetched map[bifrost.ModelListingIdentity][]llm.ModelInfo,
+) bool {
 	if b.modelFetcher == nil {
-		return nil
+		return false
 	}
-
-	var fetched map[string][]llm.ModelInfo
 	for _, botCfg := range botCfgs {
 		if botCfg.Model == "" {
 			continue
@@ -836,7 +874,36 @@ func (b *MMBots) fetchModelsForOverrideServices(
 		if !ok || botCfg.Model == svc.DefaultModel || !bifrost.SupportsModelLimitAutoDetect(svc) {
 			continue
 		}
-		if _, already := fetched[svc.ID]; already {
+		if _, already := fetched[bifrost.ServiceModelListingIdentity(svc)]; !already {
+			return true
+		}
+	}
+	return false
+}
+
+// fetchModelsForOverrideServices fetches model metadata once per unique
+// service identity that has at least one agent overriding BotConfig.Model to a
+// model different from the service's default. Callers invoke this outside locks.
+func (b *MMBots) fetchModelsForOverrideServices(
+	ctx context.Context,
+	botCfgs []llm.BotConfig,
+	services map[string]llm.ServiceConfig,
+	fetched map[bifrost.ModelListingIdentity][]llm.ModelInfo,
+) map[bifrost.ModelListingIdentity][]llm.ModelInfo {
+	if b.modelFetcher == nil {
+		return fetched
+	}
+
+	for _, botCfg := range botCfgs {
+		if botCfg.Model == "" {
+			continue
+		}
+		svc, ok := services[botCfg.ServiceID]
+		if !ok || botCfg.Model == svc.DefaultModel || !bifrost.SupportsModelLimitAutoDetect(svc) {
+			continue
+		}
+		identity := bifrost.ServiceModelListingIdentity(svc)
+		if _, already := fetched[identity]; already {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -847,7 +914,7 @@ func (b *MMBots) fetchModelsForOverrideServices(
 		models, err := b.modelFetcher(fetchCtx, svc)
 		cancel()
 		if fetched == nil {
-			fetched = make(map[string][]llm.ModelInfo)
+			fetched = make(map[bifrost.ModelListingIdentity][]llm.ModelInfo)
 		}
 		if err != nil {
 			if b.pluginAPI != nil {
@@ -858,19 +925,19 @@ func (b *MMBots) fetchModelsForOverrideServices(
 					"error", err.Error(),
 				)
 			}
-			fetched[svc.ID] = nil
+			fetched[identity] = nil
 			continue
 		}
-		fetched[svc.ID] = models
+		fetched[identity] = models
 	}
 	return fetched
 }
 
-func resolveModelOverrideLimits(botCfg llm.BotConfig, configuredService llm.ServiceConfig, fetched map[string][]llm.ModelInfo) bifrost.ModelTokenLimits {
+func resolveModelOverrideLimits(botCfg llm.BotConfig, configuredService llm.ServiceConfig, fetched map[bifrost.ModelListingIdentity][]llm.ModelInfo) bifrost.ModelTokenLimits {
 	if botCfg.Model == "" || botCfg.Model == configuredService.DefaultModel {
 		return bifrost.ModelTokenLimits{}
 	}
-	models := fetched[configuredService.ID]
+	models := fetched[bifrost.ServiceModelListingIdentity(configuredService)]
 	if len(models) == 0 {
 		return bifrost.ModelTokenLimits{}
 	}

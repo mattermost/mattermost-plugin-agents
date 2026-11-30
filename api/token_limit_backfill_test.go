@@ -246,6 +246,64 @@ func TestTokenLimitBackfillerBehavior(t *testing.T) {
 			wantFetchCalled: true,
 		},
 		{
+			name: "aborts write if apiURL changed concurrently during fetch with same ID and model",
+			initial: llm.ServiceConfig{
+				ID:           "svc1",
+				Type:         llm.ServiceTypeOpenAICompatible,
+				APIURL:       "http://old-vllm:8000/v1",
+				DefaultModel: "shared-model",
+			},
+			concurrentEdit: func(cfg *config.Config) {
+				cfg.Services[0].APIURL = "http://new-vllm:8000/v1"
+			},
+			fetched: []llm.ModelInfo{
+				{ID: "shared-model", InputTokenLimit: intPtr(16384), OutputTokenLimit: intPtr(2048)},
+			},
+			wantUpdated:     false,
+			wantInput:       0,
+			wantOutput:      0,
+			wantFetchCalled: true,
+		},
+		{
+			name: "aborts write if service type changed concurrently during fetch with same ID and model",
+			initial: llm.ServiceConfig{
+				ID:           "svc1",
+				Type:         llm.ServiceTypeOpenAICompatible,
+				APIURL:       "http://proxy:8000/v1",
+				APIKey:       "sk-test",
+				DefaultModel: "shared-model",
+			},
+			concurrentEdit: func(cfg *config.Config) {
+				cfg.Services[0].Type = llm.ServiceTypeAnthropic
+			},
+			fetched: []llm.ModelInfo{
+				{ID: "shared-model", InputTokenLimit: intPtr(16384), OutputTokenLimit: intPtr(2048)},
+			},
+			wantUpdated:     false,
+			wantInput:       0,
+			wantOutput:      0,
+			wantFetchCalled: true,
+		},
+		{
+			name: "aborts write if credentials changed concurrently during fetch with same ID and model",
+			initial: llm.ServiceConfig{
+				ID:           "svc1",
+				Type:         llm.ServiceTypeAnthropic,
+				APIKey:       "sk-old",
+				DefaultModel: "claude-sonnet-4-6",
+			},
+			concurrentEdit: func(cfg *config.Config) {
+				cfg.Services[0].APIKey = "sk-new"
+			},
+			fetched: []llm.ModelInfo{
+				{ID: "claude-sonnet-4-6", InputTokenLimit: intPtr(200000), OutputTokenLimit: intPtr(64000)},
+			},
+			wantUpdated:     false,
+			wantInput:       0,
+			wantOutput:      0,
+			wantFetchCalled: true,
+		},
+		{
 			name: "writes nothing when provider fetch fails",
 			initial: llm.ServiceConfig{
 				ID:           "svc1",
