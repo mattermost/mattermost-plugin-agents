@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
@@ -227,6 +228,37 @@ func TestStoreAddVersionNeverReusesADeletedVersionNumber(t *testing.T) {
 	assert.Equal(t, 5, entry.Version, "an artifact saved before the counter existed still gets the next number")
 }
 
+func TestStoreIdenticalContentIsNotADuplicateOfAnUnavailableEntry(t *testing.T) {
+	db := testDB(t)
+	s := channelartifacts.NewStore(db)
+	ghostIn := func(channelID string, shaNum int) string {
+		id := model.NewId()
+		first := newVersion(t, db, sha(shaNum))
+		require.NoError(t, s.Create(id, channelID, "Ghost", channelartifacts.FormatHTML, first, 5))
+		_, err := db.Exec(`UPDATE FileInfo SET DeleteAt = 1 WHERE Id = $1`, first.FileID)
+		require.NoError(t, err)
+		return id
+	}
+
+	t.Run("a new artifact from a file that exists", func(t *testing.T) {
+		channelID := model.NewId()
+		ghostIn(channelID, 1)
+		require.NoError(t, s.Create(model.NewId(), channelID, "Restored", channelartifacts.FormatHTML, newVersion(t, db, sha(1)), 5))
+		var dup *channelartifacts.DuplicateError
+		require.ErrorAs(t, s.Create(model.NewId(), channelID, "Again", channelartifacts.FormatHTML, newVersion(t, db, sha(1)), 5), &dup, "available content is still a duplicate")
+	})
+
+	t.Run("a new version of the broken entry", func(t *testing.T) {
+		channelID := model.NewId()
+		ghost := ghostIn(channelID, 2)
+		require.NoError(t, s.AddVersion(ghost, newVersion(t, db, sha(2)), 5))
+		entry, err := s.Get(ghost)
+		require.NoError(t, err)
+		assert.Equal(t, 2, entry.Version)
+		assert.True(t, entry.Available)
+	})
+}
+
 func TestStoreSweepDeletedChannelsOnlyRemovesRows(t *testing.T) {
 	db := testDB(t)
 	s := channelartifacts.NewStore(db)
@@ -253,6 +285,42 @@ func TestStoreSweepDeletedChannelsOnlyRemovesRows(t *testing.T) {
 	var files int
 	require.NoError(t, db.Get(&files, `SELECT COUNT(*) FROM FileInfo WHERE Id = $1`, dropVersion.FileID))
 	assert.Equal(t, 1, files, "the library never touches source files")
+}
+
+func TestStoreSweepLeavesNoVersionRowsOfASaveInFlight(t *testing.T) {
+	db := testDB(t)
+	s := channelartifacts.NewStore(db)
+	id := model.NewId()
+	require.NoError(t, s.Create(id, model.NewId(), "Drop", channelartifacts.FormatHTML, newVersion(t, db, sha(1)), 5))
+
+	// A save holds the artifact row and has inserted version 2 but not committed.
+	save, err := db.Beginx()
+	require.NoError(t, err)
+	var locked string
+	require.NoError(t, save.Get(&locked, `SELECT ID FROM Agents_ChannelArtifacts WHERE ID = $1 FOR UPDATE`, id))
+	next := newVersion(t, db, sha(2))
+	_, err = save.Exec(`
+		INSERT INTO Agents_ChannelArtifactVersions (ArtifactID, Version, PostID, FileID, SHA256, Size, SourceBotUserID, CreatedBy, CreateAt)
+		VALUES ($1, 2, $2, $3, $4, $5, $6, $7, 1)`, id, next.PostID, next.FileID, next.SHA256, next.Size, next.SourceBotUserID, next.UserID)
+	require.NoError(t, err)
+
+	swept := make(chan error, 1)
+	go func() {
+		_, sweepErr := s.SweepDeletedChannels()
+		swept <- sweepErr
+	}()
+	select {
+	case sweepErr := <-swept:
+		assert.NoError(t, sweepErr)
+		require.Fail(t, "the sweep did not wait for the save that holds the artifact row")
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.NoError(t, save.Commit())
+	require.NoError(t, <-swept)
+
+	var versionRows int
+	require.NoError(t, db.Get(&versionRows, `SELECT COUNT(*) FROM Agents_ChannelArtifactVersions WHERE ArtifactID = $1`, id))
+	assert.Zero(t, versionRows, "no version row outlives its artifact")
 }
 
 func TestStoreAddVersionRenamesInTheSameTransaction(t *testing.T) {
@@ -311,4 +379,27 @@ func TestStoreAddVersionRacingPurgeLeavesNoOrphanRows(t *testing.T) {
 		SELECT COUNT(*) FROM Agents_ChannelArtifactVersions v
 		WHERE NOT EXISTS (SELECT 1 FROM Agents_ChannelArtifacts a WHERE a.ID = v.ArtifactID)`))
 	assert.Zero(t, orphans)
+}
+
+func TestStoreHeadChangesRefuseContentAnotherArtifactHas(t *testing.T) {
+	db := testDB(t)
+	s := channelartifacts.NewStore(db)
+	channelID := model.NewId()
+	user := model.NewId()
+	a, b := model.NewId(), model.NewId()
+	require.NoError(t, s.Create(a, channelID, "A", channelartifacts.FormatHTML, newVersion(t, db, sha(1)), 5))
+	require.NoError(t, s.AddVersion(a, newVersion(t, db, sha(2)), 5))
+	require.NoError(t, s.Create(b, channelID, "B", channelartifacts.FormatHTML, newVersion(t, db, sha(1)), 5))
+
+	var dup *channelartifacts.DuplicateError
+	require.ErrorAs(t, s.SetHead(a, 1, user, 100), &dup, "rollback to content another artifact has as current")
+	assert.Equal(t, b, dup.ArtifactID)
+	require.ErrorAs(t, s.DeleteVersion(a, 2, user, 100), &dup, "deleting the head would expose that content")
+
+	entry, err := s.Get(a)
+	require.NoError(t, err)
+	assert.Equal(t, 2, entry.Version, "a refused head change leaves the artifact alone")
+	versions, err := s.Versions(a)
+	require.NoError(t, err)
+	assert.Len(t, versions, 2, "a refused delete keeps the version")
 }

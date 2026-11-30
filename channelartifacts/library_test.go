@@ -4,6 +4,7 @@
 package channelartifacts_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -289,6 +290,40 @@ func TestPostBackedLibraryRemovesTheMessageOfARefusedWrite(t *testing.T) {
 	require.ErrorIs(t, err, channelartifacts.ErrDuplicate)
 	assert.Len(t, f.deleted, 1, "the message posted for the refused write is removed")
 	assert.Len(t, f.events, 1, "a refused write publishes nothing")
+}
+
+func TestPostBackedLibraryRefusesAHeadChangeToContentAnotherArtifactHas(t *testing.T) {
+	f := newPostFixture(t)
+	_, unattended, _, _ := f.actors()
+	ctx := t.Context()
+	a, err := f.lib.Write(ctx, unattended, channelartifacts.WriteRequest{ChannelID: f.channel, Title: "A", Body: []byte("# One")})
+	require.NoError(t, err)
+	_, err = f.lib.Write(ctx, unattended, channelartifacts.WriteRequest{ChannelID: f.channel, ArtifactID: a.ID, Body: []byte("# Two")})
+	require.NoError(t, err)
+	b, err := f.lib.Write(ctx, unattended, channelartifacts.WriteRequest{ChannelID: f.channel, Title: "B", Body: []byte("# One")})
+	require.NoError(t, err)
+	published := len(f.eventNames())
+
+	tests := []struct {
+		name   string
+		change func() (*channelartifacts.Entry, error)
+	}{
+		{"rollback", func() (*channelartifacts.Entry, error) { return f.lib.Rollback(ctx, unattended, a.ID, 1) }},
+		{"removing the current version", func() (*channelartifacts.Entry, error) { return f.lib.RemoveVersion(ctx, unattended, a.ID, 2) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, changeErr := tt.change()
+			dup, ok := errors.AsType[*channelartifacts.DuplicateError](changeErr)
+			require.True(t, ok, "got %v", changeErr)
+			assert.Equal(t, b.ID, dup.ArtifactID)
+			assert.Len(t, f.eventNames(), published, "a refused head change publishes nothing")
+		})
+	}
+
+	entry, err := f.lib.Get(ctx, unattended, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, entry.Version)
 }
 
 func TestPostBackedLibraryAppliesTheFilePolicyWhenTheActorHasASession(t *testing.T) {
