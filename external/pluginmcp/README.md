@@ -212,7 +212,7 @@ the Agents plugin can set them:
 | `X-Mattermost-MCP-Source` | `GetCallSource` | `agent` for calls made for an Agents agent, including the connection setup and tool listing done for it. `external` for calls made for an external MCP client (Claude Code, Cursor, and so on) through the Agents plugin's MCP endpoint. Absent on connection probes and from Agents versions that predate it. |
 | `X-Mattermost-Agent-Bot-ID` | `GetAgentBotID` | User ID of the acting agent's bot account. |
 | `X-Mattermost-Conversation-ID` | `GetConversationID` | ID of the Agents conversation the run belongs to. |
-| `X-Mattermost-Post-ID` | `GetPostID` | ID of the agent's response post for the run: the reply the agent streams into, which shows the tool call. For a regenerate, a tool approval or rejection, or an answered question it is the post being continued. For a resumed wait it is the new post the agent replies in. The requesting user's message is that post's thread root (`RootId`). |
+| `X-Mattermost-Post-ID` | `GetPostID` | ID of the agent's response post for the run: the reply the agent streams into, which shows the tool call. For a regenerate, a tool approval or rejection, or an answered question it is the post being continued. For a resumed wait it is the new post the agent replies in. Its thread root (`RootId`) is the requesting user's message only when that message started the thread; for a reply in an existing thread, `RootId` is that thread's root. |
 
 When each value is present:
 

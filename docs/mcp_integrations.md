@@ -184,7 +184,7 @@ Other plugins can register an MCP server with Agents through the LLM Bridge. Reg
 - Enable or disable the whole server, and set per-tool enablement and approval policy.
 - Set an access policy under **Built-in & plugin servers** on the **Configuration** tab.
 
-Your settings are keyed to the plugin ID and survive unregistering and restarts. The plugin controls the server's name and path, and whether it can be exposed on the HTTP endpoint for external clients. You can't change that flag. Tool calls to these servers carry the requesting user's identity, so the source plugin can enforce its own permissions. Calls made by an agent also name the agent's bot account, the conversation, and the response post, so the plugin can attribute changes to the agent. See [Identify the calling agent](llm_bridge.md#identify-the-calling-agent).
+Your settings are keyed to the plugin ID and survive unregistering and restarts. The plugin controls the server's name and path, and whether it can be exposed on the HTTP endpoint for external clients. You can't change that flag. Tool calls to these servers carry the requesting user's identity, so the source plugin can enforce its own permissions. Calls made by an agent also name the agent's bot account and, when the call belongs to an Agents conversation, the conversation and the response post, so the plugin can attribute changes to the agent. LLM Bridge completions carry the bot account only. See [Identify the calling agent](llm_bridge.md#identify-the-calling-agent).
 
 ## External client endpoint
 
