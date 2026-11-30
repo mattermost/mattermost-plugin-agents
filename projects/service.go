@@ -90,6 +90,8 @@ type Platform interface {
 	GetChannel(channelID string) (*model.Channel, error)
 	GetTeam(teamID string) (*model.Team, error)
 	CreateChannel(channel *model.Channel) (*model.Channel, error)
+	// UpdateChannel saves channel without posting a change message.
+	UpdateChannel(channel *model.Channel) error
 	ArchiveChannel(channelID string) error
 	AddTeamMember(teamID, userID string) error
 	RemoveTeamMember(teamID, userID string) error
@@ -313,6 +315,7 @@ func (s *Service) CreateProject(ctx context.Context, actorID string, req CreateR
 	if bot == nil || bot.GetConfig().ID != agent.ID {
 		return nil, errors.New("the project agent is not running")
 	}
+	s.setDefaultHeader(actor, channel.Id, agent.Name)
 	purpose := strings.TrimSpace(channel.Purpose)
 	// Only someone who just created the project from the dialog is looking at
 	// the setup thread; a project started from a DM is not.
@@ -322,7 +325,7 @@ func (s *Service) CreateProject(ctx context.Context, actorID string, req CreateR
 		User:             actor,
 		Channel:          channel,
 		Operation:        llm.OperationAgentSetup,
-		Message:          s.setupRootMessage(actor, channel.DisplayName, purpose),
+		Message:          s.setupRootMessage(actor, channel.DisplayName, agent.Name, purpose),
 		Instruction:      setupKickoffInstruction(purpose, present),
 		RequesterPresent: present,
 		RootProps: map[string]any{
@@ -355,23 +358,40 @@ func (s *Service) setupSystemPrompt(llmCtx *llm.Context) (string, error) {
 	return s.deps.SetupSystemPrompt(llmCtx)
 }
 
-// setupRootMessage is the post that opens the setup thread, quoting the
-// project's purpose.
-func (s *Service) setupRootMessage(actor *model.User, title, purpose string) string {
-	t := func(id, fallback string, params ...any) string {
-		if s.deps.I18n == nil {
-			if len(params) > 0 {
-				return fmt.Sprintf(fallback, params...)
-			}
-			return fallback
-		}
-		return i18n.LocalizerFunc(s.deps.I18n, actor.Locale)(id, fallback, params...)
+// translate localizes a server string for actor.
+func (s *Service) translate(actor *model.User, id, fallback string, params ...any) string {
+	if s.deps.I18n == nil {
+		return fmt.Sprintf(fallback, params...)
 	}
-	message := t("agents.project_setup_root_message", "Setting up **%s**.", strings.TrimSpace(title))
+	return i18n.LocalizerFunc(s.deps.I18n, actor.Locale)(id, fallback, params...)
+}
+
+// setupRootMessage is the post that opens the setup thread, naming the agent's
+// handle and quoting the project's purpose.
+func (s *Service) setupRootMessage(actor *model.User, title, agentUsername, purpose string) string {
+	message := s.translate(actor, "agents.project_setup_root_message", "Setting up **%s**. Mention @%s to talk to the project agent.", strings.TrimSpace(title), agentUsername)
 	if purpose == "" {
 		return message
 	}
 	return message + "\n\n> " + strings.ReplaceAll(purpose, "\n", "\n> ")
+}
+
+// setDefaultHeader gives a project channel without a header one that names
+// the agent's handle. A header someone set is never replaced, and a failure
+// doesn't fail the project.
+func (s *Service) setDefaultHeader(actor *model.User, channelID, agentUsername string) {
+	channel, err := s.deps.Platform.GetChannel(channelID)
+	if err != nil {
+		s.deps.Platform.LogError("Failed to read the project channel for its header", "channel_id", channelID, "error", err)
+		return
+	}
+	if strings.TrimSpace(channel.Header) != "" {
+		return
+	}
+	channel.Header = s.translate(actor, "agents.project_channel_default_header", "Project agent: @%s. Mention it to ask about the project or report progress.", agentUsername)
+	if err := s.deps.Platform.UpdateChannel(channel); err != nil {
+		s.deps.Platform.LogError("Failed to set the project channel header", "channel_id", channelID, "error", err)
+	}
 }
 
 // projectChannel creates the project channel, or returns the channel the

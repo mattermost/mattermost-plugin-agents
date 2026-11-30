@@ -187,11 +187,13 @@ func TestCreateProjectStartsAPurposeFirstSetupThread(t *testing.T) {
 			setup := f.threads.calls[0]
 
 			assert.Equal(t, tt.wantPresent, setup.RequesterPresent, "only the dialog's creator is looking at the thread")
-			assert.True(t, strings.HasPrefix(setup.Message, "Setting up **Launch**."))
+			require.Len(t, f.platform.bots, 1)
+			opening := "Setting up **Launch**. Mention @" + f.platform.bots[0].Username + " to talk to the project agent."
+			assert.True(t, strings.HasPrefix(setup.Message, opening), "the root post names the agent's handle")
 			if tt.wantRootQuote != "" {
 				assert.Contains(t, setup.Message, tt.wantRootQuote)
 			} else {
-				assert.Equal(t, "Setting up **Launch**.", setup.Message)
+				assert.Equal(t, opening, setup.Message)
 			}
 			assert.Contains(t, setup.Instruction, tt.wantInstruction)
 			if tt.wantNoSetupNow {
@@ -200,6 +202,34 @@ func TestCreateProjectStartsAPurposeFirstSetupThread(t *testing.T) {
 			} else {
 				assert.NotContains(t, setup.Instruction, "reply in this thread")
 			}
+		})
+	}
+}
+
+func TestCreateProjectDefaultChannelHeader(t *testing.T) {
+	tests := []struct {
+		name       string
+		header     string
+		wantHeader bool
+	}{
+		{name: "an empty header gets one naming the agent", wantHeader: true},
+		{name: "a blank header gets one naming the agent", header: "  ", wantHeader: true},
+		{name: "a header someone set is kept", header: "Weekly sync on Tuesdays"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, true, nil)
+			f.platform.channelHeader = tt.header
+			_, err := f.svc.CreateProject(context.Background(), "lead", CreateRequest{TeamID: "T", Name: "launch", DisplayName: "Launch", Header: tt.header})
+			require.NoError(t, err)
+
+			if !tt.wantHeader {
+				assert.Empty(t, f.platform.updatedChannels, "a header someone set must never be replaced")
+				return
+			}
+			require.Len(t, f.platform.updatedChannels, 1)
+			require.Len(t, f.platform.bots, 1)
+			assert.Equal(t, "Project agent: @"+f.platform.bots[0].Username+". Mention it to ask about the project or report progress.", f.platform.updatedChannels[0].Header)
 		})
 	}
 }

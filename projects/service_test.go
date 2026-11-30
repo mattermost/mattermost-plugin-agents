@@ -322,6 +322,10 @@ type fakePlatform struct {
 	usernameErr    error
 	hiddenDMs      []string
 	channelPurpose string
+	// channelHeader is the header GetChannel reports; updatedChannels records
+	// UpdateChannel calls.
+	channelHeader   string
+	updatedChannels []*model.Channel
 }
 
 func (f *fakePlatform) GetUser(id string) (*model.User, error) {
@@ -331,7 +335,13 @@ func (f *fakePlatform) GetUser(id string) (*model.User, error) {
 	return nil, errors.New("not found")
 }
 func (f *fakePlatform) GetChannel(id string) (*model.Channel, error) {
-	return &model.Channel{Id: id, Type: model.ChannelTypeOpen, TeamId: "T", Name: "launch-plan"}, nil
+	return &model.Channel{Id: id, Type: model.ChannelTypeOpen, TeamId: "T", Name: "launch-plan", Header: f.channelHeader}, nil
+}
+func (f *fakePlatform) UpdateChannel(c *model.Channel) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updatedChannels = append(f.updatedChannels, c)
+	return nil
 }
 func (f *fakePlatform) GetTeam(id string) (*model.Team, error) {
 	return &model.Team{Id: id, Name: "demo"}, nil

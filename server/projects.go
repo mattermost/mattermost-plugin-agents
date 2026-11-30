@@ -82,6 +82,9 @@ func (p projectPlatform) CreateChannel(channel *model.Channel) (*model.Channel, 
 	}
 	return channel, nil
 }
+func (p projectPlatform) UpdateChannel(channel *model.Channel) error {
+	return p.client.Channel.Update(channel)
+}
 func (p projectPlatform) ArchiveChannel(channelID string) error {
 	return p.client.Channel.Delete(channelID)
 }
