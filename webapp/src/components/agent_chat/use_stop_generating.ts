@@ -20,11 +20,18 @@ export const useStopGenerating = (rootId: string, onStopped?: () => void) => {
     const [failedPostId, setFailedPostId] = useState('');
     const inFlight = useRef(new Set<string>());
 
+    // Counts finished runs. A regenerate reuses the post id, so a cancel from the run that ended
+    // (still pending, or failing late) must not block or disturb the next run's Stop.
+    const epoch = useRef(0);
+
     // The post left the generating set (its end or cancel event): a later generation of the same
     // post, such as a regenerate, starts clean.
     useEffect(() => {
         if (!postId) {
+            epoch.current += 1;
+            inFlight.current.clear();
             setStoppedPostId('');
+            setFailedPostId('');
         }
     }, [postId]);
 
@@ -40,17 +47,23 @@ export const useStopGenerating = (rootId: string, onStopped?: () => void) => {
         if (!postId || inFlight.current.has(postId)) {
             return;
         }
+        const runEpoch = epoch.current;
         inFlight.current.add(postId);
         setFailedPostId('');
         setStoppedPostId(postId);
         requestComposerStop(postId);
         onStopped?.();
         doStopGenerating(postId).catch(() => {
+            if (runEpoch !== epoch.current) {
+                return;
+            }
             failComposerStop(postId);
             setStoppedPostId((current) => (current === postId ? '' : current));
             setFailedPostId(postId);
         }).finally(() => {
-            inFlight.current.delete(postId);
+            if (runEpoch === epoch.current) {
+                inFlight.current.delete(postId);
+            }
         });
     }, [postId, onStopped]);
 

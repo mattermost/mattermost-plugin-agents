@@ -220,6 +220,50 @@ describe('AgentChatThreadView', () => {
             expect(screen.getByTestId('host-send')).toBeTruthy();
         });
 
+        test('a regenerate of the same post gets a working Stop, whatever became of the earlier cancel', async () => {
+            generatingNow();
+            let rejectFirst: (e: Error) => void = jest.fn();
+            mockDoStopGenerating.mockReturnValueOnce(new Promise((_resolve, reject) => {
+                rejectFirst = reject;
+            }));
+            const view = () => (
+                <Provider store={store}>
+                    <AgentChatThreadView
+                        rootId='root1'
+                        agentName='Matty'
+                        layout='panel'
+                        isThreadView={false}
+                        testId='thread-pane'
+                    />
+                </Provider>
+            );
+            const {rerender} = render(view());
+            await act(async () => {
+                fireEvent.click(screen.getByTestId('StopGeneratingButton'));
+            });
+            expect(mockDoStopGenerating).toHaveBeenCalledTimes(1);
+
+            // The run ends (cancel event) while the first request is still pending, then the same
+            // post generates again.
+            mockGenerating = false;
+            mockPostId = '';
+            rerender(view());
+            generatingNow();
+            rerender(view());
+
+            await act(async () => {
+                fireEvent.click(screen.getByTestId('StopGeneratingButton'));
+            });
+            expect(mockDoStopGenerating).toHaveBeenCalledTimes(2);
+
+            // The old cancel failing late does not touch the new run.
+            await act(async () => {
+                rejectFirst(new Error('late'));
+            });
+            expect(screen.queryByTestId('stop-generating-error')).toBeNull();
+            expect(screen.queryByTestId('StopGeneratingButton')).toBeNull();
+        });
+
         test('a failed cancel restores Stop and shows an error', async () => {
             generatingNow();
             mockDoStopGenerating.mockRejectedValue(new Error('boom'));
