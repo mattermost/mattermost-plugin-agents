@@ -91,7 +91,7 @@ Service types are `openai`, `anthropic`, `azure`, `openaicompatible`, `bedrock`,
 
 ## Agent API
 
-Agents have REST routes under `/plugins/mattermost-ai/agents`: `POST` to create, `GET` to list, and `GET`, `PUT`, and `DELETE` on `/{agentid}`. They also have `/{agentid}/avatar`, `/{agentid}/versions`, and `/{agentid}/access_policy`. These routes enforce the same permissions and license limits as the Agents page. `PUT` is a full-document save. Send every field. Send `mcpDynamicToolLoading` explicitly on create and update, because omitting it stores `false`.
+Agents have REST routes under `/plugins/mattermost-ai/agents`: `POST` to create, `GET` to list, and `GET`, `PUT`, and `DELETE` on `/{agentid}`. They also have `/{agentid}/avatar`, `/{agentid}/versions`, and `/{agentid}/access_policy`. These routes enforce the same permissions and license limits as the Agents page. `PUT` is a full-document save. Send every field. Send `mcpDynamicToolLoading` explicitly on create and update, because omitting it stores `false`. Omitting `enabledNativeTools` (or sending `null`) on create turns on native web search where the provider supports it and the license allows it, like the Agents page. Send `[]` to keep it off. On `PUT`, `enabledNativeTools` is saved as sent.
 
 Every state-changing call except skill pins is written to the audit log. See [Monitor Agents](observability.md#audit-logging).
 

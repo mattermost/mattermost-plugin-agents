@@ -111,6 +111,10 @@ func abortAgentRequestWithCode(c *gin.Context, status int, code agentErrorCode, 
 // controlled by two independent fields:
 //   - autoEnableNewMCPTools=true gives the agent every currently configured MCP tool and any added later.
 //   - Otherwise, the agent gets only the tools listed in enabledMCPTools (empty/missing = no MCP tools).
+//
+// On create, an omitted or null enabledNativeTools turns on provider web search
+// where the service supports it and the license allows it; an explicit empty
+// list keeps it off. Update stores the field as given.
 type AgentRequestFields struct {
 	DisplayName           string               `json:"displayName" binding:"required"`
 	ServiceID             string               `json:"serviceID" binding:"required"`
@@ -342,6 +346,23 @@ func (a *API) validateAgentServiceID(c *gin.Context, serviceID string) (*config.
 	return cfg, true
 }
 
+// defaultNativeTools is the native tool set for a new agent whose request did
+// not specify one: provider web search when the service delivers it and the
+// license allows it.
+func (a *API) defaultNativeTools(cfg *config.Config, serviceID string) []string {
+	svc, ok := cfg.GetServiceByID(serviceID)
+	if !ok || !a.licenseChecker.Allows(enterprise.CapProviderWebSearch) {
+		return nil
+	}
+	if !slices.Contains(bifrost.SupportedNativeToolsForServiceType(svc.Type), llm.NativeToolWebSearch) {
+		return nil
+	}
+	if (svc.Type == llm.ServiceTypeOpenAICompatible || svc.Type == llm.ServiceTypeAzure) && !llm.ServiceUsesResponsesAPI(svc) {
+		return nil
+	}
+	return []string{llm.NativeToolWebSearch}
+}
+
 // buildAgentConfigForCreate builds a new llm.BotConfig from req and the new bot/user IDs.
 func buildAgentConfigForCreate(req CreateAgentRequest, userID, botUserID string) *llm.BotConfig {
 	cfg := &llm.BotConfig{
@@ -567,8 +588,13 @@ func (a *API) handleCreateAgent(c *gin.Context) {
 		return
 	}
 
-	if _, ok := a.validateAgentServiceID(c, req.ServiceID); !ok {
+	pluginCfg, ok := a.validateAgentServiceID(c, req.ServiceID)
+	if !ok {
 		return
+	}
+
+	if req.EnabledNativeTools == nil {
+		req.EnabledNativeTools = a.defaultNativeTools(pluginCfg, req.ServiceID)
 	}
 
 	proposed := buildAgentConfigForCreate(req, userID, "")

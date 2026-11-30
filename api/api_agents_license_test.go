@@ -254,3 +254,52 @@ func TestListAgentsInactiveReason(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateAgentDefaultsProviderWebSearch(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+
+	tests := []struct {
+		name    string
+		level   enterprise.Level
+		service llm.ServiceConfig
+		fields  map[string]any
+		want    []string
+	}{
+		{name: "omitted on openai when licensed", level: enterprise.LevelProfessional, service: llm.ServiceConfig{Type: llm.ServiceTypeOpenAI}, want: []string{llm.NativeToolWebSearch}},
+		{name: "null on anthropic when licensed", level: enterprise.LevelEnterprise, service: llm.ServiceConfig{Type: llm.ServiceTypeAnthropic}, fields: map[string]any{"enabledNativeTools": nil}, want: []string{llm.NativeToolWebSearch}},
+		{name: "omitted on gemini when licensed", level: enterprise.LevelProfessional, service: llm.ServiceConfig{Type: llm.ServiceTypeGemini}, want: []string{llm.NativeToolWebSearch}},
+		{name: "omitted on azure with responses api", level: enterprise.LevelProfessional, service: llm.ServiceConfig{Type: llm.ServiceTypeAzure, UseResponsesAPI: true}, want: []string{llm.NativeToolWebSearch}},
+		{name: "omitted on azure without responses api", level: enterprise.LevelProfessional, service: llm.ServiceConfig{Type: llm.ServiceTypeAzure}},
+		{name: "omitted on provider without native tools", level: enterprise.LevelProfessional, service: llm.ServiceConfig{Type: llm.ServiceTypeNorth}},
+		{name: "omitted when unlicensed still creates", level: enterprise.LevelUnlicensed, service: llm.ServiceConfig{Type: llm.ServiceTypeOpenAI}},
+		{name: "explicit empty list opts out", level: enterprise.LevelEnterprise, service: llm.ServiceConfig{Type: llm.ServiceTypeOpenAI}, fields: map[string]any{"enabledNativeTools": []string{}}},
+		{name: "explicit other tool is kept as given", level: enterprise.LevelEnterprise, service: llm.ServiceConfig{Type: llm.ServiceTypeOpenAI}, fields: map[string]any{"enabledNativeTools": []string{llm.NativeToolCodeInterpreter}}, want: []string{llm.NativeToolCodeInterpreter}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setupAgentTestEnvironment(t)
+			defer e.Cleanup(t)
+
+			e.OverrideLicense(enterprisetest.LicenseFor(tc.level))
+			e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOwnAgent).Return(true)
+			e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Maybe()
+			e.mockAPI.On("CreateBot", mock.AnythingOfType("*model.Bot")).Return(&model.Bot{
+				UserId: "bot-user-id-created", Username: "my-agent", DisplayName: "My Agent",
+			}, nil)
+			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+			svc := tc.service
+			svc.ID, svc.Name, svc.APIKey = "svc-1", "Test Service", "test-key"
+			e.api.configStore.(*mockConfigStore).cfg.Services = []llm.ServiceConfig{svc}
+
+			recorder := doRequest(e.api, http.MethodPost, "/agents", createAgentBody(tc.fields), testUserID)
+			require.Equal(t, http.StatusCreated, recorder.Result().StatusCode)
+
+			var agent llm.BotConfig
+			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&agent))
+			assert.ElementsMatch(t, tc.want, agent.EnabledNativeTools)
+			assert.ElementsMatch(t, tc.want, e.agentStore.agents[agent.ID].EnabledNativeTools)
+		})
+	}
+}
