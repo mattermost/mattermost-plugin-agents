@@ -18,6 +18,8 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
@@ -95,7 +97,7 @@ func TestProjectSetupThreadRunsChannelAdminWritesWithoutApproval(t *testing.T) {
 			require.NoError(t, err)
 			setup := agentsetup.New(agentsetup.Deps{
 				Configs: configs, Threads: env.conversations, Bots: singleBot{bot: env.bot}, Store: backend,
-				Config: backend, Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
+				Config: backend, License: enterprisetest.CheckerAt(enterprise.LevelEnterprise), Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
 			})
 			setup.RegisterExtension(channelAdminExtension{admins: tt.admins})
 			env.conversations.RegisterOperation(llm.OperationAgentSetup, setup)
