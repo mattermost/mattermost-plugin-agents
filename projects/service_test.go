@@ -22,6 +22,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/channelartifacts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
@@ -528,12 +529,27 @@ func (f *fakeThreads) StartAgentThread(_ context.Context, req conversations.Agen
 type fakeConfig struct {
 	enabled bool
 	bots    []llm.BotConfig
+	// webSearch is the admin's project agent web search setting; nil is unset.
+	webSearch *bool
+	// service is the project service; nil is a missing service.
+	service *llm.ServiceConfig
 }
 
 func (f fakeConfig) EnableProjectChannels() bool   { return f.enabled }
 func (fakeConfig) ProjectDefaultServiceID() string { return "svc" }
 func (fakeConfig) ProjectDefaultModel() string     { return "" }
 func (f fakeConfig) GetBots() []llm.BotConfig      { return f.bots }
+func (f fakeConfig) ProjectAgentWebSearch() bool   { return f.webSearch == nil || *f.webSearch }
+func (f fakeConfig) GetServiceByID(id string) (llm.ServiceConfig, bool) {
+	if f.service == nil || f.service.ID != id {
+		return llm.ServiceConfig{}, false
+	}
+	return *f.service, true
+}
+
+type fakeLicense struct{ allows bool }
+
+func (f fakeLicense) Allows(enterprise.Capability) bool { return f.allows }
 
 type fakeAutoReply struct{ instructions *string }
 

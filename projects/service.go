@@ -15,9 +15,11 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/agentconfig"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agentsetup"
+	"github.com/mattermost/mattermost-plugin-agents/v2/bifrost"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/channelartifacts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
@@ -132,8 +134,17 @@ type Config interface {
 	EnableProjectChannels() bool
 	ProjectDefaultServiceID() string
 	ProjectDefaultModel() string
+	// ProjectAgentWebSearch reports whether new project agents may start
+	// with provider web search.
+	ProjectAgentWebSearch() bool
+	GetServiceByID(id string) (llm.ServiceConfig, bool)
 	// GetBots returns the agents defined in the plugin configuration.
 	GetBots() []llm.BotConfig
+}
+
+// License reports the server license's capabilities.
+type License interface {
+	Allows(capability enterprise.Capability) bool
 }
 
 // AutoReply turns on ambient replies for an agent in a channel.
@@ -183,6 +194,8 @@ type Deps struct {
 	WrapUps   WrapUps
 	Artifacts Artifacts
 	Playbooks Playbooks
+	// License gates what new project agents start with; nil allows nothing.
+	License License
 	// SetupSystemPrompt renders the setup conversation's system prompt.
 	SetupSystemPrompt func(llmCtx *llm.Context) (string, error)
 	// SiteURL returns the server's site URL, which bookmarks link through.
@@ -479,6 +492,7 @@ func (s *Service) createAgent(actor *model.User, channel *model.Channel) (*llm.B
 		ScopedChannelMode:     true,
 		MaxToolTurns:          projectAgentMaxToolTurns,
 		EnabledMCPTools:       ProjectEmbeddedTools(),
+		EnabledNativeTools:    s.newAgentNativeTools(),
 	}
 	if err := s.deps.Store.CreateAgent(agent, store.AgentVersionMeta{ActorID: actor.Id, Source: store.AgentVersionSourceCreate}); err != nil {
 		if deactivateErr := s.deps.Platform.DeactivateBot(mmBot.UserId); deactivateErr != nil {
@@ -490,6 +504,20 @@ func (s *Service) createAgent(actor *model.User, channel *model.Channel) (*llm.B
 		return agent, fmt.Errorf("failed to start the project agent: %w", err)
 	}
 	return agent, nil
+}
+
+// newAgentNativeTools turns on provider web search for a new project agent
+// when the admin allows it, the license includes it, and the project service
+// supports it. Existing agents keep what they have.
+func (s *Service) newAgentNativeTools() []string {
+	if !s.deps.Config.ProjectAgentWebSearch() || s.deps.License == nil || !s.deps.License.Allows(enterprise.CapProviderWebSearch) {
+		return nil
+	}
+	service, ok := s.deps.Config.GetServiceByID(s.deps.Config.ProjectDefaultServiceID())
+	if !ok || !slices.Contains(bifrost.AvailableNativeTools(service), llm.NativeToolWebSearch) {
+		return nil
+	}
+	return []string{llm.NativeToolWebSearch}
 }
 
 // createAgentBot creates the project agent's bot account under the first

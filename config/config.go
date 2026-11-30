@@ -53,6 +53,7 @@ type Config struct {
 	EnableProjectChannels           bool                             `json:"enableProjectChannels"`
 	ProjectDefaultServiceID         string                           `json:"projectDefaultServiceID"`
 	ProjectDefaultModel             string                           `json:"projectDefaultModel"`
+	ProjectAgentWebSearch           *bool                            `json:"projectAgentWebSearch,omitempty"`
 	AllowNativeWebSearchInChannels  bool                             `json:"allowNativeWebSearchInChannels"`
 	EmbeddingSearchConfig           embeddings.EmbeddingSearchConfig `json:"embeddingSearchConfig"`
 	MCP                             MCPConfig                        `json:"mcp"`
@@ -284,6 +285,14 @@ func (c *Container) ProjectDefaultServiceID() string {
 // service's default model.
 func (c *Container) ProjectDefaultModel() string {
 	return c.Config().ProjectDefaultModel
+}
+
+// ProjectAgentWebSearch reports whether new project agents start with
+// provider web search where their service and the license support it. Unset
+// means on.
+func (c *Container) ProjectAgentWebSearch() bool {
+	enabled := c.Config().ProjectAgentWebSearch
+	return enabled == nil || *enabled
 }
 
 func (c *Container) AllowNativeWebSearchInChannels() bool {

@@ -736,6 +736,7 @@ func (p *Plugin) OnActivate() error {
 		WrapUps:   projectWrapUps{client: pluginAPI, projects: func() *projects.Service { return projectsService }},
 		Artifacts: projectArtifacts{library: channelLibrary},
 		Playbooks: projectPlaybooks{api: p.API},
+		License:   licenseChecker,
 		SetupSystemPrompt: func(llmCtx *llm.Context) (string, error) {
 			return prompts.Format(projectSetupSystemPrompt, llmCtx)
 		},

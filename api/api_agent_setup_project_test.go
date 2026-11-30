@@ -164,6 +164,10 @@ func (projectsEnabled) EnableProjectChannels() bool     { return true }
 func (projectsEnabled) ProjectDefaultServiceID() string { return "svc-1" }
 func (projectsEnabled) ProjectDefaultModel() string     { return "" }
 func (projectsEnabled) GetBots() []llm.BotConfig        { return nil }
+func (projectsEnabled) ProjectAgentWebSearch() bool     { return true }
+func (projectsEnabled) GetServiceByID(string) (llm.ServiceConfig, bool) {
+	return llm.ServiceConfig{}, false
+}
 
 func TestChannelAdminSetsUpTheProjectAgentWithoutAgentPermissions(t *testing.T) {
 	tests := []struct {
