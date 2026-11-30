@@ -4,7 +4,10 @@
 package projects
 
 import (
+	"errors"
+
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 )
 
@@ -22,9 +25,13 @@ type Response struct {
 	AgentUsername    string `json:"agent_username"`
 	// SetupCompleted reports whether the agent finished its setup thread.
 	SetupCompleted bool `json:"setup_completed"`
+	// CanManageAgent reports whether the viewer may configure the agent. It
+	// is set on responses to one viewer and left out of broadcasts.
+	CanManageAgent *bool `json:"can_manage_agent,omitempty"`
 }
 
-// ProjectResponse returns project with its agent's display fields.
+// ProjectResponse returns project with its agent's display fields, as the
+// running agent has them.
 func (s *Service) ProjectResponse(project *store.Project) Response {
 	r := Response{Project: *project}
 	switch project.CreatedFrom {
@@ -36,12 +43,37 @@ func (s *Service) ProjectResponse(project *store.Project) Response {
 		r.CreatedFrom = ResponseCreatedFromAPI
 	}
 	if bot := s.deps.Bots.GetBotByID(project.AgentBotUserID); bot != nil {
-		cfg := bot.GetConfig()
-		r.AgentDisplayName = cfg.DisplayName
-		r.AgentUsername = cfg.Name
-		r.SetupCompleted = cfg.SetupCompletedAt != 0
+		r.setAgent(bot.GetConfig())
 	}
 	return r
+}
+
+func (r *Response) setAgent(agent llm.BotConfig) {
+	r.AgentDisplayName = agent.DisplayName
+	r.AgentUsername = agent.Name
+	r.SetupCompleted = agent.SetupCompletedAt != 0
+}
+
+// AgentChanged sends the project agent's channel the project with agent as
+// saved, so it shows the agent's new name or finished setup at once, even
+// before the running agent is reloaded.
+func (s *Service) AgentChanged(agent *llm.BotConfig) {
+	if !s.enabled() || agent == nil || !agent.IsProjectAgent() {
+		return
+	}
+	project, err := s.deps.Store.GetProject(agent.ProjectChannelID)
+	if err != nil {
+		if !errors.Is(err, store.ErrProjectNotFound) {
+			s.deps.Platform.LogError("Failed to read the project of a changed agent", "agent_id", agent.ID, "error", err)
+		}
+		return
+	}
+	if project.AgentID != agent.ID {
+		return
+	}
+	r := s.ProjectResponse(project)
+	r.setAgent(*agent)
+	s.publishResponse(r)
 }
 
 // Available reports whether project channels can be used: the setting is

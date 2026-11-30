@@ -137,7 +137,7 @@ func (a *API) resolveMCPToolsCatalog(c *gin.Context, userID string) (mcp.Catalog
 		c.AbortWithStatus(http.StatusNotFound)
 		return mcp.CatalogRequest{}, false
 	}
-	if !a.canManageAgent(cfg, userID) {
+	if !a.canManageAgent(c.Request.Context(), cfg, userID) {
 		c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view this agent's catalog"))
 		return mcp.CatalogRequest{}, false
 	}

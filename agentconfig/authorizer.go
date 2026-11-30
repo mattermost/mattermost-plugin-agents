@@ -24,6 +24,14 @@ type Authorizer interface {
 	CanManageServiceAccounts(ctx context.Context, actorID string, agent *llm.BotConfig) bool
 }
 
+// ChangeChecker is optionally implemented by an Authorizer to refuse any
+// write, from any entry point, that would break an invariant of an agent it
+// handles, such as the channel an agent leads. It cannot allow anything the
+// Service refuses.
+type ChangeChecker interface {
+	CheckAgentChange(ctx context.Context, actorID string, stored, proposed *llm.BotConfig) error
+}
+
 // ClearManagerEditableFields zeroes the fields any agent manager may change
 // while service account auth stays on. Every other field is sensitive by
 // default: a field added to BotConfig later is admin-only until it is listed

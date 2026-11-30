@@ -4,16 +4,33 @@
 package api
 
 import (
+	"context"
+
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
 
-// canManageAgent reports whether userID may update or delete cfg: agent admin,
-// canManageOthersAgents, or (agent with empty CreatorID) PermissionManageSystem
-// for migrated legacy bots.
-func (a *API) canManageAgent(cfg *llm.BotConfig, userID string) bool {
+// canManageAgent reports whether userID may read and change cfg's
+// configuration. A project agent is managed by whoever the installed agent
+// config authorizer allows, which is its live project's channel admins and
+// system admins; without the projects service nobody manages it. Other agents
+// follow canManageRegularAgent.
+func (a *API) canManageAgent(ctx context.Context, cfg *llm.BotConfig, userID string) bool {
+	if cfg == nil {
+		return false
+	}
+	if !cfg.IsProjectAgent() {
+		return a.canManageRegularAgent(cfg, userID)
+	}
+	return a.projects != nil && a.agentConfig != nil && a.agentConfig.Authorizer().CanManage(ctx, userID, cfg)
+}
+
+// canManageRegularAgent reports whether userID may update or delete cfg as an
+// ordinary agent: agent admin, canManageOthersAgents, or (agent with empty
+// CreatorID) PermissionManageSystem for migrated legacy bots.
+func (a *API) canManageRegularAgent(cfg *llm.BotConfig, userID string) bool {
 	if cfg == nil {
 		return false
 	}

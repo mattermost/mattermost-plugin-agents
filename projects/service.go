@@ -1008,8 +1008,13 @@ func (s *Service) publish(project *store.Project) {
 	if project == nil {
 		return
 	}
+	s.publishResponse(s.ProjectResponse(project))
+}
+
+func (s *Service) publishResponse(response Response) {
+	project := response.Project
 	// Plugin RPC gob-encodes the payload, so it carries only plain values.
-	raw, err := json.Marshal(s.ProjectResponse(project))
+	raw, err := json.Marshal(response)
 	if err != nil {
 		s.deps.Platform.LogError("Failed to encode project update", "channel_id", project.ChannelID, "error", err)
 		return
@@ -1436,4 +1441,58 @@ func (a projectAuthorizer) CanManage(ctx context.Context, actorID string, agent 
 
 func (a projectAuthorizer) CanManageServiceAccounts(ctx context.Context, actorID string, agent *llm.BotConfig) bool {
 	return a.base != nil && a.base.CanManageServiceAccounts(ctx, actorID, agent)
+}
+
+// ErrProjectAgentInvariant is returned for a write that would change what
+// makes an agent its project's agent.
+var ErrProjectAgentInvariant = errors.New("a project agent keeps its username, its project channel and scoped channel mode with a service account, and can't use every new MCP tool automatically")
+
+// CheckAgentChange refuses any write that breaks a project agent's
+// invariants, or makes another agent a project agent.
+func (a projectAuthorizer) CheckAgentChange(ctx context.Context, actorID string, stored, proposed *llm.BotConfig) error {
+	if checker, ok := a.base.(agentconfig.ChangeChecker); ok {
+		if err := checker.CheckAgentChange(ctx, actorID, stored, proposed); err != nil {
+			return err
+		}
+	}
+	return checkProjectAgentInvariants(stored, proposed)
+}
+
+// CheckSelfSetupChange holds a project agent configuring itself to the same
+// invariants.
+func (a projectAuthorizer) CheckSelfSetupChange(ctx context.Context, actorID string, stored, proposed *llm.BotConfig, confirmed bool) error {
+	if checker, ok := a.base.(agentconfig.SelfSetupChecker); ok {
+		if err := checker.CheckSelfSetupChange(ctx, actorID, stored, proposed, confirmed); err != nil {
+			return err
+		}
+	}
+	return checkProjectAgentInvariants(stored, proposed)
+}
+
+func checkProjectAgentInvariants(stored, proposed *llm.BotConfig) error {
+	if !stored.IsProjectAgent() {
+		if proposed.IsProjectAgent() {
+			return ErrProjectAgentInvariant
+		}
+		return nil
+	}
+	if proposed.ProjectChannelID != stored.ProjectChannelID ||
+		proposed.ID != stored.ID ||
+		proposed.BotUserID != stored.BotUserID ||
+		proposed.Name != stored.Name ||
+		proposed.CreatorID != stored.CreatorID ||
+		!proposed.ScopedChannelMode ||
+		!proposed.UseServiceAccountAuth ||
+		proposed.AutoEnableNewMCPTools ||
+		!sameChannelSet(proposed.ScopedExtraChannelIDs, stored.ScopedExtraChannelIDs) {
+		return ErrProjectAgentInvariant
+	}
+	return nil
+}
+
+func sameChannelSet(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }

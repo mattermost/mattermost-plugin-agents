@@ -87,8 +87,13 @@ func (b agentConfigBackend) AgentChanged(agentID string) bool {
 	return ensureErr == nil && b.a.bots != nil
 }
 
+// CanManage refuses project agents: only the projects service's authorizer
+// may grant them.
 func (b agentConfigBackend) CanManage(_ context.Context, actorID string, agent *llm.BotConfig) bool {
-	return b.a.canManageAgent(agent, actorID)
+	if agent == nil || agent.IsProjectAgent() {
+		return false
+	}
+	return b.a.canManageRegularAgent(agent, actorID)
 }
 
 func (b agentConfigBackend) CanManageServiceAccounts(_ context.Context, actorID string, _ *llm.BotConfig) bool {

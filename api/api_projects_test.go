@@ -92,6 +92,7 @@ func (f *fakeProjects) Available() bool { return f.available }
 func (f *fakeProjects) AgentRetired(*llm.BotConfig) (bool, error) {
 	return f.retired, f.retiredErr
 }
+func (f *fakeProjects) AgentChanged(*llm.BotConfig) {}
 
 func TestProjectRoutes(t *testing.T) {
 	base := "/projects/" + projectChannelID

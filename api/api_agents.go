@@ -443,6 +443,13 @@ func (a *API) refreshBotsAndNotify(agentID string) error {
 		// PublishWebSocketEvent requires a non-nil broadcast (server dereferences it).
 		a.mmClient.PublishWebSocketEvent(WebsocketEventBotsInvalidate, map[string]any{}, &model.WebsocketBroadcast{})
 	}
+	if a.projects != nil && agentID != "" {
+		if agent, err := a.agentStore.GetAgent(agentID); err != nil {
+			a.pluginAPI.Log.Error("Failed to read changed agent to update its project", "agent_id", agentID, "error", err.Error())
+		} else if agent != nil && agent.IsProjectAgent() {
+			a.projects.AgentChanged(agent)
+		}
+	}
 	return ensureErr
 }
 
@@ -660,7 +667,7 @@ func (a *API) handleListAgents(c *gin.Context) {
 			continue
 		}
 		if a.canUserAccessAgent(c.Request.Context(), cfg, userID) {
-			canManage := a.canManageAgent(cfg, userID)
+			canManage := a.canManageAgent(c.Request.Context(), cfg, userID)
 			accessible = append(accessible, agentListItem{
 				BotConfig:      redactUnmanageableAgent(cfg, canManage),
 				InactiveReason: inactive[cfg.ID],
@@ -688,12 +695,22 @@ func (a *API) handleGetAgent(c *gin.Context) {
 		return
 	}
 
+	// A project agent is only shown to those who manage it, so the agent
+	// config editor can load it; everyone else uses it in its channel.
+	if cfg.IsProjectAgent() {
+		if !a.canManageAgent(c.Request.Context(), cfg, userID) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.JSON(http.StatusOK, cfg)
+		return
+	}
 	if !a.canUserAccessAgent(c.Request.Context(), cfg, userID) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 
-	c.JSON(http.StatusOK, a.sanitizeAgentForUser(cfg, userID))
+	c.JSON(http.StatusOK, a.sanitizeAgentForUser(c.Request.Context(), cfg, userID))
 }
 
 // loadManageableAgent loads agentID and verifies userID may manage it, aborting
@@ -704,9 +721,10 @@ func (a *API) loadManageableAgent(c *gin.Context, agentID, userID, forbiddenMsg 
 	return a.loadAgentForManagement(c, agentID, userID, forbiddenMsg, enrichAudit, false)
 }
 
-// loadAgentForManagement is loadManageableAgent; allowRetiredProject also
-// admits a project agent whose project is over, so it can be deleted.
-func (a *API) loadAgentForManagement(c *gin.Context, agentID, userID, forbiddenMsg string, enrichAudit func(*llm.BotConfig), allowRetiredProject bool) (*llm.BotConfig, bool) {
+// loadAgentForManagement is loadManageableAgent for deleting when deleting
+// is set: a project agent can only be deleted, by its regular managers, once
+// its project is over.
+func (a *API) loadAgentForManagement(c *gin.Context, agentID, userID, forbiddenMsg string, enrichAudit func(*llm.BotConfig), deleting bool) (*llm.BotConfig, bool) {
 	cfg, err := a.agentStore.GetAgent(agentID)
 	if err != nil {
 		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to get agent: %w", err))
@@ -722,25 +740,36 @@ func (a *API) loadAgentForManagement(c *gin.Context, agentID, userID, forbiddenM
 		enrichAudit(cfg)
 	}
 
-	if !a.canManageAgent(cfg, userID) {
+	if !cfg.IsProjectAgent() || !deleting {
+		if !a.canManageAgent(c.Request.Context(), cfg, userID) {
+			abortAgentRequest(c, http.StatusForbidden, errors.New(forbiddenMsg))
+			return nil, false
+		}
+		return cfg, true
+	}
+
+	if a.projects == nil {
 		abortAgentRequest(c, http.StatusForbidden, errors.New(forbiddenMsg))
 		return nil, false
 	}
-	if cfg.IsProjectAgent() {
-		retired := false
-		if allowRetiredProject && a.projects != nil {
-			var err error
-			if retired, err = a.projects.AgentRetired(cfg); err != nil {
-				abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to check the agent's project: %w", err))
-				return nil, false
-			}
-		}
-		if !retired {
-			abortAgentRequest(c, http.StatusBadRequest, errors.New("this agent belongs to a project; set it up in its project channel, or end the project instead"))
+	retired, err := a.projects.AgentRetired(cfg)
+	if err != nil {
+		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to check the agent's project: %w", err))
+		return nil, false
+	}
+	if retired {
+		if !a.canManageRegularAgent(cfg, userID) {
+			abortAgentRequest(c, http.StatusForbidden, errors.New(forbiddenMsg))
 			return nil, false
 		}
+		return cfg, true
 	}
-	return cfg, true
+	if !a.canManageRegularAgent(cfg, userID) && !a.canManageAgent(c.Request.Context(), cfg, userID) {
+		abortAgentRequest(c, http.StatusForbidden, errors.New(forbiddenMsg))
+		return nil, false
+	}
+	abortAgentRequest(c, http.StatusBadRequest, errors.New("this agent leads a project; end the project instead"))
+	return nil, false
 }
 
 // handleUpdateAgent handles PUT /agents/:agentid (full replace).
@@ -881,6 +910,10 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if cfg.IsProjectAgent() {
+		abortAgentRequest(c, http.StatusBadRequest, errors.New("a project agent's profile picture can't be changed"))
+		return
+	}
 
 	file, _, err := c.Request.FormFile("image")
 	if err != nil {
@@ -914,10 +947,33 @@ func (a *API) canBypassServicePolicies(userID string) bool {
 	return a.pluginAPI.User.HasPermissionTo(userID, model.PermissionManageSystem)
 }
 
-// handleListServices handles GET /services (non-secret fields only).
+// canConfigureServicesFor reports whether userID may list services and fetch
+// models: canConfigureAgentServices, or managing the agent agentID names, so a
+// project's channel admins can edit its agent.
+func (a *API) canConfigureServicesFor(ctx context.Context, userID, agentID string) (bool, error) {
+	if a.canConfigureAgentServices(userID) {
+		return true, nil
+	}
+	if agentID == "" {
+		return false, nil
+	}
+	cfg, err := a.agentStore.GetAgent(agentID)
+	if err != nil {
+		return false, fmt.Errorf("failed to get agent: %w", err)
+	}
+	return a.canManageAgent(ctx, cfg, userID), nil
+}
+
+// handleListServices handles GET /services (non-secret fields only). The
+// optional ?agent_id= names an agent the caller manages.
 func (a *API) handleListServices(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	if !a.canConfigureAgentServices(userID) {
+	allowed, err := a.canConfigureServicesFor(c.Request.Context(), userID, c.Query("agent_id"))
+	if err != nil {
+		abortAgentRequest(c, http.StatusInternalServerError, err)
+		return
+	}
+	if !allowed {
 		abortAgentRequest(c, http.StatusForbidden, errors.New("user does not have permission to list services"))
 		return
 	}
@@ -955,21 +1011,28 @@ func (a *API) handleListServices(c *gin.Context) {
 }
 
 // FetchModelsForServiceRequest is the JSON body for POST /agents/models/fetch.
+// AgentID optionally names an agent the caller manages.
 type FetchModelsForServiceRequest struct {
 	ServiceID string `json:"serviceID" binding:"required"`
+	AgentID   string `json:"agentID"`
 }
 
 // handleFetchModelsForService handles POST /agents/models/fetch using stored service credentials.
 func (a *API) handleFetchModelsForService(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	if !a.canConfigureAgentServices(userID) {
-		abortAgentRequest(c, http.StatusForbidden, errors.New("user does not have permission to fetch models"))
-		return
-	}
 
 	var req FetchModelsForServiceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		abortAgentRequest(c, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+	allowed, err := a.canConfigureServicesFor(c.Request.Context(), userID, req.AgentID)
+	if err != nil {
+		abortAgentRequest(c, http.StatusInternalServerError, err)
+		return
+	}
+	if !allowed {
+		abortAgentRequest(c, http.StatusForbidden, errors.New("user does not have permission to fetch models"))
 		return
 	}
 
@@ -1070,11 +1133,11 @@ func (a *API) canUserAccessAgent(ctx context.Context, cfg *llm.BotConfig, userID
 // (creator / agent admin / canManageOthersAgents / legacy bot ManageSystem).
 // For everyone else, it returns a shallow copy with CustomInstructions stripped
 // since that field can contain sensitive organizational procedures.
-func (a *API) sanitizeAgentForUser(cfg *llm.BotConfig, userID string) *llm.BotConfig {
+func (a *API) sanitizeAgentForUser(ctx context.Context, cfg *llm.BotConfig, userID string) *llm.BotConfig {
 	if cfg == nil {
 		return nil
 	}
-	return redactUnmanageableAgent(cfg, a.canManageAgent(cfg, userID))
+	return redactUnmanageableAgent(cfg, a.canManageAgent(ctx, cfg, userID))
 }
 
 // redactUnmanageableAgent drops what only an agent's managers may read.

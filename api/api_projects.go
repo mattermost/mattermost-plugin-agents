@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,9 @@ type Projects interface {
 	// AgentRetired reports whether agent no longer leads a live project:
 	// its project ended, or never finished being created.
 	AgentRetired(agent *llm.BotConfig) (bool, error)
+	// AgentChanged tells a project channel that its agent's configuration
+	// changed, such as finishing setup.
+	AgentChanged(agent *llm.BotConfig)
 }
 
 // SetProjects installs the projects service. Without it every project route
@@ -45,6 +49,31 @@ func (a *API) projectsAvailable(c *gin.Context) bool {
 		return false
 	}
 	return true
+}
+
+// projectResponseFor is project as viewerID sees it, with whether they may
+// configure its agent.
+func (a *API) projectResponseFor(ctx context.Context, viewerID string, project *store.Project) (projects.Response, error) {
+	r := a.projects.ProjectResponse(project)
+	canManage := false
+	if project.AgentID != "" {
+		agent, err := a.agentStore.GetAgent(project.AgentID)
+		if err != nil {
+			return projects.Response{}, fmt.Errorf("failed to get the project agent: %w", err)
+		}
+		canManage = agent != nil && a.canManageAgent(ctx, agent, viewerID)
+	}
+	r.CanManageAgent = &canManage
+	return r, nil
+}
+
+func (a *API) writeProject(c *gin.Context, status int, viewerID string, project *store.Project) {
+	r, err := a.projectResponseFor(c.Request.Context(), viewerID, project)
+	if err != nil {
+		abortAgentRequest(c, http.StatusInternalServerError, err)
+		return
+	}
+	c.JSON(status, r)
 }
 
 func abortProjectError(c *gin.Context, err error) {
@@ -103,7 +132,7 @@ func (a *API) handleCreateProject(c *gin.Context) {
 	}
 	audit.AddParam(auditRec(c), audit.KeyChannelID, project.ChannelID)
 	audit.AddParam(auditRec(c), audit.KeyAgentID, project.AgentID)
-	c.JSON(http.StatusCreated, a.projects.ProjectResponse(project))
+	a.writeProject(c, http.StatusCreated, userID, project)
 }
 
 // handleListProjects handles GET /projects?team_id=.
@@ -124,7 +153,12 @@ func (a *API) handleListProjects(c *gin.Context) {
 	}
 	out := make([]projects.Response, 0, len(list))
 	for _, p := range list {
-		out = append(out, a.projects.ProjectResponse(p))
+		r, err := a.projectResponseFor(c.Request.Context(), userID, p)
+		if err != nil {
+			abortAgentRequest(c, http.StatusInternalServerError, err)
+			return
+		}
+		out = append(out, r)
 	}
 	c.JSON(http.StatusOK, gin.H{"projects": out})
 }
@@ -134,12 +168,13 @@ func (a *API) handleGetProject(c *gin.Context) {
 	if !a.projectsAvailable(c) {
 		return
 	}
-	project, err := a.projects.GetProject(c.Request.Context(), c.GetHeader("Mattermost-User-Id"), c.Param("channelid"))
+	userID := c.GetHeader("Mattermost-User-Id")
+	project, err := a.projects.GetProject(c.Request.Context(), userID, c.Param("channelid"))
 	if err != nil {
 		abortProjectError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, a.projects.ProjectResponse(project))
+	a.writeProject(c, http.StatusOK, userID, project)
 }
 
 type endProjectRequest struct {
@@ -166,7 +201,7 @@ func (a *API) handleEndProject(c *gin.Context) {
 		return
 	}
 	audit.AddParam(auditRec(c), audit.KeyAgentID, project.AgentID)
-	c.JSON(http.StatusOK, a.projects.ProjectResponse(project))
+	a.writeProject(c, http.StatusOK, c.GetHeader("Mattermost-User-Id"), project)
 }
 
 type transferLeadRequest struct {
@@ -191,7 +226,7 @@ func (a *API) handleTransferProjectLead(c *gin.Context) {
 		abortProjectError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, a.projects.ProjectResponse(project))
+	a.writeProject(c, http.StatusOK, c.GetHeader("Mattermost-User-Id"), project)
 }
 
 type projectScheduleRequest struct {
@@ -216,7 +251,7 @@ func (a *API) handleUpdateProjectSchedule(c *gin.Context) {
 		abortProjectError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, a.projects.ProjectResponse(project))
+	a.writeProject(c, http.StatusOK, c.GetHeader("Mattermost-User-Id"), project)
 }
 
 // handleGetProjectChecklist handles GET /projects/:channelid/checklist.

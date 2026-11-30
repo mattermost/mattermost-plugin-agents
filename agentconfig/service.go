@@ -249,6 +249,11 @@ func (s *Service) update(ctx context.Context, req UpdateRequest) (result *Update
 	if usernameChanged {
 		proposed.Name = *req.Username
 	}
+	if checker, ok := authorizer.(ChangeChecker); ok {
+		if checkErr := checker.CheckAgentChange(ctx, req.ActorID, stored, &proposed); checkErr != nil {
+			return nil, newError(KindForbidden, checkErr)
+		}
+	}
 
 	if ServiceAccountChangeNeedsAdmin(*stored, proposed) && !authorizer.CanManageServiceAccounts(ctx, req.ActorID, stored) {
 		return nil, newError(KindForbidden, ErrServiceAccountAuthRequiresAdmin)

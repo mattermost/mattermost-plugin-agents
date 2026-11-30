@@ -54,6 +54,8 @@ func TestSetupToolsInProjectChannel(t *testing.T) {
 			env := setupAgentSetupEnv(t, true)
 			defer env.Cleanup(t)
 			env.setup.RegisterExtension(&projectOnlyExtension{refuse: tt.refuse})
+			configs := env.api.AgentConfigService()
+			configs.SetAuthorizer(creatorManagesProjectAgents{base: configs.Authorizer()})
 
 			cfg := env.bot.GetConfig()
 			if tt.projectAgent {
@@ -80,6 +82,21 @@ func TestSetupToolsInProjectChannel(t *testing.T) {
 			assert.Equal(t, setupNewPromptText, env.agentStore.agents[setupAgentID].CustomInstructions)
 		})
 	}
+}
+
+// creatorManagesProjectAgents stands in for the projects service's
+// authorizer, which the base authorizer leaves project agents to.
+type creatorManagesProjectAgents struct{ base agentconfig.Authorizer }
+
+func (a creatorManagesProjectAgents) CanManage(ctx context.Context, actorID string, agent *llm.BotConfig) bool {
+	if agent != nil && agent.IsProjectAgent() {
+		return agent.CreatorID == actorID
+	}
+	return a.base.CanManage(ctx, actorID, agent)
+}
+
+func (a creatorManagesProjectAgents) CanManageServiceAccounts(ctx context.Context, actorID string, agent *llm.BotConfig) bool {
+	return a.base.CanManageServiceAccounts(ctx, actorID, agent)
 }
 
 // projectOnlyExtension claims project agents only, like the projects service,
@@ -130,6 +147,15 @@ type projectPlatformStub struct {
 	users   map[string]*model.User
 	members []string
 	admins  []string
+	// published, when set, collects the projects broadcast to the channel.
+	published *[]map[string]any
+}
+
+func (p projectPlatformStub) PublishWebSocketEvent(_ string, payload map[string]any, _ *model.WebsocketBroadcast) {
+	if p.published != nil {
+		project, _ := payload["project"].(map[string]any)
+		*p.published = append(*p.published, project)
+	}
 }
 
 func (p projectPlatformStub) GetUser(id string) (*model.User, error) {
@@ -147,7 +173,16 @@ func (p projectPlatformStub) GetChannelMember(channelID, userID string) (*model.
 }
 
 func (p projectPlatformStub) HasPermissionToChannel(userID, channelID string, permission *model.Permission) bool {
-	return channelID == projectChannelP && permission.Id == model.PermissionManageChannelRoles.Id && slices.Contains(p.admins, userID)
+	if channelID != projectChannelP {
+		return false
+	}
+	switch permission.Id {
+	case model.PermissionManageChannelRoles.Id:
+		return slices.Contains(p.admins, userID)
+	case model.PermissionReadChannelContent.Id:
+		return slices.Contains(p.members, userID) || slices.Contains(p.admins, userID)
+	}
+	return false
 }
 
 func (p projectPlatformStub) LogError(string, ...any) {}
@@ -218,6 +253,7 @@ func TestChannelAdminSetsUpTheProjectAgentWithoutAgentPermissions(t *testing.T) 
 			})
 			configs := env.api.AgentConfigService()
 			configs.SetAuthorizer(service.Authorizer(configs.Authorizer()))
+			env.api.SetProjects(service)
 			env.setup.RegisterExtension(service)
 
 			llmCtx := &llm.Context{

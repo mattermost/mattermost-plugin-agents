@@ -102,7 +102,7 @@ func (a *API) loadManagedAgent(c *gin.Context) *llm.BotConfig {
 		c.AbortWithStatus(http.StatusNotFound)
 		return nil
 	}
-	if !a.canManageAgent(cfg, userID) {
+	if !a.canManageAgent(c.Request.Context(), cfg, userID) {
 		abortAgentRequest(c, http.StatusForbidden, errors.New("not authorized to manage this agent's access policy"))
 		return nil
 	}
@@ -357,7 +357,7 @@ func (a *API) canAuthorAgentCEL(c *gin.Context, userID string) bool {
 	}
 	if agentID := c.Query("agent_id"); agentID != "" {
 		cfg, err := a.agentStore.GetAgent(agentID)
-		if err == nil && cfg != nil && a.canManageAgent(cfg, userID) {
+		if err == nil && cfg != nil && a.canManageAgent(c.Request.Context(), cfg, userID) {
 			return true
 		}
 	}
