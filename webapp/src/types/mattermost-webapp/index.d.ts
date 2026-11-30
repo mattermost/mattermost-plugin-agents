@@ -37,6 +37,13 @@ declare global {
             // modal: the caller must dispatch it.
             openUserSettings?: (dialogProps: {isContentProductSettings: boolean}) => UnknownAction;
 
+            // Published host modals; absent on older hosts. openModalById returns the Redux action
+            // that opens the modal: the caller must dispatch it.
+            modals?: {
+                canOpenModalId?: (modalId: string) => boolean;
+                openModalById?: (modalId: string, props: Record<string, unknown>) => UnknownAction;
+            };
+
             // Absent on older hosts.
             popouts?: {
                 isPopoutWindow?: () => boolean;

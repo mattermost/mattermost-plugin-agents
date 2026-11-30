@@ -8,17 +8,25 @@ Project channels are experimental and off by default.
 
 | Setting | Config key | Default | What it does |
 |---|---|---|---|
-| Enable project channels | `enableProjectChannels` | Off | Adds a **Project** option to the **Create a new channel** dialog and lets agents offer to start a project from a direct message. |
+| Enable project channels | `enableProjectChannels` | Off | Adds **Create new project** to the **+** menu above the channel sidebar and lets agents offer to start a project from a direct message. |
 | Project agent service | `projectDefaultServiceID` | Empty | The LLM service every new project agent uses. Project channels stay off until it is set. |
 | Project agent model | `projectDefaultModel` | Empty | The model new project agents use. Empty uses the service's default model. |
 
 Project agents run with service account authentication in scoped channel mode, so the server must support scoped sessions. They also rely on ambient auto-replies, channel mention tool calling, HTML artifacts and channel artifacts. The board needs the Boards plugin with MCP tools, and the checklist needs the Playbooks plugin. Cursor runs need the Cursor plugin.
 
+## Create a project
+
+People select **+** above the channel sidebar, then **Create new project**, and choose **Public Project** (anyone on the team can join) or **Private Project** (only invited members). The dialog needs a **Project purpose**, because the agent starts from it. On Mattermost versions that don't let plugins open this dialog, **Public Project** and **Private Project** appear in the **Create a new channel** dialog instead, and the channel's **Purpose** is required for them.
+
+Each option is shown only to people with permission to create that kind of channel, public or private, in the team. Guests can't create projects. Both options are hidden while project channels are off or not fully set up.
+
+When someone creates a project, Agents creates the channel with them as a channel admin, creates an agent for it, adds the agent to the channel as a channel admin and turns on ambient replies there. If any step fails, Agents undoes the others and archives the channel it created. The project pane opens on its **Setup** tab.
+
 ## What a project agent can do
 
-When someone creates a project, Agents creates the channel (or uses the channel they just created), creates an agent for it, adds the agent to the channel as a channel admin and turns on ambient replies there. The **Create a new channel** dialog needs a **Purpose** for a project, because the agent starts from it. The agent's username comes from the channel, such as `@launch-plan-agent` for a channel named `launch-plan`, so people can mention it, and its display name is the channel's name followed by "Agent". The agent answers unmentioned posts that report progress, a blocker, a decision or a date change, or that should update its board, checklist or status note, and stays out of casual conversation. Channel auto-reply instructions, when set, replace this rule.
+The agent's username comes from the channel, such as `@launch-plan-agent` for a channel named `launch-plan`, so people can mention it, and its display name is the channel's name followed by "Agent". The agent answers unmentioned posts that report progress, a blocker, a decision or a date change, or that should update its board, checklist or status note, and stays out of casual conversation. Channel auto-reply instructions, when set, replace this rule.
 
-The agent then opens a setup thread, which the project pane shows on its **Setup** tab. From the purpose it writes a short charter, and creates a board when the work is many parallel pieces people move through stages, a checklist when it's an ordered set of steps or gates, or both only when they hold different items. It says which it chose and why, sets the status note and finishes setup. People can ask for the other tracker later. Agents adds channel bookmarks for the charter, the board and the checklist; the board and checklist bookmarks open the project pane on that tab.
+Once the project is created, the agent opens a setup thread, which the project pane shows on its **Setup** tab. From the purpose it writes a short charter, and creates a board when the work is many parallel pieces people move through stages, a checklist when it's an ordered set of steps or gates, or both only when they hold different items. It says which it chose and why, sets the status note and finishes setup. People can ask for the other tracker later. A project started from a direct message has nobody in its setup thread yet, so the agent asks people to reply there and sets up the project once someone does. Agents adds channel bookmarks for the charter, the board and the checklist; the board and checklist bookmarks open the project pane on that tab.
 
 In the setup thread, people who can manage the channel's roles (its channel admins, and team and System Admins) can have the agent change its name, instructions or tools. Those changes run without approval and are saved as versions they can restore. Nobody else gets the setup tools, and the agent never changes its setup on a turn nobody is present for.
 

@@ -1968,7 +1968,10 @@ export function getChannelMemberProfiles(channelId: string) {
     return Client4.getProfilesInChannel(channelId, 0, 200);
 }
 
-// Creates the channel as the signed-in user, so the server's own channel permissions apply.
-export function createChannelAsUser(channel: {team_id: string; name: string; display_name: string; purpose: string; type: 'O' | 'P'}) {
-    return Client4.createChannel(channel);
+export function getChannelAsUser(channelId: string) {
+    return Client4.getChannel(channelId);
+}
+
+export function getMyChannelMember(channelId: string) {
+    return Client4.getMyChannelMember(channelId);
 }

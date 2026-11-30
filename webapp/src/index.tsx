@@ -38,7 +38,7 @@ import ProjectPaneHost from './components/projects/pane/project_pane_host';
 import {openProjectPane} from './components/projects/pane/pane_state';
 import ProjectWatcher, {refreshCurrentTeamProjects} from './components/projects/project_watcher';
 import {ProjectHeaderIcon, ProjectInfoBadge, ProjectInfoText} from './components/projects/project_channel_indicators';
-import {makeProjectChannelTypeOption} from './components/projects/create_project_option';
+import {canOpenNewChannelModal, makeProjectChannelTypeOption, syncCreateProjectMenuItem} from './components/projects/create_project_option';
 import {PROJECT_UPDATED_EVENT, applyProjectEvent} from './components/projects/project_state';
 import CustomPromptsDropdown from './components/custom_prompts/custom_prompts_dropdown';
 import CustomPromptsManagement, {PopoutCustomPromptsManagement} from './components/custom_prompts/custom_prompts_management';
@@ -487,7 +487,16 @@ export default class Plugin {
         }
 
         if (registry.registerChannelTypeOption) {
-            registry.registerChannelTypeOption(makeProjectChannelTypeOption(store, getStaticIntl(store)));
+            // Where the host publishes its new channel dialog, projects get their own entry in the
+            // sidebar's + menu, which opens the dialog with only the Public and Private Project
+            // tiles. Older hosts show the tiles in the regular dialog instead.
+            const intl = getStaticIntl(store);
+            const ownDialog = canOpenNewChannelModal() && typeof registry.registerSidebarBrowseOrAddChannelMenuAction === 'function';
+            registry.registerChannelTypeOption(makeProjectChannelTypeOption(store, intl, 'O', !ownDialog));
+            registry.registerChannelTypeOption(makeProjectChannelTypeOption(store, intl, 'P', !ownDialog));
+            if (ownDialog) {
+                syncCreateProjectMenuItem(registry, store, intl);
+            }
         }
 
         if (registry.registerChannelHeaderIcon) {

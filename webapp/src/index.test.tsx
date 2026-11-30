@@ -304,24 +304,68 @@ describe('project channels registration', () => {
     const stateWith = (projectChannelsEnabled: boolean) => ({
         entities: {
             general: {config: {SiteURL: 'http://localhost:8065'}},
-            users: {currentUserId: 'me'},
-            teams: {currentTeamId: 'team1'},
+            users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
+            teams: {currentTeamId: 'team1', myMembers: {team1: {roles: 'team_user'}}},
+            roles: {roles: {team_user: {name: 'team_user', permissions: ['create_public_channel', 'create_private_channel']}}},
             i18n: {locale: 'en'},
         },
         'plugins-mattermost-ai': {projectChannelsEnabled},
     });
 
+    afterEach(() => {
+        delete window.WebappUtils;
+    });
+
+    const publishNewChannelModal = () => {
+        window.WebappUtils = {modals: {
+            canOpenModalId: (id: string) => id === 'new_channel_modal',
+            openModalById: (id: string, props: Record<string, unknown>) => ({type: 'MODAL_OPEN', id, props}),
+        }} as never;
+    };
+
     test.each([
-        {name: 'offers the Project option while project channels are on', enabled: true},
-        {name: 'hides the Project option while project channels are off', enabled: false},
+        {name: 'offers the Public and Private Project tiles while project channels are on', enabled: true},
+        {name: 'hides the Project tiles while project channels are off', enabled: false},
     ])('$name', async ({enabled}) => {
         const registerChannelTypeOption = jest.fn();
         await initializePlugin('http://localhost:8065', stateWith(enabled), {registerChannelTypeOption});
 
-        expect(registerChannelTypeOption).toHaveBeenCalledTimes(1);
-        const option = registerChannelTypeOption.mock.calls[0][0];
-        expect(option.isAvailable(stateWith(enabled))).toBe(enabled);
-        expect(option.onCreate).toEqual(expect.any(Function));
+        expect(registerChannelTypeOption).toHaveBeenCalledTimes(2);
+        for (const [option] of registerChannelTypeOption.mock.calls) {
+            expect(option.isAvailable(stateWith(enabled))).toBe(enabled);
+            expect(option.onCreate).toEqual(expect.any(Function));
+        }
+    });
+
+    test('where the host publishes its new channel dialog, adds Create new project to the + menu and keeps the tiles out of the channel dialog', async () => {
+        publishNewChannelModal();
+        const registerChannelTypeOption = jest.fn();
+        const registerSidebarBrowseOrAddChannelMenuAction = jest.fn(() => 'menu1');
+        await initializePlugin('http://localhost:8065', stateWith(true), {registerChannelTypeOption, registerSidebarBrowseOrAddChannelMenuAction});
+
+        expect(registerChannelTypeOption.mock.calls.map(([option]) => option.showInNewChannelModal)).toEqual([false, false]);
+        expect(registerSidebarBrowseOrAddChannelMenuAction).toHaveBeenCalledWith(expect.objectContaining({text: 'Create new project', placement: 'afterCreateChannel'}));
+    });
+
+    test.each([
+        {name: 'the host does not publish its new channel dialog', publish: false, menu: true},
+        {name: 'the host has no + menu actions for plugins', publish: true, menu: false},
+    ])('when $name, shows the tiles in the regular channel dialog and adds no menu item', async ({publish, menu}) => {
+        if (publish) {
+            publishNewChannelModal();
+        }
+        const registerChannelTypeOption = jest.fn();
+        const registerSidebarBrowseOrAddChannelMenuAction = jest.fn(() => 'menu1');
+        await initializePlugin('http://localhost:8065', stateWith(true), {
+            registerChannelTypeOption,
+            ...(menu ? {registerSidebarBrowseOrAddChannelMenuAction} : {}),
+        });
+
+        expect(registerChannelTypeOption).toHaveBeenCalledTimes(2);
+        for (const [option] of registerChannelTypeOption.mock.calls) {
+            expect(Object.keys(option)).not.toContain('showInNewChannelModal');
+        }
+        expect(registerSidebarBrowseOrAddChannelMenuAction).not.toHaveBeenCalled();
     });
 
     test('a project update event is stored for the channel', async () => {
