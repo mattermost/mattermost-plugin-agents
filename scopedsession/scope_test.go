@@ -127,9 +127,11 @@ type fakeSessionAPI struct {
 	createErr *model.AppError
 	session   *model.Session
 	revoked   []string
+	requests  []*model.CreateScopedSessionRequest
 }
 
-func (f *fakeSessionAPI) CreateScopedSession(string, *model.SessionScope, int64) (*model.Session, *model.AppError) {
+func (f *fakeSessionAPI) CreateScopedSession(req *model.CreateScopedSessionRequest) (*model.Session, *model.AppError) {
+	f.requests = append(f.requests, req)
 	return f.session, f.createErr
 }
 
@@ -151,7 +153,11 @@ func TestPluginAPIMinter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			session, err := NewPluginAPIMinter(tt.api).CreateScopedSession(model.NewId(), &model.SessionScope{}, model.GetMillis())
+			userID := model.NewId()
+			scope := &model.SessionScope{}
+			expiresAt := model.GetMillis()
+			session, err := NewPluginAPIMinter(tt.api).CreateScopedSession(userID, scope, expiresAt)
+			require.Equal(t, []*model.CreateScopedSessionRequest{{UserID: userID, Scope: scope, ExpiresAt: expiresAt}}, tt.api.requests)
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Nil(t, session)
