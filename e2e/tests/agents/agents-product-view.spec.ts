@@ -794,10 +794,10 @@ test.describe('Agents product view', () => {
         }, {name: ATTACH_FILE, body: 'attached from the product view'});
         const zone = '[data-testid="agent-chat-file-drop-zone"]';
         await page.dispatchEvent(zone, 'dragenter', {dataTransfer});
-        await expect(page.getByTestId('agent-chat-drop-overlay')).toBeVisible();
+        await expect(page.getByTestId('agent-chat-file-drop-zone-overlay')).toBeVisible();
         await page.dispatchEvent(zone, 'dragover', {dataTransfer});
         await page.dispatchEvent(zone, 'drop', {dataTransfer});
-        await expect(page.getByTestId('agent-chat-drop-overlay')).toHaveCount(0);
+        await expect(page.getByTestId('agent-chat-file-drop-zone-overlay')).toHaveCount(0);
 
         // The host shows the file in its composer and finishes the upload before the message can go out.
         await expect(composer.locator('.file-preview__container')).toContainText(ATTACH_FILE, {timeout: 30000});

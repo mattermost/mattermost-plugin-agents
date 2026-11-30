@@ -729,7 +729,6 @@
   "foR7Xn8O": "Confirm Reindexing",
   "fyzS02Lt": "Graph connections per row. Lower uses less RAM and is slightly less accurate. Changing this rebuilds the vector index; it does not re-embed posts. Default 8.",
   "g+q9iNr9": "Cannot Delete Service",
-  "g0PQUSqh": "Drop file to attach",
   "g5+mylKV": "The reindex job has not updated in over 10 minutes. The node running it ({nodeId}) may have crashed. Start a new run to take over from where it left off.",
   "g9o/2LSl": "Delete {name}?",
   "gAwlW7MF": "Ready when you are",

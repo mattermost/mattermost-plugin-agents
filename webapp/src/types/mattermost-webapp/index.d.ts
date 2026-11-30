@@ -38,6 +38,18 @@ declare global {
             popouts?: {
                 isPopoutWindow?: () => boolean;
             };
+
+            // Published host components; absent on older hosts.
+            components?: {
+
+                // Makes the surface a drop target for the composer inside it, with the channels'
+                // overlay.
+                FileDropZone?: React.ComponentType<{
+                    children: React.ReactNode;
+                    overlayType?: 'center' | 'right';
+                    testId?: string;
+                }>;
+            };
         };
     }
 }

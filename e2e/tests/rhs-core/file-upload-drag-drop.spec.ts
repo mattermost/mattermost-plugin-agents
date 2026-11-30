@@ -77,7 +77,7 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
         // The drop zone hands the file to the host composer, which shows and uploads it.
         await expect(composer.locator('.file-preview__container')).toContainText('agents-dnd.txt', {timeout: 30000});
         await expect(composer.locator('.post-image__uploadingTxt')).toHaveCount(0, {timeout: 30000});
-        await expect(rhs.getByTestId('agent-chat-drop-overlay')).toHaveCount(0);
+        await expect(rhs.getByTestId('rhs-file-drop-zone-overlay')).toHaveCount(0);
 
         await aiPlugin.sendMessage('message with a dropped file');
 
@@ -98,6 +98,6 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
             return dt;
         });
         await page.dispatchEvent('[data-testid="rhs-file-drop-zone"]', 'dragenter', {dataTransfer});
-        await expect(rhs.getByTestId('agent-chat-drop-overlay')).toHaveCount(0);
+        await expect(rhs.getByTestId('rhs-file-drop-zone-overlay')).toHaveCount(0);
     });
 });
