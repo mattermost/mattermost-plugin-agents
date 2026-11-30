@@ -1,4 +1,4 @@
-# Schema Migration Review: 000024 — Unique live ProjectChannelID on Agents_UserAgents
+# Schema Migration Review: 000025 — Unique live ProjectChannelID on Agents_UserAgents
 
 > **Context:** At most one live agent may lead a project channel. `Agents_Projects` (keyed by channel) already enforces one project per channel; this partial unique index is defense in depth on the agent rows.
 
@@ -47,4 +47,4 @@
 | PostgreSQL | | | | |
 
 ## SQL Queries
-See `000024_user_agents_project_channel_index.up.sql`.
+See `000025_user_agents_project_channel_index.up.sql`.

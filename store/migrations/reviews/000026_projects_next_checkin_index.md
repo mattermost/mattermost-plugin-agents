@@ -1,11 +1,11 @@
-# Schema Migration Review: 000026 — Channel index on Agents_ProjectThreads
+# Schema Migration Review: 000026 — Next check-in index on Agents_Projects
 
-> **Context:** Run threads a project agent opened are listed per project channel, newest first.
+> **Context:** The check-in ticker selects projects whose `NextCheckinAt` is due every minute; the partial index covers only projects with check-ins scheduled.
 
 ## Schema Changes
 - [ ] New table(s): —
 - [ ] New column(s): —
-- [x] New index(es): `idx_agents_projectthreads_channel`
+- [x] New index(es): `idx_agents_projects_next_checkin` (partial, `NextCheckinAt > 0`)
 - [ ] Modified column(s): —
 - [ ] Dropped object(s): —
 
@@ -23,14 +23,14 @@
 | Transactional/nontransactional split correct | ✅ | Only the concurrent index. |
 
 ## Postgres-Specific Notes
-- Servers that ran an earlier build of 000023, which created this index inline, already have it; `IF NOT EXISTS` makes this migration a no-op there.
-- A failed concurrent build leaves an `INVALID` index that `IF NOT EXISTS` skips on retry. Recovery: check `pg_index.indisvalid` for `idx_agents_projectthreads_channel`, `DROP INDEX CONCURRENTLY` it, and rerun the migration.
+- Servers that ran an earlier build of 000024, which created this index inline, already have it; `IF NOT EXISTS` makes this migration a no-op there.
+- A failed concurrent build leaves an `INVALID` index that `IF NOT EXISTS` skips on retry. Recovery: check `pg_index.indisvalid` for `idx_agents_projects_next_checkin`, `DROP INDEX CONCURRENTLY` it, and rerun the migration.
 
 ## Backwards Compatibility
-- Compatible with previous ESR: Yes. Older plugin code ignores `Agents_ProjectThreads`.
+- Compatible with previous ESR: Yes. Older plugin code ignores `Agents_Projects`.
 
 ## Table Locks & Impact
-- Tables affected: `Agents_ProjectThreads`.
+- Tables affected: `Agents_Projects`.
 - Lock types acquired: SHARE UPDATE EXCLUSIVE (concurrent build); reads and writes continue.
 
 ## Zero Downtime
@@ -38,7 +38,7 @@
 
 ## Large-Dataset Testing Recommendation
 - **Recommended: No**
-- Reason: `Agents_ProjectThreads` is small (a handful of rows per project).
+- Reason: `Agents_Projects` is small (one row per project channel).
 
 ## Test Results
 
@@ -47,4 +47,4 @@
 | PostgreSQL | | | | |
 
 ## SQL Queries
-See `000026_project_threads_channel_index.up.sql`.
+See `000026_projects_next_checkin_index.up.sql`.

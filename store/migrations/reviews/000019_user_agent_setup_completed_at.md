@@ -1,4 +1,4 @@
-# Schema Migration Review: 000022 — Add SetupCompletedAt to Agents_UserAgents
+# Schema Migration Review: 000019 — Add SetupCompletedAt to Agents_UserAgents
 
 > **Context:** Records when an agent finished its auto-setup conversation (`complete_setup`), in milliseconds; 0 means never. It is lifecycle metadata: it is written only by a conditional single-row update (`SetupCompletedAt = 0`), never by agent saves, and is not part of agent versions. `Agents_UserAgents` is admin-configured and bounded (typically tens of rows).
 
@@ -29,6 +29,7 @@
 - Compatible with previous ESR: Yes (plugin-owned).
 - Can previous Mattermost version run with new schema: Yes — older plugin code paths simply ignore the column.
 - Impact if not compatible: N/A.
+- Renumbered: earlier builds of this branch shipped this migration under another number. Morph matches applied migrations by name, so a server that already ran it under the old number doesn't run it again.
 
 ## Table Locks & Impact
 - Tables affected: `Agents_UserAgents`.
