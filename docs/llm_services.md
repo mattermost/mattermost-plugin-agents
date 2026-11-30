@@ -25,7 +25,7 @@ A service is valid only when its required provider fields are filled in (see [Pr
 
 **Input token limit** (`tokenLimit`) is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost does no client-side trimming and the provider rejects oversized requests.
 
-**Output token limit** (`outputTokenLimit`) caps generated tokens per response. At `0`, Mattermost sends no explicit cap and relies on the provider's model ceiling.
+**Output token limit** (`outputTokenLimit`) caps generated tokens per response. At `0`, Mattermost sends no explicit cap and relies on the provider's model ceiling. When a fallback service is set to `0` behind a primary service with a positive limit, the fallback inherits the primary's request cap (clamped to the fallback model's ceiling).
 
 For models whose limits the provider reports (including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`), Mattermost detects and fills in the input and output limits automatically:
 

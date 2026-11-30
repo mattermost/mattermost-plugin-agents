@@ -375,3 +375,86 @@ func TestTokenLimitBackfillerBehavior(t *testing.T) {
 		})
 	}
 }
+
+// TestTokenLimitBackfillerDoesNotRevertConcurrentAdminSave pins that if an
+// admin save commits and applies a newer runtime config after Backfill's DB
+// commit but before Backfill updates config.Container, the delayed apply does
+// not revert the runtime container to the older snapshot.
+func TestTokenLimitBackfillerDoesNotRevertConcurrentAdminSave(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	initial := llm.ServiceConfig{
+		ID:           "svc1",
+		Name:         "Anthropic",
+		Type:         llm.ServiceTypeAnthropic,
+		APIKey:       "sk-test",
+		DefaultModel: "claude-sonnet-4-6",
+	}
+
+	container := &config.Container{}
+	container.Update(&config.Config{
+		DefaultBotName: "old-default",
+		Services:       []llm.ServiceConfig{initial},
+	})
+
+	cfgStore := &concurrentTestConfigStore{
+		inner: testConfigStore{
+			cfg: &config.Config{
+				DefaultBotName: "old-default",
+				Services:       []llm.ServiceConfig{initial},
+			},
+		},
+	}
+
+	// Simulate an admin save landing immediately after Backfill commits its
+	// DB write and before Backfill invokes applyRuntimeConfig.
+	afterCommitStore := &afterCommitConfigStore{
+		ConfigStore: cfgStore,
+		onCommit: func() {
+			newer := config.Config{
+				DefaultBotName: "newer-admin-save",
+				Services: []llm.ServiceConfig{
+					{
+						ID:               "svc1",
+						Name:             "Anthropic",
+						Type:             llm.ServiceTypeAnthropic,
+						APIKey:           "sk-test",
+						DefaultModel:     "claude-opus-4-7",
+						InputTokenLimit:  200000,
+						OutputTokenLimit: 128000,
+					},
+				},
+			}
+			_ = cfgStore.SaveConfig(newer)
+			container.Update(&newer)
+		},
+	}
+
+	notifier := &concurrentClusterNotifier{}
+	backfiller := NewTokenLimitBackfiller(afterCommitStore, container, notifier, nil)
+	backfiller.SetFetcherForTest(func(_ context.Context, _ llm.ServiceConfig) ([]llm.ModelInfo, error) {
+		return []llm.ModelInfo{
+			{ID: "claude-sonnet-4-6", InputTokenLimit: intPtr(200000), OutputTokenLimit: intPtr(64000)},
+		}, nil
+	})
+
+	require.True(t, backfiller.Backfill(context.Background(), []llm.ServiceConfig{initial}))
+
+	assert.Equal(t, "newer-admin-save", container.GetDefaultBotName(), "delayed backfill must not revert a newer admin save in memory")
+	services := container.GetServices()
+	require.Len(t, services, 1)
+	assert.Equal(t, "claude-opus-4-7", services[0].DefaultModel)
+	assert.Equal(t, 128000, services[0].OutputTokenLimit)
+}
+
+type afterCommitConfigStore struct {
+	ConfigStore
+	onCommit func()
+}
+
+func (s *afterCommitConfigStore) UpdateConfigWithOutcome(transform func(prev *config.Config) (config.Config, error)) (store.ConfigUpdateOutcome, error) {
+	outcome, err := s.ConfigStore.UpdateConfigWithOutcome(transform)
+	if err == nil && s.onCommit != nil {
+		s.onCommit()
+	}
+	return outcome, err
+}

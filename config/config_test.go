@@ -398,3 +398,24 @@ func TestContainerGetServicesReturnsIndependentSlice(t *testing.T) {
 		t.Fatalf("stored service ID = %q, want %q", fresh[0].ID, "s1")
 	}
 }
+
+func TestContainerUpdateIfGeneration(t *testing.T) {
+	container := &Container{}
+	container.Update(&Config{DefaultBotName: "v1"})
+	gen1 := container.Generation()
+
+	var listenerCalls int
+	container.RegisterUpdateListener(func() {
+		listenerCalls++
+	})
+
+	// Matching generation applies and advances generation.
+	require.True(t, container.UpdateIfGeneration(gen1, &Config{DefaultBotName: "v2"}))
+	require.Equal(t, "v2", container.GetDefaultBotName())
+	require.Equal(t, 1, listenerCalls)
+
+	// Stale generation is rejected and leaves v2 intact without firing listeners.
+	require.False(t, container.UpdateIfGeneration(gen1, &Config{DefaultBotName: "stale"}))
+	require.Equal(t, "v2", container.GetDefaultBotName())
+	require.Equal(t, 1, listenerCalls)
+}

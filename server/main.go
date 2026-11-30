@@ -761,12 +761,18 @@ func (p *Plugin) backfillServiceTokenLimits(backfiller *api.TokenLimitBackfiller
 	if backfiller.Backfill(ctx, dbCfg.Services) {
 		return
 	}
-	latestCfg, err := configStore.GetConfig()
-	if err != nil || latestCfg == nil {
-		return
-	}
-	if !reflect.DeepEqual(p.configuration.GetServices(), latestCfg.Services) {
-		p.configuration.Update(latestCfg)
+	for range 3 {
+		gen := p.configuration.Generation()
+		latestCfg, err := configStore.GetConfig()
+		if err != nil || latestCfg == nil {
+			return
+		}
+		if reflect.DeepEqual(p.configuration.GetServices(), latestCfg.Services) {
+			return
+		}
+		if p.configuration.UpdateIfGeneration(gen, latestCfg) {
+			return
+		}
 	}
 }
 

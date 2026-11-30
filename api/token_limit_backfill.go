@@ -17,9 +17,20 @@ import (
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
 
-const defaultTokenLimitBackfillTimeout = 5 * time.Second
+const (
+	defaultTokenLimitBackfillTimeout = 5 * time.Second
+	maxRuntimeApplyRetries           = 3
+)
 
 var errNoTokenLimitChanges = errors.New("no token limit changes to apply")
+
+// conditionalConfigUpdater is implemented by *config.Container so delayed
+// background writes apply conditionally and never revert a newer runtime
+// configuration committed concurrently.
+type conditionalConfigUpdater interface {
+	Generation() uint64
+	UpdateIfGeneration(expectedGen uint64, newConfig *config.Config) bool
+}
 
 // ModelFetcher lists models and their reported token limits for a service.
 type ModelFetcher func(ctx context.Context, svc llm.ServiceConfig) ([]llm.ModelInfo, error)
@@ -164,6 +175,12 @@ func (b *TokenLimitBackfiller) Backfill(ctx context.Context, services []llm.Serv
 		return false
 	}
 
+	var expectedGen uint64
+	condUpdater, hasCondUpdater := b.configUpdater.(conditionalConfigUpdater)
+	if hasCondUpdater {
+		expectedGen = condUpdater.Generation()
+	}
+
 	outcome, err := b.configStore.UpdateConfigWithOutcome(func(prev *config.Config) (config.Config, error) {
 		if prev == nil {
 			return config.Config{}, errNoTokenLimitChanges
@@ -201,13 +218,43 @@ func (b *TokenLimitBackfiller) Backfill(ctx context.Context, services []llm.Serv
 		return false
 	}
 
-	if b.configUpdater != nil {
-		b.configUpdater.Update(&outcome.Config)
-	}
+	b.applyRuntimeConfig(expectedGen, &outcome.Config, condUpdater, hasCondUpdater)
 	if b.clusterNotifier != nil {
 		if pubErr := b.clusterNotifier.PublishConfigUpdate(); pubErr != nil && b.log != nil {
 			b.log.Warn("Failed to publish config update after token limit auto-detection", "error", pubErr.Error())
 		}
 	}
 	return true
+}
+
+// applyRuntimeConfig updates the in-memory config without reverting a newer
+// save that raced with the backfill commit. When the container's generation
+// advanced since expectedGen was captured, it reloads the latest persisted
+// config from storage and retries conditionally.
+func (b *TokenLimitBackfiller) applyRuntimeConfig(
+	expectedGen uint64,
+	committed *config.Config,
+	condUpdater conditionalConfigUpdater,
+	hasCondUpdater bool,
+) {
+	if b.configUpdater == nil {
+		return
+	}
+	if !hasCondUpdater {
+		b.configUpdater.Update(committed)
+		return
+	}
+	if condUpdater.UpdateIfGeneration(expectedGen, committed) {
+		return
+	}
+	for range maxRuntimeApplyRetries {
+		gen := condUpdater.Generation()
+		latest, err := b.configStore.GetConfig()
+		if err != nil || latest == nil {
+			return
+		}
+		if condUpdater.UpdateIfGeneration(gen, latest) {
+			return
+		}
+	}
 }
