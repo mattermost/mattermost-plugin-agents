@@ -65,7 +65,7 @@ func TestMarkdownDownloadAndFormatRules(t *testing.T) {
 
 	download := f.do(http.MethodGet, "/channel-artifacts/"+entry.ID+"/download", "")
 	require.Equal(t, http.StatusOK, download.Code)
-	assert.Equal(t, "text/markdown; charset=utf-8", download.Header().Get("Content-Type"))
+	assert.Equal(t, "application/octet-stream", download.Header().Get("Content-Type"), "a download is never rendered on the Mattermost origin")
 	assert.Equal(t, `attachment; filename="Notes.md"`, download.Header().Get("Content-Disposition"))
 
 	htmlPost, htmlFile := f.addSource(t, f.botID, "<html>other</html>")

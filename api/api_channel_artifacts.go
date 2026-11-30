@@ -454,6 +454,9 @@ func (a *API) handleGetChannelArtifactContent(c *gin.Context) {
 	}
 	h := c.Writer.Header()
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Disposition", "inline")
 	c.Data(http.StatusOK, entry.Format.ContentType(), content.Body)
 }
@@ -473,9 +476,15 @@ func (a *API) handleDownloadChannelArtifact(c *gin.Context) {
 		return
 	}
 	h := c.Writer.Header()
+	// Saved artifacts are agent-authored, so a navigation to this URL must never
+	// run them on the Mattermost origin: they are not served as a page, and the
+	// sandbox policy gives them an opaque origin even if a browser renders one.
 	h.Set("Content-Disposition", attachmentDisposition(entry.Title+entry.Format.Extension(), entry.Format.Extension()))
 	h.Set("X-Content-Type-Options", "nosniff")
-	c.Data(http.StatusOK, entry.Format.ContentType(), content.Body)
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Referrer-Policy", "no-referrer")
+	c.Data(http.StatusOK, "application/octet-stream", content.Body)
 }
 
 func attachmentDisposition(name, fallback string) string {

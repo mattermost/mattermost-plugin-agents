@@ -19,7 +19,7 @@ import {getChannelArtifactsEnabled, getChannelLibrary} from '@/selectors';
 
 import {AnimatedModalShell} from '../animated_modal_shell';
 
-import {canAddChannelBookmarks, pinLibraryArtifactBookmark} from './bookmark';
+import {canAddChannelBookmarks, pinLibraryArtifactBookmark, syncLibraryArtifactBookmarkTitle} from './bookmark';
 import {useChannelLibrary} from './library';
 import {getChannelLibraryClient} from './library_client';
 
@@ -76,14 +76,15 @@ const SaveToChannelButton = ({fileId, fileName, postId, channelId}: Props) => {
         return (base || 'Artifact').slice(0, 64);
     };
 
-    const showModal = (entries: ChannelArtifactEntry[]) => {
+    const showModal = (entries: ChannelArtifactEntry[], mayEdit: boolean) => {
         const nextTitle = defaultTitle();
         setError('');
         setAckUpdate(false);
         setPinBookmark(false);
         setPendingPin(null);
 
-        const target = pickReplaceTarget(entries, fileId);
+        // Updating an entry is an edit; someone who may only add starts a new one.
+        const target = mayEdit ? pickReplaceTarget(entries, fileId) : null;
         if (target) {
             setReplaceId(target.id);
             setTitle(target.title || nextTitle);
@@ -104,12 +105,12 @@ const SaveToChannelButton = ({fileId, fileName, postId, channelId}: Props) => {
             library.reload().then(() => {
                 const loaded = getChannelLibrary(store.getState() as never, channelId);
                 if (loaded?.status === 'ready' && (loaded.canAdd || loaded.canEdit)) {
-                    showModal(loaded.entries);
+                    showModal(loaded.entries, loaded.canEdit);
                 }
             });
             return;
         }
-        showModal(existing);
+        showModal(existing, library.canEdit);
     };
 
     const saveErrorMessage = (err: any): string => {
@@ -132,6 +133,7 @@ const SaveToChannelButton = ({fileId, fileName, postId, channelId}: Props) => {
     const onSave = async () => {
         setSaving(true);
         setError('');
+
         const pinSaved = async (id: string, savedTitle: string) => {
             if (!pinBookmark) {
                 setOpen(false);
@@ -164,6 +166,16 @@ const SaveToChannelButton = ({fileId, fileName, postId, channelId}: Props) => {
                 ...(replaceId ? {replaceId} : {}),
             });
             store.dispatch({type: 'CHANNEL_ARTIFACT_UPSERT', entry});
+            if (replaceId && library.canEdit) {
+                // A new version can rename the entry, so a pinned bookmark follows
+                // it. The save has already succeeded and the rename is cosmetic, so
+                // a failure here must not make the update look like it failed.
+                try {
+                    await syncLibraryArtifactBookmarkTitle(store.getState(), channelId, entry.id, entry.title, store.dispatch);
+                } catch {
+                    // The bookmark keeps its old name until the entry is renamed from the panel.
+                }
+            }
             await pinSaved(entry.id, entry.title);
         } catch (err: any) {
             if (typeof err?.message === 'string' && err.message.startsWith('duplicate:')) {
@@ -185,7 +197,7 @@ const SaveToChannelButton = ({fileId, fileName, postId, channelId}: Props) => {
     const updating = Boolean(replaceId);
     const replaceEntry = updating ? existing.find((e) => e.id === replaceId) : null;
     const canSubmit = Boolean(title.trim()) && (!updating || ackUpdate);
-    const label = savedId ? intl.formatMessage({defaultMessage: 'Update channel artifact'}) : intl.formatMessage({defaultMessage: 'Save to channel artifacts'});
+    const label = savedId && library.canEdit ? intl.formatMessage({defaultMessage: 'Update channel artifact'}) : intl.formatMessage({defaultMessage: 'Save to channel artifacts'});
 
     return (
         <Wrap>
