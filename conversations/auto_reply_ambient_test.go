@@ -4,19 +4,26 @@
 package conversations_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
+	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/codes"
 )
@@ -35,6 +42,9 @@ func TestAmbientAutoReply(t *testing.T) {
 		setup          func(env *autoReplyTestEnv)
 		expectFired    bool
 		expectClassify bool
+		// classifyCalls is how many classifier calls run when expectClassify
+		// is set; zero means one.
+		classifyCalls  int
 		expectReminder bool
 		// expectWarn, when set, must appear in a warn-level log line that also
 		// names the post; otherwise nothing is logged at warn.
@@ -79,6 +89,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.rootPost(autoReplyUserID, "hello")
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 		},
 		{
 			name:           "missing should_reply is fail-closed",
@@ -88,6 +99,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.rootPost(autoReplyUserID, "hello")
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 		},
 		{
 			name:          "provider error is fail-closed",
@@ -97,6 +109,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.rootPost(autoReplyUserID, "hello")
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 			expectWarn:     "provider down",
 		},
 		{
@@ -257,6 +270,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.threadReply(autoReplyUserID, "and the invoice?", true)
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 			expectReminder: true,
 			expectWarn:     "provider down",
 		},
@@ -380,7 +394,7 @@ func TestAmbientAutoReply(t *testing.T) {
 			}
 
 			if tc.expectClassify {
-				require.Equal(t, 1, env.llm.classifierCalls)
+				require.Equal(t, max(tc.classifyCalls, 1), env.llm.classifierCalls)
 				require.Equal(t, llm.OperationAmbientClassification, env.llm.lastNoStreamReq.Operation)
 				require.True(t, env.llm.lastNoStreamCfg.ToolsDisabled)
 				require.True(t, env.llm.lastNoStreamCfg.SkipNativeWebSearch, "the classifier must never send thread text to native web search")
@@ -411,6 +425,89 @@ func TestAmbientAutoReply(t *testing.T) {
 				}
 			} else {
 				require.Zero(t, env.llm.classifierCalls)
+			}
+		})
+	}
+}
+
+type autoReplyProjectRuntime struct{}
+
+func (autoReplyProjectRuntime) Scope(context.Context, *bots.Bot, *model.Channel) (llmcontext.ProjectScope, error) {
+	return llmcontext.ProjectScope{WriteChannelIDs: []string{autoReplyChannelID}}, nil
+}
+
+func (autoReplyProjectRuntime) BindPluginTools(context.Context, *bots.Bot, *llm.Context, []llm.Tool) []llm.Tool {
+	return nil
+}
+
+func TestAmbientClassifierRetryAndProjectFailOpen(t *testing.T) {
+	providerDown := classifierResult{err: errors.New("provider down")}
+	malformed := classifierResult{resp: "not-json"}
+	yes := classifierResult{resp: `{"should_reply":true}`}
+	no := classifierResult{resp: `{"should_reply":false}`}
+
+	tests := []struct {
+		name         string
+		projectAgent bool
+		seq          []classifierResult
+		expectFired  bool
+		expectCalls  int
+		expectWarns  []string
+	}{
+		{name: "provider error then reply", seq: []classifierResult{providerDown, yes}, expectFired: true, expectCalls: 2},
+		{name: "malformed then decline", seq: []classifierResult{malformed, no}, expectCalls: 2},
+		{name: "persistent failure stays closed outside a project channel", seq: []classifierResult{providerDown, providerDown}, expectCalls: 2, expectWarns: []string{"provider down"}},
+		{name: "project channel retry then reply", projectAgent: true, seq: []classifierResult{providerDown, yes}, expectFired: true, expectCalls: 2},
+		{name: "project channel persistent provider failure replies anyway", projectAgent: true, seq: []classifierResult{providerDown, providerDown}, expectFired: true, expectCalls: 2, expectWarns: []string{"provider down", "replying anyway"}},
+		{name: "project channel persistent malformed output replies anyway", projectAgent: true, seq: []classifierResult{malformed, malformed}, expectFired: true, expectCalls: 2, expectWarns: []string{"replying anyway"}},
+		{name: "project channel decline stays quiet", projectAgent: true, seq: []classifierResult{no}, expectCalls: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := autoReplyBotConfig()
+			if tc.projectAgent {
+				cfg.ProjectChannelID = autoReplyChannelID
+				cfg.ScopedChannelMode = true
+				cfg.UseServiceAccountAuth = true
+			}
+			env := setupAutoReplyTestEnvWithTools(t, []llm.BotConfig{cfg}, nil,
+				&testToolCallingConfig{enableAmbientAutoReply: true, enableChannelMentionToolCalling: true},
+				dmMakeTextStream("canned reply"))
+			if tc.projectAgent {
+				// A project turn runs only in scoped mode.
+				env.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+				env.mockAPI.On("HasPermissionToTeam", mock.Anything, mock.Anything, model.PermissionReadPublicChannel).Return(true).Maybe()
+				env.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+				env.mockAPI.On("GetBotUsers").Return(nil, nil).Maybe()
+				env.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
+				env.mockAPI.On("LogAuditRec", mock.Anything).Return().Maybe()
+				pluginClient := pluginapi.NewClient(env.mockAPI, nil)
+				manager := mcp.NewClientManager(mcp.Config{IdleTimeoutMinutes: 30}, pluginClient.Log, pluginClient, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
+				t.Cleanup(manager.Close)
+				manager.SetScopedSessions(&scopedTestMinter{})
+				env.mcpMgr.scoped = manager
+				env.builder.SetProjectRuntime(autoReplyProjectRuntime{})
+				env.conversations.SetProjectGate(suffixGate{})
+			}
+			env.llm.classifierSeq = tc.seq
+			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeAmbient})
+
+			post := env.rootPost(autoReplyUserID, "the cart query is done")
+			env.conversations.MessageHasBeenPosted(nil, post)
+
+			require.Equal(t, tc.expectCalls, env.llm.classifierCalls)
+			if tc.expectFired {
+				require.Len(t, env.mmClient.createdPosts, 1, "expected the auto-reply to fire")
+			} else {
+				require.Empty(t, env.mmClient.createdPosts, "expected no auto-reply")
+				require.Empty(t, env.llm.requests, "expected no reply LLM call")
+			}
+			require.Empty(t, env.mmClient.loggedErrors())
+			warnings := env.mmClient.loggedWarnings()
+			require.Len(t, warnings, len(tc.expectWarns))
+			for i, want := range tc.expectWarns {
+				require.Contains(t, warnings[i], want)
+				require.Contains(t, warnings[i], post.Id)
 			}
 		})
 	}

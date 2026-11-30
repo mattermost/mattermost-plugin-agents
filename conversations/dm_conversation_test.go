@@ -465,6 +465,14 @@ type dmTestLLM struct {
 	lastNoStreamReq llm.CompletionRequest
 	lastNoStreamCfg llm.LanguageModelConfig
 	classifierCalls int
+	// classifierSeq, when set, answers classifier calls in order and takes
+	// precedence over noStreamResponseByOp and noStreamErrByOp.
+	classifierSeq []classifierResult
+}
+
+type classifierResult struct {
+	resp string
+	err  error
 }
 
 func newDMTestLLM(responses ...*llm.TextStreamResult) *dmTestLLM {
@@ -512,6 +520,10 @@ func (f *dmTestLLM) ChatCompletionNoStream(ctx context.Context, request llm.Comp
 	}
 	opErr := f.noStreamErrByOp[request.Operation]
 	resp, hasResp := f.noStreamResponseByOp[request.Operation]
+	if isClassifier && f.classifierCalls <= len(f.classifierSeq) {
+		next := f.classifierSeq[f.classifierCalls-1]
+		opErr, resp, hasResp = next.err, next.resp, next.err == nil
+	}
 	done := f.titleDone
 	onTitle := f.onTitle
 	f.mu.Unlock()

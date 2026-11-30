@@ -115,7 +115,12 @@ func (c *Conversations) handleAutoReply(ctx context.Context, setting *autoreply.
 			}
 			classErr := c.classifyAmbientReply(ctx, bot, setting, post, postingUser, channel, thread)
 			release()
-			if classErr != nil {
+			// In its own project channel a project agent answers when the
+			// classifier can't decide, since people there expect it to.
+			// Elsewhere a failed classifier stays quiet.
+			if errors.Is(classErr, errAmbientClassifierFailed) && bot.IsProjectAgent() && channel.Id == bot.GetConfig().ProjectChannelID {
+				c.mmClient.LogWarn("Ambient auto-reply classifier failed in a project channel; replying anyway", "post_id", post.Id, "channel_id", channel.Id, "error", classErr.Error())
+			} else if classErr != nil {
 				return classErr
 			}
 		}
