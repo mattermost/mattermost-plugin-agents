@@ -588,9 +588,11 @@ func (b *MMBots) ensureBotsLocked(
 		ensuredBots = append(ensuredBots, bot)
 	}
 
+	discoveryIncomplete := modelFetchFailed || b.hasUnfetchedOverrideServices(currentBotCfgs, currentServiceCfgs, fetchedModels)
+
 	b.botsLock.Lock()
 	b.bots = ensuredBots
-	if accountSyncFailed || modelFetchFailed {
+	if accountSyncFailed || discoveryIncomplete {
 		b.lastEnsuredBotCfgs = nil
 		b.lastEnsuredServiceCfgs = nil
 		b.forceRefresh = true
