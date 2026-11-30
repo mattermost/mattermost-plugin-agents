@@ -1940,6 +1940,27 @@ func TestGetConversationDoesNotServeTextRemovedFromPosts(t *testing.T) {
 			texts:     []string{storedAssistantTurnText},
 			wantTitle: "Answer",
 		},
+		{
+			name:           "assistant post edited to empty clears stored text",
+			conversationID: "conv-edited-empty-bot",
+			userID:         testOtherUserID,
+			member:         true,
+			setup: func(t *testing.T, e *TestEnvironment) {
+				e.mockAPI.On("GetPost", anchoredAssistantPostID).Return(&model.Post{
+					Id: anchoredAssistantPostID, UserId: testBotUserID, ChannelId: testChannelID, Message: "", EditAt: 250,
+				}, nil).Maybe()
+				anchoredThread(t, e, "conv-edited-empty-bot", "Answer about "+secretEditedAway, nil, nil)
+				postID := anchoredAssistantPostID
+				e.conversationStore.turns["conv-edited-empty-bot"] = []store.Turn{{
+					ID: "turn-bot", ConversationID: "conv-edited-empty-bot", PostID: &postID, Role: "assistant", Sequence: 1,
+					Content: mustMarshalBlocks(t, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: secretEditedAway}}),
+				}}
+			},
+			status:    http.StatusOK,
+			absent:    []string{secretEditedAway},
+			texts:     []string{""},
+			wantTitle: "",
+		},
 	}
 
 	for _, tt := range tests {

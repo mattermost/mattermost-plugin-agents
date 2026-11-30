@@ -232,8 +232,9 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 	}
 
 	tests := []struct {
-		name  string
-		posts map[string]*model.Post
+		name   string
+		posts  map[string]*model.Post
+		absent []string
 	}{
 		{
 			name: "leading user post deleted and tool-bearing assistant post deleted",
@@ -244,6 +245,7 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 				b2ID: {Id: b2ID, ChannelId: chanID, Message: "second answer"},
 				u3ID: {Id: u3ID, ChannelId: chanID, Message: "third question"},
 			},
+			absent: []string{"initial question", "checking tools"},
 		},
 		{
 			name: "mid-thread user and assistant posts edited to empty",
@@ -254,6 +256,7 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 				b2ID: {Id: b2ID, ChannelId: chanID, EditAt: 100, Message: ""},
 				u3ID: {Id: u3ID, ChannelId: chanID, Message: "third question"},
 			},
+			absent: []string{"checking tools", "second question", "second answer"},
 		},
 		{
 			name: "trailing user post edited to empty and mid-thread assistant post deleted",
@@ -262,8 +265,9 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 				b1ID: {Id: b1ID, ChannelId: chanID, Message: "checking tools"},
 				u2ID: {Id: u2ID, ChannelId: chanID, Message: "second question"},
 				b2ID: {Id: b2ID, ChannelId: chanID, DeleteAt: 500, Message: "second answer"},
-				u3ID: {Id: u3ID, ChannelId: chanID, Message: ""},
+				u3ID: {Id: u3ID, ChannelId: chanID, EditAt: 600, Message: ""},
 			},
+			absent: []string{"second answer", "third question"},
 		},
 	}
 
@@ -277,6 +281,9 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 					"anthropic %s rejected reconciled request: %s", path, body)
 				assert.Equal(t, []string{"call_1"}, wireToolUseIDs(t, body),
 					"anthropic %s must keep tool_use paired", path)
+				for _, removed := range tt.absent {
+					assert.NotContains(t, string(body), removed, "anthropic %s must not carry removed text", path)
+				}
 			}
 
 			for chain, body := range bedrockWireRequests(t, req.Posts) {
@@ -284,6 +291,9 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 				require.NoError(t, json.Unmarshal(body, &parsed))
 				assert.Empty(t, adjacentSameRoleMessages(parsed),
 					"bedrock %s must not repeat roles: %s", chain, body)
+				for _, removed := range tt.absent {
+					assert.NotContains(t, string(body), removed, "bedrock %s must not carry removed text", chain)
+				}
 			}
 		})
 	}

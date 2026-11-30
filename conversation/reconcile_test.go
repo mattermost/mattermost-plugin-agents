@@ -228,6 +228,49 @@ func TestResolveAnchoredPostsWithSQLBatch(t *testing.T) {
 		_, resolveErr := ResolveAnchoredPosts(&store.Conversation{}, []store.Turn{{PostID: new("p-live")}}, batch, nil)
 		require.Error(t, resolveErr)
 	})
+
+	t.Run("Service uses wired PostBatchGetter across BuildCompletionRequest, BuildChannelMentionRequest, and CheckInitiatingPostLive", func(t *testing.T) {
+		ch := chanA
+		root := "p-root"
+		conv := &store.Conversation{
+			ID: model.NewId(), UserID: "user-1", BotID: "bot-1",
+			ChannelID: &ch, RootPostID: &root, SystemPrompt: "Be helpful.", Operation: "conversation",
+		}
+		require.NoError(t, s.CreateConversation(conv))
+		require.NoError(t, s.CreateTurn(&store.Turn{
+			ID: model.NewId(), ConversationID: conv.ID, PostID: new("p-live"), Role: "user", Sequence: 1,
+			Content: mustJSONBlocks(t, []ContentBlock{{Type: BlockTypeText, Text: "old text"}}),
+		}))
+		require.NoError(t, s.CreateTurn(&store.Turn{
+			ID: model.NewId(), ConversationID: conv.ID, PostID: new("p-deleted"), Role: "assistant", Sequence: 2,
+			Content: mustJSONBlocks(t, []ContentBlock{{Type: BlockTypeText, Text: "deleted reply"}}),
+		}))
+
+		batch := &countingBatchGetter{inner: dbClient}
+		fallback := newReconcileFakeClient()
+		svc := NewService(s, nil, fallback, &testBotLookup{})
+		svc.SetPostBatchGetter(batch)
+
+		req, buildErr := svc.BuildCompletionRequest(conv, &llm.Context{})
+		require.NoError(t, buildErr)
+		require.Len(t, req.Posts, 3)
+		assert.Equal(t, "edited hello", req.Posts[1].Message)
+		assert.Equal(t, DeletedPostPlaceholder, req.Posts[2].Message)
+
+		// Channel mention with p-deleted omitted from threadData triggers batch lookup for p-deleted.
+		mentionReq, buildErr := svc.BuildChannelMentionRequest(conv, &llm.Context{}, &mmapi.ThreadData{
+			Posts:     []*model.Post{{Id: "p-live", ChannelId: chanA, CreateAt: 100, Message: "edited hello", EditAt: 50}},
+			UsersByID: map[string]*model.User{},
+		})
+		require.NoError(t, buildErr)
+		require.Len(t, mentionReq.Posts, 3)
+		assert.Equal(t, DeletedPostPlaceholder, mentionReq.Posts[2].Message)
+
+		require.NoError(t, svc.CheckInitiatingPostLive(conv, "p-deleted"))
+
+		assert.Equal(t, 3, batch.calls, "each Service entry point must use the wired batch SQL getter")
+		assert.Empty(t, fallback.getPostCalls, "Service must not fall back to per-post GetPost RPCs when batch getter is wired")
+	})
 }
 
 func TestBuildRequestsReconcileAnchoredPosts(t *testing.T) {
@@ -491,6 +534,88 @@ func TestBuildRequestsReconcileAnchoredPosts(t *testing.T) {
 			validate: func(t *testing.T, mode string, req *llm.CompletionRequest) {
 				require.Len(t, req.Posts, 3, mode)
 				assert.Equal(t, "long generated answer", req.Posts[2].Message, mode)
+			},
+		},
+		{
+			name: "assistant post edited to empty replaces stored text with placeholder",
+			turns: []store.Turn{
+				{PostID: new(rootID), Role: "user", Sequence: 1, CreatedAt: 100, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "question"},
+				})},
+				{PostID: new(botPostID), Role: "assistant", Sequence: 2, CreatedAt: 200, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "SECRET_BOT_ANSWER"},
+				})},
+				{PostID: new(u2PostID), Role: "user", Sequence: 3, CreatedAt: 300, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "next"},
+				})},
+			},
+			posts: []*model.Post{
+				{Id: rootID, UserId: userID, ChannelId: chanID, CreateAt: 100, Message: "question"},
+				{Id: botPostID, UserId: botID, ChannelId: chanID, RootId: rootID, CreateAt: 200, EditAt: 250, Message: ""},
+				{Id: u2PostID, UserId: userID, ChannelId: chanID, RootId: rootID, CreateAt: 300, Message: "next"},
+			},
+			validate: func(t *testing.T, mode string, req *llm.CompletionRequest) {
+				require.Len(t, req.Posts, 4, mode)
+				assert.Equal(t, EmptyEditedPostPlaceholder, req.Posts[2].Message, mode)
+				assert.NotContains(t, req.Posts[2].Message, "SECRET_BOT_ANSWER", mode)
+			},
+		},
+		{
+			name: "live edit to bot post leaves RunPostID tool-round turns unchanged",
+			turns: []store.Turn{
+				{PostID: new(rootID), Role: "user", Sequence: 1, CreatedAt: 100, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "question"},
+				})},
+				{RunPostID: new(botPostID), Role: "assistant", Sequence: 2, CreatedAt: 190, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "round preamble"},
+					{Type: BlockTypeToolUse, ID: "tc1", Name: "lookup", Input: json.RawMessage(`{"id":"1"}`), Status: StatusSuccess, Shared: new(true)},
+				})},
+				{RunPostID: new(botPostID), Role: "tool_result", Sequence: 3, CreatedAt: 195, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "tool output", Status: StatusSuccess, Shared: new(true)},
+				})},
+				{PostID: new(botPostID), Role: "assistant", Sequence: 4, CreatedAt: 200, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "original answer"},
+				})},
+				{PostID: new(u2PostID), Role: "user", Sequence: 5, CreatedAt: 300, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "next"},
+				})},
+			},
+			posts: []*model.Post{
+				{Id: rootID, UserId: userID, ChannelId: chanID, CreateAt: 100, Message: "question"},
+				{Id: botPostID, UserId: botID, ChannelId: chanID, RootId: rootID, CreateAt: 200, EditAt: 250, Message: "edited final answer"},
+				{Id: u2PostID, UserId: userID, ChannelId: chanID, RootId: rootID, CreateAt: 300, Message: "next"},
+			},
+			validate: func(t *testing.T, mode string, req *llm.CompletionRequest) {
+				require.Len(t, req.Posts, 5, mode)
+				assert.Equal(t, "round preamble", req.Posts[2].Message, mode)
+				assert.Equal(t, "edited final answer", req.Posts[3].Message, mode)
+			},
+		},
+		{
+			name: "deleted turn with skewed CreatedAt earlier than preceding post stays after that post in channel order",
+			turns: []store.Turn{
+				{PostID: new(rootID), Role: "user", Sequence: 1, CreatedAt: 100, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "first question"},
+				})},
+				{PostID: new(botPostID), Role: "assistant", Sequence: 2, CreatedAt: 50, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "deleted reply"},
+				})},
+				{PostID: new(u2PostID), Role: "user", Sequence: 3, CreatedAt: 300, Content: mustJSONBlocks(t, []ContentBlock{
+					{Type: BlockTypeText, Text: "second question"},
+				})},
+			},
+			posts: []*model.Post{
+				{Id: rootID, UserId: userID, ChannelId: chanID, CreateAt: 100, Message: "first question"},
+				{Id: u2PostID, UserId: userID, ChannelId: chanID, RootId: rootID, CreateAt: 300, Message: "second question"},
+			},
+			setup: func(c *reconcileFakeClient) {
+				c.posts[botPostID] = &model.Post{Id: botPostID, UserId: botID, ChannelId: chanID, RootId: rootID, CreateAt: 200, DeleteAt: 250, Message: "deleted reply"}
+			},
+			validate: func(t *testing.T, mode string, req *llm.CompletionRequest) {
+				require.Len(t, req.Posts, 4, mode)
+				assert.Equal(t, "first question", req.Posts[1].Message, mode)
+				assert.Equal(t, DeletedPostPlaceholder, req.Posts[2].Message, mode)
+				assert.Equal(t, "second question", req.Posts[3].Message, mode)
 			},
 		},
 		{
