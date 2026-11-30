@@ -91,6 +91,13 @@ type Context struct {
 	// tools can run, so tools gated on that flag may rely on it.
 	ResponsePostID string
 
+	// ConversationID is the Agents conversation this run belongs to. Set by
+	// conversation entry points together with ResponsePostID (see
+	// SetConversationRun), and by channel analysis, before tools can run; not
+	// prompt-visible. Calls to plugin MCP servers forward it, with BotUserID
+	// and ResponsePostID, as the agent identity.
+	ConversationID string
+
 	// ToolCatalog holds request-scoped inputs used while building the tool store.
 	ToolCatalog ToolCatalogContext
 	// ToolRuntime holds non-prompt tool execution state for this turn.
@@ -207,6 +214,13 @@ func (c *Context) SetBotFields(displayName, username, userID, defaultModel, serv
 	c.BotModel = defaultModel
 	c.BotServiceType = serviceType
 	c.CustomInstructions = customInstructions
+}
+
+// SetConversationRun records the conversation a run belongs to and the
+// response post it streams into.
+func (c *Context) SetConversationRun(conversationID, responsePostID string) {
+	c.ConversationID = conversationID
+	c.ResponsePostID = responsePostID
 }
 
 // IsToolCallable reports whether the named tool is in the tool store and not

@@ -259,7 +259,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	if err != nil {
 		return err
 	}
-	llmContext.ResponsePostID = post.Id
+	llmContext.SetConversationRun(convID, post.Id)
 	// The clicked post may already carry attachments from an earlier round.
 	llmContext.SetResponseAttachmentBudget(maxResponseAttachments - len(post.FileIds))
 
@@ -857,7 +857,7 @@ func (c *Conversations) streamToolFollowUp(
 	if err != nil {
 		return err
 	}
-	llmContext.ResponsePostID = post.Id
+	llmContext.SetConversationRun(conv.ID, post.Id)
 	// The continuation post may already carry attachments from an earlier round.
 	llmContext.SetResponseAttachmentBudget(maxResponseAttachments - len(post.FileIds))
 

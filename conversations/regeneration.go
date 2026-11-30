@@ -430,7 +430,7 @@ func (c *Conversations) regenerateViaConversation(ctx stdcontext.Context, policy
 	if err != nil {
 		return nil, nil, err
 	}
-	llmContext.ResponsePostID = post.Id
+	llmContext.SetConversationRun(conv.ID, post.Id)
 
 	// AllowUnsharedToolContent on DMs is a no-op (DM tool_results are shared)
 	// but documents intent.

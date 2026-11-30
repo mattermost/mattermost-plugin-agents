@@ -329,7 +329,7 @@ func (c *Conversations) handleMentionViaConversation(
 	if claimErr != nil {
 		return claimErr
 	}
-	llmContext.ResponsePostID = responsePost.Id
+	llmContext.SetConversationRun(convResult.Conversation.ID, responsePost.Id)
 
 	ctx, runSpan := c.startAgentRunSpan(ctx, agentRunInfo{
 		convID:     convResult.Conversation.ID,
@@ -490,7 +490,7 @@ func (c *Conversations) streamDMConversation(
 	if claimErr != nil {
 		return claimErr
 	}
-	llmContext.ResponsePostID = responsePost.Id
+	llmContext.SetConversationRun(convResult.ConversationID, responsePost.Id)
 
 	ctx, runSpan := c.startAgentRunSpan(ctx, agentRunInfo{
 		convID:     convResult.ConversationID,
