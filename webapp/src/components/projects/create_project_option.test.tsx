@@ -230,6 +230,54 @@ describe('Create new project menu item', () => {
         });
     });
 
+    test('registers and removes the item exactly once when the host dispatches during register and unregister', () => {
+        withModals(true);
+        const {store} = makeStore({enabled: false});
+        const notify = () => store.dispatch({type: 'HOST_SIDE_EFFECT'});
+        const registry = {
+            registerSidebarBrowseOrAddChannelMenuAction: jest.fn(() => {
+                notify();
+                return 'menu1';
+            }),
+            unregisterComponent: jest.fn(() => {
+                notify();
+            }),
+        };
+
+        const unsubscribe = syncCreateProjectMenuItem(registry, store as never, intl);
+
+        store.dispatch({type: 'SET_PROJECT_CHANNELS_ENABLED', projectChannelsEnabled: true});
+        store.dispatch({type: 'SET_PROJECT_CHANNELS_ENABLED', projectChannelsEnabled: true});
+        expect(registry.registerSidebarBrowseOrAddChannelMenuAction).toHaveBeenCalledTimes(1);
+        expect(registry.unregisterComponent).not.toHaveBeenCalled();
+
+        store.dispatch({type: 'SET_PROJECT_CHANNELS_ENABLED', projectChannelsEnabled: false});
+        expect(registry.unregisterComponent).toHaveBeenCalledTimes(1);
+        expect(registry.unregisterComponent).toHaveBeenCalledWith('menu1');
+
+        store.dispatch({type: 'SET_PROJECT_CHANNELS_ENABLED', projectChannelsEnabled: true});
+        expect(registry.registerSidebarBrowseOrAddChannelMenuAction).toHaveBeenCalledTimes(2);
+        unsubscribe();
+    });
+
+    test('settles on the latest state when it changes during a register call', () => {
+        withModals(true);
+        const {store} = makeStore({enabled: true});
+        const registry = {
+            registerSidebarBrowseOrAddChannelMenuAction: jest.fn(() => {
+                store.dispatch({type: 'SET_PROJECT_CHANNELS_ENABLED', projectChannelsEnabled: false});
+                return 'menu1';
+            }),
+            unregisterComponent: jest.fn(),
+        };
+
+        syncCreateProjectMenuItem(registry, store as never, intl);
+
+        expect(registry.registerSidebarBrowseOrAddChannelMenuAction).toHaveBeenCalledTimes(1);
+        expect(registry.unregisterComponent).toHaveBeenCalledTimes(1);
+        expect(registry.unregisterComponent).toHaveBeenCalledWith('menu1');
+    });
+
     test('is listed under Create new channel only while the user can create a project', () => {
         withModals(true);
         const {store} = makeStore({enabled: false});

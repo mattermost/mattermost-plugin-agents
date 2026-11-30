@@ -198,25 +198,49 @@ type MenuRegistry = {
 
 // Shows "Create new project" in the sidebar's + menu, under "Create new channel", while the
 // current user can create a project. The host has no visibility rule for these items, so the item
-// is registered and removed as that changes.
+// is registered and removed as that changes. The host's register and unregister calls dispatch to
+// the store synchronously, which runs this subscriber again before they return, so a nested call
+// only marks the state as changed and the outer call settles it.
 export function syncCreateProjectMenuItem(registry: MenuRegistry, store: WebappStore, intl: IntlShape): () => void {
     let menuId: string | null = null;
-    const sync = () => {
+    let syncing = false;
+    let changed = false;
+
+    const reconcile = () => {
         const show = canCreateAnyProject(store.getState());
-        if (show && !menuId) {
+        if (show && menuId === null) {
             menuId = registry.registerSidebarBrowseOrAddChannelMenuAction({
                 text: intl.formatMessage({defaultMessage: 'Create new project'}),
                 action: () => store.dispatch(newProjectModalAction(intl)),
                 icon: <FlagOutlineIcon size={18}/>,
                 placement: 'afterCreateChannel',
             });
-        } else if (!show && menuId && typeof registry.unregisterComponent === 'function') {
-            registry.unregisterComponent(menuId);
+        } else if (!show && menuId !== null && typeof registry.unregisterComponent === 'function') {
+            const id = menuId;
             menuId = null;
+            registry.unregisterComponent(id);
         }
     };
+
+    const sync = () => {
+        if (syncing) {
+            changed = true;
+            return;
+        }
+        syncing = true;
+        try {
+            do {
+                changed = false;
+                reconcile();
+            } while (changed);
+        } finally {
+            syncing = false;
+        }
+    };
+
+    const unsubscribe = store.subscribe(sync);
     sync();
-    return store.subscribe(sync);
+    return unsubscribe;
 }
 
 const Hint = styled.p`
