@@ -52,15 +52,27 @@ type emptyArgs struct{}
 
 // selfConfig is what get_my_config returns.
 type selfConfig struct {
-	DisplayName      string               `json:"display_name"`
-	Username         string               `json:"username"`
-	Instructions     string               `json:"instructions"`
-	ToolsDisabled    bool                 `json:"tools_disabled"`
-	NativeTools      []string             `json:"native_tools"`
-	AllMCPTools      bool                 `json:"all_mcp_tools"`
-	MCPTools         []llm.EnabledMCPTool `json:"mcp_tools"`
-	SetupCompleted   bool                 `json:"setup_completed"`
-	ChangeableFields []string             `json:"changeable_fields"`
+	DisplayName           string               `json:"display_name"`
+	Username              string               `json:"username"`
+	Instructions          string               `json:"instructions"`
+	ToolsDisabled         bool                 `json:"tools_disabled"`
+	NativeTools           []string             `json:"native_tools"`
+	AllMCPTools           bool                 `json:"all_mcp_tools"`
+	MCPTools              []llm.EnabledMCPTool `json:"mcp_tools"`
+	MCPDynamicToolLoading bool                 `json:"mcp_dynamic_tool_loading"`
+	Vision                bool                 `json:"vision"`
+	ServiceID             string               `json:"service_id"`
+	Model                 string               `json:"model"`
+	ReasoningEnabled      bool                 `json:"reasoning_enabled"`
+	ReasoningEffort       string               `json:"reasoning_effort"`
+	ThinkingBudget        int                  `json:"thinking_budget"`
+	MaxToolTurns          int                  `json:"max_tool_turns"`
+	SetupCompleted        bool                 `json:"setup_completed"`
+	capabilities
+	// ChangeableFields change right away; FieldsNeedingConfirmation change
+	// through update_my_config, which the user approves.
+	ChangeableFields          []string `json:"changeable_fields"`
+	FieldsNeedingConfirmation []string `json:"fields_needing_confirmation"`
 }
 
 func (s *Service) setupTools(agentID string) []llm.Tool {
@@ -86,10 +98,18 @@ func (s *Service) setupTools(agentID string) []llm.Tool {
 				if err := getArgs(&args); err != nil {
 					return "", fmt.Errorf("invalid arguments: %w", err)
 				}
-				return s.write(ctx, ToolUpdateMyInstructions, requesterID(llmCtx), agentID, func(cfg *llm.BotConfig) error {
-					cfg.CustomInstructions = args.Instructions
-					return nil
-				}, "Your instructions are saved. They apply to new conversations with you.")
+				actorID, err := writer(llmCtx)
+				if err != nil {
+					return "", err
+				}
+				return s.write(ctx, writeRequest{
+					toolName: ToolUpdateMyInstructions, actorID: actorID, agentID: agentID,
+					apply: func(cfg *llm.BotConfig) error {
+						cfg.CustomInstructions = args.Instructions
+						return nil
+					},
+					success: "Your instructions are saved. They apply to new conversations with you.",
+				})
 			},
 		},
 		{
@@ -114,16 +134,24 @@ func (s *Service) setupTools(agentID string) []llm.Tool {
 				if err != nil {
 					return "", err
 				}
-				return s.write(ctx, ToolSetMyDisplayName, requesterID(llmCtx), agentID, func(cfg *llm.BotConfig) error {
-					cfg.DisplayName = name
-					return nil
-				}, "Your display name is saved.")
+				actorID, err := writer(llmCtx)
+				if err != nil {
+					return "", err
+				}
+				return s.write(ctx, writeRequest{
+					toolName: ToolSetMyDisplayName, actorID: actorID, agentID: agentID,
+					apply: func(cfg *llm.BotConfig) error {
+						cfg.DisplayName = name
+						return nil
+					},
+					success: "Your display name is saved.",
+				})
 			},
 		},
 		{
 			Name:        ToolDisableMyTools,
 			AutoExecute: true,
-			Description: "Turn off some or all of your own tools. Only call it when the user asks for tools to be turned off; tools cannot be turned back on in setup.",
+			Description: "Turn off some or all of your own tools. Only call it when the user asks for tools to be turned off; use update_my_config to turn tools on.",
 			Schema:      llm.NewJSONSchemaFromStruct[disableMyToolsArgs](),
 			ValidateArguments: func(raw json.RawMessage) error {
 				var args disableMyToolsArgs
@@ -142,9 +170,17 @@ func (s *Service) setupTools(agentID string) []llm.Tool {
 				if err != nil {
 					return "", err
 				}
-				return s.write(ctx, ToolDisableMyTools, requesterID(llmCtx), agentID, func(cfg *llm.BotConfig) error {
-					return disableTools(cfg, args)
-				}, "Those tools are turned off for new conversations with you.")
+				actorID, err := writer(llmCtx)
+				if err != nil {
+					return "", err
+				}
+				return s.write(ctx, writeRequest{
+					toolName: ToolDisableMyTools, actorID: actorID, agentID: agentID,
+					apply: func(cfg *llm.BotConfig) error {
+						return disableTools(cfg, args)
+					},
+					success: "Those tools are turned off for new conversations with you.",
+				})
 			},
 		},
 		{
@@ -153,10 +189,30 @@ func (s *Service) setupTools(agentID string) []llm.Tool {
 			Description: "Mark your setup as complete once the user confirms you are set up.",
 			Schema:      llm.NewJSONSchemaFromStruct[emptyArgs](),
 			Resolver: func(ctx context.Context, llmCtx *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
-				return s.completeSetup(ctx, requesterID(llmCtx), agentID)
+				actorID, err := writer(llmCtx)
+				if err != nil {
+					return "", err
+				}
+				return s.completeSetup(ctx, actorID, agentID)
 			},
 		},
+		s.updateMyConfigTool(agentID),
 	}
+}
+
+var errWriterNotAllowed = errors.New("not allowed: guests and deactivated users cannot change agents")
+
+// writer returns the user a setup write acts for: the requester, who approves
+// any call that needs approval. Guests never write.
+func writer(llmCtx *llm.Context) (string, error) {
+	if llmCtx == nil {
+		return "", errWriterNotAllowed
+	}
+	user := llmCtx.RequestingUser
+	if user == nil || user.Id == "" || user.IsGuest() || user.IsBot || user.DeleteAt != 0 {
+		return "", errWriterNotAllowed
+	}
+	return user.Id, nil
 }
 
 func requesterID(llmCtx *llm.Context) string {
@@ -179,8 +235,8 @@ func normalizeDisplayName(name string) (string, error) {
 
 // errMCPToolsGrantedAll refuses turning off single MCP tools of an agent that
 // gets every MCP tool: that would replace the grant with an explicit list,
-// which only the agent's editor can do.
-var errMCPToolsGrantedAll = errors.New("you get every MCP tool, so single MCP tools cannot be turned off in setup; ask the user to change your MCP tools when they edit you in Agents, or turn off all of your tools")
+// which the user must approve through update_my_config.
+var errMCPToolsGrantedAll = errors.New("you get every MCP tool, so single MCP tools cannot be turned off this way; use update_my_config to replace the grant with a list of MCP tools, which the user approves")
 
 // normalizeDisableArgs trims and deduplicates the named tools, and rejects an
 // empty name or a call that names nothing.
@@ -237,22 +293,42 @@ func (s *Service) getMyConfig(ctx context.Context, actorID, agentID string) (str
 	if err != nil {
 		return "", toolError(err)
 	}
+	pluginCfg, err := s.deps.Configs.PluginConfig()
+	if err != nil {
+		return "", toolError(err)
+	}
 	out := selfConfig{
-		DisplayName:      agent.DisplayName,
-		Username:         agent.Name,
-		Instructions:     agent.CustomInstructions,
-		ToolsDisabled:    agent.DisableTools,
-		NativeTools:      nonNil(agent.EnabledNativeTools),
-		AllMCPTools:      agent.AutoEnableNewMCPTools,
-		MCPTools:         nonNil(agent.EnabledMCPTools),
-		SetupCompleted:   agent.SetupCompletedAt != 0,
-		ChangeableFields: agentconfig.SelfSetupFields,
+		DisplayName:               agent.DisplayName,
+		Username:                  agent.Name,
+		Instructions:              agent.CustomInstructions,
+		ToolsDisabled:             agent.DisableTools,
+		NativeTools:               nonNil(agent.EnabledNativeTools),
+		AllMCPTools:               agent.AutoEnableNewMCPTools,
+		MCPTools:                  nonNil(agent.EnabledMCPTools),
+		MCPDynamicToolLoading:     agent.MCPDynamicToolLoading,
+		Vision:                    agent.EnableVision,
+		ServiceID:                 agent.ServiceID,
+		Model:                     agent.Model,
+		ReasoningEnabled:          agent.ReasoningEnabled,
+		ReasoningEffort:           agent.ReasoningEffort,
+		ThinkingBudget:            agent.ThinkingBudget,
+		MaxToolTurns:              agent.MaxToolTurns,
+		SetupCompleted:            agent.SetupCompletedAt != 0,
+		capabilities:              s.capabilities(pluginCfg, agent),
+		ChangeableFields:          agentconfig.SelfSetupFields,
+		FieldsNeedingConfirmation: confirmableFields(),
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
 		return "", fmt.Errorf("failed to encode configuration: %w", err)
 	}
 	return string(data), nil
+}
+
+func confirmableFields() []string {
+	return slices.DeleteFunc(slices.Clone(agentconfig.SelfSetupConfirmedFields), func(key string) bool {
+		return key == "customInstructions" || key == "displayName"
+	})
 }
 
 func nonNil[T any](s []T) []T {
@@ -262,17 +338,30 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
-// write saves apply as a self_setup version on behalf of actorID. agentconfig
-// re-authorizes the actor and refuses fields outside SelfSetupFields.
-func (s *Service) write(ctx context.Context, toolName, actorID, agentID string, apply func(*llm.BotConfig) error, success string) (string, error) {
-	rec := s.newAuditRecord(toolName, actorID, agentID)
+type writeRequest struct {
+	toolName string
+	actorID  string
+	agentID  string
+	// confirmed marks a call the actor approved, which may widen what the
+	// agent can do (agentconfig.SelfSetupConfirmedFields).
+	confirmed bool
+	apply     func(*llm.BotConfig) error
+	success   string
+}
+
+// write saves req.apply as a self_setup version on behalf of req.actorID.
+// agentconfig re-authorizes the actor and enforces the self_setup field
+// policy.
+func (s *Service) write(ctx context.Context, req writeRequest) (string, error) {
+	rec := s.newAuditRecord(req.toolName, req.actorID, req.agentID)
 	defer s.deps.Audit.Record(rec)
 
 	result, err := s.deps.Configs.Update(ctx, agentconfig.UpdateRequest{
-		ActorID: actorID,
-		AgentID: agentID,
-		Apply:   apply,
-		Meta:    store.AgentVersionMeta{ActorID: actorID, Source: store.AgentVersionSourceSelfSetup},
+		ActorID:            req.actorID,
+		AgentID:            req.agentID,
+		Apply:              req.apply,
+		Meta:               store.AgentVersionMeta{ActorID: req.actorID, Source: store.AgentVersionSourceSelfSetup},
+		SelfSetupConfirmed: req.confirmed,
 	})
 	if err != nil {
 		rec.AddErrorDesc(kindName(agentconfig.KindOf(err)))
@@ -283,7 +372,7 @@ func (s *Service) write(ctx context.Context, toolName, actorID, agentID string, 
 	if len(result.ChangedFields) == 0 {
 		return "Nothing changed: that is already your configuration.", nil
 	}
-	return success + " The user can restore the previous version from your history.", nil
+	return req.success + " The user can restore the previous version from your history.", nil
 }
 
 func (s *Service) completeSetup(ctx context.Context, actorID, agentID string) (string, error) {
@@ -301,6 +390,9 @@ func (s *Service) completeSetup(ctx context.Context, actorID, agentID string) (s
 	}
 	audit.AddParam(rec, "newly_completed", marked)
 	rec.Success()
+	if marked {
+		s.deps.Configs.AgentChanged(agentID)
+	}
 	return "Setup is complete.", nil
 }
 

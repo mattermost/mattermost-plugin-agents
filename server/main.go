@@ -654,6 +654,7 @@ func (p *Plugin) OnActivate() error {
 		Bots:    bots,
 		Store:   p.store,
 		Config:  &p.configuration,
+		License: licenseChecker,
 		Prompts: prompts,
 		I18n:    i18nBundle,
 		Audit:   &pluginAPI.Audit,
