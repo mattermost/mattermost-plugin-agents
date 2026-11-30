@@ -218,43 +218,54 @@ func (b *TokenLimitBackfiller) Backfill(ctx context.Context, services []llm.Serv
 		return false
 	}
 
-	b.applyRuntimeConfig(expectedGen, &outcome.Config, condUpdater, hasCondUpdater)
+	applied := b.applyRuntimeConfig(expectedGen, &outcome.Config, condUpdater, hasCondUpdater)
 	if b.clusterNotifier != nil {
 		if pubErr := b.clusterNotifier.PublishConfigUpdate(); pubErr != nil && b.log != nil {
 			b.log.Warn("Failed to publish config update after token limit auto-detection", "error", pubErr.Error())
 		}
 	}
-	return true
+	return applied
 }
 
 // applyRuntimeConfig updates the in-memory config without reverting a newer
 // save that raced with the backfill commit. When the container's generation
 // advanced since expectedGen was captured, it reloads the latest persisted
-// config from storage and retries conditionally.
+// config from storage and retries conditionally. Returns true when local
+// in-memory state was successfully updated.
 func (b *TokenLimitBackfiller) applyRuntimeConfig(
 	expectedGen uint64,
 	committed *config.Config,
 	condUpdater conditionalConfigUpdater,
 	hasCondUpdater bool,
-) {
+) bool {
 	if b.configUpdater == nil {
-		return
+		return true
 	}
 	if !hasCondUpdater {
 		b.configUpdater.Update(committed)
-		return
+		return true
 	}
 	if condUpdater.UpdateIfGeneration(expectedGen, committed) {
-		return
+		return true
 	}
 	for range maxRuntimeApplyRetries {
 		gen := condUpdater.Generation()
 		latest, err := b.configStore.GetConfig()
-		if err != nil || latest == nil {
-			return
+		if err != nil {
+			if b.log != nil {
+				b.log.Warn("Failed to reload config after token limit backfill generation mismatch", "error", err.Error())
+			}
+			return false
+		}
+		if latest == nil {
+			return false
 		}
 		if condUpdater.UpdateIfGeneration(gen, latest) {
-			return
+			return true
 		}
 	}
+	if b.log != nil {
+		b.log.Warn("Exhausted retries applying runtime config after token limit backfill")
+	}
+	return false
 }

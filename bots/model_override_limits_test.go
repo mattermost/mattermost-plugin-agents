@@ -92,8 +92,18 @@ func TestEnsureBotsResolvesModelOverrideTokenLimits(t *testing.T) {
 }
 
 func TestEnsureBotsFallsBackToServiceLimitsWhenModelFetchFails(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	var healthy atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !healthy.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"large-model","max_model_len":131072,"max_output_tokens":16384}]}`))
+			return
+		}
+		http.NotFound(w, r)
 	}))
 	defer upstream.Close()
 
@@ -117,6 +127,16 @@ func TestEnsureBotsFallsBackToServiceLimitsWhenModelFetchFails(t *testing.T) {
 	require.NotNil(t, bot)
 	assert.Equal(t, 8192, bot.LLM().InputTokenLimit())
 	assert.Equal(t, 0, bot.LLM().OutputTokenLimit())
+
+	// After a failed fetch, the next EnsureBots pass must retry discovery even
+	// when bot/service config did not change, and apply the recovered limits.
+	healthy.Store(true)
+	require.NoError(t, mmBots.EnsureBots())
+
+	recovered := mmBots.GetBotByUsername("agent1")
+	require.NotNil(t, recovered)
+	assert.Equal(t, 131072, recovered.LLM().InputTokenLimit())
+	assert.Equal(t, 16384, recovered.LLM().OutputTokenLimit())
 }
 
 func TestEnsureBotsRetriesModelFetchWhenServiceChangesDuringFetch(t *testing.T) {

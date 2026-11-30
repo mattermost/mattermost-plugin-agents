@@ -483,43 +483,43 @@ func (b *MMBots) EnsureBots() error {
 		return fmt.Errorf("failed to create mutex: %w", err)
 	}
 
-	var (
-		currentBotCfgs     []llm.BotConfig
-		activeDBBots       dbAgentBotSet
-		currentServiceCfgs map[string]llm.ServiceConfig
-	)
 	for attempt := 0; ; attempt++ {
-		mtx.Lock()
-		b.ensureMu.Lock()
-
-		// Re-check after acquiring lock - another node may have already handled this
-		currentBotCfgs, activeDBBots, currentServiceCfgs, unchanged, err = b.snapshotForEnsure()
-		if err != nil {
-			b.ensureMu.Unlock()
-			mtx.Unlock()
-			return err
-		}
-		if unchanged {
-			b.ensureMu.Unlock()
-			mtx.Unlock()
-			b.pluginAPI.Log.Debug("EnsureBots: skipping after lock - bot/service configuration unchanged")
-			return nil
-		}
-
-		if attempt < maxModelFetchRetryLoops && b.hasUnfetchedOverrideServices(currentBotCfgs, currentServiceCfgs, fetchedModels) {
-			b.ensureMu.Unlock()
-			mtx.Unlock()
-			fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), currentBotCfgs, currentServiceCfgs, fetchedModels)
+		retryBots, retryServices, retry, ensureErr := b.ensureBotsLocked(mtx, fetchedModels, attempt < maxModelFetchRetryLoops)
+		if retry {
+			fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), retryBots, retryServices, fetchedModels)
 			continue
 		}
-		break
+		return ensureErr
 	}
+}
+
+func (b *MMBots) ensureBotsLocked(
+	mtx *cluster.Mutex,
+	fetchedModels map[bifrost.ModelListingIdentity]fetchedModelCatalog,
+	allowFetchRetry bool,
+) ([]llm.BotConfig, map[string]llm.ServiceConfig, bool, error) {
+	mtx.Lock()
 	defer mtx.Unlock()
+	b.ensureMu.Lock()
 	defer b.ensureMu.Unlock()
+
+	// Re-check after acquiring lock - another node may have already handled this
+	currentBotCfgs, activeDBBots, currentServiceCfgs, unchanged, err := b.snapshotForEnsure()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if unchanged {
+		b.pluginAPI.Log.Debug("EnsureBots: skipping after lock - bot/service configuration unchanged")
+		return nil, nil, false, nil
+	}
+
+	if allowFetchRetry && b.hasUnfetchedOverrideServices(currentBotCfgs, currentServiceCfgs, fetchedModels) {
+		return currentBotCfgs, currentServiceCfgs, true, nil
+	}
 
 	previousMMBots, err := b.pluginAPI.Bot.List(0, 1000, pluginapi.BotOwner(botOwnerID), pluginapi.BotIncludeDeleted())
 	if err != nil {
-		return fmt.Errorf("failed to list bots: %w", err)
+		return nil, nil, false, fmt.Errorf("failed to list bots: %w", err)
 	}
 	botCfgs := currentBotCfgs
 
@@ -536,7 +536,7 @@ func (b *MMBots) EnsureBots() error {
 
 		if _, ok := aiBotsByUsername[botCfg.Name]; ok {
 			// Duplicate bot names have to be fatal because they would cause a bot to be modified inappropreately.
-			return fmt.Errorf("duplicate bot name: %s", botCfg.Name)
+			return nil, nil, false, fmt.Errorf("duplicate bot name: %s", botCfg.Name)
 		}
 		servicesByID[service.ID] = service
 
@@ -571,27 +571,31 @@ func (b *MMBots) EnsureBots() error {
 	// the next EnsureBots retries them.
 	ensuredBots := make([]*Bot, 0, len(bots))
 	accountSyncFailed := false
+	modelFetchFailed := false
 	for _, bot := range bots {
 		configuredSvc := servicesByID[bot.service.ID]
-		limitOverride := resolveModelOverrideLimits(bot.cfg, configuredSvc, fetchedModels)
+		limitOverride, fetchFailed := resolveModelOverrideLimits(bot.cfg, configuredSvc, fetchedModels)
+		if fetchFailed {
+			modelFetchFailed = true
+		}
 		if err := b.syncBot(bot, matchedMMBots[bot], configuredSvc, limitOverride); err != nil {
 			if errors.Is(err, errBotAccountSync) {
 				accountSyncFailed = true
 				continue
 			}
-			return err
+			return nil, nil, false, err
 		}
 		ensuredBots = append(ensuredBots, bot)
 	}
 
 	b.botsLock.Lock()
 	b.bots = ensuredBots
-	if accountSyncFailed {
+	if accountSyncFailed || modelFetchFailed {
 		b.lastEnsuredBotCfgs = nil
 		b.lastEnsuredServiceCfgs = nil
 		b.forceRefresh = true
 		b.botsLock.Unlock()
-		return nil
+		return nil, nil, false, nil
 	}
 	// Store deep copies of the successfully ensured configs for optimistic checking.
 	// Deep copy is needed because BotConfig contains slice fields (EnabledNativeTools, etc.)
@@ -601,14 +605,14 @@ func (b *MMBots) EnsureBots() error {
 	copiedBotCfgs, copyErr := config.DeepCopyJSON(currentBotCfgs)
 	if copyErr != nil {
 		b.botsLock.Unlock()
-		return fmt.Errorf("failed to deep copy bot configs for change tracking: %w", copyErr)
+		return nil, nil, false, fmt.Errorf("failed to deep copy bot configs for change tracking: %w", copyErr)
 	}
 	b.lastEnsuredBotCfgs = copiedBotCfgs
 	b.lastEnsuredServiceCfgs = currentServiceCfgs
 	b.forceRefresh = false
 	b.botsLock.Unlock()
 
-	return nil
+	return nil, nil, false, nil
 }
 
 // newUnsyncedBot validates botCfg and returns its bot, with the agent's model
@@ -727,47 +731,58 @@ func (b *MMBots) RefreshAgent(agentID string) error {
 	// Pre-fetch override model limits outside ensureMu so network I/O does not
 	// block concurrent rebuilds; retry if a concurrent config/agent update
 	// changes the service identity before we take ensureMu.
-	var fetchedModels map[bifrost.ModelListingIdentity][]llm.ModelInfo
+	var fetchedModels map[bifrost.ModelListingIdentity]fetchedModelCatalog
+	if b.config != nil {
+		if preBots, _, preServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
+			for _, cfg := range preBots {
+				if cfg.ID == agentID {
+					fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), []llm.BotConfig{cfg}, preServices, fetchedModels)
+					break
+				}
+			}
+		}
+	}
+
 	for attempt := 0; ; attempt++ {
-		if b.config != nil && attempt == 0 {
-			if preBots, _, preServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
-				for _, cfg := range preBots {
-					if cfg.ID == agentID {
-						fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), []llm.BotConfig{cfg}, preServices, fetchedModels)
-						break
-					}
-				}
-			}
+		retryTarget, retryServices, retry, err := b.refreshAgentLocked(agentID, fetchedModels, attempt < maxModelFetchRetryLoops)
+		if retry {
+			fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), retryTarget, retryServices, fetchedModels)
+			continue
 		}
-
-		b.ensureMu.Lock()
-		if attempt < maxModelFetchRetryLoops && b.config != nil {
-			if lockedBots, _, lockedServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
-				var target []llm.BotConfig
-				for _, cfg := range lockedBots {
-					if cfg.ID == agentID {
-						target = []llm.BotConfig{cfg}
-						break
-					}
-				}
-				if len(target) > 0 && b.hasUnfetchedOverrideServices(target, lockedServices, fetchedModels) {
-					b.ensureMu.Unlock()
-					fetchedModels = b.fetchModelsForOverrideServices(lifecycle.Context(), target, lockedServices, fetchedModels)
-					continue
-				}
-			}
-		}
-
-		bot, err := b.rebuildAgentBot(agentID, fetchedModels)
-		b.replaceAgentBot(agentID, bot)
-		b.ensureMu.Unlock()
 		return err
 	}
 }
 
+func (b *MMBots) refreshAgentLocked(
+	agentID string,
+	fetchedModels map[bifrost.ModelListingIdentity]fetchedModelCatalog,
+	allowFetchRetry bool,
+) ([]llm.BotConfig, map[string]llm.ServiceConfig, bool, error) {
+	b.ensureMu.Lock()
+	defer b.ensureMu.Unlock()
+
+	if allowFetchRetry && b.config != nil {
+		if lockedBots, _, lockedServices, snapErr := b.snapshotBotsAndServices(); snapErr == nil {
+			for _, cfg := range lockedBots {
+				if cfg.ID == agentID {
+					target := []llm.BotConfig{cfg}
+					if b.hasUnfetchedOverrideServices(target, lockedServices, fetchedModels) {
+						return target, lockedServices, true, nil
+					}
+					break
+				}
+			}
+		}
+	}
+
+	bot, err := b.rebuildAgentBot(agentID, fetchedModels)
+	b.replaceAgentBot(agentID, bot)
+	return nil, nil, false, err
+}
+
 // rebuildAgentBot returns agentID's freshly synced bot, or nil when the agent
 // is not an active DB-backed agent.
-func (b *MMBots) rebuildAgentBot(agentID string, fetchedModels map[bifrost.ModelListingIdentity][]llm.ModelInfo) (*Bot, error) {
+func (b *MMBots) rebuildAgentBot(agentID string, fetchedModels map[bifrost.ModelListingIdentity]fetchedModelCatalog) (*Bot, error) {
 	if b.config == nil {
 		return nil, fmt.Errorf("refresh agent %s: bots are not configured", agentID)
 	}
@@ -806,7 +821,7 @@ func (b *MMBots) rebuildAgentBot(agentID string, fetchedModels map[bifrost.Model
 		return nil, fmt.Errorf("refresh agent %s: bot account is not owned by this plugin", agentID)
 	}
 
-	limitOverride := resolveModelOverrideLimits(bot.cfg, configuredService, fetchedModels)
+	limitOverride, _ := resolveModelOverrideLimits(bot.cfg, configuredService, fetchedModels)
 	if err := b.syncBot(bot, account, configuredService, limitOverride); err != nil {
 		return nil, fmt.Errorf("refresh agent %s: %w", agentID, err)
 	}
@@ -858,10 +873,15 @@ func (b *MMBots) ensureDefaultProfileImage(bot *Bot, user *model.User) {
 	}
 }
 
+type fetchedModelCatalog struct {
+	models []llm.ModelInfo
+	failed bool
+}
+
 func (b *MMBots) hasUnfetchedOverrideServices(
 	botCfgs []llm.BotConfig,
 	services map[string]llm.ServiceConfig,
-	fetched map[bifrost.ModelListingIdentity][]llm.ModelInfo,
+	fetched map[bifrost.ModelListingIdentity]fetchedModelCatalog,
 ) bool {
 	if b.modelFetcher == nil {
 		return false
@@ -888,8 +908,8 @@ func (b *MMBots) fetchModelsForOverrideServices(
 	ctx context.Context,
 	botCfgs []llm.BotConfig,
 	services map[string]llm.ServiceConfig,
-	fetched map[bifrost.ModelListingIdentity][]llm.ModelInfo,
-) map[bifrost.ModelListingIdentity][]llm.ModelInfo {
+	fetched map[bifrost.ModelListingIdentity]fetchedModelCatalog,
+) map[bifrost.ModelListingIdentity]fetchedModelCatalog {
 	if b.modelFetcher == nil {
 		return fetched
 	}
@@ -914,7 +934,7 @@ func (b *MMBots) fetchModelsForOverrideServices(
 		models, err := b.modelFetcher(fetchCtx, svc)
 		cancel()
 		if fetched == nil {
-			fetched = make(map[bifrost.ModelListingIdentity][]llm.ModelInfo)
+			fetched = make(map[bifrost.ModelListingIdentity]fetchedModelCatalog)
 		}
 		if err != nil {
 			if b.pluginAPI != nil {
@@ -925,24 +945,30 @@ func (b *MMBots) fetchModelsForOverrideServices(
 					"error", err.Error(),
 				)
 			}
-			fetched[identity] = nil
+			fetched[identity] = fetchedModelCatalog{failed: true}
 			continue
 		}
-		fetched[identity] = models
+		fetched[identity] = fetchedModelCatalog{models: models}
 	}
 	return fetched
 }
 
-func resolveModelOverrideLimits(botCfg llm.BotConfig, configuredService llm.ServiceConfig, fetched map[bifrost.ModelListingIdentity][]llm.ModelInfo) bifrost.ModelTokenLimits {
+func resolveModelOverrideLimits(botCfg llm.BotConfig, configuredService llm.ServiceConfig, fetched map[bifrost.ModelListingIdentity]fetchedModelCatalog) (bifrost.ModelTokenLimits, bool) {
 	if botCfg.Model == "" || botCfg.Model == configuredService.DefaultModel {
-		return bifrost.ModelTokenLimits{}
+		return bifrost.ModelTokenLimits{}, false
 	}
-	models := fetched[bifrost.ServiceModelListingIdentity(configuredService)]
-	if len(models) == 0 {
-		return bifrost.ModelTokenLimits{}
+	entry, ok := fetched[bifrost.ServiceModelListingIdentity(configuredService)]
+	if !ok {
+		return bifrost.ModelTokenLimits{}, false
 	}
-	limits, _ := bifrost.FindModelTokenLimits(models, botCfg.Model)
-	return limits
+	if entry.failed {
+		return bifrost.ModelTokenLimits{}, true
+	}
+	if len(entry.models) == 0 {
+		return bifrost.ModelTokenLimits{}, false
+	}
+	limits, _ := bifrost.FindModelTokenLimits(entry.models, botCfg.Model)
+	return limits, false
 }
 
 // getLLM returns an agent's wrapped model plus provider services resolved from
