@@ -94,10 +94,13 @@ func TestRedactToolArgumentsForClient(t *testing.T) {
 	// Malformed JSON fails closed instead of leaking raw bytes.
 	assert.Equal(t, json.RawMessage("{}"), RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"headers":{"Authorization":"Bearer leak"`)))
 
-	// Unknown extra keys and non-object headers/form_fields are dropped.
-	extra := RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","headers":"Bearer string-leak","form_fields":["secret-array"],"extra_secret":"leaked","url":"not-a-url"}`))
-	assert.NotContains(t, string(extra), "string-leak")
-	assert.NotContains(t, string(extra), "secret-array")
-	assert.NotContains(t, string(extra), "leaked")
-	assert.NotContains(t, string(extra), "not-a-url")
+	// Unknown extra keys, case-colliding keys, opaque URLs, and non-object headers/form_fields fail closed.
+	assert.Equal(t, json.RawMessage("{}"), RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","FILE_ID":"f2","url":"https://good.example/a"}`)))
+	assert.Equal(t, json.RawMessage("{}"), RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","extra_secret":"leaked"}`)))
+
+	opaque := RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","url":"https:user:secret@uploads.example.com/path","headers":"Bearer string-leak","form_fields":["secret-array"]}`))
+	assert.NotContains(t, string(opaque), "secret")
+	assert.NotContains(t, string(opaque), "string-leak")
+	assert.NotContains(t, string(opaque), "secret-array")
+	assert.NotContains(t, string(opaque), "uploads.example.com")
 }

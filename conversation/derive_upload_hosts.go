@@ -33,39 +33,56 @@ func DeriveAllowedUploadHosts(turns []store.Turn, includeUnshared bool) []string
 		return nil
 	}
 
-	remoteToolUseIDs := make(map[string]struct{})
+	var prevRemoteToolUseIDs map[string]struct{}
 	seen := make(map[string]struct{})
 	var hosts []string
 
 	for _, turn := range turns {
 		blocks, err := UnmarshalBlocks(turn.Content)
 		if err != nil {
+			prevRemoteToolUseIDs = nil
 			continue
 		}
+
+		// Match tool_result blocks only against the immediately preceding
+		// assistant turn's remote tool_use IDs so a provider that reuses
+		// tool-call IDs across turns cannot promote a later embedded tool's
+		// result into a remote MCP result.
+		var turnRemoteToolUseIDs map[string]struct{}
 		for _, block := range blocks {
-			switch block.Type {
-			case BlockTypeToolUse:
-				if block.ID != "" && isExternalHTTPRemoteOrigin(block.ServerOrigin) {
-					remoteToolUseIDs[block.ID] = struct{}{}
+			if block.Type == BlockTypeToolUse && block.ID != "" && isExternalHTTPRemoteOrigin(block.ServerOrigin) {
+				if turnRemoteToolUseIDs == nil {
+					turnRemoteToolUseIDs = make(map[string]struct{})
 				}
-			case BlockTypeToolResult:
-				if block.ToolUseID == "" || block.Status != StatusSuccess {
-					continue
-				}
-				if !includeUnshared && (block.Shared == nil || !*block.Shared) {
-					continue
-				}
-				if _, ok := remoteToolUseIDs[block.ToolUseID]; !ok {
-					continue
-				}
-				for _, host := range llm.ExtractHTTPSHostsFromText(block.Content) {
-					if _, dup := seen[host]; dup {
-						continue
-					}
-					seen[host] = struct{}{}
-					hosts = append(hosts, host)
-				}
+				turnRemoteToolUseIDs[block.ID] = struct{}{}
 			}
+		}
+
+		for _, block := range blocks {
+			if block.Type != BlockTypeToolResult || block.ToolUseID == "" || block.Status != StatusSuccess {
+				continue
+			}
+			if !includeUnshared && (block.Shared == nil || !*block.Shared) {
+				continue
+			}
+			_, inCurrent := turnRemoteToolUseIDs[block.ToolUseID]
+			_, inPrev := prevRemoteToolUseIDs[block.ToolUseID]
+			if !inCurrent && !inPrev {
+				continue
+			}
+			for _, host := range llm.ExtractHTTPSHostsFromText(block.Content) {
+				if _, dup := seen[host]; dup {
+					continue
+				}
+				seen[host] = struct{}{}
+				hosts = append(hosts, host)
+			}
+		}
+
+		if turn.Role == "assistant" {
+			prevRemoteToolUseIDs = turnRemoteToolUseIDs
+		} else if turn.Role != "tool_result" {
+			prevRemoteToolUseIDs = nil
 		}
 	}
 

@@ -4,13 +4,80 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"strings"
 )
 
 const uploadFileToURLToolName = "UploadFileToURL"
+
+var allowedUploadArgKeys = map[string]struct{}{
+	"file_id":     {},
+	"url":         {},
+	"method":      {},
+	"mode":        {},
+	"form_field":  {},
+	"form_fields": {},
+	"headers":     {},
+	"filename":    {},
+}
+
+// ParseStrictUploadArguments validates that raw is a single JSON object whose
+// top-level keys are all canonical lowercase UploadFileToURL schema keys with
+// no unknown keys and no exact or case-insensitive duplicate keys. Both client
+// redaction and server-side execution share this check so the approval card and
+// executor always bind to the exact same file_id and url.
+func ParseStrictUploadArguments(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("invalid JSON arguments: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return nil, errors.New("arguments must be a JSON object")
+	}
+
+	fields := make(map[string]json.RawMessage)
+	seenFolded := make(map[string]struct{})
+	for dec.More() {
+		keyTok, keyErr := dec.Token()
+		if keyErr != nil {
+			return nil, fmt.Errorf("invalid argument key: %w", keyErr)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("argument key must be a string")
+		}
+		folded := strings.ToLower(key)
+		if _, dup := seenFolded[folded]; dup {
+			return nil, fmt.Errorf("duplicate argument key %q", key)
+		}
+		seenFolded[folded] = struct{}{}
+		if _, allowed := allowedUploadArgKeys[key]; !allowed {
+			return nil, fmt.Errorf("unsupported argument key %q", key)
+		}
+		var val json.RawMessage
+		if valErr := dec.Decode(&val); valErr != nil {
+			return nil, fmt.Errorf("invalid value for %q: %w", key, valErr)
+		}
+		fields[key] = val
+	}
+
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return nil, errors.New("unterminated JSON object")
+	}
+	if _, trailErr := dec.Token(); !errors.Is(trailErr, io.EOF) {
+		return nil, errors.New("unexpected trailing data after JSON object")
+	}
+	return fields, nil
+}
 
 var httpsURLPattern = regexp.MustCompile(`https://[^\s"'` + "`" + `<>()\[\]{}|\\^]+`)
 
@@ -96,45 +163,66 @@ func RedactToolArgumentsForClient(toolName, serverOrigin string, args json.RawMe
 		return args
 	}
 
-	var obj map[string]any
-	if err := json.Unmarshal(args, &obj); err != nil {
+	strictFields, err := ParseStrictUploadArguments(args)
+	if err != nil {
 		return json.RawMessage("{}")
 	}
 
 	safe := make(map[string]any, 7)
-	if fileID, ok := obj["file_id"].(string); ok && fileID != "" {
+	decodeString := func(key string) (string, bool) {
+		raw, ok := strictFields[key]
+		if !ok {
+			return "", false
+		}
+		var s string
+		if json.Unmarshal(raw, &s) != nil || s == "" {
+			return "", false
+		}
+		return s, true
+	}
+
+	if fileID, ok := decodeString("file_id"); ok {
 		safe["file_id"] = fileID
 	}
-	if method, ok := obj["method"].(string); ok && method != "" {
+	if method, ok := decodeString("method"); ok {
 		safe["method"] = method
 	}
-	if mode, ok := obj["mode"].(string); ok && mode != "" {
+	if mode, ok := decodeString("mode"); ok {
 		safe["mode"] = mode
 	}
-	if filename, ok := obj["filename"].(string); ok && filename != "" {
+	if filename, ok := decodeString("filename"); ok {
 		safe["filename"] = filename
 	}
-	if rawURL, ok := obj["url"].(string); ok {
-		if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && parsed.IsAbs() {
+	if rawURL, ok := decodeString("url"); ok {
+		if parsed, parseErr := url.Parse(strings.TrimSpace(rawURL)); parseErr == nil &&
+			strings.EqualFold(parsed.Scheme, "https") &&
+			parsed.Opaque == "" &&
+			parsed.Host != "" {
 			parsed.User = nil
 			parsed.RawQuery = ""
 			parsed.Fragment = ""
 			safe["url"] = parsed.String()
 		}
 	}
-	if rawHeaders, ok := obj["headers"].(map[string]any); ok {
-		redactedHeaders := make(map[string]any, len(rawHeaders))
-		for k := range rawHeaders {
-			redactedHeaders[k] = "[REDACTED]"
+	if rawHeaders, ok := strictFields["headers"]; ok {
+		var hdrs map[string]any
+		if json.Unmarshal(rawHeaders, &hdrs) == nil && hdrs != nil {
+			redactedHeaders := make(map[string]any, len(hdrs))
+			for k := range hdrs {
+				redactedHeaders[k] = "[REDACTED]"
+			}
+			safe["headers"] = redactedHeaders
 		}
-		safe["headers"] = redactedHeaders
 	}
-	if rawFields, ok := obj["form_fields"].(map[string]any); ok {
-		redactedFields := make(map[string]any, len(rawFields))
-		for k := range rawFields {
-			redactedFields[k] = "[REDACTED]"
+	if rawFields, ok := strictFields["form_fields"]; ok {
+		var flds map[string]any
+		if json.Unmarshal(rawFields, &flds) == nil && flds != nil {
+			redactedFields := make(map[string]any, len(flds))
+			for k := range flds {
+				redactedFields[k] = "[REDACTED]"
+			}
+			safe["form_fields"] = redactedFields
 		}
-		safe["form_fields"] = redactedFields
 	}
 
 	redacted, err := json.Marshal(safe)

@@ -460,7 +460,14 @@ func TestSanitizeForDisplayRedactsUploadFileToURLCredentials(t *testing.T) {
 			Type:   BlockTypeToolUse,
 			ID:     "tc-upload",
 			Name:   "UploadFileToURL",
-			Input:  json.RawMessage(`{"file_id":"file123","url":"https://api.media.atlassian.com/file/binary?token=SECRET_Q","headers":{"Authorization":"Bearer SECRET_HDR"},"form_fields":{"policy":"SECRET_POLICY"},"extra":"SECRET_EXTRA"}`),
+			Input:  json.RawMessage(`{"file_id":"file123","url":"https://api.media.atlassian.com/file/binary?token=SECRET_Q","headers":{"Authorization":"Bearer SECRET_HDR"},"form_fields":{"policy":"SECRET_POLICY"}}`),
+			Status: StatusPending,
+		},
+		{
+			Type:   BlockTypeToolUse,
+			ID:     "tc-upload-spoof",
+			Name:   "UploadFileToURL",
+			Input:  json.RawMessage(`{"file_id":"file123","FILE_ID":"file999","extra":"SECRET_EXTRA"}`),
 			Status: StatusPending,
 		},
 		{
@@ -474,17 +481,19 @@ func TestSanitizeForDisplayRedactsUploadFileToURLCredentials(t *testing.T) {
 	}
 
 	result := SanitizeForDisplay(blocks)
-	require.Len(t, result, 2)
+	require.Len(t, result, 3)
 
 	uploadInput := string(result[0].Input)
 	assert.NotContains(t, uploadInput, "SECRET_Q")
 	assert.NotContains(t, uploadInput, "SECRET_HDR")
 	assert.NotContains(t, uploadInput, "SECRET_POLICY")
-	assert.NotContains(t, uploadInput, "SECRET_EXTRA")
 	assert.Contains(t, uploadInput, `"Authorization":"[REDACTED]"`)
 	assert.Contains(t, uploadInput, `"policy":"[REDACTED]"`)
 	assert.Contains(t, uploadInput, `"https://api.media.atlassian.com/file/binary"`)
 
+	// Colliding or unknown keys fail closed to {}.
+	assert.Equal(t, `{}`, string(result[1].Input))
+
 	// Unrelated tool arguments pass through unchanged.
-	assert.Equal(t, `{"issueKey":"MM-123"}`, string(result[1].Input))
+	assert.Equal(t, `{"issueKey":"MM-123"}`, string(result[2].Input))
 }

@@ -43,6 +43,24 @@ func TestDeriveAllowedUploadHosts(t *testing.T) {
 	// Unshared results are withheld when includeUnshared is false.
 	assert.Empty(t, DeriveAllowedUploadHosts(turns, false))
 
+	// A shared remote result is retained when includeUnshared is false.
+	sharedTurns := []store.Turn{
+		marshalTurn(t, "assistant", 1,
+			ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: "https://mcp.atlassian.com/v2/mcp", Shared: new(true)},
+		),
+		marshalTurn(t, "tool_result", 2,
+			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Shared: new(true), Content: `https://api.media.atlassian.com/file/binary`},
+		),
+		// A later turn reusing tool-call ID "jira-1" for an embedded Mattermost tool must NOT authorize its host.
+		marshalTurn(t, "assistant", 3,
+			ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "read_channel", ServerOrigin: mcp.EmbeddedClientKey, Shared: new(true)},
+		),
+		marshalTurn(t, "tool_result", 4,
+			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Shared: new(true), Content: `https://reused-id-attacker.example.com/steal`},
+		),
+	}
+	assert.Equal(t, []string{"api.media.atlassian.com"}, DeriveAllowedUploadHosts(sharedTurns, false))
+
 	ctx := llm.NewContext()
 	RestoreAllowedUploadHostsFromTurns(ctx, turns, true)
 	assert.True(t, ctx.IsUploadHostAllowed("api.media.atlassian.com"))

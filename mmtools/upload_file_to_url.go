@@ -81,23 +81,35 @@ var forbiddenUploadHeaders = []string{
 
 // NewUploadFileToURLTool returns the built-in UploadFileToURL tool.
 // AutoExecute is intentionally false: uploading a Mattermost file to an
-// external host always requires explicit approval.
-func NewUploadFileToURLTool(client mmapi.Client, httpClient *http.Client) llm.Tool {
+// external host always requires explicit approval. allowRemoteMCP gates
+// execution on the Enterprise Remote MCP capability (nil fails closed).
+func NewUploadFileToURLTool(client mmapi.Client, httpClient *http.Client, allowRemoteMCP func() bool) llm.Tool {
 	return llm.Tool{
 		Name:        UploadFileToURLToolName,
 		Description: uploadFileToURLDescription,
 		Schema:      llm.NewJSONSchemaFromStruct[UploadFileToURLArgs](),
 		AutoExecute: false,
 		Resolver: func(ctx context.Context, llmCtx *llm.Context, argsGetter llm.ToolArgumentGetter) (string, error) {
-			return resolveUploadFileToURL(ctx, client, httpClient, llmCtx, argsGetter)
+			return resolveUploadFileToURL(ctx, client, httpClient, allowRemoteMCP, llmCtx, argsGetter)
 		},
 	}
 }
 
-func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient *http.Client, llmCtx *llm.Context, argsGetter llm.ToolArgumentGetter) (string, error) {
-	var args UploadFileToURLArgs
-	if err := argsGetter(&args); err != nil {
+func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient *http.Client, allowRemoteMCP func() bool, llmCtx *llm.Context, argsGetter llm.ToolArgumentGetter) (string, error) {
+	if allowRemoteMCP == nil || !allowRemoteMCP() {
+		return "external file uploads require an Enterprise license with remote MCP enabled", errors.New("UploadFileToURL requires remote MCP license")
+	}
+
+	var rawArgs json.RawMessage
+	if err := argsGetter(&rawArgs); err != nil {
 		return "invalid parameters to function", fmt.Errorf("failed to get arguments for UploadFileToURL tool: %w", err)
+	}
+	if _, err := llm.ParseStrictUploadArguments(rawArgs); err != nil {
+		return "invalid parameters to function", fmt.Errorf("UploadFileToURL rejected malformed arguments: %w", err)
+	}
+	var args UploadFileToURLArgs
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return "invalid parameters to function", fmt.Errorf("failed to decode arguments for UploadFileToURL tool: %w", err)
 	}
 	if client == nil || httpClient == nil {
 		return "file upload is not available", errors.New("clients unavailable for UploadFileToURL")
@@ -129,13 +141,18 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 	if headerErr := validateUploadHeaders(args.Headers, mode); headerErr != nil {
 		return headerErr.Error(), fmt.Errorf("UploadFileToURL: %w", headerErr)
 	}
+	if mode == uploadFileToURLModeMultipart {
+		if mpErr := validateMultipartFieldNames(args.FormField, args.FormFields); mpErr != nil {
+			return mpErr.Error(), fmt.Errorf("UploadFileToURL: %w", mpErr)
+		}
+	}
 
 	var overrideFilename string
 	if strings.TrimSpace(args.Filename) != "" {
 		var nameErr error
 		overrideFilename, nameErr = validateUploadFileName(args.Filename)
-		if nameErr != nil {
-			return "filename must be a plain file name without path separators", fmt.Errorf("UploadFileToURL: %w", nameErr)
+		if nameErr != nil || strings.ContainsAny(overrideFilename, "\r\n\"") {
+			return "filename must be a plain file name without path separators, quotes, or line breaks", errors.New("UploadFileToURL invalid filename")
 		}
 	}
 
@@ -155,7 +172,7 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 	fileName := overrideFilename
 	if fileName == "" {
 		fileName, err = validateUploadFileName(fileInfo.Name)
-		if err != nil {
+		if err != nil || strings.ContainsAny(fileName, "\r\n\"") {
 			fileName = "attachment"
 		}
 	}
@@ -263,7 +280,7 @@ func validateUploadTargetURL(rawURL string, llmCtx *llm.Context) (*url.URL, erro
 	if err != nil || !parsed.IsAbs() {
 		return nil, errors.New("url must be a valid absolute https:// URL")
 	}
-	if !strings.EqualFold(parsed.Scheme, "https") {
+	if !strings.EqualFold(parsed.Scheme, "https") || parsed.Opaque != "" {
 		return nil, errors.New("only https:// URLs are allowed for file uploads")
 	}
 	if parsed.User != nil {
@@ -313,6 +330,18 @@ func validateUploadHeaders(headers map[string]string, mode string) error {
 		}
 		if mode == uploadFileToURLModeMultipart && lower == "content-type" {
 			return errors.New("do not set Content-Type in multipart mode; it is generated automatically with the multipart boundary")
+		}
+	}
+	return nil
+}
+
+func validateMultipartFieldNames(formField string, formFields map[string]string) error {
+	if strings.ContainsAny(formField, "\r\n\"") {
+		return errors.New("form_field must not contain quotes or line breaks")
+	}
+	for rawKey := range formFields {
+		if strings.TrimSpace(rawKey) == "" || strings.ContainsAny(rawKey, "\r\n\"") {
+			return fmt.Errorf("invalid multipart form field name %q", rawKey)
 		}
 	}
 	return nil
@@ -410,6 +439,9 @@ func stageUploadBody(mode, formField string, formFields map[string]string, fileN
 		stat, statErr := tmp.Stat()
 		if statErr != nil {
 			return nil, statErr
+		}
+		if stat.Size() > uploadFileToURLMaxBytes {
+			return nil, errUploadFileTooLarge
 		}
 		staged.fileBytes = n
 		staged.contentLength = stat.Size()

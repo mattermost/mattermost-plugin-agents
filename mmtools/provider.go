@@ -20,11 +20,12 @@ type ToolProvider interface {
 
 // MMToolProvider implements ToolProvider with all built-in Mattermost tools
 type MMToolProvider struct {
-	pluginAPI        mmapi.Client
-	webSearch        WebSearchService
-	htmlArtifacts    func() bool
-	scheduleWake     ScheduleWake
-	uploadHTTPClient *http.Client
+	pluginAPI         mmapi.Client
+	webSearch         WebSearchService
+	htmlArtifacts     func() bool
+	scheduleWake      ScheduleWake
+	uploadHTTPClient  *http.Client
+	allowRemoteUpload func() bool
 }
 
 // NewMMToolProvider creates a new tool provider. htmlArtifacts reports
@@ -44,10 +45,12 @@ func (p *MMToolProvider) SetScheduleWake(schedule ScheduleWake) {
 	p.scheduleWake = schedule
 }
 
-// SetUploadHTTPClient installs the SSRF-hardened HTTP client used by
-// UploadFileToURL. Nil keeps the tool out of the catalog.
-func (p *MMToolProvider) SetUploadHTTPClient(client *http.Client) {
+// SetUploadHTTPClient installs the SSRF-hardened HTTP client and Remote MCP
+// license predicate used by UploadFileToURL. Nil keeps the tool out of the
+// catalog and fails closed.
+func (p *MMToolProvider) SetUploadHTTPClient(client *http.Client, allowRemoteMCP func() bool) {
 	p.uploadHTTPClient = client
+	p.allowRemoteUpload = allowRemoteMCP
 }
 
 // GetTools returns all available tools. Tool execution is restricted at runtime via
@@ -79,8 +82,8 @@ func (p *MMToolProvider) GetTools(bot *bots.Bot, llmContext *llm.Context) []llm.
 
 	if llmContext != nil && llmContext.ToolCatalog.InteractiveUserPresent {
 		builtInTools = append(builtInTools, NewAskUserQuestionTool())
-		if p.pluginAPI != nil && p.uploadHTTPClient != nil && llmContext.RequestingUser != nil {
-			builtInTools = append(builtInTools, NewUploadFileToURLTool(p.pluginAPI, p.uploadHTTPClient))
+		if p.pluginAPI != nil && p.uploadHTTPClient != nil && p.allowRemoteUpload != nil && p.allowRemoteUpload() && llmContext.RequestingUser != nil {
+			builtInTools = append(builtInTools, NewUploadFileToURLTool(p.pluginAPI, p.uploadHTTPClient, p.allowRemoteUpload))
 		}
 	}
 

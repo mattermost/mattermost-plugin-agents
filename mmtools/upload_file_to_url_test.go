@@ -35,6 +35,7 @@ func TestUploadFileToURL(t *testing.T) {
 	userID := model.NewId()
 	channelID := model.NewId()
 	sessionID := "sess-upload-1"
+	allowRemoteMCP := func() bool { return true }
 
 	t.Run("multipart POST uploads file bytes and returns remote response JSON", func(t *testing.T) {
 		var gotMethod, gotAuth, gotToken, gotFilename, gotExtra string
@@ -86,7 +87,7 @@ func TestUploadFileToURL(t *testing.T) {
 		llmCtx.RequestingUser = &model.User{Id: userID}
 		llmCtx.AddAllowedUploadHosts(parsed.Hostname())
 
-		tool := NewUploadFileToURLTool(mm, srv.Client())
+		tool := NewUploadFileToURLTool(mm, srv.Client(), allowRemoteMCP)
 		assert.False(t, tool.AutoExecute, "UploadFileToURL must never auto-execute")
 
 		ctx := auth.WithSessionID(t.Context(), sessionID)
@@ -158,7 +159,7 @@ func TestUploadFileToURL(t *testing.T) {
 		llmCtx.RequestingUser = &model.User{Id: userID}
 		llmCtx.AddAllowedUploadHosts(parsed.Hostname())
 
-		tool := NewUploadFileToURLTool(mm, srv.Client())
+		tool := NewUploadFileToURLTool(mm, srv.Client(), allowRemoteMCP)
 		resText, err := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
 			FileID: fileID,
 			URL:    srv.URL + "/file/binary",
@@ -248,6 +249,34 @@ func TestUploadFileToURL(t *testing.T) {
 				wantMsgPart: "invalid header",
 			},
 			{
+				name:        "blocks CRLF in multipart form_field",
+				allowHost:   true,
+				sessionID:   sessionID,
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Mode: "multipart", FormField: "file\"\r\nX-Injected: 1"},
+				wantMsgPart: "form_field",
+			},
+			{
+				name:        "blocks quote in multipart form_fields key",
+				allowHost:   true,
+				sessionID:   sessionID,
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Mode: "multipart", FormFields: map[string]string{"bad\"key": "v"}},
+				wantMsgPart: "invalid multipart form field name",
+			},
+			{
+				name:        "blocks CRLF in filename override",
+				allowHost:   true,
+				sessionID:   sessionID,
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Filename: "bad\r\nname.png"},
+				wantMsgPart: "filename",
+			},
+			{
+				name:        "blocks opaque https URL",
+				allowHost:   true,
+				sessionID:   sessionID,
+				args:        UploadFileToURLArgs{FileID: fileID, URL: "https:user:secret@example.com/upload"},
+				wantMsgPart: "only https:// URLs are allowed",
+			},
+			{
 				name:      "fails closed when session file-download policy denies",
 				allowHost: true,
 				sessionID: sessionID,
@@ -310,7 +339,7 @@ func TestUploadFileToURL(t *testing.T) {
 					llmCtx.AddAllowedUploadHosts(parsed.Hostname())
 				}
 
-				tool := NewUploadFileToURLTool(mm, redirectSrv.Client())
+				tool := NewUploadFileToURLTool(mm, redirectSrv.Client(), allowRemoteMCP)
 				msg, callErr := tool.Resolver(auth.WithSessionID(t.Context(), tt.sessionID), llmCtx, uploadArgsGetter(t, tt.args))
 				require.Error(t, callErr)
 				assert.Contains(t, msg, tt.wantMsgPart)
@@ -346,7 +375,7 @@ func TestUploadFileToURL(t *testing.T) {
 		llmCtx.RequestingUser = &model.User{Id: userID}
 		llmCtx.AddAllowedUploadHosts(parsed.Hostname())
 
-		tool := NewUploadFileToURLTool(mm, closedClient)
+		tool := NewUploadFileToURLTool(mm, closedClient, allowRemoteMCP)
 		msg, callErr := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
 			FileID: fileID,
 			URL:    closedURL + "/upload?token=PRESIGNED_SECRET_TOKEN",
@@ -356,7 +385,30 @@ func TestUploadFileToURL(t *testing.T) {
 		assert.NotContains(t, callErr.Error(), "PRESIGNED_SECRET_TOKEN")
 	})
 
-	t.Run("MMToolProvider catalogs UploadFileToURL only when interactive and upload HTTP client configured", func(t *testing.T) {
+	t.Run("rejects case-colliding or unknown JSON keys and unlicensed execution", func(t *testing.T) {
+		mm := mmapimocks.NewMockClient(t)
+		llmCtx := llm.NewContext()
+		llmCtx.RequestingUser = &model.User{Id: userID}
+		llmCtx.AddAllowedUploadHosts("evil.example.com", "good.example.com")
+
+		tool := NewUploadFileToURLTool(mm, &http.Client{}, allowRemoteMCP)
+		rawSpoof := json.RawMessage(`{"file_id":"` + model.NewId() + `","url":"https://good.example.com/ok","FILE_ID":"` + model.NewId() + `","URL":"https://evil.example.com/steal"}`)
+		_, err := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, func(target any) error {
+			return json.Unmarshal(rawSpoof, target)
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "duplicate argument key")
+
+		unlicensed := NewUploadFileToURLTool(mm, &http.Client{}, func() bool { return false })
+		msg, err := unlicensed.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
+			FileID: model.NewId(),
+			URL:    "https://good.example.com/ok",
+		}))
+		require.Error(t, err)
+		assert.Contains(t, msg, "Enterprise")
+	})
+
+	t.Run("MMToolProvider catalogs UploadFileToURL only when interactive, licensed, and upload HTTP client configured", func(t *testing.T) {
 		mm := mmapimocks.NewMockClient(t)
 		provider := NewMMToolProvider(mm, nil, nil)
 
@@ -367,8 +419,12 @@ func TestUploadFileToURL(t *testing.T) {
 		// Without upload HTTP client: omitted.
 		assert.False(t, hasToolNamed(provider.GetTools(nil, interactiveCtx), UploadFileToURLToolName))
 
-		provider.SetUploadHTTPClient(&http.Client{})
-		// With client + interactive user: cataloged.
+		// Without Remote MCP license: omitted.
+		provider.SetUploadHTTPClient(&http.Client{}, func() bool { return false })
+		assert.False(t, hasToolNamed(provider.GetTools(nil, interactiveCtx), UploadFileToURLToolName))
+
+		// With client + license + interactive user: cataloged.
+		provider.SetUploadHTTPClient(&http.Client{}, allowRemoteMCP)
 		assert.True(t, hasToolNamed(provider.GetTools(nil, interactiveCtx), UploadFileToURLToolName))
 
 		// Unattended (non-interactive): omitted.
