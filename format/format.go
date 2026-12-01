@@ -829,7 +829,7 @@ func WriteFileDescriptor(w *strings.Builder, entry FileDescriptorEntry) {
 }
 
 // InlineFileContent formats an inlined text file attachment with its File ID
-// so the model can pass it to file tools (for example copy_file_to_channel).
+// so the model can reference it in tools that accept Mattermost file IDs.
 func InlineFileContent(fileInfo *model.FileInfo, content string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "File Name: %s\n", fileInfo.Name)
