@@ -786,6 +786,11 @@ test.describe('Agents product view', () => {
         await expect(textbox).toBeEnabled({timeout: 30000});
         await expect(composer.locator('input[type="file"]')).toBeAttached({timeout: 30000});
 
+        // TODO: remove this skip once the server the e2e suite runs against ships the host
+        // `FileDropZone` (window.WebappUtils.components.FileDropZone); without it there is no drop target.
+        const hasHostDropZone = await page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
+        test.skip(!hasHostDropZone, 'the host has no FileDropZone yet');
+
         // A drop anywhere on the chat (the plugin's drop zone hands it to the host composer's file input).
         const dataTransfer = await page.evaluateHandle(({name, body}) => {
             const dt = new DataTransfer();

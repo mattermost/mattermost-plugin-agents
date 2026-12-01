@@ -55,9 +55,17 @@ async function dispatchFileDrop(page: Page, selector: string, fileName: string, 
     await page.dispatchEvent(selector, 'drop', {dataTransfer});
 }
 
+// TODO: remove this guard (and the skips that use it) once the Mattermost server the e2e suite runs
+// against ships the host `FileDropZone` (window.WebappUtils.components.FileDropZone). Until then the
+// plugin renders no drop target, so these drop specs can only run on a newer host.
+async function hostHasFileDropZone(page: Page) {
+    return page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
+}
+
 test.describe('Agents RHS drag-and-drop file upload', () => {
     test('drops a file onto the RHS new chat, attaches it to the host composer and sends it with the message', async ({page}) => {
         const {aiPlugin} = await setupTestPage(page);
+        test.skip(!(await hostHasFileDropZone(page)), 'the host has no FileDropZone yet');
 
         const rhs = aiPlugin.getRhsContainer();
         await expect(rhs).toBeVisible();
@@ -89,6 +97,7 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
 
     test('a drag that carries no files shows no drop overlay', async ({page}) => {
         const {aiPlugin} = await setupTestPage(page);
+        test.skip(!(await hostHasFileDropZone(page)), 'the host has no FileDropZone yet');
         const rhs = aiPlugin.getRhsContainer();
         await aiPlugin.expectComposerUploadsReady(rhs);
 
