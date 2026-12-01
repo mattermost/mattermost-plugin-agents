@@ -453,3 +453,38 @@ func TestSanitizeForDisplayLeavesCleanTitleAndDescription(t *testing.T) {
 	assert.Equal(t, "Get Issue", result[0].Title)
 	assert.Equal(t, "Get a Jira issue", result[0].Description)
 }
+
+func TestSanitizeForDisplayRedactsUploadFileToURLCredentials(t *testing.T) {
+	blocks := []ContentBlock{
+		{
+			Type:   BlockTypeToolUse,
+			ID:     "tc-upload",
+			Name:   "UploadFileToURL",
+			Input:  json.RawMessage(`{"file_id":"file123","url":"https://api.media.atlassian.com/file/binary?token=SECRET_Q","headers":{"Authorization":"Bearer SECRET_HDR"},"form_fields":{"policy":"SECRET_POLICY"},"extra":"SECRET_EXTRA"}`),
+			Status: StatusPending,
+		},
+		{
+			Type:         BlockTypeToolUse,
+			ID:           "tc-other",
+			Name:         "jira__get_issue",
+			ServerOrigin: "https://mcp.atlassian.com",
+			Input:        json.RawMessage(`{"issueKey":"MM-123"}`),
+			Status:       StatusSuccess,
+		},
+	}
+
+	result := SanitizeForDisplay(blocks)
+	require.Len(t, result, 2)
+
+	uploadInput := string(result[0].Input)
+	assert.NotContains(t, uploadInput, "SECRET_Q")
+	assert.NotContains(t, uploadInput, "SECRET_HDR")
+	assert.NotContains(t, uploadInput, "SECRET_POLICY")
+	assert.NotContains(t, uploadInput, "SECRET_EXTRA")
+	assert.Contains(t, uploadInput, `"Authorization":"[REDACTED]"`)
+	assert.Contains(t, uploadInput, `"policy":"[REDACTED]"`)
+	assert.Contains(t, uploadInput, `"https://api.media.atlassian.com/file/binary"`)
+
+	// Unrelated tool arguments pass through unchanged.
+	assert.Equal(t, `{"issueKey":"MM-123"}`, string(result[1].Input))
+}
