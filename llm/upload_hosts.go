@@ -107,6 +107,13 @@ func RedactToolArgumentsForClient(toolName, serverOrigin string, args json.RawMe
 		}
 		obj["headers"] = redactedHeaders
 	}
+	if rawFields, ok := obj["form_fields"].(map[string]any); ok {
+		redactedFields := make(map[string]any, len(rawFields))
+		for k := range rawFields {
+			redactedFields[k] = "[REDACTED]"
+		}
+		obj["form_fields"] = redactedFields
+	}
 	if rawURL, ok := obj["url"].(string); ok {
 		if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && parsed.IsAbs() {
 			parsed.User = nil

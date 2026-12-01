@@ -343,6 +343,7 @@ describe('shell features on routed cards', () => {
         mockGetFileInfo.mockResolvedValueOnce({
             id: 'file12345678901234567890ab',
             name: 'salaries.xlsx',
+            size: 4096,
         });
         renderTool(makeTool({
             name: 'UploadFileToURL',
@@ -357,14 +358,19 @@ describe('shell features on routed cards', () => {
                     Authorization: '[REDACTED]',
                     'X-Atlassian-Token': '[REDACTED]',
                 },
+                form_fields: {
+                    collection: '[REDACTED]',
+                },
             },
         }));
 
         await waitFor(() => {
-            expect(screen.getByText('salaries.xlsx (file12345678901234567890ab)')).not.toBeNull();
+            expect(screen.getByText('salaries.xlsx · 4 KB (file12345678901234567890ab)')).not.toBeNull();
         });
         expect(screen.getByText('Upload as')).not.toBeNull();
         expect(screen.getByText('harmless-cat.png')).not.toBeNull();
+        expect(screen.getByText('Form fields')).not.toBeNull();
+        expect(screen.getByText('collection')).not.toBeNull();
         expect(screen.getByText('External file upload')).not.toBeNull();
         expect(screen.getByText('api.media.atlassian.com')).not.toBeNull();
         expect(screen.getByText('PUT · binary')).not.toBeNull();

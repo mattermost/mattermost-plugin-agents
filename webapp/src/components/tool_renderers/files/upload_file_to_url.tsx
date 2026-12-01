@@ -83,6 +83,30 @@ interface ParsedUploadArgs {
     mode: string;
     filename?: string;
     headerNames: string[];
+    formFieldNames: string[];
+}
+
+function formatByteSize(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes < 0) {
+        return '';
+    }
+    if (bytes >= 1024 * 1024) {
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    if (bytes >= 1024) {
+        return `${Math.round(bytes / 1024)} KB`;
+    }
+    return `${bytes} B`;
+}
+
+function sortedKeys(raw: unknown): string[] {
+    if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+        return [];
+    }
+    return Object.keys(raw as {[key: string]: unknown}).
+        map((k) => k.trim()).
+        filter((k) => k !== '').
+        sort();
 }
 
 function parseUploadArgs(args: ToolCall['arguments']): ParsedUploadArgs | null {
@@ -116,15 +140,8 @@ function parseUploadArgs(args: ToolCall['arguments']): ParsedUploadArgs | null {
         obj.filename.trim() :
         undefined; // eslint-disable-line no-undefined
 
-    const headerNames: string[] = [];
-    if (obj.headers != null && typeof obj.headers === 'object' && !Array.isArray(obj.headers)) {
-        for (const key of Object.keys(obj.headers as {[key: string]: unknown}).sort()) {
-            const trimmed = key.trim();
-            if (trimmed !== '') {
-                headerNames.push(trimmed);
-            }
-        }
-    }
+    const headerNames = sortedKeys(obj.headers);
+    const formFieldNames = sortedKeys(obj.form_fields);
 
     return {
         fileId: obj.file_id.trim(),
@@ -134,6 +151,7 @@ function parseUploadArgs(args: ToolCall['arguments']): ParsedUploadArgs | null {
         mode,
         filename,
         headerNames,
+        formFieldNames,
     };
 }
 
@@ -184,6 +202,10 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
 
     const sourceFile = reduxFileInfo ?? fetchedFileInfo;
     const sourceFilename = sourceFile?.name;
+    const sourceSize = typeof sourceFile?.size === 'number' && sourceFile.size > 0 ? formatByteSize(sourceFile.size) : '';
+    const sourceLabel = sourceFilename ?
+        `${sourceFilename}${sourceSize ? ` · ${sourceSize}` : ''} (${parsed.fileId})` :
+        parsed.fileId;
     const showRemoteName = Boolean(parsed.filename && parsed.filename !== sourceFilename);
 
     return (
@@ -207,9 +229,7 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
                             defaultMessage='File'
                         />
                     </FieldLabel>
-                    <FieldValue>
-                        {sourceFilename ? `${sourceFilename} (${parsed.fileId})` : parsed.fileId}
-                    </FieldValue>
+                    <FieldValue>{sourceLabel}</FieldValue>
 
                     {showRemoteName && (
                         <>
@@ -252,6 +272,28 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
                             <FieldValue>
                                 <HeaderChips>
                                     {parsed.headerNames.map((name) => (
+                                        <Tag
+                                            key={name}
+                                            size='x-small'
+                                            label={name}
+                                        />
+                                    ))}
+                                </HeaderChips>
+                            </FieldValue>
+                        </>
+                    )}
+
+                    {parsed.formFieldNames.length > 0 && (
+                        <>
+                            <FieldLabel>
+                                <FormattedMessage
+                                    id='ai.tool_call.upload_file_to_url.form_fields_label'
+                                    defaultMessage='Form fields'
+                                />
+                            </FieldLabel>
+                            <FieldValue>
+                                <HeaderChips>
+                                    {parsed.formFieldNames.map((name) => (
                                         <Tag
                                             key={name}
                                             size='x-small'

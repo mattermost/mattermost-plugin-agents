@@ -66,12 +66,14 @@ func TestContextAllowedUploadHosts(t *testing.T) {
 }
 
 func TestRedactToolArgumentsForClient(t *testing.T) {
-	raw := json.RawMessage(`{"file_id":"f1","url":"https://api.media.atlassian.com/file/binary?token=secret123#frag","headers":{"Authorization":"Bearer top-secret","X-Atlassian-Token":"no-check"}}`)
+	raw := json.RawMessage(`{"file_id":"f1","url":"https://api.media.atlassian.com/file/binary?token=secret123#frag","headers":{"Authorization":"Bearer top-secret","X-Atlassian-Token":"no-check"},"form_fields":{"policy":"secret-policy","signature":"sig123"}}`)
 
 	got := RedactToolArgumentsForClient("UploadFileToURL", "", raw)
 	assert.NotContains(t, string(got), "top-secret")
 	assert.NotContains(t, string(got), "secret123")
 	assert.NotContains(t, string(got), "no-check")
+	assert.NotContains(t, string(got), "secret-policy")
+	assert.NotContains(t, string(got), "sig123")
 
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(got, &parsed))
@@ -80,6 +82,10 @@ func TestRedactToolArgumentsForClient(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "[REDACTED]", headers["Authorization"])
 	assert.Equal(t, "[REDACTED]", headers["X-Atlassian-Token"])
+	fields, ok := parsed["form_fields"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "[REDACTED]", fields["policy"])
+	assert.Equal(t, "[REDACTED]", fields["signature"])
 
 	// Other tools and non-builtin tools are returned unchanged.
 	assert.Equal(t, raw, RedactToolArgumentsForClient("create_post", "", raw))
