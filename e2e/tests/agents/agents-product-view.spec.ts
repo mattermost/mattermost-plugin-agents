@@ -720,7 +720,7 @@ test.describe('Agents product view', () => {
         await expect(reply).toHaveValue('');
     });
 
-    test('while the agent replies, the Stop control stops it', async ({page}) => {
+    test('while the agent replies, the reply\'s own Stop control stops it', async ({page}) => {
         const rootId = await seedThread(STOP_CHAT);
         await login(page);
         await page.goto(threadUrl(rootId), {waitUntil: 'domcontentloaded'});
@@ -732,49 +732,13 @@ test.describe('Agents product view', () => {
         await reply.press('Enter');
 
         const stoppedPost = thread.getByTestId('llm-bot-post').last();
-
-        // Stop is the composer's where the host supports it, the post's otherwise.
-        const stop = thread.getByTestId('StopGeneratingButton').or(stoppedPost.getByTestId('stop-generating-button'));
+        const stop = stoppedPost.getByTestId('stop-generating-button');
         await expect(stop).toBeVisible({timeout: 30000});
         await stop.click();
 
         await expect(stoppedPost.getByTestId('llm-bot-generation-stopped')).toBeVisible({timeout: 15000});
         await expect(stop).toHaveCount(0);
         await expect(stoppedPost).not.toContainText(STOP_TAIL);
-    });
-
-    test('while the agent replies, Enter still picks an @mention and a regenerate can be stopped again', async ({page}) => {
-        const rootId = await seedThread(STOP_CHAT);
-        await login(page);
-        await page.goto(threadUrl(rootId), {waitUntil: 'domcontentloaded'});
-
-        const thread = page.getByTestId('agent-chat-thread');
-        const reply = replyComposer(page);
-        await expect(reply).toBeEnabled({timeout: 30000});
-        await reply.fill(STOP_PROMPT);
-        await reply.press('Enter');
-
-        const post = thread.getByTestId('llm-bot-post').last();
-        const stop = thread.getByTestId('StopGeneratingButton').or(post.getByTestId('stop-generating-button'));
-        await expect(stop).toBeVisible({timeout: 30000});
-
-        // Mid-answer, Enter in the composer picks the mention rather than being swallowed.
-        await reply.pressSequentially(`@${AIMOCK_BOT_NAME.slice(0, 3)}`);
-        await expect(page.locator('#suggestionList').getByText(`@${AIMOCK_BOT_NAME}`).first()).toBeVisible({timeout: 15000});
-        await reply.press('Enter');
-        await expect(reply).toHaveValue(`@${AIMOCK_BOT_NAME} `);
-        await reply.fill('');
-
-        // Stop once some text has streamed, so the stopped post keeps its Regenerate control.
-        await expect(post).toContainText('A slow reply', {timeout: 30000});
-        await stop.click();
-        await expect(post.getByTestId('llm-bot-generation-stopped')).toBeVisible({timeout: 15000});
-
-        // Regenerating the same post offers Stop again.
-        await post.getByRole('button', {name: /regenerate/i}).click();
-        await expect(stop).toBeVisible({timeout: 30000});
-        await stop.click();
-        await expect(post.getByTestId('llm-bot-generation-stopped')).toBeVisible({timeout: 15000});
     });
 
     test('a file dropped on the chat goes to the host composer and out with the first message', async ({page}) => {
@@ -786,11 +750,6 @@ test.describe('Agents product view', () => {
         await expect(textbox).toBeEnabled({timeout: 30000});
         await expect(composer.locator('input[type="file"]')).toBeAttached({timeout: 30000});
 
-        // TODO: remove this skip once the server the e2e suite runs against ships the host
-        // `FileDropZone` (window.WebappUtils.components.FileDropZone); without it there is no drop target.
-        const hasHostDropZone = await page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
-        test.skip(!hasHostDropZone, 'the host has no FileDropZone yet');
-
         // A drop anywhere on the chat (the plugin's drop zone hands it to the host composer's file input).
         const dataTransfer = await page.evaluateHandle(({name, body}) => {
             const dt = new DataTransfer();
@@ -799,10 +758,10 @@ test.describe('Agents product view', () => {
         }, {name: ATTACH_FILE, body: 'attached from the product view'});
         const zone = '[data-testid="agent-chat-file-drop-zone"]';
         await page.dispatchEvent(zone, 'dragenter', {dataTransfer});
-        await expect(page.getByTestId('agent-chat-file-drop-zone-overlay')).toBeVisible();
+        await expect(page.getByTestId('agent-chat-drop-overlay')).toBeVisible();
         await page.dispatchEvent(zone, 'dragover', {dataTransfer});
         await page.dispatchEvent(zone, 'drop', {dataTransfer});
-        await expect(page.getByTestId('agent-chat-file-drop-zone-overlay')).toHaveCount(0);
+        await expect(page.getByTestId('agent-chat-drop-overlay')).toHaveCount(0);
 
         // The host shows the file in its composer and finishes the upload before the message can go out.
         await expect(composer.locator('.file-preview__container')).toContainText(ATTACH_FILE, {timeout: 30000});

@@ -1,11 +1,12 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {useMemo, useSyncExternalStore} from 'react';
+import {useCallback, useMemo, useSyncExternalStore} from 'react';
 import {useSelector} from 'react-redux';
 
 import {GlobalState} from '@mattermost/types/store';
 
+import {doStopGenerating} from '@/client';
 import type {PostUpdateWebsocketMessage} from '@/components/llmbot_post/llmbot_post';
 import type {PluginWebSocketMessage} from '@/types';
 import {isCurrentUsersAgentPost, isRequestedByCurrentUser} from '@/agent_posts';
@@ -21,6 +22,14 @@ import {isCurrentUsersAgentPost, isRequestedByCurrentUser} from '@/agent_posts';
 // STALE_GENERATING_MS without events, and on a websocket reconnect.
 const generating = new Map<string, number>();
 
+// Per-post generation epoch and optimistic stop state, kept in this same store so the host
+// composer's Stop and LLMBotPost share one source of truth.
+const runEpochs = new Map<string, number>();
+const stopping = new Map<string, number>();
+const failedStop = new Map<string, ReturnType<typeof setTimeout>>();
+
+const FAILURE_NOTICE_MS = 5000;
+
 // Long enough for a slow tool call or reasoning step between chunks.
 export const STALE_GENERATING_MS = 10 * 60 * 1000;
 
@@ -34,11 +43,32 @@ const notify = () => {
     Array.from(listeners).forEach((listener) => listener());
 };
 
+const clearFailure = (postId: string): boolean => {
+    const timer = failedStop.get(postId);
+    if (!timer) {
+        return false;
+    }
+    clearTimeout(timer);
+    failedStop.delete(postId);
+    return true;
+};
+
+const clearStopState = (postId: string): boolean => {
+    const hadStopping = stopping.delete(postId);
+    const hadFailed = clearFailure(postId);
+    runEpochs.set(postId, (runEpochs.get(postId) ?? 0) + 1);
+    if (runEpochs.size > MAX_TRACKED_POSTS) {
+        runEpochs.delete(runEpochs.keys().next().value as string);
+    }
+    return hadStopping || hadFailed;
+};
+
 const pruneStale = (now: number) => {
     let changed = false;
     for (const [postId, seen] of generating) {
         if (now - seen > STALE_GENERATING_MS) {
             generating.delete(postId);
+            clearStopState(postId);
             changed = true;
         }
     }
@@ -46,6 +76,7 @@ const pruneStale = (now: number) => {
 };
 
 const LIVE_CONTROLS = new Set(['start', 'continue', 'progress', 'reasoning_summary']);
+const RESTART_CONTROLS = new Set(['start', 'continue']);
 const DONE_CONTROLS = new Set(['end', 'cancel']);
 
 // Only the current user's agent posts are recorded, so a busy channel cannot crowd theirs out.
@@ -58,13 +89,20 @@ export const recordPostUpdate = (state: GlobalState, msg: PluginWebSocketMessage
     let changed = pruneStale(now);
     const control = msg.data.control ?? '';
     if (DONE_CONTROLS.has(control)) {
-        changed = generating.delete(postId) || changed;
+        const removed = generating.delete(postId);
+        const cleared = clearStopState(postId);
+        changed = removed || cleared || changed;
     } else if ((LIVE_CONTROLS.has(control) || typeof msg.data.next === 'string') && isCurrentUsersAgentPost(state, postId)) {
+        if (RESTART_CONTROLS.has(control)) {
+            changed = clearStopState(postId) || changed;
+        }
         changed = changed || !generating.has(postId);
         generating.delete(postId);
         generating.set(postId, now);
         if (generating.size > MAX_TRACKED_POSTS) {
-            generating.delete(generating.keys().next().value as string);
+            const oldest = generating.keys().next().value as string;
+            generating.delete(oldest);
+            clearStopState(oldest);
         }
     }
     if (changed) {
@@ -75,10 +113,42 @@ export const recordPostUpdate = (state: GlobalState, msg: PluginWebSocketMessage
 // Forget every recorded generation: on a websocket reconnect the `end` of a stream may have been
 // missed; a stream still running is recorded again by its next chunk.
 export const clearGeneratingPosts = () => {
-    if (generating.size > 0) {
-        generating.clear();
+    const hadAny = generating.size > 0 || stopping.size > 0 || failedStop.size > 0;
+    generating.clear();
+    stopping.clear();
+    failedStop.forEach((timer) => clearTimeout(timer));
+    failedStop.clear();
+    runEpochs.clear();
+    if (hadAny) {
         notify();
     }
+};
+
+// Optimistically marks `postId` as stopping and requests server cancellation. If the request fails
+// while this run is still active, rolls back stopping and sets a transient failure flag.
+export const stopGeneratingPost = (postId: string): Promise<boolean> => {
+    if (!postId || stopping.has(postId)) {
+        return Promise.resolve(true);
+    }
+    const epoch = runEpochs.get(postId) ?? 0;
+    stopping.set(postId, epoch);
+    clearFailure(postId);
+    notify();
+
+    return doStopGenerating(postId).then(() => true).catch(() => {
+        if (stopping.get(postId) !== epoch) {
+            return false;
+        }
+        stopping.delete(postId);
+        clearFailure(postId);
+        const timer = setTimeout(() => {
+            failedStop.delete(postId);
+            notify();
+        }, FAILURE_NOTICE_MS);
+        failedStop.set(postId, timer);
+        notify();
+        return false;
+    });
 };
 
 const subscribe = (listener: () => void) => {
@@ -151,4 +221,29 @@ export const useThreadGeneratingPostId = (rootId: string): string => {
         });
         return found;
     });
+};
+
+export const useIsPostStopping = (postId: string): boolean => {
+    return useSyncExternalStore(subscribe, () => stopping.has(postId));
+};
+
+export const useThreadStopState = (rootId: string, onStopped?: () => void) => {
+    const postId = useThreadGeneratingPostId(rootId);
+    const isStopping = useIsPostStopping(postId);
+    const hasFailed = useSyncExternalStore(subscribe, () => Boolean(postId) && failedStop.has(postId));
+    const canStop = Boolean(postId) && !isStopping;
+
+    const stop = useCallback(() => {
+        if (!postId) {
+            return;
+        }
+        stopGeneratingPost(postId);
+        onStopped?.();
+    }, [postId, onStopped]);
+
+    return {
+        canStop,
+        stop,
+        failed: canStop && hasFailed,
+    };
 };

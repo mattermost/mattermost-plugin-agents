@@ -162,12 +162,7 @@ export default function RHS() {
                 rank={currentTab === 'threads' ? 0 : 1}
             >
                 {dropZone ? (
-                    <AgentChatDropZone
-                        testId='rhs-file-drop-zone'
-                        overlayType='right'
-                    >
-                        {content}
-                    </AgentChatDropZone>
+                    <AgentChatDropZone testId='rhs-file-drop-zone'>{content}</AgentChatDropZone>
                 ) : content}
             </RHSViewTransition>
             <ChatActionsDialogs actions={chatActions}/>

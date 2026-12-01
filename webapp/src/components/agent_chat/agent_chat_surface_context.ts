@@ -12,9 +12,8 @@ export interface AgentChatSurface {
     // RHS) posts keep the plain host behavior.
     isAgentChat: boolean;
 
-    // True once the host composer has rendered the plugin's Stop in its send slot (a host that
-    // supports renderSendButton). Posts then drop their own Stop; on an older host it stays false
-    // and the post's Stop is the only one.
+    // True when the host composer supports host-owned onStop in agent mode. Posts then drop their
+    // own Stop; on an older host it stays false and the post's Stop is the only one.
     composerStop?: boolean;
 }
 

@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useMemo, useRef} from 'react';
 import {useIntl} from 'react-intl';
 import styled, {keyframes} from 'styled-components';
 
@@ -9,13 +9,11 @@ import {ThreadViewer as UnstyledThreadViewer} from '@/mm_webapp';
 import {noMotionWhenReduced} from '@/components/llmbot_post/motion';
 
 import JumpToLatest from './jump_to_latest';
-import {useIsThreadGenerating} from './use_thread_generating';
-import StopGeneratingButton from './stop_generating_button';
-import {useStopGenerating} from './use_stop_generating';
+import {useIsThreadGenerating, useThreadStopState} from './use_thread_generating';
 import {useThreadProfiles} from './use_thread_profiles';
 import {useThreadScroll} from './use_thread_scroll';
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from './agent_chat_surface_context';
-import {CHAT_CONTENT_MAX_WIDTH, HOST_REPLY_COMPOSER_SELECTOR, hostThreadChatStyles} from './agent_chat_host_styles';
+import {CHAT_CONTENT_MAX_WIDTH, hostThreadChatStyles} from './agent_chat_host_styles';
 import {AGENT_HIDDEN_COMPOSER_CONTROLS} from './host_composer_controls';
 import type {AgentNewChatLayout} from './agent_new_chat';
 
@@ -56,44 +54,10 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     const focusTextbox = useCallback(() => {
         viewerRef.current?.querySelector<HTMLElement>('textarea, [role="textbox"]')?.focus();
     }, []);
-    const {generating: canStop, stop, failed: stopFailed} = useStopGenerating(rootId, focusTextbox);
+    const {canStop, stop, failed: stopFailed} = useThreadStopState(rootId, focusTextbox);
 
-    // The host composer's send button, or Stop while the agent answers. Never null: that would
-    // remove send.
-    // Sticky: once the composer has shown Stop, posts keep dropping theirs, so the post's Stop does
-    // not flash back between the click and the cancel event.
-    // Keyed by thread, so a view reused for another thread starts without it.
-    const [composerStopRoot, setComposerStopRoot] = useState('');
-    const composerStop = composerStopRoot === rootId;
-    const markComposerStop = useCallback(() => setComposerStopRoot(rootId), [rootId]);
+    const composerStop = Boolean(window.WebappUtils?.editor?.supportsAgentComposerStop);
     const surface = useMemo(() => ({...AGENT_CHAT_SURFACE, composerStop}), [composerStop]);
-
-    const renderSendButton = useCallback((sendButton: React.ReactNode) => {
-        return canStop ? (
-            <StopGeneratingButton
-                onStop={stop}
-                onShown={markComposerStop}
-            />
-        ) : sendButton;
-    }, [canStop, stop, markComposerStop]);
-
-    // Enter in the host textbox submits through the host's key handler, outside the button slot.
-    // While the agent answers, a send is blocked (Shift+Enter still makes a newline); the draft is
-    // kept, and Stop or the end of the answer frees it.
-    const blockSendWhileGenerating = useCallback((e: React.KeyboardEvent) => {
-        if (!canStop || e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) {
-            return;
-        }
-
-        // Only the reply composer's own textbox, and not while its @mention / emoji list is open
-        // (Enter picks a suggestion there); inline post edits live outside the composer.
-        const target = e.target as Element;
-        const composer = target.closest?.(HOST_REPLY_COMPOSER_SELECTOR);
-        if (composer && target.closest('textarea, [role="textbox"]') && !composer.querySelector('[role="listbox"], .suggestion-list__main')) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-    }, [canStop]);
 
     // The host reply composer's @mention list needs the posters' profiles.
     useThreadProfiles(rootId);
@@ -111,20 +75,18 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
                 <ViewerArea
                     ref={viewerRef}
                     onClickCapture={blockTimePermalink}
-                    onKeyDownCapture={blockSendWhileGenerating}
                 >
                     <ThreadViewer
                         data-testid={viewerTestId}
                         rootPostId={rootId}
                         isThreadView={isThreadView}
-                        renderSendButton={renderSendButton}
                         useRelativeTimestamp={false}
                         inputPlaceholder={agentName ? intl.formatMessage({defaultMessage: 'Reply to {name}'}, {name: agentName}) : intl.formatMessage({defaultMessage: 'Reply…'})}
 
-                        // Host agent mode, forwarded to the reply composer.
-                        // Older servers ignore the prop.
+                        // Host agent mode, forwarded to the reply composer. Older servers ignore these props.
                         agentMode={true}
                         hiddenControls={AGENT_HIDDEN_COMPOSER_CONTROLS}
+                        {...(canStop ? {onStop: stop} : {})}
                     />
                     {stopFailed && (
                         <StopError
