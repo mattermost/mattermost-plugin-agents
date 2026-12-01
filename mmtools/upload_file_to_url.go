@@ -32,11 +32,12 @@ const (
 	// UploadFileToURLToolName is the runtime name of the built-in outbound file upload tool.
 	UploadFileToURLToolName = "UploadFileToURL"
 
-	uploadFileToURLMaxBytes      = 100 * 1024 * 1024 // 100 MiB
-	uploadFileToURLMaxRespBytes  = 64 * 1024         // 64 KiB
-	uploadFileToURLTimeout       = 60 * time.Second
-	uploadFileToURLModeMultipart = "multipart"
-	uploadFileToURLModeBinary    = "binary"
+	uploadFileToURLMaxBytes             = 100 * 1024 * 1024 // 100 MiB
+	uploadFileToURLMaxMultipartOverhead = 1 * 1024 * 1024   // 1 MiB for multipart boundaries and form_fields
+	uploadFileToURLMaxRespBytes         = 64 * 1024         // 64 KiB
+	uploadFileToURLTimeout              = 60 * time.Second
+	uploadFileToURLModeMultipart        = "multipart"
+	uploadFileToURLModeBinary           = "binary"
 
 	uploadFileToURLDescription = "Upload a Mattermost file (by its 26-character file_id) directly from Mattermost to an external HTTPS upload URL returned by a previous remote MCP tool call in this conversation (for example, Atlassian Jira MCP v2 uploadAttachmentToJiraIssue phase 1). " +
 		"Only HTTPS hosts that appeared in a previous remote MCP tool result in this conversation are allowed, and the user must approve every upload. " +
@@ -440,7 +441,7 @@ func stageUploadBody(mode, formField string, formFields map[string]string, fileN
 		if statErr != nil {
 			return nil, statErr
 		}
-		if stat.Size() > uploadFileToURLMaxBytes {
+		if stat.Size() > uploadFileToURLMaxBytes+uploadFileToURLMaxMultipartOverhead {
 			return nil, errUploadFileTooLarge
 		}
 		staged.fileBytes = n
