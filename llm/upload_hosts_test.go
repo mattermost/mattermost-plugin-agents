@@ -93,4 +93,11 @@ func TestRedactToolArgumentsForClient(t *testing.T) {
 
 	// Malformed JSON fails closed instead of leaking raw bytes.
 	assert.Equal(t, json.RawMessage("{}"), RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"headers":{"Authorization":"Bearer leak"`)))
+
+	// Unknown extra keys and non-object headers/form_fields are dropped.
+	extra := RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","headers":"Bearer string-leak","form_fields":["secret-array"],"extra_secret":"leaked","url":"not-a-url"}`))
+	assert.NotContains(t, string(extra), "string-leak")
+	assert.NotContains(t, string(extra), "secret-array")
+	assert.NotContains(t, string(extra), "leaked")
+	assert.NotContains(t, string(extra), "not-a-url")
 }

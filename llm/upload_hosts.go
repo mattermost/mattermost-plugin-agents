@@ -86,10 +86,11 @@ func ExtractHTTPSHostsFromText(text string) []string {
 	return hosts
 }
 
-// RedactToolArgumentsForClient returns a client-safe copy of tool arguments so
-// credentials (such as UploadFileToURL Authorization headers or presigned URL
-// query tokens) are never streamed over WebSockets or served in conversation
-// responses while keeping header names and destination host/path visible.
+// RedactToolArgumentsForClient returns a client-safe copy of tool arguments
+// built from an allowlist of non-secret display fields so credentials (such as
+// UploadFileToURL Authorization headers, presigned URL query tokens, secret
+// form_fields values, or unexpected extra properties) are never streamed over
+// WebSockets or served in conversation responses.
 func RedactToolArgumentsForClient(toolName, serverOrigin string, args json.RawMessage) json.RawMessage {
 	if serverOrigin != "" || toolName != uploadFileToURLToolName || len(args) == 0 {
 		return args
@@ -100,30 +101,43 @@ func RedactToolArgumentsForClient(toolName, serverOrigin string, args json.RawMe
 		return json.RawMessage("{}")
 	}
 
-	if rawHeaders, ok := obj["headers"].(map[string]any); ok {
-		redactedHeaders := make(map[string]any, len(rawHeaders))
-		for k := range rawHeaders {
-			redactedHeaders[k] = "[REDACTED]"
-		}
-		obj["headers"] = redactedHeaders
+	safe := make(map[string]any, 7)
+	if fileID, ok := obj["file_id"].(string); ok && fileID != "" {
+		safe["file_id"] = fileID
 	}
-	if rawFields, ok := obj["form_fields"].(map[string]any); ok {
-		redactedFields := make(map[string]any, len(rawFields))
-		for k := range rawFields {
-			redactedFields[k] = "[REDACTED]"
-		}
-		obj["form_fields"] = redactedFields
+	if method, ok := obj["method"].(string); ok && method != "" {
+		safe["method"] = method
+	}
+	if mode, ok := obj["mode"].(string); ok && mode != "" {
+		safe["mode"] = mode
+	}
+	if filename, ok := obj["filename"].(string); ok && filename != "" {
+		safe["filename"] = filename
 	}
 	if rawURL, ok := obj["url"].(string); ok {
 		if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && parsed.IsAbs() {
 			parsed.User = nil
 			parsed.RawQuery = ""
 			parsed.Fragment = ""
-			obj["url"] = parsed.String()
+			safe["url"] = parsed.String()
 		}
 	}
+	if rawHeaders, ok := obj["headers"].(map[string]any); ok {
+		redactedHeaders := make(map[string]any, len(rawHeaders))
+		for k := range rawHeaders {
+			redactedHeaders[k] = "[REDACTED]"
+		}
+		safe["headers"] = redactedHeaders
+	}
+	if rawFields, ok := obj["form_fields"].(map[string]any); ok {
+		redactedFields := make(map[string]any, len(rawFields))
+		for k := range rawFields {
+			redactedFields[k] = "[REDACTED]"
+		}
+		safe["form_fields"] = redactedFields
+	}
 
-	redacted, err := json.Marshal(obj)
+	redacted, err := json.Marshal(safe)
 	if err != nil {
 		return json.RawMessage("{}")
 	}
