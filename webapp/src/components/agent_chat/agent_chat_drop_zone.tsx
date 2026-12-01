@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
+import styled from 'styled-components';
 
 interface AgentChatDropZoneProps {
     children: React.ReactNode;
@@ -22,13 +23,31 @@ const AgentChatDropZone = ({children, testId, overlayType}: AgentChatDropZonePro
     }
 
     return (
-        <HostFileDropZone
-            testId={testId}
-            overlayType={overlayType}
-        >
-            {children}
-        </HostFileDropZone>
+        <ZoneShell>
+            <HostFileDropZone
+                id={testId}
+                overlayType={overlayType}
+            >
+                {children}
+            </HostFileDropZone>
+        </ZoneShell>
     );
 };
+
+const ZoneShell = styled.div`
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+
+    > * {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+    }
+`;
 
 export default AgentChatDropZone;

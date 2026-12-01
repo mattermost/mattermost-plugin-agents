@@ -77,7 +77,8 @@ declare global {
                 FileDropZone?: React.ComponentType<{
                     children: React.ReactNode;
                     overlayType?: 'center' | 'right';
-                    testId?: string;
+                    className?: string;
+                    id?: string;
                 }>;
             };
         };

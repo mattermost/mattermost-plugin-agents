@@ -35,26 +35,6 @@ async function setupTestPage(page: Page) {
     return {mmPage, aiPlugin};
 }
 
-// Synthesizes a file drop on the given element by building a DataTransfer in
-// the page context, attaching the file payload, and dispatching the standard
-// drag sequence (dragenter, dragover, drop). Browser automation can't perform
-// a true OS-level drag, so this is the canonical way to exercise drag-drop
-// handlers from Playwright.
-async function dispatchFileDrop(page: Page, selector: string, fileName: string, mimeType: string, content: string) {
-    const dataTransfer = await page.evaluateHandle(
-        ({name, type, body}) => {
-            const dt = new DataTransfer();
-            dt.items.add(new File([body], name, {type}));
-            return dt;
-        },
-        {name: fileName, type: mimeType, body: content},
-    );
-
-    await page.dispatchEvent(selector, 'dragenter', {dataTransfer});
-    await page.dispatchEvent(selector, 'dragover', {dataTransfer});
-    await page.dispatchEvent(selector, 'drop', {dataTransfer});
-}
-
 async function hostHasFileDropZone(page: Page) {
     return page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
 }
@@ -71,18 +51,25 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
         // The host composer offers attachments once the bot DM channel is ready.
         await aiPlugin.expectComposerUploadsReady(composer);
 
-        await dispatchFileDrop(
-            page,
-            '[data-testid="rhs-file-drop-zone"]',
-            'agents-dnd.txt',
-            'text/plain',
-            'hello from the agents drag-and-drop test',
+        const zoneSelector = '#rhs-file-drop-zone';
+        const dataTransfer = await page.evaluateHandle(
+            ({name, type, body}) => {
+                const dt = new DataTransfer();
+                dt.items.add(new File([body], name, {type}));
+                return dt;
+            },
+            {name: 'agents-dnd.txt', type: 'text/plain', body: 'hello from the agents drag-and-drop test'},
         );
+
+        await page.dispatchEvent(zoneSelector, 'dragenter', {dataTransfer});
+        await expect(rhs.locator(`${zoneSelector} .file-overlay`)).toBeVisible();
+        await page.dispatchEvent(zoneSelector, 'dragover', {dataTransfer});
+        await page.dispatchEvent(zoneSelector, 'drop', {dataTransfer});
 
         // The drop zone hands the file to the host composer, which shows and uploads it.
         await expect(composer.locator('.file-preview__container')).toContainText('agents-dnd.txt', {timeout: 30000});
         await expect(composer.locator('.post-image__uploadingTxt')).toHaveCount(0, {timeout: 30000});
-        await expect(rhs.getByTestId('rhs-file-drop-zone-overlay')).not.toBeVisible();
+        await expect(rhs.locator(`${zoneSelector} .file-overlay`)).not.toBeVisible();
 
         await aiPlugin.sendMessage('message with a dropped file');
 
@@ -103,7 +90,7 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
             dt.setData('text/plain', 'just text');
             return dt;
         });
-        await page.dispatchEvent('[data-testid="rhs-file-drop-zone"]', 'dragenter', {dataTransfer});
-        await expect(rhs.getByTestId('rhs-file-drop-zone-overlay')).not.toBeVisible();
+        await page.dispatchEvent('#rhs-file-drop-zone', 'dragenter', {dataTransfer});
+        await expect(rhs.locator('#rhs-file-drop-zone .file-overlay')).not.toBeVisible();
     });
 });

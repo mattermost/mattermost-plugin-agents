@@ -12,19 +12,14 @@ export type FakeAdvancedTextEditorProps = {
     [prop: string]: unknown;
 };
 
-// The files the fake's file input received (its change handler stands in for the host's
-// FileUpload.handleChange), newest last.
-export const fakeAdvancedTextEditorUploads: File[][] = [];
-
 // Every props object the fake rendered with, newest last.
 export const fakeAdvancedTextEditorRenders: FakeAdvancedTextEditorProps[] = [];
 
 export const lastAdvancedTextEditorProps = () => fakeAdvancedTextEditorRenders[fakeAdvancedTextEditorRenders.length - 1];
 
 // Stands in for the host AdvancedTextEditor (window.Components): records its
-// props and renders a marker with the placeholder and a file input, so a test
-// can check where it posts, hand it files, and drive afterSubmit as the host
-// does after a submit.
+// props and renders a marker with the placeholder, so a test can check where
+// it posts and drive afterSubmit as the host does after a submit.
 export const FakeAdvancedTextEditor = (props: FakeAdvancedTextEditorProps) => {
     fakeAdvancedTextEditorRenders.push(props);
     return (
@@ -33,11 +28,6 @@ export const FakeAdvancedTextEditor = (props: FakeAdvancedTextEditorProps) => {
             data-channel-id={props.channelId}
         >
             {props.placeholder}
-            <input
-                type='file'
-                aria-label='Upload files'
-                onChange={(e) => fakeAdvancedTextEditorUploads.push(Array.from(e.target.files ?? []))}
-            />
         </div>
     );
 };

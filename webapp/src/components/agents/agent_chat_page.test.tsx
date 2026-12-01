@@ -253,9 +253,9 @@ describe('AgentChatPage', () => {
 
     test('wraps the chat in the host FileDropZone when available, and renders without it on older hosts', async () => {
         const originalWebappUtils = window.WebappUtils;
-        const mockHostFileDropZone = jest.fn(({children, testId, overlayType}: {children: React.ReactNode; testId?: string; overlayType?: string}) => (
+        const mockHostFileDropZone = jest.fn(({children, id, overlayType}: {children: React.ReactNode; id?: string; overlayType?: string}) => (
             <div
-                data-testid={testId}
+                id={id}
                 data-overlay-type={overlayType}
             >
                 {children}
@@ -270,13 +270,13 @@ describe('AgentChatPage', () => {
 
             const first = renderPage(makeStore({bots: [makeBot('bot1', '')]}));
             await screen.findByTestId('host-advanced-text-editor');
-            expect(screen.getByTestId('agent-chat-file-drop-zone').getAttribute('data-overlay-type')).toBe('center');
+            expect(document.getElementById('agent-chat-file-drop-zone')?.getAttribute('data-overlay-type')).toBe('center');
             first.unmount();
 
             window.WebappUtils = {} as any;
             renderPage(makeStore({bots: [makeBot('bot1', '')]}));
             await screen.findByTestId('host-advanced-text-editor');
-            expect(screen.queryByTestId('agent-chat-file-drop-zone')).toBeNull();
+            expect(document.getElementById('agent-chat-file-drop-zone')).toBeNull();
         } finally {
             window.WebappUtils = originalWebappUtils;
         }
