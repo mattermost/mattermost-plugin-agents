@@ -511,8 +511,8 @@ describe('MCPServerToolRow — unreviewed tools', () => {
         expect(selectedLabel(getSelect('Approval policy for read_tool'))).toBe('Auto Run (DM)');
         expect(selectedLabel(getSelect('Approval policy for everywhere_tool'))).toBe('Auto Run (Everywhere)');
         expect(selectedLabel(getSelect('Approval policy for toggled_tool'))).toBe('Ask Every Time');
-        expect(screen.getByText(/default policy declared by the plugin/)).not.toBeNull();
-        expect(screen.getByText(/save your choices immediately/)).not.toBeNull();
+        expect(screen.getByText(/plugin's declared defaults/)).not.toBeNull();
+        expect(screen.getByText(/save immediately/)).not.toBeNull();
 
         fireEvent.click(screen.getByRole('button', {name: 'Mark tools on Demo Plugin as reviewed'}));
 
@@ -547,8 +547,8 @@ describe('MCPServerToolRow — unreviewed tools', () => {
             renderRow(pluginServer, pluginConfig);
             fireEvent.click(screen.getByText('Demo Plugin'));
 
-            expect(screen.getByText(/run with Ask Every Time on your current license/)).not.toBeNull();
-            expect(screen.queryByText(/default policy declared by the plugin/)).toBeNull();
+            expect(screen.getByText(/Unreviewed tools run with Ask Every Time on your current license/)).not.toBeNull();
+            expect(screen.queryByText(/plugin's declared defaults/)).toBeNull();
         } finally {
             useIsLicensedFor.mockReturnValue(true);
         }

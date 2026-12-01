@@ -293,11 +293,11 @@ const MCPServerToolRow = ({
         }
         if (approvalPoliciesLicensed) {
             return (
-                <FormattedMessage defaultMessage='Tools marked Not reviewed already run with the default policy declared by the plugin (Ask Every Time if none is declared). Mark the tools as reviewed, or choose a policy, to save your choices immediately.'/>
+                <FormattedMessage defaultMessage="Unreviewed tools already run with the plugin's declared defaults (or Ask Every Time). Mark tools reviewed or pick a policy to save immediately."/>
             );
         }
         return (
-            <FormattedMessage defaultMessage='Tools marked Not reviewed run with Ask Every Time on your current license. Mark the tools as reviewed, or choose a policy, to save your choices immediately.'/>
+            <FormattedMessage defaultMessage='Unreviewed tools run with Ask Every Time on your current license. Mark tools reviewed or pick a policy to save immediately.'/>
         );
     })();
 

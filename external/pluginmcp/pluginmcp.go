@@ -122,7 +122,7 @@ func NewServer(pluginAPI PluginAPI, config Config) *Server {
 		version = "0.0.1"
 	}
 	defaults := maps.Clone(config.DefaultToolPolicies)
-	config.DefaultToolPolicies = maps.Clone(defaults)
+	config.DefaultToolPolicies = nil
 	s := &Server{
 		server: mcp.NewServer(
 			&mcp.Implementation{

@@ -480,35 +480,27 @@ func applyMCPDiscoveryResult(info *MCPServerInfo, tools []MCPToolInfo, err error
 }
 
 // toMCPToolInfos converts tool metadata discovered on the server at
-// serverOrigin to the API response shape.
-func (a *API) toMCPToolInfos(serverOrigin string, toolInfos []mcp.ToolInfo) []MCPToolInfo {
+// serverOrigin to the API response shape. When pluginCfg is non-nil, plugin
+// defaults drive both DefaultPolicy and SuggestedPolicy.
+func (a *API) toMCPToolInfos(serverOrigin string, toolInfos []mcp.ToolInfo, pluginCfg *mcp.PluginServerConfig) []MCPToolInfo {
 	policiesLicensed := a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)
 	tools := make([]MCPToolInfo, 0, len(toolInfos))
 	for _, toolInfo := range toolInfos {
-		tools = append(tools, MCPToolInfo{
-			Name:            toolInfo.Name,
-			Description:     toolInfo.Description,
-			InputSchema:     toolInfo.InputSchema,
-			ReadOnlyHint:    toolInfo.ReadOnlyHint,
-			DefaultPolicy:   mcp.EffectiveDefaultToolPolicy(serverOrigin, toolInfo.Name, policiesLicensed),
-			SuggestedPolicy: mcp.SuggestedToolPolicy(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, policiesLicensed),
-		})
-	}
-	return tools
-}
-
-func (a *API) toPluginMCPToolInfos(cfg mcp.PluginServerConfig, toolInfos []mcp.ToolInfo) []MCPToolInfo {
-	policiesLicensed := a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)
-	tools := make([]MCPToolInfo, 0, len(toolInfos))
-	for _, toolInfo := range toolInfos {
-		defaultPolicy := mcp.EffectivePluginDefaultToolPolicy(&cfg, toolInfo.Name, policiesLicensed)
+		var defaultPolicy, suggestedPolicy string
+		if pluginCfg != nil {
+			defaultPolicy = mcp.EffectivePluginDefaultToolPolicy(pluginCfg, toolInfo.Name, policiesLicensed)
+			suggestedPolicy = defaultPolicy
+		} else {
+			defaultPolicy = mcp.EffectiveDefaultToolPolicy(serverOrigin, toolInfo.Name, policiesLicensed)
+			suggestedPolicy = mcp.SuggestedToolPolicy(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, policiesLicensed)
+		}
 		tools = append(tools, MCPToolInfo{
 			Name:            toolInfo.Name,
 			Description:     toolInfo.Description,
 			InputSchema:     toolInfo.InputSchema,
 			ReadOnlyHint:    toolInfo.ReadOnlyHint,
 			DefaultPolicy:   defaultPolicy,
-			SuggestedPolicy: defaultPolicy,
+			SuggestedPolicy: suggestedPolicy,
 		})
 	}
 	return tools
@@ -636,7 +628,7 @@ func (a *API) discoverRemoteServerTools(ctx context.Context, userID string, serv
 		return nil, err
 	}
 
-	return a.toMCPToolInfos(serverConfig.BaseURL, toolInfos), nil
+	return a.toMCPToolInfos(serverConfig.BaseURL, toolInfos, nil), nil
 }
 
 // discoverEmbeddedServerTools connects to the embedded MCP server and discovers its tools
@@ -648,7 +640,7 @@ func (a *API) discoverEmbeddedServerTools(ctx context.Context, requestingAdminID
 		return nil, err
 	}
 
-	return a.toMCPToolInfos(mcp.EmbeddedClientKey, toolInfos), nil
+	return a.toMCPToolInfos(mcp.EmbeddedClientKey, toolInfos, nil), nil
 }
 
 // ClearMCPToolsCacheResponse represents the response for clearing the cache
@@ -691,7 +683,7 @@ func (a *API) discoverPluginServerTools(ctx context.Context, userID string, cfg 
 		return nil, err
 	}
 
-	return a.toPluginMCPToolInfos(cfg, toolInfos), nil
+	return a.toMCPToolInfos(config.PluginServerOrigin(cfg.PluginID), toolInfos, &cfg), nil
 }
 
 // UpdatePluginServerRequest is the body shape for PUT /admin/mcp/plugin-servers/:pluginID.

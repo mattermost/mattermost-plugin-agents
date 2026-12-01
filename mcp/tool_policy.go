@@ -50,14 +50,14 @@ func ToolPolicyLookupName(sc *ServerConfig, toolName string) string {
 	return llm.BareMCPToolName(toolName)
 }
 
-func isPluginServerOrigin(serverBaseURL string) bool {
+func pluginIDFromOrigin(serverBaseURL string) (string, bool) {
 	pluginID, ok := strings.CutPrefix(serverBaseURL, pluginServerOriginKey(""))
-	return ok && pluginID != ""
+	return pluginID, ok && pluginID != ""
 }
 
 // DefaultToolPolicy returns the policy for a tool that has no stored policy:
 // the server's vetted seed policy when it has one, and ask otherwise.
-// Plugin-declared defaults are resolved via PluginDefaultToolPolicy.
+// Plugin-declared defaults are resolved via EffectivePluginDefaultToolPolicy.
 func DefaultToolPolicy(serverBaseURL, toolName string) string {
 	for _, seed := range SeedVettedToolConfigs(serverBaseURL) {
 		if seed.Name == toolName {
@@ -67,11 +67,11 @@ func DefaultToolPolicy(serverBaseURL, toolName string) string {
 	return ToolPolicyAsk
 }
 
-// PluginDefaultToolPolicy returns the default approval policy declared by a
+// pluginDefaultToolPolicy returns the default approval policy declared by a
 // plugin server for toolName, or ask when none (or an unrecognized value) was
 // declared. Exact toolName matches first; if toolName carries a namespace or
 // the plugin keyed an unprefixed name, the bare name is checked as a fallback.
-func PluginDefaultToolPolicy(ps *PluginServerConfig, toolName string) string {
+func pluginDefaultToolPolicy(ps *PluginServerConfig, toolName string) string {
 	if ps == nil || toolName == "" || len(ps.DefaultToolPolicies) == 0 {
 		return ToolPolicyAsk
 	}
@@ -96,11 +96,11 @@ func EffectiveDefaultToolPolicy(serverBaseURL, toolName string, policiesLicensed
 	return unlicensedDefaultToolPolicy(serverBaseURL, toolName)
 }
 
-// EffectivePluginDefaultToolPolicy returns PluginDefaultToolPolicy when
-// tool-approval policies are licensed, and ask otherwise.
+// EffectivePluginDefaultToolPolicy returns the plugin's declared default policy
+// when tool-approval policies are licensed, and ask otherwise.
 func EffectivePluginDefaultToolPolicy(ps *PluginServerConfig, toolName string, policiesLicensed bool) string {
 	if policiesLicensed {
-		return PluginDefaultToolPolicy(ps, toolName)
+		return pluginDefaultToolPolicy(ps, toolName)
 	}
 	return ToolPolicyAsk
 }
@@ -113,7 +113,8 @@ func EffectivePluginDefaultToolPolicy(ps *PluginServerConfig, toolName string, p
 // defaults via EffectivePluginDefaultToolPolicy, and nothing is raised when
 // tool-approval policies are not licensed.
 func SuggestedToolPolicy(serverBaseURL, toolName string, readOnlyHint, policiesLicensed bool) string {
-	if !policiesLicensed || !readOnlyHint || serverBaseURL == EmbeddedClientKey || isPluginServerOrigin(serverBaseURL) {
+	_, isPlugin := pluginIDFromOrigin(serverBaseURL)
+	if !policiesLicensed || !readOnlyHint || serverBaseURL == EmbeddedClientKey || isPlugin {
 		return EffectiveDefaultToolPolicy(serverBaseURL, toolName, policiesLicensed)
 	}
 	for _, seed := range SeedVettedToolConfigs(serverBaseURL) {
@@ -126,7 +127,7 @@ func SuggestedToolPolicy(serverBaseURL, toolName string, readOnlyHint, policiesL
 
 // LookupToolPolicy resolves a tool's policy for embedded, remote, and plugin
 // origins. Unknown or disabled origins never auto-execute. Tools without a
-// stored policy get DefaultToolPolicy (or PluginDefaultToolPolicy for plugins).
+// stored policy get DefaultToolPolicy (or the plugin's declared default).
 func LookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool) {
 	if serverBaseURL == EmbeddedClientKey {
 		// Backfill the vetted seed for embedded tools the admin hasn't stored a
@@ -150,8 +151,8 @@ func LookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool)
 		}
 	}
 
-	pluginID, isPluginOrigin := strings.CutPrefix(serverBaseURL, pluginServerOriginKey(""))
-	if !isPluginOrigin || pluginID == "" {
+	pluginID, isPluginOrigin := pluginIDFromOrigin(serverBaseURL)
+	if !isPluginOrigin {
 		return ToolPolicyAsk, false
 	}
 
@@ -170,7 +171,7 @@ func LookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool)
 			ToolConfigs: ps.ToolConfigs,
 		}
 		lookupName := ToolPolicyLookupName(synthetic, toolName)
-		return synthetic.GetToolPolicyOrDefault(lookupName, PluginDefaultToolPolicy(ps, toolName))
+		return synthetic.GetToolPolicyOrDefault(lookupName, pluginDefaultToolPolicy(ps, toolName))
 	}
 
 	return ToolPolicyAsk, false
