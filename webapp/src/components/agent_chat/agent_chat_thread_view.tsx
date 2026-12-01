@@ -9,7 +9,7 @@ import {ThreadViewer as UnstyledThreadViewer} from '@/mm_webapp';
 import {noMotionWhenReduced} from '@/components/llmbot_post/motion';
 
 import JumpToLatest from './jump_to_latest';
-import {useIsThreadGenerating, useThreadStopState} from './use_thread_generating';
+import {useIsPostStopping, useIsThreadGenerating, useThreadGeneratingPostId, useThreadStopState} from './use_thread_generating';
 import {useThreadProfiles} from './use_thread_profiles';
 import {useThreadScroll} from './use_thread_scroll';
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from './agent_chat_surface_context';
@@ -56,7 +56,12 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     }, []);
     const {canStop, stop, failed: stopFailed} = useThreadStopState(rootId, focusTextbox);
 
-    const composerStop = Boolean(window.WebappUtils?.editor?.supportsAgentComposerStop);
+    // Posts drop their own Stop only while the composer actually offers one (or a stop is in
+    // flight), never merely because the host supports it: after a reload or reconnect mid-stream
+    // nothing is tracked as generating yet, and the post's Stop is then the only one.
+    const stoppingPostId = useThreadGeneratingPostId(rootId);
+    const stopInFlight = useIsPostStopping(stoppingPostId);
+    const composerStop = Boolean(window.WebappUtils?.editor?.supportsAgentComposerStop) && (canStop || stopInFlight);
     const surface = useMemo(() => ({...AGENT_CHAT_SURFACE, composerStop}), [composerStop]);
 
     // The host reply composer's @mention list needs the posters' profiles.

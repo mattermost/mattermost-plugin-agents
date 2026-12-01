@@ -187,13 +187,21 @@ describe('AgentChatThreadView', () => {
     });
 
     describe('host-owned stop generating', () => {
-        test('exposes composerStop in context only when host supportsAgentComposerStop is true', () => {
+        test('exposes composerStop in context only while the host composer offers Stop', () => {
             const first = renderView();
+
+            // Host supports it, but nothing is tracked as generating (e.g. just after a reload): the
+            // post keeps its own Stop.
+            expect(screen.getByTestId('thread-viewer').getAttribute('data-composer-stop')).toBe('false');
+
+            act(() => emitUpdate('reply1', 'start'));
             expect(screen.getByTestId('thread-viewer').getAttribute('data-composer-stop')).toBe('true');
             first.unmount();
 
+            // A host without the capability never hides the post's Stop.
             window.WebappUtils = {} as any;
             renderView();
+            act(() => emitUpdate('reply1', 'start'));
             expect(screen.getByTestId('thread-viewer').getAttribute('data-composer-stop')).toBe('false');
         });
 

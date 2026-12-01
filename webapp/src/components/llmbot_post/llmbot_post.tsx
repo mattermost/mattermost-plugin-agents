@@ -905,7 +905,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 approvalStage={roundApprovalStage(round.id)}
                 canApprove={requesterIsCurrentUser}
                 canExpand={requesterIsCurrentUser}
-                showCursor={generating && isLiveRound && !precontent}
+                showCursor={generating && !isStopping && isLiveRound && !precontent}
                 reasoningLoading={isLiveRound && isReasoningLoading}
                 reasoningCollapsed={!expandedReasoning[round.id]}
                 onToggleReasoning={toggleReasoning}
