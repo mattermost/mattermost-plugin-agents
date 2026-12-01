@@ -324,6 +324,38 @@ func TestUploadFileToURL(t *testing.T) {
 		assert.Equal(t, 2, remoteHits, "only redirect and error cases should reach the remote server")
 	})
 
+	t.Run("transport errors redact presigned query tokens", func(t *testing.T) {
+		closedSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		closedURL := closedSrv.URL
+		closedClient := closedSrv.Client()
+		closedSrv.Close()
+
+		parsed, err := url.Parse(closedURL)
+		require.NoError(t, err)
+
+		fileID := model.NewId()
+		mm := mmapimocks.NewMockClient(t)
+		mm.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Times(2)
+		mm.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID, Name: "shot.png", Size: int64(len(pngBytes))}, nil).Once()
+		mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
+		mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
+
+		llmCtx := llm.NewContext()
+		llmCtx.RequestingUser = &model.User{Id: userID}
+		llmCtx.AddAllowedUploadHosts(parsed.Hostname())
+
+		tool := NewUploadFileToURLTool(mm, closedClient)
+		msg, callErr := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
+			FileID: fileID,
+			URL:    closedURL + "/upload?token=PRESIGNED_SECRET_TOKEN",
+		}))
+		require.Error(t, callErr)
+		assert.NotContains(t, msg, "PRESIGNED_SECRET_TOKEN")
+		assert.NotContains(t, callErr.Error(), "PRESIGNED_SECRET_TOKEN")
+	})
+
 	t.Run("MMToolProvider catalogs UploadFileToURL only when interactive and upload HTTP client configured", func(t *testing.T) {
 		mm := mmapimocks.NewMockClient(t)
 		provider := NewMMToolProvider(mm, nil, nil)

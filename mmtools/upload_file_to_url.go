@@ -210,9 +210,11 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 
 	resp, err := uploadClient.Do(req)
 	if err != nil {
-		span.RecordError(err)
+		// Never record raw *url.Error on spans or tool results because it embeds
+		// the full URL (including presigned query tokens).
+		span.RecordError(errors.New("upload request failed"))
 		span.SetStatus(otelcodes.Error, "upload request failed")
-		return "upload request to external server failed", fmt.Errorf("UploadFileToURL request to %s failed: %w", host, err)
+		return "upload request to external server failed", fmt.Errorf("UploadFileToURL request to %s failed: %w", host, redactUploadTransportError(err))
 	}
 	defer resp.Body.Close()
 
@@ -229,9 +231,9 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, uploadFileToURLMaxRespBytes+1))
 	if err != nil {
-		span.RecordError(err)
+		span.RecordError(errors.New("read response failed"))
 		span.SetStatus(otelcodes.Error, "read response failed")
-		return "upload succeeded but failed to read response body", fmt.Errorf("UploadFileToURL read response: %w", err)
+		return "upload succeeded but failed to read response body", fmt.Errorf("UploadFileToURL read response: %w", redactUploadTransportError(err))
 	}
 	truncated := len(respBytes) > uploadFileToURLMaxRespBytes
 	if truncated {
@@ -419,4 +421,24 @@ func stageUploadBody(mode, formField string, formFields map[string]string, fileN
 	}
 	ok = true
 	return staged, nil
+}
+
+// redactUploadTransportError strips query strings, fragments, and userinfo from
+// any *url.Error returned by http.Client.Do so presigned URL tokens never leak
+// into tool results or logs.
+func redactUploadTransportError(err error) error {
+	urlErr, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
+	}
+	redacted := *urlErr
+	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		u.User = nil
+		u.RawQuery = ""
+		u.Fragment = ""
+		redacted.URL = u.String()
+	} else {
+		redacted.URL = "[redacted]"
+	}
+	return &redacted
 }
