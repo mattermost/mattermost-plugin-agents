@@ -55,9 +55,14 @@ async function dispatchFileDrop(page: Page, selector: string, fileName: string, 
     await page.dispatchEvent(selector, 'drop', {dataTransfer});
 }
 
+async function hostHasFileDropZone(page: Page) {
+    return page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
+}
+
 test.describe('Agents RHS drag-and-drop file upload', () => {
     test('drops a file onto the RHS new chat, attaches it to the host composer and sends it with the message', async ({page}) => {
         const {aiPlugin} = await setupTestPage(page);
+        test.skip(!(await hostHasFileDropZone(page)), 'the host has no FileDropZone yet');
 
         const rhs = aiPlugin.getRhsContainer();
         await expect(rhs).toBeVisible();
@@ -77,7 +82,7 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
         // The drop zone hands the file to the host composer, which shows and uploads it.
         await expect(composer.locator('.file-preview__container')).toContainText('agents-dnd.txt', {timeout: 30000});
         await expect(composer.locator('.post-image__uploadingTxt')).toHaveCount(0, {timeout: 30000});
-        await expect(rhs.getByTestId('agent-chat-drop-overlay')).toHaveCount(0);
+        await expect(rhs.getByTestId('rhs-file-drop-zone-overlay')).not.toBeVisible();
 
         await aiPlugin.sendMessage('message with a dropped file');
 
@@ -89,6 +94,7 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
 
     test('a drag that carries no files shows no drop overlay', async ({page}) => {
         const {aiPlugin} = await setupTestPage(page);
+        test.skip(!(await hostHasFileDropZone(page)), 'the host has no FileDropZone yet');
         const rhs = aiPlugin.getRhsContainer();
         await aiPlugin.expectComposerUploadsReady(rhs);
 
@@ -98,6 +104,6 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
             return dt;
         });
         await page.dispatchEvent('[data-testid="rhs-file-drop-zone"]', 'dragenter', {dataTransfer});
-        await expect(rhs.getByTestId('agent-chat-drop-overlay')).toHaveCount(0);
+        await expect(rhs.getByTestId('rhs-file-drop-zone-overlay')).not.toBeVisible();
     });
 });

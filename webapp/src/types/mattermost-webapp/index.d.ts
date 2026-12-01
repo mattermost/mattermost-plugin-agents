@@ -71,6 +71,15 @@ declare global {
             popouts?: {
                 isPopoutWindow?: () => boolean;
             };
+
+            // Published host components; absent on older hosts.
+            components?: {
+                FileDropZone?: React.ComponentType<{
+                    children: React.ReactNode;
+                    overlayType?: 'center' | 'right';
+                    testId?: string;
+                }>;
+            };
         };
         PostUtils?: {
             formatText: (text: string, options?: unknown) => string;

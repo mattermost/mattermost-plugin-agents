@@ -789,7 +789,6 @@
   "foR7Xn8O": "Confirm Reindexing",
   "fztebC7Z": "Minimum score multiplier for old messages (0–1). Higher preserves older relevant hits; 1 disables recency bias.",
   "g+q9iNr9": "Cannot Delete Service",
-  "g0PQUSqh": "Drop file to attach",
   "g8N5/aRz": "Agent managers",
   "g9o/2LSl": "Delete {name}?",
   "gAHaWT8+": "Used automatically when this service is unavailable. Chains are supported (A → B → C).",
