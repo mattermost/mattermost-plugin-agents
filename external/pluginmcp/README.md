@@ -66,7 +66,8 @@ func (p *Plugin) OnActivate() error {
 	pluginmcp.AddTool(p.mcpServer, &mcp.Tool{
 		Name:        "whoami",
 		Description: "Return the calling user's username.",
-	}, p.whoami)
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, p.whoami, pluginmcp.WithDefaultPolicy(pluginmcp.ToolPolicyAutoRunInDM))
 
 	return p.mcpServer.Register()
 }
@@ -116,7 +117,10 @@ type Config struct {
 	// ExposeExternal: if true, your tools may be included on the Agents plugin's
 	// external MCP aggregate when the server is also Enabled in admin (see below).
 	ExposeExternal bool
-	Version        string // optional; defaults to "0.0.1"
+	// DefaultToolPolicies: optional map of tool name to default internal Agents
+	// approval policy ("ask", "auto_run_in_dm", or "auto_run_everywhere").
+	DefaultToolPolicies map[string]string
+	Version             string // optional; defaults to "0.0.1"
 }
 
 type PluginAPI interface {
@@ -126,10 +130,11 @@ type PluginAPI interface {
 
 - `NewServer(api PluginAPI, cfg Config) *Server`: construct a
   server. `p.API` satisfies `PluginAPI`.
-- `AddTool[In, Out any](s *Server, tool *mcp.Tool, handler ...)`: register
+- `AddTool[In, Out any](s *Server, tool *mcp.Tool, handler ..., opts ...ToolOption)`: register
   a typed tool. `In`/`Out` are introspected by the go-sdk to build the
   tool schema. Free function (not a method) because Go doesn't allow
-  type parameters on methods.
+  type parameters on methods. Pass `WithDefaultPolicy(...)` to declare
+  the tool's default approval policy for internal Agents use.
 - `(*Server).ServeHTTP(w, r)`: `http.Handler` for the MCP endpoint. Wire
   it from your plugin's `ServeHTTP` for requests under `cfg.Path`. It also
   answers the Agents plugin's requests to register again.
@@ -242,17 +247,39 @@ retried.
 LLM request. Aim for ~10 tools per plugin, with union-typed args, over
 many narrow tools.
 
-**Per-tool admin policy and `ReadOnlyHint`.** Admins configure per-tool
-policy (enabled, auto-run-in-DM, auto-run-everywhere, ask) for
-plugin-registered tools from the system console Tools tab, alongside the
-server-level enable/disable toggle. When tool-approval policies are
-licensed (Enterprise and above), tools annotated with
-`Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}` default to
-`auto_run_in_dm` until an admin saves an explicit policy; all other
-tools default to `ask`. Only set `ReadOnlyHint: true` on tools that
-perform caller-scoped reads without side effects. Policy applies in both
-the user-facing tool flow and (when `ExposeExternal` is true) the
-external aggregated MCP endpoint.
+**Per-tool default policies and admin overrides.** Admins configure
+per-tool enablement and approval policy (`ask`, `auto_run_in_dm`,
+`auto_run_everywhere`) for plugin-registered tools from the system
+console Tools tab, alongside the server-level enable/disable toggle.
+
+Plugins can declare per-tool default approval policies for internal
+Agents use with `pluginmcp.WithDefaultPolicy(...)` on `AddTool` (or via
+`Config.DefaultToolPolicies`):
+
+- `ToolPolicyAsk` (`"ask"`, the default when omitted): always asks the
+  initiator before running. Use for write tools and sensitive reads.
+- `ToolPolicyAutoRunInDM` (`"auto_run_in_dm"`): runs without a prompt in
+  a DM with an agent, and asks in channels. Use for caller-scoped read
+  tools whose results only return data the requesting user can already
+  access.
+- `ToolPolicyAutoRunEverywhere` (`"auto_run_everywhere"`): runs without
+  a prompt in DMs and channels, skips the channel Share / Keep private
+  step, and lets unattended bot runs call the tool. Do not declare
+  `ToolPolicyAutoRunEverywhere` without good reason; reserve it for
+  tools whose output is safe for every channel member and that enforce
+  per-user permissions themselves.
+
+Declared defaults apply when tool-approval policies are licensed
+(Enterprise and above) and only until an admin saves an explicit policy
+(or after an admin resets the server to defaults). Unlicensed servers
+fall back to `ask`. `Annotations.ReadOnlyHint` does not drive runtime
+approval policy; still set `ReadOnlyHint: true` on read-only tools for
+external MCP clients and System Console read/write grouping.
+
+Approval policies apply only to the user-facing Agents conversation
+flow. On the external aggregated MCP endpoint (when `ExposeExternal` is
+true), tool availability depends on the server and tool being enabled;
+external callers are not gated by `ask` or `auto_run_in_dm`.
 
 ## Troubleshooting
 

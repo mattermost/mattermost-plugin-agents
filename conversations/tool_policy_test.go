@@ -124,15 +124,15 @@ func TestAutoExecute_ConfigPolicyChecker(t *testing.T) {
 	)
 
 	cases := []struct {
-		name           string
-		origin         string
-		serverSlug     string
-		configuredName string
-		readOnlyHint   bool
-		toolConfigs    []mcp.ToolConfig
-		unlicensed     bool
-		wantDM         bool
-		wantChannel    bool
+		name                string
+		origin              string
+		serverSlug          string
+		configuredName      string
+		defaultToolPolicies map[string]string
+		toolConfigs         []mcp.ToolConfig
+		unlicensed          bool
+		wantDM              bool
+		wantChannel         bool
 	}{
 		{
 			name: "plugin tool auto_run_everywhere without policy license falls back to ask", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__add",
@@ -155,42 +155,49 @@ func TestAutoExecute_ConfigPolicyChecker(t *testing.T) {
 			wantDM:      false, wantChannel: false,
 		},
 		{
-			name: "unconfigured read-only plugin tool auto-runs in DM only when licensed", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
-			readOnlyHint: true, wantDM: true, wantChannel: false,
+			name: "plugin declared auto_run_in_dm auto-runs in DM only when licensed", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
+			defaultToolPolicies: map[string]string{"com_example_demo__list": mcp.ToolPolicyAutoRunInDM},
+			wantDM:              true, wantChannel: false,
 		},
 		{
-			name: "unconfigured read-only plugin tool asks when unlicensed", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
-			readOnlyHint: true, unlicensed: true, wantDM: false, wantChannel: false,
+			name: "plugin declared auto_run_everywhere auto-runs in DM and channel when licensed", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__status",
+			defaultToolPolicies: map[string]string{"com_example_demo__status": mcp.ToolPolicyAutoRunEverywhere},
+			wantDM:              true, wantChannel: true,
 		},
 		{
-			name: "unconfigured write plugin tool asks", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__delete",
-			readOnlyHint: false, wantDM: false, wantChannel: false,
+			name: "plugin declared default asks when unlicensed", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__status",
+			defaultToolPolicies: map[string]string{"com_example_demo__status": mcp.ToolPolicyAutoRunEverywhere},
+			unlicensed:          true, wantDM: false, wantChannel: false,
 		},
 		{
-			name: "explicit ask overrides read-only plugin hint", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
-			readOnlyHint: true,
-			toolConfigs:  []mcp.ToolConfig{{Name: "com_example_demo__list", Policy: mcp.ToolPolicyAsk, Enabled: true}},
-			wantDM:       false, wantChannel: false,
+			name: "undeclared plugin tool asks", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__delete",
+			wantDM: false, wantChannel: false,
 		},
 		{
-			name: "empty policy with retrieval override keeps read-only plugin default", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
-			readOnlyHint: true,
-			toolConfigs:  []mcp.ToolConfig{{Name: "com_example_demo__list", Policy: "", Enabled: true, RetrievalDescriptionOverride: "Lists items"}},
-			wantDM:       true, wantChannel: false,
+			name: "explicit ask overrides plugin declared default", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
+			defaultToolPolicies: map[string]string{"com_example_demo__list": mcp.ToolPolicyAutoRunEverywhere},
+			toolConfigs:         []mcp.ToolConfig{{Name: "com_example_demo__list", Policy: mcp.ToolPolicyAsk, Enabled: true}},
+			wantDM:              false, wantChannel: false,
 		},
 		{
-			name: "disabled read-only plugin tool with empty policy does not auto-run", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
-			readOnlyHint: true,
-			toolConfigs:  []mcp.ToolConfig{{Name: "com_example_demo__list", Policy: "", Enabled: false}},
-			wantDM:       false, wantChannel: false,
+			name: "empty policy with retrieval override keeps plugin declared default", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
+			defaultToolPolicies: map[string]string{"com_example_demo__list": mcp.ToolPolicyAutoRunInDM},
+			toolConfigs:         []mcp.ToolConfig{{Name: "com_example_demo__list", Policy: "", Enabled: true, RetrievalDescriptionOverride: "Lists items"}},
+			wantDM:              true, wantChannel: false,
 		},
 		{
-			name: "unconfigured read-only remote tool still asks", origin: remoteOrigin, serverSlug: "remote", configuredName: "list_issues",
-			readOnlyHint: true, wantDM: false, wantChannel: false,
+			name: "disabled plugin tool with empty policy does not auto-run", origin: pluginOrigin, serverSlug: "demo_plugin", configuredName: "com_example_demo__list",
+			defaultToolPolicies: map[string]string{"com_example_demo__list": mcp.ToolPolicyAutoRunEverywhere},
+			toolConfigs:         []mcp.ToolConfig{{Name: "com_example_demo__list", Policy: "", Enabled: false}},
+			wantDM:              false, wantChannel: false,
 		},
 		{
-			name: "embedded unseeded read-only tool still asks", origin: mcp.EmbeddedClientKey, serverSlug: "mattermost", configuredName: "get_file_link",
-			readOnlyHint: true, wantDM: false, wantChannel: false,
+			name: "unconfigured remote tool still asks", origin: remoteOrigin, serverSlug: "remote", configuredName: "list_issues",
+			wantDM: false, wantChannel: false,
+		},
+		{
+			name: "embedded unseeded tool still asks", origin: mcp.EmbeddedClientKey, serverSlug: "mattermost", configuredName: "get_file_link",
+			wantDM: false, wantChannel: false,
 		},
 		{
 			name: "remote tool name containing separator", origin: remoteOrigin, serverSlug: "remote", configuredName: "issues__create",
@@ -209,7 +216,13 @@ func TestAutoExecute_ConfigPolicyChecker(t *testing.T) {
 			cfg := mcp.Config{}
 			switch tc.origin {
 			case pluginOrigin:
-				cfg.PluginServers = []mcp.PluginServerConfig{{PluginID: "com.example.demo", Name: "Demo Plugin", Enabled: true, ToolConfigs: tc.toolConfigs}}
+				cfg.PluginServers = []mcp.PluginServerConfig{{
+					PluginID:            "com.example.demo",
+					Name:                "Demo Plugin",
+					Enabled:             true,
+					DefaultToolPolicies: tc.defaultToolPolicies,
+					ToolConfigs:         tc.toolConfigs,
+				}}
 			case mcp.EmbeddedClientKey:
 				cfg.EmbeddedServer = mcp.EmbeddedServerConfig{Enabled: true, ToolConfigs: tc.toolConfigs}
 			default:
@@ -220,7 +233,7 @@ func TestAutoExecute_ConfigPolicyChecker(t *testing.T) {
 			c := policyTestConversations(checker)
 			runtimeName := llm.NamespaceMCPToolName(tc.serverSlug, tc.configuredName)
 			llmCtx := &llm.Context{Tools: llm.NewToolStore()}
-			llmCtx.Tools.AddTools([]llm.Tool{{Name: runtimeName, ServerOrigin: tc.origin, ReadOnlyHint: tc.readOnlyHint}})
+			llmCtx.Tools.AddTools([]llm.Tool{{Name: runtimeName, ServerOrigin: tc.origin}})
 			call := llm.ToolCall{Name: runtimeName, ServerOrigin: tc.origin}
 
 			assert.Equal(t, tc.wantDM, testTurnPolicy(c, true).autoExecute(llmCtx)(call), "DM")
@@ -294,7 +307,7 @@ type countingPolicyChecker struct {
 	enabled      bool
 }
 
-func (c *countingPolicyChecker) GetToolPolicy(origin, toolName string, _ bool) (string, bool) {
+func (c *countingPolicyChecker) GetToolPolicy(origin, toolName string) (string, bool) {
 	c.calls++
 	c.lastOrigin = origin
 	c.lastToolName = toolName

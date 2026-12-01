@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -708,4 +709,82 @@ func TestServeHTTP_ReregisterDuringRegistration(t *testing.T) {
 	s.regWG.Wait()
 
 	assert.Equal(t, 2, countRegisterPosts(api), "requests during a registration coalesce into one more registration")
+}
+
+func TestRegister_DefaultToolPolicies(t *testing.T) {
+	type emptyArgs struct{}
+	type emptyOut struct{}
+	noop := func(_ context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, emptyOut, error) {
+		return nil, emptyOut{}, nil
+	}
+
+	tests := []struct {
+		name        string
+		cfgDefaults map[string]string
+		addTools    func(s *Server)
+		want        map[string]string
+	}{
+		{
+			name: "omitted when no defaults declared",
+			addTools: func(s *Server) {
+				AddTool(s, &mcp.Tool{Name: "plain"}, noop)
+			},
+			want: nil,
+		},
+		{
+			name: "AddTool WithDefaultPolicy namespaces tool names",
+			addTools: func(s *Server) {
+				AddTool(s, &mcp.Tool{Name: "read_item"}, noop, WithDefaultPolicy(ToolPolicyAutoRunInDM))
+				AddTool(s, &mcp.Tool{Name: "public_info"}, noop, WithDefaultPolicy(ToolPolicyAutoRunEverywhere))
+				AddTool(s, &mcp.Tool{Name: "delete_item"}, noop, WithDefaultPolicy(ToolPolicyAsk))
+				AddTool(s, &mcp.Tool{Name: "unmarked"}, noop)
+			},
+			want: map[string]string{
+				"com_example_demo__read_item":   ToolPolicyAutoRunInDM,
+				"com_example_demo__public_info": ToolPolicyAutoRunEverywhere,
+				"com_example_demo__delete_item": ToolPolicyAsk,
+			},
+		},
+		{
+			name: "AddTool option overrides Config.DefaultToolPolicies for the same tool",
+			cfgDefaults: map[string]string{
+				"com_example_demo__read_item": ToolPolicyAsk,
+				"com_example_demo__extra":     ToolPolicyAutoRunInDM,
+			},
+			addTools: func(s *Server) {
+				AddTool(s, &mcp.Tool{Name: "read_item"}, noop, WithDefaultPolicy(ToolPolicyAutoRunInDM))
+			},
+			want: map[string]string{
+				"com_example_demo__read_item": ToolPolicyAutoRunInDM,
+				"com_example_demo__extra":     ToolPolicyAutoRunInDM,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &mockPluginAPI{responses: []*http.Response{newJSONResponse(http.StatusOK, "")}}
+			s := NewServer(api, Config{
+				PluginID:            "com.example.demo",
+				Name:                "Demo",
+				Path:                "/mcp",
+				DefaultToolPolicies: tt.cfgDefaults,
+			})
+			s.retry = fastRetry()
+			if tt.addTools != nil {
+				tt.addTools(s)
+			}
+
+			s.registerWithBackoff(context.Background())
+
+			reqs := api.requests()
+			require.Len(t, reqs, 1)
+			body, err := io.ReadAll(reqs[0].Body)
+			require.NoError(t, err)
+
+			var got Config
+			require.NoError(t, json.Unmarshal(body, &got))
+			assert.Equal(t, tt.want, got.DefaultToolPolicies)
+		})
+	}
 }

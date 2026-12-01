@@ -13,15 +13,15 @@ import (
 
 // ToolPolicyChecker looks up the per-tool policy for a given MCP server/tool.
 type ToolPolicyChecker interface {
-	GetToolPolicy(serverBaseURL string, toolName string, readOnlyHint bool) (policy string, enabled bool)
+	GetToolPolicy(serverBaseURL string, toolName string) (policy string, enabled bool)
 }
 
 // ToolPolicyFunc is a function adapter that implements ToolPolicyChecker.
-type ToolPolicyFunc func(serverBaseURL string, toolName string, readOnlyHint bool) (string, bool)
+type ToolPolicyFunc func(serverBaseURL string, toolName string) (string, bool)
 
 // GetToolPolicy implements ToolPolicyChecker.
-func (f ToolPolicyFunc) GetToolPolicy(serverBaseURL string, toolName string, readOnlyHint bool) (string, bool) {
-	return f(serverBaseURL, toolName, readOnlyHint)
+func (f ToolPolicyFunc) GetToolPolicy(serverBaseURL string, toolName string) (string, bool) {
+	return f(serverBaseURL, toolName)
 }
 
 // NewConfigToolPolicyChecker resolves effective policies against the current
@@ -30,8 +30,8 @@ func (f ToolPolicyFunc) GetToolPolicy(serverBaseURL string, toolName string, rea
 // names may themselves contain the separator (pluginmcp prefixes every plugin
 // tool with "{pluginID}__").
 func NewConfigToolPolicyChecker(getConfig func() Config, policiesLicensed func() bool) ToolPolicyChecker {
-	return ToolPolicyFunc(func(serverBaseURL string, toolName string, readOnlyHint bool) (string, bool) {
-		return LookupEffectiveToolPolicy(getConfig(), serverBaseURL, toolName, readOnlyHint, policiesLicensed())
+	return ToolPolicyFunc(func(serverBaseURL string, toolName string) (string, bool) {
+		return LookupEffectiveToolPolicy(getConfig(), serverBaseURL, toolName, policiesLicensed())
 	})
 }
 
@@ -56,19 +56,31 @@ func isPluginServerOrigin(serverBaseURL string) bool {
 }
 
 // DefaultToolPolicy returns the policy for a tool that has no stored policy:
-// the server's vetted seed policy when it has one, auto_run_in_dm for
-// plugin-registered tools annotated readOnlyHint, and ask otherwise. Remote
-// HTTP servers and the embedded server ignore readOnlyHint at runtime; for
-// remote servers it only feeds SuggestedToolPolicy, which an admin accepts or
-// changes when reviewing the server's tools.
-func DefaultToolPolicy(serverBaseURL, toolName string, readOnlyHint bool) string {
+// the server's vetted seed policy when it has one, and ask otherwise.
+// Plugin-declared defaults are resolved via PluginDefaultToolPolicy.
+func DefaultToolPolicy(serverBaseURL, toolName string) string {
 	for _, seed := range SeedVettedToolConfigs(serverBaseURL) {
 		if seed.Name == toolName {
 			return seed.Policy
 		}
 	}
-	if readOnlyHint && isPluginServerOrigin(serverBaseURL) {
-		return ToolPolicyAutoRunInDM
+	return ToolPolicyAsk
+}
+
+// PluginDefaultToolPolicy returns the default approval policy declared by a
+// plugin server for toolName, or ask when none (or an unrecognized value) was
+// declared. Exact toolName matches first; if toolName carries a namespace or
+// the plugin keyed an unprefixed name, the bare name is checked as a fallback.
+func PluginDefaultToolPolicy(ps *PluginServerConfig, toolName string) string {
+	if ps == nil || toolName == "" || len(ps.DefaultToolPolicies) == 0 {
+		return ToolPolicyAsk
+	}
+	policy := ps.DefaultToolPolicies[toolName]
+	if policy == "" && !llm.IsBareMCPToolName(toolName) {
+		policy = ps.DefaultToolPolicies[llm.BareMCPToolName(toolName)]
+	}
+	if config.IsValidMCPToolPolicy(policy) {
+		return policy
 	}
 	return ToolPolicyAsk
 }
@@ -77,24 +89,32 @@ func DefaultToolPolicy(serverBaseURL, toolName string, readOnlyHint bool) string
 // to a tool with no stored policy: DefaultToolPolicy when tool-approval
 // policies are licensed, otherwise the product default (see
 // LookupEffectiveToolPolicy).
-func EffectiveDefaultToolPolicy(serverBaseURL, toolName string, readOnlyHint, policiesLicensed bool) string {
+func EffectiveDefaultToolPolicy(serverBaseURL, toolName string, policiesLicensed bool) string {
 	if policiesLicensed {
-		return DefaultToolPolicy(serverBaseURL, toolName, readOnlyHint)
+		return DefaultToolPolicy(serverBaseURL, toolName)
 	}
 	return unlicensedDefaultToolPolicy(serverBaseURL, toolName)
 }
 
+// EffectivePluginDefaultToolPolicy returns PluginDefaultToolPolicy when
+// tool-approval policies are licensed, and ask otherwise.
+func EffectivePluginDefaultToolPolicy(ps *PluginServerConfig, toolName string, policiesLicensed bool) string {
+	if policiesLicensed {
+		return PluginDefaultToolPolicy(ps, toolName)
+	}
+	return ToolPolicyAsk
+}
+
 // SuggestedToolPolicy is the policy the System Console pre-selects when an
-// admin reviews a server's tools: the effective default, raised to
-// auto_run_in_dm for a tool the server annotates as read-only. For remote
-// servers the annotation is only a suggestion and takes effect once an admin
-// saves it; for plugin-registered servers it also drives EffectiveDefaultToolPolicy.
-// The embedded server keeps its curated defaults, which deliberately leave some
-// read-only tools (get_file_link, webhook listings) at ask, and nothing is
-// raised when tool-approval policies are not licensed.
+// admin reviews a remote server's tools: the effective default, raised to
+// auto_run_in_dm for a tool the server annotates as read-only. The annotation
+// is only a suggestion and takes effect once an admin saves it. The embedded
+// server keeps its curated defaults, plugin servers use their plugin-declared
+// defaults via EffectivePluginDefaultToolPolicy, and nothing is raised when
+// tool-approval policies are not licensed.
 func SuggestedToolPolicy(serverBaseURL, toolName string, readOnlyHint, policiesLicensed bool) string {
-	if !policiesLicensed || !readOnlyHint || serverBaseURL == EmbeddedClientKey {
-		return EffectiveDefaultToolPolicy(serverBaseURL, toolName, readOnlyHint, policiesLicensed)
+	if !policiesLicensed || !readOnlyHint || serverBaseURL == EmbeddedClientKey || isPluginServerOrigin(serverBaseURL) {
+		return EffectiveDefaultToolPolicy(serverBaseURL, toolName, policiesLicensed)
 	}
 	for _, seed := range SeedVettedToolConfigs(serverBaseURL) {
 		if seed.Name == toolName {
@@ -106,8 +126,8 @@ func SuggestedToolPolicy(serverBaseURL, toolName string, readOnlyHint, policiesL
 
 // LookupToolPolicy resolves a tool's policy for embedded, remote, and plugin
 // origins. Unknown or disabled origins never auto-execute. Tools without a
-// stored policy get DefaultToolPolicy.
-func LookupToolPolicy(cfg Config, serverBaseURL, toolName string, readOnlyHint bool) (string, bool) {
+// stored policy get DefaultToolPolicy (or PluginDefaultToolPolicy for plugins).
+func LookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool) {
 	if serverBaseURL == EmbeddedClientKey {
 		// Backfill the vetted seed for embedded tools the admin hasn't stored a
 		// config for, so tools added after an install first saved its configs
@@ -120,13 +140,13 @@ func LookupToolPolicy(cfg Config, serverBaseURL, toolName string, readOnlyHint b
 			ToolConfigs: toolConfigs,
 		}
 		lookupName := ToolPolicyLookupName(embeddedCfg, toolName)
-		return embeddedCfg.GetToolPolicyOrDefault(lookupName, DefaultToolPolicy(EmbeddedClientKey, lookupName, readOnlyHint))
+		return embeddedCfg.GetToolPolicyOrDefault(lookupName, DefaultToolPolicy(EmbeddedClientKey, lookupName))
 	}
 
 	for i := range cfg.Servers {
 		if cfg.Servers[i].BaseURL == serverBaseURL {
 			lookupName := ToolPolicyLookupName(&cfg.Servers[i], toolName)
-			return cfg.Servers[i].GetToolPolicyOrDefault(lookupName, DefaultToolPolicy(serverBaseURL, lookupName, readOnlyHint))
+			return cfg.Servers[i].GetToolPolicyOrDefault(lookupName, DefaultToolPolicy(serverBaseURL, lookupName))
 		}
 	}
 
@@ -150,7 +170,7 @@ func LookupToolPolicy(cfg Config, serverBaseURL, toolName string, readOnlyHint b
 			ToolConfigs: ps.ToolConfigs,
 		}
 		lookupName := ToolPolicyLookupName(synthetic, toolName)
-		return synthetic.GetToolPolicyOrDefault(lookupName, DefaultToolPolicy(serverBaseURL, lookupName, readOnlyHint))
+		return synthetic.GetToolPolicyOrDefault(lookupName, PluginDefaultToolPolicy(ps, toolName))
 	}
 
 	return ToolPolicyAsk, false
@@ -163,8 +183,8 @@ func LookupToolPolicy(cfg Config, serverBaseURL, toolName string, readOnlyHint b
 // the stored config, so a disabled tool stays disabled at every level. The
 // default is the vetted seed policy for EmbeddedClientKey tools (ask if the
 // tool is not in the seed) and ask for every other origin.
-func LookupEffectiveToolPolicy(cfg Config, serverBaseURL, toolName string, readOnlyHint, policiesLicensed bool) (string, bool) {
-	policy, enabled := LookupToolPolicy(cfg, serverBaseURL, toolName, readOnlyHint)
+func LookupEffectiveToolPolicy(cfg Config, serverBaseURL, toolName string, policiesLicensed bool) (string, bool) {
+	policy, enabled := LookupToolPolicy(cfg, serverBaseURL, toolName)
 	if policiesLicensed {
 		return policy, enabled
 	}

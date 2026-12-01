@@ -274,12 +274,13 @@ type MCPToolInfo struct {
 	// ReadOnlyHint is the server's readOnlyHint annotation for the tool.
 	ReadOnlyHint bool `json:"readOnlyHint"`
 	// DefaultPolicy is the policy the tool runs with while it has no stored
-	// policy (mcp.EffectiveDefaultToolPolicy).
+	// policy (mcp.EffectiveDefaultToolPolicy, or mcp.EffectivePluginDefaultToolPolicy
+	// for plugin servers).
 	DefaultPolicy string `json:"defaultPolicy"`
 	// SuggestedPolicy is the policy the System Console pre-selects when an
-	// admin reviews the tool (mcp.SuggestedToolPolicy). For remote servers it
-	// has no effect until the admin saves it; for plugin servers read-only
-	// tools also use it as their DefaultPolicy when policies are licensed.
+	// admin reviews the tool (mcp.SuggestedToolPolicy for remote/embedded
+	// servers, or the plugin's declared default policy for plugin servers).
+	// For remote servers it has no effect until the admin saves it.
 	SuggestedPolicy string `json:"suggestedPolicy"`
 }
 
@@ -489,8 +490,25 @@ func (a *API) toMCPToolInfos(serverOrigin string, toolInfos []mcp.ToolInfo) []MC
 			Description:     toolInfo.Description,
 			InputSchema:     toolInfo.InputSchema,
 			ReadOnlyHint:    toolInfo.ReadOnlyHint,
-			DefaultPolicy:   mcp.EffectiveDefaultToolPolicy(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, policiesLicensed),
+			DefaultPolicy:   mcp.EffectiveDefaultToolPolicy(serverOrigin, toolInfo.Name, policiesLicensed),
 			SuggestedPolicy: mcp.SuggestedToolPolicy(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, policiesLicensed),
+		})
+	}
+	return tools
+}
+
+func (a *API) toPluginMCPToolInfos(cfg mcp.PluginServerConfig, toolInfos []mcp.ToolInfo) []MCPToolInfo {
+	policiesLicensed := a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)
+	tools := make([]MCPToolInfo, 0, len(toolInfos))
+	for _, toolInfo := range toolInfos {
+		defaultPolicy := mcp.EffectivePluginDefaultToolPolicy(&cfg, toolInfo.Name, policiesLicensed)
+		tools = append(tools, MCPToolInfo{
+			Name:            toolInfo.Name,
+			Description:     toolInfo.Description,
+			InputSchema:     toolInfo.InputSchema,
+			ReadOnlyHint:    toolInfo.ReadOnlyHint,
+			DefaultPolicy:   defaultPolicy,
+			SuggestedPolicy: defaultPolicy,
 		})
 	}
 	return tools
@@ -673,7 +691,7 @@ func (a *API) discoverPluginServerTools(ctx context.Context, userID string, cfg 
 		return nil, err
 	}
 
-	return a.toMCPToolInfos(config.PluginServerOrigin(cfg.PluginID), toolInfos), nil
+	return a.toPluginMCPToolInfos(cfg, toolInfos), nil
 }
 
 // UpdatePluginServerRequest is the body shape for PUT /admin/mcp/plugin-servers/:pluginID.

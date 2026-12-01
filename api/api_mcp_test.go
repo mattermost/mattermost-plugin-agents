@@ -1721,7 +1721,7 @@ func TestUserMCPToolsRoutesFailWhenAccessUnavailable(t *testing.T) {
 	}
 }
 
-func TestHandleGetUserMCPToolsPluginReadOnlyHintDefault(t *testing.T) {
+func TestHandleGetUserMCPToolsPluginDeclaredDefaults(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
@@ -1730,28 +1730,31 @@ func TestHandleGetUserMCPToolsPluginReadOnlyHintDefault(t *testing.T) {
 	const remoteURL = "https://remote.example.com/mcp"
 
 	tests := []struct {
-		name               string
-		level              enterprise.Level
-		wantPluginRead     string
-		wantPluginWrite    string
-		wantPluginExplicit string
-		wantRemoteRead     string
+		name                 string
+		level                enterprise.Level
+		wantPluginDM         string
+		wantPluginEverywhere string
+		wantPluginUndeclared string
+		wantPluginExplicit   string
+		wantRemote           string
 	}{
 		{
-			name:               "licensed defaults read-only plugin tool to auto_run_in_dm",
-			level:              enterprise.LevelEnterprise,
-			wantPluginRead:     mcp.ToolPolicyAutoRunInDM,
-			wantPluginWrite:    mcp.ToolPolicyAsk,
-			wantPluginExplicit: mcp.ToolPolicyAsk,
-			wantRemoteRead:     mcp.ToolPolicyAsk,
+			name:                 "licensed applies plugin declared defaults and admin overrides",
+			level:                enterprise.LevelEnterprise,
+			wantPluginDM:         mcp.ToolPolicyAutoRunInDM,
+			wantPluginEverywhere: mcp.ToolPolicyAutoRunEverywhere,
+			wantPluginUndeclared: mcp.ToolPolicyAsk,
+			wantPluginExplicit:   mcp.ToolPolicyAsk,
+			wantRemote:           mcp.ToolPolicyAsk,
 		},
 		{
-			name:               "unlicensed caps read-only plugin tool to ask",
-			level:              enterprise.LevelUnlicensed,
-			wantPluginRead:     mcp.ToolPolicyAsk,
-			wantPluginWrite:    mcp.ToolPolicyAsk,
-			wantPluginExplicit: mcp.ToolPolicyAsk,
-			wantRemoteRead:     mcp.ToolPolicyAsk,
+			name:                 "unlicensed caps plugin declared defaults to ask",
+			level:                enterprise.LevelUnlicensed,
+			wantPluginDM:         mcp.ToolPolicyAsk,
+			wantPluginEverywhere: mcp.ToolPolicyAsk,
+			wantPluginUndeclared: mcp.ToolPolicyAsk,
+			wantPluginExplicit:   mcp.ToolPolicyAsk,
+			wantRemote:           mcp.ToolPolicyAsk,
 		},
 	}
 
@@ -1772,6 +1775,11 @@ func TestHandleGetUserMCPToolsPluginReadOnlyHintDefault(t *testing.T) {
 				Name:     "Demo Plugin",
 				Path:     "/mcp",
 				Enabled:  true,
+				DefaultToolPolicies: map[string]string{
+					"com_example_demo__read_item":     mcp.ToolPolicyAutoRunInDM,
+					"com_example_demo__public_status": mcp.ToolPolicyAutoRunEverywhere,
+					"com_example_demo__explicit_ask":  mcp.ToolPolicyAutoRunEverywhere,
+				},
 				ToolConfigs: []mcp.ToolConfig{
 					{Name: "com_example_demo__explicit_ask", Policy: mcp.ToolPolicyAsk, Enabled: true},
 				},
@@ -1779,10 +1787,11 @@ func TestHandleGetUserMCPToolsPluginReadOnlyHintDefault(t *testing.T) {
 			e.api.mcpClientManager = &mockMCPClientManager{
 				pluginServers: []mcp.PluginServerConfig{pluginCfg},
 				tools: []llm.Tool{
-					{Name: "demo_plugin__com_example_demo__read_item", ServerOrigin: pluginOrigin, ReadOnlyHint: true},
-					{Name: "demo_plugin__com_example_demo__write_item", ServerOrigin: pluginOrigin, ReadOnlyHint: false},
-					{Name: "demo_plugin__com_example_demo__explicit_ask", ServerOrigin: pluginOrigin, ReadOnlyHint: true},
-					{Name: "remote__list_items", ServerOrigin: remoteURL, ReadOnlyHint: true},
+					{Name: "demo_plugin__com_example_demo__read_item", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__public_status", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__write_item", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__explicit_ask", ServerOrigin: pluginOrigin},
+					{Name: "remote__list_items", ServerOrigin: remoteURL},
 				},
 			}
 
@@ -1797,12 +1806,13 @@ func TestHandleGetUserMCPToolsPluginReadOnlyHintDefault(t *testing.T) {
 			}
 
 			require.Equal(t, map[string]string{
-				"com_example_demo__read_item":    tt.wantPluginRead,
-				"com_example_demo__write_item":   tt.wantPluginWrite,
-				"com_example_demo__explicit_ask": tt.wantPluginExplicit,
+				"com_example_demo__read_item":     tt.wantPluginDM,
+				"com_example_demo__public_status": tt.wantPluginEverywhere,
+				"com_example_demo__write_item":    tt.wantPluginUndeclared,
+				"com_example_demo__explicit_ask":  tt.wantPluginExplicit,
 			}, policiesByOrigin[pluginOrigin])
 			require.Equal(t, map[string]string{
-				"list_items": tt.wantRemoteRead,
+				"list_items": tt.wantRemote,
 			}, policiesByOrigin[remoteURL])
 		})
 	}
