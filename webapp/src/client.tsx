@@ -719,6 +719,13 @@ export function getPost(postId: string) {
 }
 
 export async function getFileInfo(fileId: string): Promise<FileInfo> {
+    if (!isValidId(fileId)) {
+        throw new ClientError(Client4.url, {
+            message: 'Invalid file ID',
+            status_code: 400,
+            url: Client4.getFilesRoute(),
+        });
+    }
     const url = `${Client4.getFileRoute(encodeURIComponent(fileId))}/info`;
     const response = await fetch(url, Client4.getOptions({method: 'GET'}));
     if (response.ok) {

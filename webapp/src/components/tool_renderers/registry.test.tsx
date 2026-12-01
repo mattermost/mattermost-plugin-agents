@@ -351,8 +351,8 @@ describe('shell features on routed cards', () => {
             arguments: {
                 file_id: 'file12345678901234567890ab',
                 url: 'https://api.media.atlassian.com/file/binary?collection=jira&token=secretquery',
-                method: 'PUT',
-                mode: 'binary',
+                method: 'POST',
+                mode: 'multipart',
                 filename: 'harmless-cat.png',
                 headers: {
                     Authorization: '[REDACTED]',
@@ -373,11 +373,42 @@ describe('shell features on routed cards', () => {
         expect(screen.getByText('collection')).not.toBeNull();
         expect(screen.getByText('External file upload')).not.toBeNull();
         expect(screen.getByText('api.media.atlassian.com')).not.toBeNull();
-        expect(screen.getByText('PUT · binary')).not.toBeNull();
+        expect(screen.getByText('POST · multipart')).not.toBeNull();
         expect(screen.getByText('https://api.media.atlassian.com/file/binary')).not.toBeNull();
         expect(screen.getByText('Authorization')).not.toBeNull();
         expect(screen.getByText('X-Atlassian-Token')).not.toBeNull();
         expect(screen.queryByText(/secretquery/)).toBeNull();
+    });
+
+    test('UploadFileToURL hides Form fields in binary mode and surfaces getFileInfo load failure with retry', async () => {
+        mockGetFileInfo.mockRejectedValueOnce(new Error('network error')).mockResolvedValueOnce({
+            id: 'file12345678901234567890ab',
+            name: 'recovered.png',
+            size: 2048,
+        });
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Pending,
+            arguments: {
+                file_id: 'file12345678901234567890ab',
+                url: 'https://api.media.atlassian.com/file/binary',
+                method: 'PUT',
+                mode: 'binary',
+                form_fields: {
+                    ignored: '[REDACTED]',
+                },
+            },
+        }));
+
+        await waitFor(() => {
+            expect(screen.getByText('Could not load file details.')).not.toBeNull();
+        });
+        expect(screen.queryByText('Form fields')).toBeNull();
+
+        fireEvent.click(screen.getByText('Retry'));
+        await waitFor(() => {
+            expect(screen.getByText('recovered.png · 2 KB (file12345678901234567890ab)')).not.toBeNull();
+        });
     });
 
     test('UploadFileToURL falls back to generic card when arguments are redacted or already executed', () => {

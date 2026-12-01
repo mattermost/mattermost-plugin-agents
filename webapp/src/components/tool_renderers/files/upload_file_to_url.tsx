@@ -3,9 +3,10 @@
 
 import React, {useEffect, useState} from 'react';
 import styled from 'styled-components';
-import {FormattedMessage, useIntl} from 'react-intl';
+import {FormattedMessage, IntlShape, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
 
+import {Button} from '@mattermost/compass-ui/components/button';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {Tag} from '@mattermost/compass-ui/components/tag';
 import {FileInfo} from '@mattermost/types/files';
@@ -75,6 +76,15 @@ const HeaderChips = styled.div`
     gap: var(--spacing-xs, 4px);
 `;
 
+const FileErrorRow = styled.div`
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs, 6px);
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--error-text);
+`;
+
 interface ParsedUploadArgs {
     fileId: string;
     url: string;
@@ -86,17 +96,26 @@ interface ParsedUploadArgs {
     formFieldNames: string[];
 }
 
-function formatByteSize(bytes: number): string {
+function formatByteSize(bytes: number, intl: IntlShape): string {
     if (!Number.isFinite(bytes) || bytes < 0) {
         return '';
     }
     if (bytes >= 1024 * 1024) {
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+        return intl.formatMessage({
+            id: 'ai.tool_call.upload_file_to_url.size_mb',
+            defaultMessage: '{size} MB',
+        }, {size: intl.formatNumber(bytes / (1024 * 1024), {maximumFractionDigits: 1, minimumFractionDigits: 1})});
     }
     if (bytes >= 1024) {
-        return `${Math.round(bytes / 1024)} KB`;
+        return intl.formatMessage({
+            id: 'ai.tool_call.upload_file_to_url.size_kb',
+            defaultMessage: '{size} KB',
+        }, {size: intl.formatNumber(Math.round(bytes / 1024))});
     }
-    return `${bytes} B`;
+    return intl.formatMessage({
+        id: 'ai.tool_call.upload_file_to_url.size_b',
+        defaultMessage: '{size} B',
+    }, {size: intl.formatNumber(bytes)});
 }
 
 function sortedKeys(raw: unknown): string[] {
@@ -172,29 +191,35 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
         return state.entities?.files?.files?.[parsed.fileId] ?? null;
     });
     const [fetchedFileInfo, setFetchedFileInfo] = useState<FileInfo | null>(null);
+    const [fileLoadFailed, setFileLoadFailed] = useState(false);
+    const [retryCount, setRetryCount] = useState(0);
 
     const fileId = parsed?.fileId ?? '';
     useEffect(() => {
         if (!awaiting || !fileId || reduxFileInfo) {
             setFetchedFileInfo(null);
+            setFileLoadFailed(false);
             return undefined; // eslint-disable-line no-undefined
         }
         let cancelled = false;
+        setFileLoadFailed(false);
         getFileInfo(fileId).
             then((info) => {
                 if (!cancelled) {
                     setFetchedFileInfo(info);
+                    setFileLoadFailed(false);
                 }
             }).
             catch(() => {
                 if (!cancelled) {
                     setFetchedFileInfo(null);
+                    setFileLoadFailed(true);
                 }
             });
         return () => {
             cancelled = true;
         };
-    }, [awaiting, fileId, reduxFileInfo]);
+    }, [awaiting, fileId, reduxFileInfo, retryCount]);
 
     if (!parsed || !awaiting) {
         return <ToolCard {...props}/>;
@@ -202,11 +227,12 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
 
     const sourceFile = reduxFileInfo ?? fetchedFileInfo;
     const sourceFilename = sourceFile?.name;
-    const sourceSize = typeof sourceFile?.size === 'number' && sourceFile.size > 0 ? formatByteSize(sourceFile.size) : '';
+    const sourceSize = typeof sourceFile?.size === 'number' && sourceFile.size > 0 ? formatByteSize(sourceFile.size, intl) : '';
     const sourceLabel = sourceFilename ?
         `${sourceFilename}${sourceSize ? ` · ${sourceSize}` : ''} (${parsed.fileId})` :
         parsed.fileId;
     const showRemoteName = Boolean(parsed.filename && parsed.filename !== sourceFilename);
+    const showFormFields = parsed.mode === 'multipart' && parsed.formFieldNames.length > 0;
 
     return (
         <ToolCardShell {...props}>
@@ -229,7 +255,27 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
                             defaultMessage='File'
                         />
                     </FieldLabel>
-                    <FieldValue>{sourceLabel}</FieldValue>
+                    <FieldValue>
+                        {sourceLabel}
+                        {fileLoadFailed && (
+                            <FileErrorRow>
+                                <FormattedMessage
+                                    id='ai.tool_call.upload_file_to_url.file_load_error'
+                                    defaultMessage='Could not load file details.'
+                                />
+                                <Button
+                                    emphasis='link'
+                                    size='x-small'
+                                    onClick={() => setRetryCount((n) => n + 1)}
+                                >
+                                    <FormattedMessage
+                                        id='ai.tool_call.upload_file_to_url.retry'
+                                        defaultMessage='Retry'
+                                    />
+                                </Button>
+                            </FileErrorRow>
+                        )}
+                    </FieldValue>
 
                     {showRemoteName && (
                         <>
@@ -283,7 +329,7 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
                         </>
                     )}
 
-                    {parsed.formFieldNames.length > 0 && (
+                    {showFormFields && (
                         <>
                             <FieldLabel>
                                 <FormattedMessage
