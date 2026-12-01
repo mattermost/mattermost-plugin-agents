@@ -1554,6 +1554,27 @@ describe('LLMBotPost stopped generation notice', () => {
         expect(stoppedNotice()).toBe('You stopped generating this response.');
     });
 
+    test('a failed cancel from the post\'s own Stop brings Stop back and drops the stopped notice', async () => {
+        mockUseConversation.mockReturnValue({conversation: makeConversation([]), loading: false, error: null});
+        (doStopGenerating as jest.Mock).mockRejectedValueOnce(new Error('network'));
+        let listener: PostUpdateHandler | undefined;
+        renderPost(makePost(), (postID, listenerID, handler) => {
+            listener = handler;
+        });
+
+        act(() => {
+            listener?.(postUpdateMessage({post_id: 'post_1', control: 'start'}));
+            listener?.(postUpdateMessage({post_id: 'post_1', next: 'Partial'}));
+        });
+
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('stop-generating-button'));
+        });
+
+        expect(stoppedNotice()).toBeNull();
+        expect(screen.queryByTestId('stop-generating-button')).not.toBeNull();
+    });
+
     test('tells the requester right away when they stop a regenerate', () => {
         mockUseConversation.mockReturnValue({
             conversation: makeConversation([makeTurn({content: [{type: 'text', text: 'Old answer'}]})]),

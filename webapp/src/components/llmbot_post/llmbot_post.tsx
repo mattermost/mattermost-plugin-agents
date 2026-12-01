@@ -672,7 +672,14 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
         setGenerating(false);
         setAwaitingEnd(true);
         setIsReasoningLoading(false);
-        stopGeneratingPost(props.post.id);
+        stopGeneratingPost(props.post.id).then((ok) => {
+            // The cancel failed and the run is still going: offer Stop again.
+            if (!ok) {
+                stoppedRef.current = false;
+                setGenerating(true);
+                setAwaitingEnd(false);
+            }
+        });
     };
 
     const postSummary = async () => {

@@ -148,7 +148,7 @@ export const clearGeneratingPosts = () => {
 // Optimistically marks `postId` as stopping and requests server cancellation. On 200 OK, drops
 // `postId` from `generating` right away so an already-finished server stream never stays stuck.
 // If the request fails while this stop token is still active, rolls back stopping and sets a
-// transient failure flag.
+// transient failure flag. Resolves false only for that failure.
 export const stopGeneratingPost = (postId: string): Promise<boolean> => {
     if (!postId || stopping.has(postId)) {
         return Promise.resolve(true);
@@ -169,7 +169,8 @@ export const stopGeneratingPost = (postId: string): Promise<boolean> => {
         return true;
     }).catch(() => {
         if (stopping.get(postId) !== token) {
-            return false;
+            // Superseded (the run ended or restarted): not a failure of the current run.
+            return true;
         }
         stopping.delete(postId);
         clearFailure(postId);
