@@ -606,8 +606,14 @@ func (p *MMPostStreamService) finalizeTurn(acc *turnAccumulator, status string) 
 // The requester receives full tool call data (arguments, results).
 // Other channel members receive redacted tool calls (names and status only).
 func (p *MMPostStreamService) broadcastToolCalls(post *model.Post, batch llm.ToolCallBatch, requesterUserID string) {
-	// Full data to the requester only.
-	fullJSON, err := json.Marshal(batch.Calls)
+	// Full data to the requester only, with tool-specific credential redaction
+	// applied so secret upload headers/tokens never cross the WebSocket wire.
+	requesterCalls := make([]llm.ToolCall, len(batch.Calls))
+	for i, tc := range batch.Calls {
+		tc.Arguments = llm.RedactToolArgumentsForClient(tc.Name, tc.ServerOrigin, tc.Arguments)
+		requesterCalls[i] = tc
+	}
+	fullJSON, err := json.Marshal(requesterCalls)
 	if err != nil {
 		p.mmClient.LogError("Failed to marshal tool calls", "error", err)
 		return

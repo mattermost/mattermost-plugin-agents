@@ -104,7 +104,7 @@ func TestUploadFileToURL(t *testing.T) {
 		assert.Equal(t, http.StatusCreated, out.Status)
 		assert.Equal(t, parsed.Hostname(), out.Host)
 		assert.Equal(t, "bug-shot.png", out.FileName)
-		assert.Equal(t, len(pngBytes), out.BytesUploaded)
+		assert.Equal(t, int64(len(pngBytes)), out.BytesUploaded)
 		assert.Equal(t, `{"fileId":"media-999"}`, out.ResponseBody)
 
 		assert.Equal(t, http.MethodPost, gotMethod)

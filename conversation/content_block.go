@@ -169,7 +169,8 @@ func SanitizeForDisplay(blocks []ContentBlock) []ContentBlock {
 		switch block.Type {
 		case BlockTypeToolUse:
 			if len(block.Input) > 0 {
-				result[i].Input = json.RawMessage(llm.SanitizeNonPrintableChars(string(block.Input)))
+				redacted := llm.RedactToolArgumentsForClient(block.Name, block.ServerOrigin, block.Input)
+				result[i].Input = json.RawMessage(llm.SanitizeNonPrintableChars(string(redacted)))
 			}
 			if block.Title != "" {
 				result[i].Title = llm.SanitizeNonPrintableChars(block.Title)

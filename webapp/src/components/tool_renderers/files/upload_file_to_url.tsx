@@ -1,14 +1,17 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import styled from 'styled-components';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
 
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {Tag} from '@mattermost/compass-ui/components/tag';
+import {FileInfo} from '@mattermost/types/files';
 import {GlobalState} from '@mattermost/types/store';
+
+import {getFileInfo} from '@/client';
 
 import {ToolCall} from '../../tool_types';
 import ToolCard from '../../tool_card';
@@ -144,18 +147,44 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
     const parsed = parseUploadArgs(props.tool.arguments);
     const awaiting = isAwaitingDecision(props.tool);
 
-    const fileInfo = useSelector((state: GlobalState) => {
+    const reduxFileInfo = useSelector((state: GlobalState) => {
         if (!parsed) {
             return null;
         }
         return state.entities?.files?.files?.[parsed.fileId] ?? null;
     });
+    const [fetchedFileInfo, setFetchedFileInfo] = useState<FileInfo | null>(null);
+
+    const fileId = parsed?.fileId ?? '';
+    useEffect(() => {
+        if (!awaiting || !fileId || reduxFileInfo) {
+            setFetchedFileInfo(null);
+            return undefined; // eslint-disable-line no-undefined
+        }
+        let cancelled = false;
+        getFileInfo(fileId).
+            then((info) => {
+                if (!cancelled) {
+                    setFetchedFileInfo(info);
+                }
+            }).
+            catch(() => {
+                if (!cancelled) {
+                    setFetchedFileInfo(null);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [awaiting, fileId, reduxFileInfo]);
 
     if (!parsed || !awaiting) {
         return <ToolCard {...props}/>;
     }
 
-    const displayFilename = parsed.filename || fileInfo?.name;
+    const sourceFile = reduxFileInfo ?? fetchedFileInfo;
+    const sourceFilename = sourceFile?.name;
+    const showRemoteName = Boolean(parsed.filename && parsed.filename !== sourceFilename);
 
     return (
         <ToolCardShell {...props}>
@@ -179,8 +208,20 @@ const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
                         />
                     </FieldLabel>
                     <FieldValue>
-                        {displayFilename ? `${displayFilename} (${parsed.fileId})` : parsed.fileId}
+                        {sourceFilename ? `${sourceFilename} (${parsed.fileId})` : parsed.fileId}
                     </FieldValue>
+
+                    {showRemoteName && (
+                        <>
+                            <FieldLabel>
+                                <FormattedMessage
+                                    id='ai.tool_call.upload_file_to_url.remote_name_label'
+                                    defaultMessage='Upload as'
+                                />
+                            </FieldLabel>
+                            <FieldValue>{parsed.filename}</FieldValue>
+                        </>
+                    )}
 
                     <FieldLabel>
                         <FormattedMessage

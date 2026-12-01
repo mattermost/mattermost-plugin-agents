@@ -4,9 +4,11 @@
 package llm
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExtractHTTPSHostsFromText(t *testing.T) {
@@ -61,4 +63,28 @@ func TestContextAllowedUploadHosts(t *testing.T) {
 	assert.True(t, ctx.IsUploadHostAllowed("API.MEDIA.ATLASSIAN.COM"))
 	assert.False(t, ctx.IsUploadHostAllowed("evil.example.com"))
 	assert.False(t, ctx.IsUploadHostAllowed(""))
+}
+
+func TestRedactToolArgumentsForClient(t *testing.T) {
+	raw := json.RawMessage(`{"file_id":"f1","url":"https://api.media.atlassian.com/file/binary?token=secret123#frag","headers":{"Authorization":"Bearer top-secret","X-Atlassian-Token":"no-check"}}`)
+
+	got := RedactToolArgumentsForClient("UploadFileToURL", "", raw)
+	assert.NotContains(t, string(got), "top-secret")
+	assert.NotContains(t, string(got), "secret123")
+	assert.NotContains(t, string(got), "no-check")
+
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(got, &parsed))
+	assert.Equal(t, "https://api.media.atlassian.com/file/binary", parsed["url"])
+	headers, ok := parsed["headers"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "[REDACTED]", headers["Authorization"])
+	assert.Equal(t, "[REDACTED]", headers["X-Atlassian-Token"])
+
+	// Other tools and non-builtin tools are returned unchanged.
+	assert.Equal(t, raw, RedactToolArgumentsForClient("create_post", "", raw))
+	assert.Equal(t, raw, RedactToolArgumentsForClient("UploadFileToURL", "https://mcp.example.com", raw))
+
+	// Malformed JSON fails closed instead of leaking raw bytes.
+	assert.Equal(t, json.RawMessage("{}"), RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"headers":{"Authorization":"Bearer leak"`)))
 }

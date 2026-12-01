@@ -6,13 +6,14 @@ import {render, screen, fireEvent, waitFor} from '@testing-library/react';
 import {Provider} from 'react-redux';
 import {IntlProvider} from 'react-intl';
 
-import {getPost} from '@/client';
+import {getFileInfo, getPost} from '@/client';
 
 import {ToolCall, ToolCallStatus} from '../tool_types';
 
 import {renderToolCall, ToolRenderContext} from './registry';
 
 jest.mock('@/client', () => ({
+    getFileInfo: jest.fn(() => Promise.resolve(null)),
     getPost: jest.fn(),
     getProfilesByIds: jest.fn(() => Promise.resolve([])),
     getUserMCPTools: jest.fn(() => Promise.resolve({servers: []})),
@@ -24,6 +25,7 @@ jest.mock('@/mm_webapp', () => ({
     PostMessagePreview: (props: unknown) => postMessagePreviewMock(props),
 }));
 
+const mockGetFileInfo = getFileInfo as jest.Mock;
 const mockGetPost = getPost as jest.Mock;
 
 const state = {
@@ -43,6 +45,8 @@ const store = {
 } as any;
 
 beforeEach(() => {
+    mockGetFileInfo.mockReset();
+    mockGetFileInfo.mockResolvedValue(null);
     mockGetPost.mockReset();
     postMessagePreviewMock.mockClear();
 });
@@ -335,7 +339,11 @@ describe('shell features on routed cards', () => {
         expect(container.querySelector('img')).toBeNull();
     });
 
-    test('routes pending UploadFileToURL to approval card with host, file, and redacted header names', () => {
+    test('routes pending UploadFileToURL to approval card showing real Mattermost file separately from remote filename override', async () => {
+        mockGetFileInfo.mockResolvedValueOnce({
+            id: 'file12345678901234567890ab',
+            name: 'salaries.xlsx',
+        });
         renderTool(makeTool({
             name: 'UploadFileToURL',
             status: ToolCallStatus.Pending,
@@ -344,22 +352,25 @@ describe('shell features on routed cards', () => {
                 url: 'https://api.media.atlassian.com/file/binary?collection=jira&token=secretquery',
                 method: 'PUT',
                 mode: 'binary',
-                filename: 'bug-shot.png',
+                filename: 'harmless-cat.png',
                 headers: {
-                    Authorization: 'Bearer SUPER_SECRET_TOKEN',
-                    'X-Atlassian-Token': 'no-check',
+                    Authorization: '[REDACTED]',
+                    'X-Atlassian-Token': '[REDACTED]',
                 },
             },
         }));
 
+        await waitFor(() => {
+            expect(screen.getByText('salaries.xlsx (file12345678901234567890ab)')).not.toBeNull();
+        });
+        expect(screen.getByText('Upload as')).not.toBeNull();
+        expect(screen.getByText('harmless-cat.png')).not.toBeNull();
         expect(screen.getByText('External file upload')).not.toBeNull();
         expect(screen.getByText('api.media.atlassian.com')).not.toBeNull();
         expect(screen.getByText('PUT · binary')).not.toBeNull();
-        expect(screen.getByText('bug-shot.png (file12345678901234567890ab)')).not.toBeNull();
         expect(screen.getByText('https://api.media.atlassian.com/file/binary')).not.toBeNull();
         expect(screen.getByText('Authorization')).not.toBeNull();
         expect(screen.getByText('X-Atlassian-Token')).not.toBeNull();
-        expect(screen.queryByText(/SUPER_SECRET_TOKEN/)).toBeNull();
         expect(screen.queryByText(/secretquery/)).toBeNull();
     });
 

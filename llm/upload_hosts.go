@@ -4,10 +4,13 @@
 package llm
 
 import (
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"strings"
 )
+
+const uploadFileToURLToolName = "UploadFileToURL"
 
 var httpsURLPattern = regexp.MustCompile(`https://[^\s"'` + "`" + `<>()\[\]{}|\\^]+`)
 
@@ -81,4 +84,41 @@ func ExtractHTTPSHostsFromText(text string) []string {
 		hosts = append(hosts, host)
 	}
 	return hosts
+}
+
+// RedactToolArgumentsForClient returns a client-safe copy of tool arguments so
+// credentials (such as UploadFileToURL Authorization headers or presigned URL
+// query tokens) are never streamed over WebSockets or served in conversation
+// responses while keeping header names and destination host/path visible.
+func RedactToolArgumentsForClient(toolName, serverOrigin string, args json.RawMessage) json.RawMessage {
+	if serverOrigin != "" || toolName != uploadFileToURLToolName || len(args) == 0 {
+		return args
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal(args, &obj); err != nil {
+		return json.RawMessage("{}")
+	}
+
+	if rawHeaders, ok := obj["headers"].(map[string]any); ok {
+		redactedHeaders := make(map[string]any, len(rawHeaders))
+		for k := range rawHeaders {
+			redactedHeaders[k] = "[REDACTED]"
+		}
+		obj["headers"] = redactedHeaders
+	}
+	if rawURL, ok := obj["url"].(string); ok {
+		if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && parsed.IsAbs() {
+			parsed.User = nil
+			parsed.RawQuery = ""
+			parsed.Fragment = ""
+			obj["url"] = parsed.String()
+		}
+	}
+
+	redacted, err := json.Marshal(obj)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return redacted
 }

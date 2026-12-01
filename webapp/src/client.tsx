@@ -3,6 +3,7 @@
 
 import {Client4 as Client4Class, ClientError} from '@mattermost/client';
 import {ChannelWithTeamData} from '@mattermost/types/channels';
+import {FileInfo} from '@mattermost/types/files';
 import {PreferenceType} from '@mattermost/types/preferences';
 
 import {NotPagedTeamSearchOpts, Team} from '@mattermost/types/teams';
@@ -715,6 +716,19 @@ export function getTeamIconUrl(teamId: string, lastTeamIconUpdate: number) {
 
 export function getPost(postId: string) {
     return Client4.getPost(postId);
+}
+
+export async function getFileInfo(fileId: string): Promise<FileInfo> {
+    const url = `${Client4.getFileRoute(encodeURIComponent(fileId))}/info`;
+    const response = await fetch(url, Client4.getOptions({method: 'GET'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
 }
 
 export async function doReindexPosts(clearIndex = true) {
