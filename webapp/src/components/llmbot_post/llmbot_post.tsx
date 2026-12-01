@@ -913,6 +913,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
             />
         );
     }, [
+        isStopping,
         smoothReveal,
         props.post.id,
         props.post.channel_id,
