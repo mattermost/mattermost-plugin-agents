@@ -12,9 +12,9 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -67,35 +67,6 @@ type UploadFileToURLResult struct {
 }
 
 var errUploadFileTooLarge = errors.New("file exceeds maximum upload size")
-
-type boundedCountingReader struct {
-	r     io.Reader
-	limit int64
-	read  atomic.Int64
-}
-
-func (b *boundedCountingReader) Read(p []byte) (int, error) {
-	remaining := b.limit - b.read.Load()
-	if remaining <= 0 {
-		var probe [1]byte
-		n, err := b.r.Read(probe[:])
-		if n > 0 {
-			return 0, errUploadFileTooLarge
-		}
-		if err != nil {
-			return 0, err
-		}
-		return 0, io.EOF
-	}
-	if int64(len(p)) > remaining {
-		p = p[:remaining]
-	}
-	n, err := b.r.Read(p)
-	if n > 0 {
-		b.read.Add(int64(n))
-	}
-	return n, err
-}
 
 var forbiddenUploadHeaders = []string{
 	"host",
@@ -198,22 +169,25 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 	}
 	defer reader.Close()
 
-	counted := &boundedCountingReader{r: reader, limit: uploadFileToURLMaxBytes}
-	bodyReader, contentType, closeBody, err := buildStreamingUploadBody(mode, args.FormField, args.FormFields, fileName, fileInfo.MimeType, args.Headers, counted)
+	staged, err := stageUploadBody(mode, args.FormField, args.FormFields, fileName, fileInfo.MimeType, args.Headers, reader)
 	if err != nil {
-		return "failed to prepare upload payload", fmt.Errorf("UploadFileToURL build body: %w", err)
+		if errors.Is(err, errUploadFileTooLarge) {
+			return fmt.Sprintf("file is too large to upload (max %d bytes)", uploadFileToURLMaxBytes), fmt.Errorf("UploadFileToURL: %w", err)
+		}
+		return "failed to prepare upload payload", fmt.Errorf("UploadFileToURL stage body: %w", err)
 	}
-	defer closeBody()
+	defer staged.cleanup()
 
-	req, err := http.NewRequestWithContext(ctx, method, parsedURL.String(), bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, parsedURL.String(), staged.file)
 	if err != nil {
 		return "failed to build upload request", fmt.Errorf("UploadFileToURL new request: %w", err)
 	}
+	req.ContentLength = staged.contentLength
 	for k, v := range args.Headers {
 		req.Header.Set(strings.TrimSpace(k), v)
 	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
+	if staged.contentType != "" {
+		req.Header.Set("Content-Type", staged.contentType)
 	}
 
 	// Never follow redirects so credentials and file bytes cannot be redirected to another host.
@@ -238,9 +212,6 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(otelcodes.Error, "upload request failed")
-		if errors.Is(err, errUploadFileTooLarge) {
-			return fmt.Sprintf("file is too large to upload (max %d bytes)", uploadFileToURLMaxBytes), fmt.Errorf("UploadFileToURL: %w", err)
-		}
 		return "upload request to external server failed", fmt.Errorf("UploadFileToURL request to %s failed: %w", host, err)
 	}
 	defer resp.Body.Close()
@@ -267,12 +238,11 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 		respBytes = respBytes[:uploadFileToURLMaxRespBytes]
 	}
 
-	closeBody()
 	out, err := json.Marshal(UploadFileToURLResult{
 		Status:        resp.StatusCode,
 		Host:          host,
 		FileName:      fileName,
-		BytesUploaded: counted.read.Load(),
+		BytesUploaded: staged.fileBytes,
 		ResponseBody:  string(respBytes),
 		Truncated:     truncated,
 	})
@@ -346,9 +316,51 @@ func validateUploadHeaders(headers map[string]string, mode string) error {
 	return nil
 }
 
-func buildStreamingUploadBody(mode, formField string, formFields map[string]string, fileName, mimeType string, headers map[string]string, src io.Reader) (io.Reader, string, func(), error) {
+type stagedUpload struct {
+	file          *os.File
+	contentType   string
+	contentLength int64
+	fileBytes     int64
+}
+
+func (s *stagedUpload) cleanup() {
+	if s == nil || s.file == nil {
+		return
+	}
+	name := s.file.Name()
+	_ = s.file.Close()
+	_ = os.Remove(name)
+}
+
+// stageUploadBody streams the bounded upload payload into a private (0600) temp
+// file so large uploads stay off the heap while still sending an exact
+// Content-Length header (required by S3 presigned PUTs and Atlassian Media).
+func stageUploadBody(mode, formField string, formFields map[string]string, fileName, mimeType string, headers map[string]string, src io.Reader) (*stagedUpload, error) {
+	tmp, err := os.CreateTemp("", "mm-upload-*")
+	if err != nil {
+		return nil, err
+	}
+	staged := &stagedUpload{file: tmp}
+	ok := false
+	defer func() {
+		if !ok {
+			staged.cleanup()
+		}
+	}()
+
+	limited := io.LimitReader(src, uploadFileToURLMaxBytes+1)
+
 	if mode == uploadFileToURLModeBinary {
-		var contentType string
+		n, copyErr := io.Copy(tmp, limited)
+		if copyErr != nil {
+			return nil, copyErr
+		}
+		if n > uploadFileToURLMaxBytes {
+			return nil, errUploadFileTooLarge
+		}
+		staged.fileBytes = n
+		staged.contentLength = n
+
 		hasCallerCT := false
 		for k := range headers {
 			if strings.EqualFold(strings.TrimSpace(k), "content-type") {
@@ -357,62 +369,54 @@ func buildStreamingUploadBody(mode, formField string, formFields map[string]stri
 			}
 		}
 		if !hasCallerCT {
-			contentType = mimeType
-			if contentType == "" {
-				contentType = "application/octet-stream"
+			staged.contentType = mimeType
+			if staged.contentType == "" {
+				staged.contentType = "application/octet-stream"
 			}
 		}
-		return src, contentType, func() {}, nil
-	}
+	} else {
+		field := strings.TrimSpace(formField)
+		if field == "" {
+			field = "file"
+		}
+		keys := make([]string, 0, len(formFields))
+		for k := range formFields {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
 
-	field := strings.TrimSpace(formField)
-	if field == "" {
-		field = "file"
-	}
-
-	keys := make([]string, 0, len(formFields))
-	for k := range formFields {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
-	pr, pw := io.Pipe()
-	writer := multipart.NewWriter(pw)
-	contentType := writer.FormDataContentType()
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
+		writer := multipart.NewWriter(tmp)
 		for _, k := range keys {
-			if err := writer.WriteField(k, formFields[k]); err != nil {
-				_ = pw.CloseWithError(err)
-				return
+			if fieldErr := writer.WriteField(k, formFields[k]); fieldErr != nil {
+				return nil, fieldErr
 			}
 		}
-		part, err := writer.CreateFormFile(field, fileName)
-		if err != nil {
-			_ = pw.CloseWithError(err)
-			return
+		part, partErr := writer.CreateFormFile(field, fileName)
+		if partErr != nil {
+			return nil, partErr
 		}
-		if _, err := io.Copy(part, src); err != nil {
-			_ = pw.CloseWithError(err)
-			return
+		n, copyErr := io.Copy(part, limited)
+		if copyErr != nil {
+			return nil, copyErr
 		}
-		if err := writer.Close(); err != nil {
-			_ = pw.CloseWithError(err)
-			return
+		if n > uploadFileToURLMaxBytes {
+			return nil, errUploadFileTooLarge
 		}
-		_ = pw.Close()
-	}()
-
-	closed := false
-	cleanup := func() {
-		if closed {
-			return
+		if closeErr := writer.Close(); closeErr != nil {
+			return nil, closeErr
 		}
-		closed = true
-		_ = pr.Close()
-		<-done
+		stat, statErr := tmp.Stat()
+		if statErr != nil {
+			return nil, statErr
+		}
+		staged.fileBytes = n
+		staged.contentLength = stat.Size()
+		staged.contentType = writer.FormDataContentType()
 	}
-	return pr, contentType, cleanup, nil
+
+	if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr != nil {
+		return nil, seekErr
+	}
+	ok = true
+	return staged, nil
 }

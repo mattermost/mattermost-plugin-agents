@@ -38,12 +38,16 @@ func TestUploadFileToURL(t *testing.T) {
 
 	t.Run("multipart POST uploads file bytes and returns remote response JSON", func(t *testing.T) {
 		var gotMethod, gotAuth, gotToken, gotFilename, gotExtra string
+		var gotContentLength int64
+		var gotTransferEncoding []string
 		var gotBytes []byte
 
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotMethod = r.Method
 			gotAuth = r.Header.Get("Authorization")
 			gotToken = r.Header.Get("X-Atlassian-Token")
+			gotContentLength = r.ContentLength
+			gotTransferEncoding = r.TransferEncoding
 			if !assert.NoError(t, r.ParseMultipartForm(1<<20)) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -113,15 +117,21 @@ func TestUploadFileToURL(t *testing.T) {
 		assert.Equal(t, "bug-shot.png", gotFilename)
 		assert.Equal(t, "jira-123", gotExtra)
 		assert.Equal(t, pngBytes, gotBytes)
+		assert.Positive(t, gotContentLength, "multipart upload must send an explicit Content-Length")
+		assert.Empty(t, gotTransferEncoding, "multipart upload must not use chunked transfer encoding")
 	})
 
 	t.Run("binary PUT uploads raw bytes with file MIME type", func(t *testing.T) {
 		var gotMethod, gotCT string
+		var gotContentLength int64
+		var gotTransferEncoding []string
 		var gotBody []byte
 
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotMethod = r.Method
 			gotCT = r.Header.Get("Content-Type")
+			gotContentLength = r.ContentLength
+			gotTransferEncoding = r.TransferEncoding
 			gotBody, _ = io.ReadAll(r.Body)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"id":"bin-42"}`))
@@ -164,6 +174,8 @@ func TestUploadFileToURL(t *testing.T) {
 		assert.Equal(t, http.MethodPut, gotMethod)
 		assert.Equal(t, "image/png", gotCT)
 		assert.Equal(t, pngBytes, gotBody)
+		assert.Equal(t, int64(len(pngBytes)), gotContentLength, "binary upload must send exact Content-Length")
+		assert.Empty(t, gotTransferEncoding, "binary upload must not use chunked transfer encoding")
 	})
 
 	t.Run("rejects disallowed hosts, schemes, headers, redirects, and missing permissions", func(t *testing.T) {
