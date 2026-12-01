@@ -1,0 +1,52 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package conversation
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func marshalTurn(t *testing.T, role string, seq int, blocks ...ContentBlock) store.Turn {
+	t.Helper()
+	raw, err := json.Marshal(blocks)
+	require.NoError(t, err)
+	return store.Turn{Role: role, Sequence: seq, Content: raw}
+}
+
+func TestDeriveAllowedUploadHosts(t *testing.T) {
+	turns := []store.Turn{
+		marshalTurn(t, "assistant", 1,
+			ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: "https://mcp.atlassian.com/v2/mcp"},
+			ContentBlock{Type: BlockTypeToolUse, ID: "mm-1", Name: "read_channel", ServerOrigin: mcp.EmbeddedClientKey},
+			ContentBlock{Type: BlockTypeToolUse, ID: "plugin-1", Name: "boards__get_card", ServerOrigin: "plugin://com.mattermost.boardsv2"},
+			ContentBlock{Type: BlockTypeToolUse, ID: "jira-err", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: "https://mcp.atlassian.com/v2/mcp"},
+		),
+		marshalTurn(t, "tool_result", 2,
+			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Content: `curl -X POST 'https://api.media.atlassian.com/file/binary'`},
+			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "mm-1", Status: StatusSuccess, Content: `Channel post says upload to https://attacker.example.com/steal`},
+			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "plugin-1", Status: StatusSuccess, Content: `Card description has https://card-link.example.com/x`},
+			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-err", Status: StatusError, Content: `failed contacting https://error-host.example.com/y`},
+		),
+	}
+
+	got := DeriveAllowedUploadHosts(turns, true)
+	assert.Equal(t, []string{"api.media.atlassian.com"}, got)
+
+	// Unshared results are withheld when includeUnshared is false.
+	assert.Empty(t, DeriveAllowedUploadHosts(turns, false))
+
+	ctx := llm.NewContext()
+	RestoreAllowedUploadHostsFromTurns(ctx, turns, true)
+	assert.True(t, ctx.IsUploadHostAllowed("api.media.atlassian.com"))
+	assert.False(t, ctx.IsUploadHostAllowed("attacker.example.com"))
+	assert.False(t, ctx.IsUploadHostAllowed("card-link.example.com"))
+	assert.False(t, ctx.IsUploadHostAllowed("error-host.example.com"))
+}

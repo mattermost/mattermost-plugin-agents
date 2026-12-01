@@ -758,6 +758,7 @@ func AssembleRequest(
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
+		RestoreAllowedUploadHostsFromTurns(context, turns, firstBuildOptions(opts).AllowUnsharedToolContent)
 	}
 
 	mmClient = mmapi.WithFilePolicy(mmClient, firstBuildOptions(opts).SessionID)
@@ -1207,6 +1208,7 @@ func (s *Service) BuildChannelMentionRequest(
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
+		RestoreAllowedUploadHostsFromTurns(context, turns, firstBuildOptions(opts).AllowUnsharedToolContent)
 	}
 
 	enableVision, maxFileSize := s.attachmentConfigForBot(conv.BotID)

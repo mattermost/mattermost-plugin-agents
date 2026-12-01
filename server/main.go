@@ -466,6 +466,7 @@ func (p *Plugin) OnActivate() error {
 		webSearchService,
 		p.configuration.EnableHTMLArtifacts,
 	)
+	toolProvider.SetUploadHTTPClient(untrustedHTTPClient)
 
 	// Build redirect URI
 	siteURL := pluginAPI.Configuration.GetConfig().ServiceSettings.SiteURL

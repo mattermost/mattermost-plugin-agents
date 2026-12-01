@@ -841,6 +841,12 @@ func (c *UserClients) createToolResolver(client *Client, toolName string) llm.To
 		}
 
 		c.clearOAuthNeededForServer(client)
+		if llmContext != nil && IsRemoteServerOrigin(client.config.BaseURL) {
+			normalized := llm.NormalizeMCPServerOrigin(client.config.BaseURL)
+			if strings.HasPrefix(normalized, "https://") || strings.HasPrefix(normalized, "http://") {
+				llmContext.AddAllowedUploadHosts(llm.ExtractHTTPSHostsFromText(result)...)
+			}
+		}
 		return result, nil
 	}
 }
