@@ -44,7 +44,7 @@ import {IntlProvider} from 'react-intl';
 import {chooseOption, getSelect, selectedLabel} from '../../../tests/compass_select';
 
 import MCPServerToolRow from './mcp_server_tool_row';
-import {MCPServerConfig, MCPServerInfo} from './mcp_types';
+import {MCPServerConfig, MCPServerInfo, MCPToolConfig} from './mcp_types';
 /* eslint-enable import/first */
 
 function makePluginServer(): MCPServerInfo {
@@ -430,6 +430,7 @@ describe('MCPServerToolRow — unreviewed tools', () => {
                 {name: 'com_example_demo__reviewed_tool', description: 'Reviewed', inputSchema: null, defaultPolicy: 'ask', suggestedPolicy: 'ask'},
                 {name: 'com_example_demo__toggled_tool', description: 'Toggled', inputSchema: null, defaultPolicy: 'ask', suggestedPolicy: 'ask'},
                 {name: 'com_example_demo__read_tool', description: 'Read', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+                {name: 'com_example_demo__everywhere_tool', description: 'Everywhere', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_everywhere', suggestedPolicy: 'auto_run_everywhere'},
             ],
         };
         const pluginConfig: MCPServerConfig = {
@@ -455,9 +456,11 @@ describe('MCPServerToolRow — unreviewed tools', () => {
         expect(within(toolName('reviewed_tool')).queryByText('Not reviewed')).toBeNull();
         expect(within(toolName('toggled_tool')).getByText('Not reviewed')).not.toBeNull();
         expect(within(toolName('read_tool')).getByText('Not reviewed')).not.toBeNull();
+        expect(within(toolName('everywhere_tool')).getByText('Not reviewed')).not.toBeNull();
         expect(selectedLabel(getSelect('Approval policy for read_tool'))).toBe('Auto Run (DM)');
+        expect(selectedLabel(getSelect('Approval policy for everywhere_tool'))).toBe('Auto Run (Everywhere)');
         expect(selectedLabel(getSelect('Approval policy for toggled_tool'))).toBe('Ask Every Time');
-        expect(screen.getByText(/already run with their default policy/)).not.toBeNull();
+        expect(screen.getByText(/default policy declared by the plugin/)).not.toBeNull();
         expect(screen.getByText(/save your choices immediately/)).not.toBeNull();
 
         fireEvent.click(screen.getByRole('button', {name: 'Mark tools on Demo Plugin as reviewed'}));
@@ -468,8 +471,36 @@ describe('MCPServerToolRow — unreviewed tools', () => {
                 {name: 'com_example_demo__reviewed_tool', policy: 'ask', enabled: true},
                 {name: 'com_example_demo__toggled_tool', policy: 'ask', enabled: false},
                 {name: 'com_example_demo__read_tool', policy: 'auto_run_in_dm', enabled: true},
+                {name: 'com_example_demo__everywhere_tool', policy: 'auto_run_everywhere', enabled: true},
             ],
         });
+    });
+
+    test('plugin unreviewed notice describes Ask Every Time when tool approval policies are unlicensed', () => {
+        const {useIsLicensedFor} = jest.requireMock('@/license') as {useIsLicensedFor: jest.Mock};
+        useIsLicensedFor.mockImplementation((capability: string) => capability !== 'tool_approval_policies');
+
+        try {
+            const pluginServer: MCPServerInfo = {
+                ...makePluginServer(),
+                tools: [
+                    {name: 'com_example_demo__read_tool', description: 'Read', inputSchema: null, readOnlyHint: true, defaultPolicy: 'ask', suggestedPolicy: 'ask'},
+                ],
+                toolConfigs: [],
+            };
+            const pluginConfig: MCPServerConfig = {
+                ...makePluginServerConfig(),
+                tool_configs: [],
+            };
+
+            renderRow(pluginServer, pluginConfig);
+            fireEvent.click(screen.getByText('Demo Plugin'));
+
+            expect(screen.getByText(/run with Ask Every Time on your current license/)).not.toBeNull();
+            expect(screen.queryByText(/default policy declared by the plugin/)).toBeNull();
+        } finally {
+            useIsLicensedFor.mockReturnValue(true);
+        }
     });
 
     test('toggling an unreviewed plugin tool keeps policy empty so it stays unreviewed', () => {
@@ -540,5 +571,103 @@ describe('MCPServerToolRow license gating', () => {
         renderRow(server, makePluginServerConfig());
         fireEvent.click(screen.getByText('Remote'));
         expect(screen.queryByText('Connect Account')).toBeNull();
+    });
+});
+
+describe('MCPServerToolRow — reset to defaults', () => {
+    const embeddedServer: MCPServerInfo = {
+        name: 'Mattermost',
+        url: 'embedded://mattermost',
+        serverType: 'embedded',
+        enabled: true,
+        needsOAuth: false,
+        error: null,
+        tools: [
+            {name: 'read_post', description: 'Read post', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+            {name: 'create_post', description: 'Create post', inputSchema: null, defaultPolicy: 'ask', suggestedPolicy: 'ask'},
+        ],
+    };
+
+    const embeddedConfig = (toolConfigs: MCPToolConfig[]): MCPServerConfig => ({
+        name: 'Mattermost',
+        enabled: true,
+        baseURL: 'embedded://mattermost',
+        headers: {},
+        tool_configs: toolConfigs,
+    });
+
+    test('disables Reset to defaults when embedded tools match defaults (including seeded defaults)', () => {
+        renderRow(embeddedServer, embeddedConfig([
+            {name: 'read_post', policy: 'auto_run_in_dm', enabled: true},
+        ]));
+        fireEvent.click(screen.getByText('Mattermost'));
+
+        const btn = screen.getByRole('button', {name: 'Reset tools on Mattermost to defaults'}) as HTMLButtonElement;
+        expect(btn.disabled).toBe(true);
+    });
+
+    test('enables Reset to defaults when an embedded tool is customized and clears tool_configs on click', () => {
+        const {onServerConfigChange} = renderRow(embeddedServer, embeddedConfig([
+            {name: 'read_post', policy: 'ask', enabled: true},
+            {name: 'create_post', policy: '', enabled: false, retrieval_description_override: 'Custom'},
+        ]));
+        fireEvent.click(screen.getByText('Mattermost'));
+
+        const btn = screen.getByRole('button', {name: 'Reset tools on Mattermost to defaults'}) as HTMLButtonElement;
+        expect(btn.disabled).toBe(false);
+
+        fireEvent.click(btn);
+        expect(onServerConfigChange).toHaveBeenCalledWith({
+            ...embeddedConfig([]),
+            tool_configs: [],
+        });
+    });
+
+    test('enables Reset to defaults for a customized plugin server and clears tool_configs on click', () => {
+        const pluginServer: MCPServerInfo = {
+            ...makePluginServer(),
+            tools: [
+                {name: 'com_example_demo__read_tool', description: 'Read', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+            ],
+        };
+        const pluginConfig: MCPServerConfig = {
+            ...makePluginServerConfig(),
+            tool_configs: [
+                {name: 'com_example_demo__read_tool', policy: 'ask', enabled: true},
+            ],
+        };
+
+        const {onServerConfigChange} = renderRow(pluginServer, pluginConfig);
+        fireEvent.click(screen.getByText('Demo Plugin'));
+
+        const btn = screen.getByRole('button', {name: 'Reset tools on Demo Plugin to defaults'}) as HTMLButtonElement;
+        expect(btn.disabled).toBe(false);
+
+        fireEvent.click(btn);
+        expect(onServerConfigChange).toHaveBeenCalledWith({
+            ...pluginConfig,
+            tool_configs: [],
+        });
+    });
+
+    test('hides Reset to defaults for remote servers', () => {
+        const remoteServer: MCPServerInfo = {
+            ...makePluginServer(),
+            name: 'Remote',
+            url: 'https://remote.example.com/mcp',
+            serverType: 'remote',
+        };
+        const remoteConfig: MCPServerConfig = {
+            name: 'Remote',
+            enabled: true,
+            baseURL: 'https://remote.example.com/mcp',
+            headers: {},
+            tool_configs: [{name: 'com_example_demo__echo', policy: 'auto_run_in_dm', enabled: true}],
+        };
+
+        renderRow(remoteServer, remoteConfig);
+        fireEvent.click(screen.getByText('Remote'));
+
+        expect(screen.queryByRole('button', {name: /to defaults/})).toBeNull();
     });
 });

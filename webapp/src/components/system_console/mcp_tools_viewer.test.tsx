@@ -585,3 +585,80 @@ test('maps servers to their configuration by ID when names were swapped by renam
         {id: 'id-x', name: 'A', enabled: true, baseURL: 'https://x.example.com', headers: {}},
     ]);
 });
+
+test('resetting embedded server to defaults clears embeddedServer.tool_configs', () => {
+    const toolsData: MCPToolsResponse = {
+        servers: [
+            {
+                name: 'Mattermost',
+                url: 'embedded://mattermost',
+                serverType: 'embedded',
+                enabled: true,
+                tools: [
+                    {name: 'read_post', description: 'Read post', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+                ],
+                needsOAuth: false,
+                error: null,
+            },
+        ],
+    };
+    const mcpConfig = makeMCPConfig({
+        embeddedServer: {
+            enabled: true,
+            tool_configs: [{name: 'read_post', policy: 'ask', enabled: false}],
+        },
+    });
+    const {onConfigChange} = renderViewer(toolsData, mcpConfig);
+
+    fireEvent.click(screen.getByText('Mattermost'));
+    fireEvent.click(screen.getByRole('button', {name: 'Reset tools on Mattermost to defaults'}));
+
+    const [updated] = onConfigChange.mock.calls[0];
+    expect(updated.embeddedServer.tool_configs).toEqual([]);
+});
+
+test('resetting plugin server to defaults persists empty tool_configs and disables controls while saving', async () => {
+    let resolveUpdate!: () => void;
+    mockUpdatePluginServer.mockImplementation(() => new Promise<Record<string, never>>((resolve) => {
+        resolveUpdate = () => resolve({});
+    }));
+    mockGetMCPTools.mockResolvedValue({
+        servers: [
+            {
+                ...makePluginToolsResponse().servers[0],
+                toolConfigs: [],
+            },
+        ],
+    });
+
+    const toolsData: MCPToolsResponse = {
+        servers: [
+            {
+                ...makePluginToolsResponse().servers[0],
+                tools: [
+                    {name: 'com_example_demo__echo', description: 'Echo', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+                ],
+                toolConfigs: [
+                    {name: 'com_example_demo__echo', policy: 'ask', enabled: true},
+                ],
+            },
+        ],
+    };
+
+    renderViewer(toolsData, makeMCPConfig());
+    fireEvent.click(screen.getByText('Demo Plugin'));
+
+    const resetBtn = screen.getByRole('button', {name: 'Reset tools on Demo Plugin to defaults'}) as HTMLButtonElement;
+    fireEvent.click(resetBtn);
+
+    expect(mockUpdatePluginServer).toHaveBeenCalledWith('com.example.demo', {tool_configs: []});
+    expect(resetBtn.disabled).toBe(true);
+
+    await act(async () => {
+        resolveUpdate();
+    });
+
+    await waitFor(() => {
+        expect(mockGetMCPTools).toHaveBeenCalledTimes(1);
+    });
+});

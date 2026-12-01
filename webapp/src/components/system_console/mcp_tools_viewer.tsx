@@ -63,6 +63,7 @@ const MCPToolsViewer = ({mcpConfig, onConfigChange, toolsData, toolsError, onRef
     const readOnly = useSettingsReadOnly();
     const [loading, setLoading] = useState(false);
     const [clearing, setClearing] = useState(false);
+    const [savingPluginIDs, setSavingPluginIDs] = useState<Set<string>>(() => new Set());
 
     // A failed action (clearing the cache, saving a plugin server). Load
     // failures come from the parent as toolsError.
@@ -229,12 +230,24 @@ const MCPToolsViewer = ({mcpConfig, onConfigChange, toolsData, toolsError, onRef
             }
 
             setError(null);
+            setSavingPluginIDs((prevIDs) => {
+                const next = new Set(prevIDs);
+                next.add(pluginID);
+                return next;
+            });
             updatePluginServer(pluginID, update).
                 then(() => onRefreshTools()).
                 catch((err) => {
                     setError(
                         err instanceof Error ? err.message : intl.formatMessage({id: 'mcp_tools.update_plugin_server_failed', defaultMessage: 'Failed to update plugin server'}),
                     );
+                }).
+                finally(() => {
+                    setSavingPluginIDs((prevIDs) => {
+                        const next = new Set(prevIDs);
+                        next.delete(pluginID);
+                        return next;
+                    });
                 });
             return;
         }
@@ -333,6 +346,7 @@ const MCPToolsViewer = ({mcpConfig, onConfigChange, toolsData, toolsError, onRef
                 {toolsData && toolsData.servers.length > 0 && (
                     <ServersList>
                         {toolsData.servers.map((server, index) => {
+                            const pluginID = server.serverType === 'plugin' ? pluginIDFromServerOrigin(server.url) : '';
                             return (
                                 <MCPServerToolRow
 
@@ -340,6 +354,7 @@ const MCPToolsViewer = ({mcpConfig, onConfigChange, toolsData, toolsError, onRef
                                     key={`${index}:${server.name}:${server.url}`}
                                     server={server}
                                     serverConfig={findServerConfig(server)}
+                                    saving={Boolean(pluginID && savingPluginIDs.has(pluginID))}
                                     onServerConfigChange={(updatedConfig) =>
                                         handleServerConfigChange(server, updatedConfig)
                                     }
