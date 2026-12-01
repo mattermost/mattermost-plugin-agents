@@ -149,38 +149,6 @@ func SupportsModelLimitAutoDetect(svc llm.ServiceConfig) bool {
 	}
 }
 
-// ModelListingIdentity captures every ServiceConfig field that determines
-// which upstream provider, endpoint, and model catalog FetchModelsForService
-// queries. Backfills and model-override lookups bind fetched metadata to this
-// identity so a concurrent edit changing a service's endpoint, type, or
-// credentials cannot apply limits from the previous upstream.
-type ModelListingIdentity struct {
-	ID                    string
-	Type                  string
-	APIURL                string
-	APIKey                string
-	OrgID                 string
-	Region                string
-	VertexProjectID       string
-	VertexProjectNumber   string
-	VertexAuthCredentials string
-}
-
-// ServiceModelListingIdentity extracts the model-listing identity of svc.
-func ServiceModelListingIdentity(svc llm.ServiceConfig) ModelListingIdentity {
-	return ModelListingIdentity{
-		ID:                    svc.ID,
-		Type:                  svc.Type,
-		APIURL:                svc.APIURL,
-		APIKey:                svc.APIKey,
-		OrgID:                 svc.OrgID,
-		Region:                svc.Region,
-		VertexProjectID:       svc.VertexProjectID,
-		VertexProjectNumber:   svc.VertexProjectNumber,
-		VertexAuthCredentials: svc.VertexAuthCredentials,
-	}
-}
-
 // FindModelTokenLimits returns the reported input and output token limits for
 // model from a fetched model list. Matching prefers exact ID, then matches
 // after stripping a leading provider/ prefix, then case-insensitive equality.

@@ -14,11 +14,17 @@ import (
 )
 
 // NewFromServiceConfig creates an agent's LLM that owns its Bifrost client, so
-// the caller shuts it down.
+// the caller shuts it down. Lazy provider model-list fetching is disabled here
+// because existing unit tests pass offline fake keys or POST-only test servers;
+// lazy limit resolution is tested directly through NewServiceClient.
 func NewFromServiceConfig(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig) (*LLM, error) {
 	service, err := NewServiceClient(serviceConfig, fallbackServices)
 	if err != nil {
 		return nil, err
+	}
+	if service.model.limitResolver != nil {
+		service.model.limitResolver.shutdown()
+		service.model.limitResolver = nil
 	}
 	agent, err := service.ForAgent(botConfig)
 	if err != nil {
@@ -383,40 +389,6 @@ func TestForAgentSharesServiceClient(t *testing.T) {
 	assert.Equal(t, "claude-sonnet-4-6", serviceLLM.defaultModel, "ForAgent must not change the service LLM")
 	assert.Empty(t, serviceLLM.enabledNativeTools)
 	assert.False(t, serviceLLM.reasoningEnabled)
-}
-
-func TestForAgentOverridesTokenLimitsWithoutMutatingService(t *testing.T) {
-	service := llm.ServiceConfig{
-		ID:               "svc-compat",
-		Type:             llm.ServiceTypeOpenAICompatible,
-		APIURL:           "http://localhost:8000/v1",
-		DefaultModel:     "small-model",
-		InputTokenLimit:  8192,
-		OutputTokenLimit: 2048,
-	}
-	client, err := NewServiceClient(service, nil)
-	require.NoError(t, err)
-	defer client.Shutdown()
-
-	overrideAgent, err := client.ForAgent(llm.BotConfig{
-		Model: "large-model",
-	}, ModelTokenLimits{
-		InputTokenLimit:  131072,
-		OutputTokenLimit: 16384,
-	})
-	require.NoError(t, err)
-
-	defaultAgent, err := client.ForAgent(llm.BotConfig{})
-	require.NoError(t, err)
-
-	assert.Equal(t, 131072, overrideAgent.InputTokenLimit())
-	assert.Equal(t, 16384, overrideAgent.OutputTokenLimit())
-	assert.Equal(t, 16384, overrideAgent.GetDefaultConfig().MaxGeneratedTokens)
-
-	assert.Equal(t, 8192, client.LLM().InputTokenLimit(), "service LLM input limit must stay unchanged")
-	assert.Equal(t, 2048, client.LLM().OutputTokenLimit(), "service LLM output limit must stay unchanged")
-	assert.Equal(t, 8192, defaultAgent.InputTokenLimit())
-	assert.Equal(t, 2048, defaultAgent.OutputTokenLimit())
 }
 
 func TestNewFromServiceConfigNorthFallbackCompatibility(t *testing.T) {

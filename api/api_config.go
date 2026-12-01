@@ -307,8 +307,6 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		return
 	}
 
-	a.tokenLimitBackfiller.Schedule(saved.Services)
-
 	c.JSON(http.StatusOK, adminConfigResponse(saved))
 }
 

@@ -9,7 +9,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"sync"
 	"sync/atomic"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
@@ -122,8 +121,6 @@ type UpdateListener func()
 
 type Container struct {
 	cfg       atomic.Pointer[Config]
-	stateMu   sync.Mutex
-	gen       uint64
 	listeners []UpdateListener
 }
 
@@ -241,18 +238,7 @@ func (c *Container) SettingsAccess() SettingsAccess {
 }
 
 func (c *Container) RegisterUpdateListener(listener UpdateListener) {
-	c.stateMu.Lock()
 	c.listeners = append(c.listeners, listener)
-	c.stateMu.Unlock()
-}
-
-// Generation returns the current monotonically increasing configuration update
-// generation. Callers that perform asynchronous DB updates can pair it with
-// UpdateIfGeneration to avoid overwriting a newer runtime configuration.
-func (c *Container) Generation() uint64 {
-	c.stateMu.Lock()
-	defer c.stateMu.Unlock()
-	return c.gen
 }
 
 func (c *Container) EmbeddingSearchConfig() embeddings.EmbeddingSearchConfig {
@@ -282,40 +268,11 @@ func (c *Container) Update(newConfig *Config) {
 	if err != nil {
 		panic(err)
 	}
-	c.stateMu.Lock()
-	c.gen++
 	c.cfg.Store(clone)
-	listeners := slices.Clone(c.listeners)
-	c.stateMu.Unlock()
 
-	for _, listener := range listeners {
+	for _, listener := range c.listeners {
 		listener()
 	}
-}
-
-// UpdateIfGeneration replaces the current configuration and notifies all
-// listeners only when no other update has landed since expectedGen was
-// observed. Returns true when newConfig was applied, false when the container
-// has already moved past expectedGen.
-func (c *Container) UpdateIfGeneration(expectedGen uint64, newConfig *Config) bool {
-	clone, err := cloneConfig(newConfig)
-	if err != nil {
-		panic(err)
-	}
-	c.stateMu.Lock()
-	if c.gen != expectedGen {
-		c.stateMu.Unlock()
-		return false
-	}
-	c.gen++
-	c.cfg.Store(clone)
-	listeners := slices.Clone(c.listeners)
-	c.stateMu.Unlock()
-
-	for _, listener := range listeners {
-		listener()
-	}
-	return true
 }
 
 // StorePersistedConfigWithoutNotify updates in-memory configuration from a value read back from
@@ -327,10 +284,7 @@ func (c *Container) StorePersistedConfigWithoutNotify(newConfig *Config) error {
 	if err != nil {
 		return err
 	}
-	c.stateMu.Lock()
-	c.gen++
 	c.cfg.Store(clone)
-	c.stateMu.Unlock()
 	return nil
 }
 

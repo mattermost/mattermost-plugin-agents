@@ -30,8 +30,7 @@ A service is valid only when its required provider fields are filled in (see [Pr
 For models whose limits the provider reports (including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`), Mattermost detects and fills in the input and output limits automatically:
 
 - In the UI, detected fields are filled in, disabled, and marked **Auto-detected from provider**. The two limits are detected separately, so one can be automatic while the other stays editable. For an unknown or custom model, the fields are editable, and Mattermost uses the values you save. If you switch back from an auto-detected model to a custom one, Mattermost restores your earlier manual values.
-- When a service is saved through the admin API or automation (such as Terraform) with `tokenLimit` or `outputTokenLimit` left at `0`, the server detects any limits the provider reports for the default model and writes them back to the stored service configuration.
-- When an agent overrides the service's default model with a different model, the server resolves that model's reported limits for that agent so truncation and output caps match the overridden model's window.
+- At runtime, when a service is configured with `tokenLimit` or `outputTokenLimit` left at `0` (for example through the admin API or Terraform), or when an agent overrides the service's default model with a different model, the server lazily queries the provider's model list once per service client and applies any reported limits for that model. If the provider does not report a limit or is unreachable, Mattermost falls back to the service's configured limit (`0` when unset).
 
 ## Responses API
 

@@ -89,9 +89,6 @@ func (a *botAccounts) create(bot *model.Bot) (*model.Bot, *model.AppError) {
 	defer a.mu.Unlock()
 	created := bot.Clone()
 	created.UserId = model.NewId()
-	if created.OwnerId == "" {
-		created.OwnerId = botOwnerID
-	}
 	a.byUserID[created.UserId] = created
 	return created.Clone(), nil
 }

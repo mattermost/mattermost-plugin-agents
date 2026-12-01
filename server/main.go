@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -650,10 +649,6 @@ func (p *Plugin) OnActivate() error {
 	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)
 	apiService.SetDictationService(p.dictationService)
 
-	tokenLimitBackfiller := api.NewTokenLimitBackfiller(p.store, &p.configuration, p, &pluginAPI.Log)
-	apiService.SetTokenLimitBackfiller(tokenLimitBackfiller)
-	go p.backfillServiceTokenLimitsOnActivate(tokenLimitBackfiller)
-
 	// Apply OpenTelemetry config now and re-apply on every config change so
 	// admins don't need to restart the plugin to switch modes.
 	p.applyTelemetryConfig()
@@ -721,59 +716,6 @@ type telemetryOTLPSettings struct {
 	endpoint string
 	tls      bool
 	headers  string
-}
-
-// backfillServiceTokenLimitsOnActivate runs a one-shot cluster-coordinated
-// backfill for existing services with unset (0) token limits (for example
-// services provisioned headlessly before this release). It runs off the
-// activation critical path so a slow or unreachable provider never blocks boot.
-func (p *Plugin) backfillServiceTokenLimitsOnActivate(backfiller *api.TokenLimitBackfiller) {
-	p.backfillServiceTokenLimits(backfiller, p.store)
-}
-
-func (p *Plugin) backfillServiceTokenLimits(backfiller *api.TokenLimitBackfiller, configStore api.ConfigStore) {
-	ctx := lifecycle.Context()
-	if ctx.Err() != nil {
-		return
-	}
-	if !api.HasServicesNeedingTokenLimitBackfill(p.configuration.GetServices()) {
-		return
-	}
-	mtx, err := cluster.NewMutex(p.API, "ai_token_limit_backfill")
-	if err != nil {
-		p.pluginAPI.Log.Warn("Failed to create token limit backfill cluster mutex", "error", err.Error())
-		return
-	}
-	mtx.Lock()
-	defer mtx.Unlock()
-	if ctx.Err() != nil {
-		return
-	}
-
-	// Re-read from the database under the cluster lock so a follower node skips
-	// services the leader already backfilled. When Backfill makes no write,
-	// reload the latest DB config into memory so a follower that missed the
-	// leader's cluster event during OnActivate still converges.
-	dbCfg, err := configStore.GetConfig()
-	if err != nil || dbCfg == nil {
-		return
-	}
-	if backfiller.Backfill(ctx, dbCfg.Services) {
-		return
-	}
-	for range 3 {
-		gen := p.configuration.Generation()
-		latestCfg, err := configStore.GetConfig()
-		if err != nil || latestCfg == nil {
-			return
-		}
-		if reflect.DeepEqual(p.configuration.GetServices(), latestCfg.Services) {
-			return
-		}
-		if p.configuration.UpdateIfGeneration(gen, latestCfg) {
-			return
-		}
-	}
 }
 
 // applyAgentVersionRetention applies the configured number of agent versions
