@@ -28,7 +28,9 @@ jest.mock('@/mm_webapp', () => {
         ThreadViewer: (props: Record<string, unknown>) => {
             mockThreadViewerProps(props);
             const renderSend = props.renderSendButton as (b: React.ReactNode) => React.ReactNode;
-            return ReactActual.createElement('div', {'data-testid': 'thread-viewer'},
+            const {AgentChatSurfaceContext} = jest.requireActual('./agent_chat_surface_context');
+            const surface = ReactActual.useContext(AgentChatSurfaceContext) as {composerStop?: boolean};
+            return ReactActual.createElement('div', {'data-testid': 'thread-viewer', 'data-composer-stop': String(Boolean(surface.composerStop))},
                 ReactActual.createElement('div', {'data-testid': 'comment-create'},
                     ReactActual.createElement('textarea', {'data-testid': 'textbox', onKeyDown: mockHostKeyDown})),
                 renderSend(ReactActual.createElement('button', {'data-testid': 'host-send'}, 'send')));
@@ -297,6 +299,28 @@ describe('AgentChatThreadView', () => {
             );
             expect(screen.getByTestId('host-send')).toBeTruthy();
             expect(screen.queryByTestId('StopGeneratingButton')).toBeNull();
+        });
+
+        test('posts get their own Stop back once nothing generates (reload or reconnect mid-stream)', () => {
+            generatingNow();
+            const view = () => (
+                <Provider store={store}>
+                    <AgentChatThreadView
+                        rootId='root1'
+                        agentName='Matty'
+                        layout='panel'
+                        isThreadView={false}
+                        testId='thread-pane'
+                    />
+                </Provider>
+            );
+            const {rerender} = render(view());
+            expect(screen.getByTestId('thread-viewer').getAttribute('data-composer-stop')).toBe('true');
+
+            mockGenerating = false;
+            mockPostId = '';
+            rerender(view());
+            expect(screen.getByTestId('thread-viewer').getAttribute('data-composer-stop')).toBe('false');
         });
 
         test('Enter in the textbox is blocked from the host while generating, Shift+Enter is not', () => {

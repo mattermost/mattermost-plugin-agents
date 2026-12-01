@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useIntl} from 'react-intl';
 import styled, {keyframes} from 'styled-components';
 
@@ -62,9 +62,16 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     // remove send.
     // Sticky: once the composer has shown Stop, posts keep dropping theirs, so the post's Stop does
     // not flash back between the click and the cancel event.
-    // Keyed by thread, so a view reused for another thread starts without it.
+    // Keyed by thread, so a view reused for another thread starts without it. Cleared once nothing
+    // generates (the run ended, or a reload or reconnect emptied the live set), so a post that is
+    // still streaming then gets its own Stop back.
     const [composerStopRoot, setComposerStopRoot] = useState('');
     const composerStop = composerStopRoot === rootId;
+    useEffect(() => {
+        if (!generating) {
+            setComposerStopRoot('');
+        }
+    }, [generating]);
     const markComposerStop = useCallback(() => setComposerStopRoot(rootId), [rootId]);
     const surface = useMemo(() => ({...AGENT_CHAT_SURFACE, composerStop}), [composerStop]);
 
