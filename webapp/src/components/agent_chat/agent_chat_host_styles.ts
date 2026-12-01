@@ -232,8 +232,9 @@ export const hostComposerInset = (inset: string) => css`
 `;
 
 // The widths above a phone, where the plugin places the host reply composer. On a phone the host
-// sets the composer's inset, width and bottom space itself (an empty agent composer is an inset
-// card; once it has content it runs edge to edge), so the plugin leaves them alone there.
+// sets the composer's inset, width and bottom space itself (a new-chat composer stays an inset
+// card; an established chat's docked reply composer runs edge to edge), so the plugin leaves them
+// alone there.
 const ABOVE_PHONE = '@media (min-width: 769px)';
 
 // The ThreadViewer's reply composer, lined up with the posts above it: with a column it is capped,

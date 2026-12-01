@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useMemo, useRef} from 'react';
+import React, {useMemo, useRef} from 'react';
 import {useIntl} from 'react-intl';
 import styled, {keyframes} from 'styled-components';
 
@@ -9,12 +9,11 @@ import {ThreadViewer as UnstyledThreadViewer} from '@/mm_webapp';
 import {noMotionWhenReduced} from '@/components/llmbot_post/motion';
 
 import JumpToLatest from './jump_to_latest';
-import {useIsPostStopping, useIsThreadGenerating, useThreadGeneratingPostId, useThreadStopState} from './use_thread_generating';
+import {useIsThreadGenerating, useThreadStopState} from './use_thread_generating';
 import {useThreadProfiles} from './use_thread_profiles';
 import {useThreadScroll} from './use_thread_scroll';
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from './agent_chat_surface_context';
 import {CHAT_CONTENT_MAX_WIDTH, hostThreadChatStyles} from './agent_chat_host_styles';
-import {AGENT_HIDDEN_COMPOSER_CONTROLS} from './host_composer_controls';
 import type {AgentNewChatLayout} from './agent_new_chat';
 
 interface AgentChatThreadViewProps {
@@ -50,18 +49,12 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
     const viewerRef = useRef<HTMLDivElement>(null);
     const {scrolledUp, scrollToBottom, bottomInset} = useThreadScroll(viewerRef);
     const generating = useIsThreadGenerating(rootId);
+    const {canStop, stop, failed: stopFailed} = useThreadStopState(rootId);
 
-    const focusTextbox = useCallback(() => {
-        viewerRef.current?.querySelector<HTMLElement>('textarea, [role="textbox"]')?.focus();
-    }, []);
-    const {canStop, stop, failed: stopFailed} = useThreadStopState(rootId, focusTextbox);
-
-    // Posts drop their own Stop only while the composer actually offers one (or a stop is in
-    // flight), never merely because the host supports it: after a reload or reconnect mid-stream
-    // nothing is tracked as generating yet, and the post's Stop is then the only one.
-    const stoppingPostId = useThreadGeneratingPostId(rootId);
-    const stopInFlight = useIsPostStopping(stoppingPostId);
-    const composerStop = Boolean(window.WebappUtils?.editor?.supportsAgentComposerStop) && (canStop || stopInFlight);
+    // Posts drop their own Stop only while the composer actually offers one: after a reload or
+    // reconnect mid-stream nothing is tracked as generating yet, and the post's Stop is then the
+    // only one. (While a stop is in flight, LLMBotPost already hides its Stop via isStopping.)
+    const composerStop = Boolean(window.WebappUtils?.editor?.supportsAgentComposerStop) && canStop;
     const surface = useMemo(() => ({...AGENT_CHAT_SURFACE, composerStop}), [composerStop]);
 
     // The host reply composer's @mention list needs the posters' profiles.
@@ -90,13 +83,13 @@ const AgentChatThreadView = ({rootId, agentName, layout, isThreadView, testId, v
 
                         // Host agent mode, forwarded to the reply composer. Older servers ignore these props.
                         agentMode={true}
-                        hiddenControls={AGENT_HIDDEN_COMPOSER_CONTROLS}
                         {...(canStop ? {onStop: stop} : {})}
                     />
                     {stopFailed && (
                         <StopError
                             role='alert'
                             $bottomInset={bottomInset}
+                            $scrolledUp={scrolledUp}
                             data-testid='stop-generating-error'
                         >
                             {intl.formatMessage({defaultMessage: 'Could not stop the response. Try again.'})}
@@ -124,10 +117,11 @@ const ThreadViewer = UnstyledThreadViewer && styled(UnstyledThreadViewer)`
     height: 100%;
 `;
 
-const StopError = styled.div<{$bottomInset: number}>`
+const StopError = styled.div<{$bottomInset: number; $scrolledUp: boolean}>`
     position: absolute;
+    z-index: 10;
     right: var(--spacing-m);
-    bottom: calc(${({$bottomInset}) => $bottomInset}px + var(--spacing-m));
+    bottom: calc(${({$bottomInset}) => $bottomInset}px + ${({$scrolledUp}) => ($scrolledUp ? '56px' : 'var(--spacing-m)')});
     padding: var(--spacing-xs) var(--spacing-s);
     border-radius: var(--radius-s);
     background: var(--error-text);

@@ -732,7 +732,7 @@ test.describe('Agents product view', () => {
         await reply.press('Enter');
 
         const stoppedPost = thread.getByTestId('llm-bot-post').last();
-        const stop = stoppedPost.getByTestId('stop-generating-button');
+        const stop = thread.getByTestId('StopGeneratingButton').or(stoppedPost.getByTestId('stop-generating-button'));
         await expect(stop).toBeVisible({timeout: 30000});
         await stop.click();
 

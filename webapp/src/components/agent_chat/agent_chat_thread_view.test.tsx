@@ -8,7 +8,6 @@ import {act, fireEvent, render, screen} from '@testing-library/react';
 
 import {AgentChatSurfaceContext} from './agent_chat_surface_context';
 import AgentChatThreadView from './agent_chat_thread_view';
-import {AGENT_HIDDEN_COMPOSER_CONTROLS} from './host_composer_controls';
 import {clearGeneratingPosts, recordPostUpdate} from './use_thread_generating';
 
 const mockGetProfilesByIds = jest.fn();
@@ -122,17 +121,25 @@ describe('AgentChatThreadView', () => {
         expect(event.defaultPrevented).toBe(true);
     });
 
-    test('shows the jump-to-latest pill when scrolled up and hides it back at the bottom', async () => {
+    test('shows the jump-to-latest pill with responding state when scrolled up, scrolls on click, and hides at bottom', async () => {
+        act(() => emitUpdate('reply1', 'start'));
         renderView();
-        const scroller = addScroller(100);
+        const scroller = addScroller(0);
         const pill = () => screen.getByTestId('jump-to-latest');
-
-        expect(pill().getAttribute('data-visible')).toBe('false');
 
         await act(async () => {
             fireEvent.scroll(scroller);
         });
         expect(pill().getAttribute('data-visible')).toBe('true');
+        expect(pill().querySelector('button')?.getAttribute('data-responding')).toBe('true');
+
+        act(() => emitUpdate('reply1', 'end'));
+        expect(pill().getAttribute('data-visible')).toBe('true');
+        const button = screen.getByRole('button', {name: 'Scroll to the latest message'});
+        expect(button.getAttribute('data-responding')).toBe('false');
+
+        fireEvent.click(button);
+        expect(scroller.scrollTo).toHaveBeenCalledWith({top: 1000, behavior: 'smooth'});
 
         scroller.scrollTop = 600;
         await act(async () => {
@@ -153,7 +160,6 @@ describe('AgentChatThreadView', () => {
             isThreadView,
             inputPlaceholder: placeholder,
             agentMode: true,
-            hiddenControls: AGENT_HIDDEN_COMPOSER_CONTROLS,
         }));
     });
 
@@ -205,7 +211,7 @@ describe('AgentChatThreadView', () => {
             expect(screen.getByTestId('thread-viewer').getAttribute('data-composer-stop')).toBe('false');
         });
 
-        test('passes onStop while generating, cancels once on click, and refocuses the textbox', async () => {
+        test('passes onStop while generating and cancels once on click', async () => {
             renderView();
             expect(screen.getByTestId('host-send')).toBeTruthy();
 
@@ -218,7 +224,6 @@ describe('AgentChatThreadView', () => {
 
             expect(mockDoStopGenerating).toHaveBeenCalledTimes(1);
             expect(mockDoStopGenerating).toHaveBeenCalledWith('reply1');
-            expect(document.activeElement).toBe(screen.getByTestId('textbox'));
             expect(screen.getByTestId('host-send')).toBeTruthy();
         });
 
