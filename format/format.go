@@ -832,9 +832,9 @@ func WriteFileDescriptor(w *strings.Builder, entry FileDescriptorEntry) {
 // so the model can reference it in tools that accept Mattermost file IDs.
 func InlineFileContent(fileInfo *model.FileInfo, content string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "File Name: %s\n", fileInfo.Name)
-	if fileInfo.Id != "" {
-		fmt.Fprintf(&b, "File ID: %s\n", fileInfo.Id)
+	fmt.Fprintf(&b, "File Name: %s\n", sanitizeAttachmentName(fileInfo.Name))
+	if id := sanitizeAttachmentName(fileInfo.Id); id != "" {
+		fmt.Fprintf(&b, "File ID: %s\n", id)
 	}
 	fmt.Fprintf(&b, "Content: %s", content)
 	return b.String()
