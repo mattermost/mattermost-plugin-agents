@@ -208,16 +208,19 @@ const paddedRows = css`
 //     the message box, which the host pads 24px on each side (advanced_text_editor.scss), and
 //     `.AdvancedTextEditor__footer` (footer.tsx, the same 24px), the help and error line under it.
 //     The plugin sets that side padding to its own column's.
-// - components/file_drop_zone: the host's published FileDropZone (window.WebappUtils.components),
-//     which AgentChatDropZone renders, because the host composer binds its own drop target by a
-//     page-level selector that does not exist in the plugin's views.
+// - components/file_upload/file_upload.tsx: the composer's hidden `input[type="file"]`. The plugin's
+//     drop zone hands dropped files to it (AgentChatDropZone), because the host binds its own drop
+//     target by a page-level selector that does not exist in the plugin's views.
 
 // The wrapper classes the host gives the channel composer (channel_view.tsx).
 export const HOST_COMPOSER_CONTAINER_CLASS = 'post-create__container AdvancedTextEditor__ctr';
 
 // The host reply composer under a thread (create_comment.tsx).
-export const HOST_REPLY_COMPOSER_SELECTOR = "[data-testid='comment-create']";
-const HOST_REPLY_COMPOSER = HOST_REPLY_COMPOSER_SELECTOR;
+const HOST_REPLY_COMPOSER = "[data-testid='comment-create']";
+
+// The file input of a host composer in the plugin's views: the reply composer's (its wrapper is a
+// `.post-create__container` too) or the new-chat composer's. Not an edited post's editor.
+export const HOST_COMPOSER_FILE_INPUT_SELECTOR = ".post-create__container input[type='file']";
 
 // Sets the host composer's side inset (the message box row and the line under it). Interpolate
 // inside a plugin-owned container that holds a host composer.

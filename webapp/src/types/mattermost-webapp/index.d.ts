@@ -40,16 +40,9 @@ declare global {
                 isPopoutWindow?: () => boolean;
             };
 
-            // Published host components; absent on older hosts.
-            components?: {
-
-                // Makes the surface a drop target for the composer inside it, with the channels'
-                // overlay.
-                FileDropZone?: React.ComponentType<{
-                    children: React.ReactNode;
-                    overlayType?: 'center' | 'right';
-                    testId?: string;
-                }>;
+            // Published host editor utilities; supportsAgentComposerStop is absent on older hosts.
+            editor?: {
+                supportsAgentComposerStop?: boolean;
             };
         };
         PostUtils?: {
