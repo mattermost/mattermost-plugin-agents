@@ -1,0 +1,230 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import React from 'react';
+import styled from 'styled-components';
+import {FormattedMessage, useIntl} from 'react-intl';
+import {useSelector} from 'react-redux';
+
+import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
+import {Tag} from '@mattermost/compass-ui/components/tag';
+import {GlobalState} from '@mattermost/types/store';
+
+import {ToolCall} from '../../tool_types';
+import ToolCard from '../../tool_card';
+import ToolCardShell, {RichCardProps} from '../tool_card_shell';
+
+import {isAwaitingDecision} from '../posts/common';
+
+const UploadPreview = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-sm, 8px);
+    margin-top: var(--spacing-sm, 8px);
+`;
+
+const SummaryGrid = styled.dl`
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--spacing-xs, 4px) var(--spacing-md, 12px);
+    margin: 0;
+    padding: var(--spacing-sm, 8px) var(--spacing-md, 12px);
+    border-radius: 4px;
+    background: rgba(var(--center-channel-color-rgb), 0.04);
+    font-size: 13px;
+    line-height: 18px;
+`;
+
+const FieldLabel = styled.dt`
+    font-weight: 600;
+    color: rgba(var(--center-channel-color-rgb), 0.72);
+    white-space: nowrap;
+`;
+
+const FieldValue = styled.dd`
+    margin: 0;
+    color: var(--center-channel-color);
+    word-break: break-all;
+`;
+
+const DestinationRow = styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-xs, 6px);
+`;
+
+const HostName = styled.strong`
+    font-weight: 600;
+    color: var(--center-channel-color);
+`;
+
+const URLDetail = styled.div`
+    margin-top: 2px;
+    font-size: 12px;
+    color: rgba(var(--center-channel-color-rgb), 0.64);
+    word-break: break-all;
+`;
+
+const HeaderChips = styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-xs, 4px);
+`;
+
+interface ParsedUploadArgs {
+    fileId: string;
+    url: string;
+    host: string;
+    method: string;
+    mode: string;
+    filename?: string;
+    headerNames: string[];
+}
+
+function parseUploadArgs(args: ToolCall['arguments']): ParsedUploadArgs | null {
+    if (args == null || typeof args !== 'object' || Array.isArray(args)) {
+        return null;
+    }
+    const obj = args as {[key: string]: unknown};
+    if (typeof obj.file_id !== 'string' || obj.file_id.trim() === '') {
+        return null;
+    }
+    if (typeof obj.url !== 'string' || obj.url.trim() === '') {
+        return null;
+    }
+    let parsedURL: URL;
+    try {
+        parsedURL = new URL(obj.url.trim());
+    } catch {
+        return null;
+    }
+    if (!parsedURL.hostname) {
+        return null;
+    }
+
+    const method = typeof obj.method === 'string' && obj.method.trim() !== '' ?
+        obj.method.trim().toUpperCase() :
+        'POST';
+    const mode = typeof obj.mode === 'string' && obj.mode.trim() !== '' ?
+        obj.mode.trim().toLowerCase() :
+        'multipart';
+    const filename = typeof obj.filename === 'string' && obj.filename.trim() !== '' ?
+        obj.filename.trim() :
+        undefined; // eslint-disable-line no-undefined
+
+    const headerNames: string[] = [];
+    if (obj.headers != null && typeof obj.headers === 'object' && !Array.isArray(obj.headers)) {
+        for (const key of Object.keys(obj.headers as {[key: string]: unknown}).sort()) {
+            const trimmed = key.trim();
+            if (trimmed !== '') {
+                headerNames.push(trimmed);
+            }
+        }
+    }
+
+    return {
+        fileId: obj.file_id.trim(),
+        url: `${parsedURL.origin}${parsedURL.pathname}`,
+        host: parsedURL.hostname,
+        method,
+        mode,
+        filename,
+        headerNames,
+    };
+}
+
+/**
+ * Approval card for UploadFileToURL: highlights that a Mattermost file will be
+ * sent to an external HTTPS host, shows the file, destination host/path, HTTP
+ * method/encoding, and header names (never raw auth tokens).
+ */
+const UploadFileToURLCard: React.FC<RichCardProps> = (props) => {
+    const intl = useIntl();
+    const parsed = parseUploadArgs(props.tool.arguments);
+    const awaiting = isAwaitingDecision(props.tool);
+
+    const fileInfo = useSelector((state: GlobalState) => {
+        if (!parsed) {
+            return null;
+        }
+        return state.entities?.files?.files?.[parsed.fileId] ?? null;
+    });
+
+    if (!parsed || !awaiting) {
+        return <ToolCard {...props}/>;
+    }
+
+    const displayFilename = parsed.filename || fileInfo?.name;
+
+    return (
+        <ToolCardShell {...props}>
+            <UploadPreview>
+                <SectionNotice
+                    type='warning'
+                    title={intl.formatMessage({
+                        id: 'ai.tool_call.upload_file_to_url.warning_title',
+                        defaultMessage: 'External file upload',
+                    })}
+                    description={intl.formatMessage({
+                        id: 'ai.tool_call.upload_file_to_url.warning_text',
+                        defaultMessage: 'Approving this action sends the Mattermost file below to {host}.',
+                    }, {host: parsed.host})}
+                />
+                <SummaryGrid>
+                    <FieldLabel>
+                        <FormattedMessage
+                            id='ai.tool_call.upload_file_to_url.file_label'
+                            defaultMessage='File'
+                        />
+                    </FieldLabel>
+                    <FieldValue>
+                        {displayFilename ? `${displayFilename} (${parsed.fileId})` : parsed.fileId}
+                    </FieldValue>
+
+                    <FieldLabel>
+                        <FormattedMessage
+                            id='ai.tool_call.upload_file_to_url.destination_label'
+                            defaultMessage='Destination'
+                        />
+                    </FieldLabel>
+                    <FieldValue>
+                        <DestinationRow>
+                            <HostName>{parsed.host}</HostName>
+                            <Tag
+                                type='info'
+                                size='x-small'
+                                label={`${parsed.method} · ${parsed.mode}`}
+                            />
+                        </DestinationRow>
+                        <URLDetail>{parsed.url}</URLDetail>
+                    </FieldValue>
+
+                    {parsed.headerNames.length > 0 && (
+                        <>
+                            <FieldLabel>
+                                <FormattedMessage
+                                    id='ai.tool_call.upload_file_to_url.headers_label'
+                                    defaultMessage='Headers'
+                                />
+                            </FieldLabel>
+                            <FieldValue>
+                                <HeaderChips>
+                                    {parsed.headerNames.map((name) => (
+                                        <Tag
+                                            key={name}
+                                            size='x-small'
+                                            label={name}
+                                        />
+                                    ))}
+                                </HeaderChips>
+                            </FieldValue>
+                        </>
+                    )}
+                </SummaryGrid>
+            </UploadPreview>
+        </ToolCardShell>
+    );
+};
+
+export default UploadFileToURLCard;

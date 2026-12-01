@@ -334,4 +334,51 @@ describe('shell features on routed cards', () => {
         expect(screen.getByText(/!\[img\]/)).not.toBeNull();
         expect(container.querySelector('img')).toBeNull();
     });
+
+    test('routes pending UploadFileToURL to approval card with host, file, and redacted header names', () => {
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Pending,
+            arguments: {
+                file_id: 'file12345678901234567890ab',
+                url: 'https://api.media.atlassian.com/file/binary?collection=jira&token=secretquery',
+                method: 'PUT',
+                mode: 'binary',
+                filename: 'bug-shot.png',
+                headers: {
+                    Authorization: 'Bearer SUPER_SECRET_TOKEN',
+                    'X-Atlassian-Token': 'no-check',
+                },
+            },
+        }));
+
+        expect(screen.getByText('External file upload')).not.toBeNull();
+        expect(screen.getByText('api.media.atlassian.com')).not.toBeNull();
+        expect(screen.getByText('PUT · binary')).not.toBeNull();
+        expect(screen.getByText('bug-shot.png (file12345678901234567890ab)')).not.toBeNull();
+        expect(screen.getByText('https://api.media.atlassian.com/file/binary')).not.toBeNull();
+        expect(screen.getByText('Authorization')).not.toBeNull();
+        expect(screen.getByText('X-Atlassian-Token')).not.toBeNull();
+        expect(screen.queryByText(/SUPER_SECRET_TOKEN/)).toBeNull();
+        expect(screen.queryByText(/secretquery/)).toBeNull();
+    });
+
+    test('UploadFileToURL falls back to generic card when arguments are redacted or already executed', () => {
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Pending,
+            arguments: undefined, // eslint-disable-line no-undefined
+        }));
+        expect(screen.queryByText('External file upload')).toBeNull();
+
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Success,
+            arguments: {
+                file_id: 'file12345678901234567890ab',
+                url: 'https://api.media.atlassian.com/file/binary',
+            },
+        }));
+        expect(screen.queryByText('External file upload')).toBeNull();
+    });
 });
