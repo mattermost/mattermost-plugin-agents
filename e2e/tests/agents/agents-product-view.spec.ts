@@ -20,6 +20,7 @@ import {withDeadline} from 'helpers/deadline';
 import {buildTextResponse, TITLE_GENERATION_PROMPT_PREFIX} from 'helpers/aimock-fixtures';
 import MattermostContainer from 'helpers/mmcontainer';
 import {MattermostPage} from 'helpers/mm';
+import {showAgentDMAsMessages} from 'helpers/agent-dm-view';
 import {AIMOCK_BOT_NAME, AIMOCK_SERVICE_ID, RunAIMockContainer} from 'helpers/plugincontainer';
 
 const username = 'regularuser';
@@ -170,9 +171,22 @@ async function isListed(rootId: string): Promise<boolean> {
     return threads.some((t: {root_post_id: string}) => t.root_post_id === rootId);
 }
 
+// Ensures an agent's chat list in the sidebar is expanded (agents start collapsed when unset).
+async function ensureAgentChatsExpanded(page: Page, displayName = botDisplayName): Promise<void> {
+    const nav = sidebar(page);
+    const collapse = nav.getByRole('button', {name: `Collapse ${displayName} chats`});
+    const expand = nav.getByRole('button', {name: `Expand ${displayName} chats`});
+    await expect(collapse.or(expand)).toBeVisible({timeout: 30000});
+    if (await expand.isVisible()) {
+        await expand.click();
+    }
+    await expect(collapse).toBeVisible();
+}
+
 // Opens a sidebar row's actions menu, picks Archive chat, checks the confirmation sits above the
 // product chrome, and confirms. The row leaves the list.
 async function archiveFromSidebar(page: Page, rowTitle: string): Promise<void> {
+    await ensureAgentChatsExpanded(page);
     const list = sidebar(page).getByRole('list', {name: `${botDisplayName} chats`});
     const row = list.getByRole('listitem').filter({has: page.getByRole('button', {name: rowTitle, exact: true})});
     await expect(row).toHaveCount(1, {timeout: 60000});
@@ -305,6 +319,12 @@ test.describe('Agents product view', () => {
         const replyBox = (await reply.boundingBox())!;
         expect(replyBox.y + replyBox.height).toBeGreaterThan(paneBox.y + (paneBox.height * 0.8));
 
+        // Agents start collapsed when no expand/collapse preference is set; expanding reveals the thread.
+        const expand = sidebar(page).getByRole('button', {name: `Expand ${botDisplayName} chats`});
+        await expect(expand).toHaveAttribute('aria-expanded', 'false', {timeout: 30000});
+        await expect(sidebar(page).getByRole('list', {name: `${botDisplayName} chats`})).toHaveCount(0);
+        await expand.click();
+
         // The thread is listed under the agent (title may still be the placeholder).
         const threadList = sidebar(page).getByRole('list', {name: `${botDisplayName} chats`});
         await expect(threadList.getByRole('button', {name: new RegExp(`^(${THREAD_TITLE}|New chat)$`)})).toHaveCount(1, {timeout: 30000});
@@ -333,6 +353,7 @@ test.describe('Agents product view', () => {
         const rootId = await startChatViaUi(page, SIDEBAR_CHAT);
         await page.goto(threadUrl(rootId), {waitUntil: 'domcontentloaded'});
 
+        await ensureAgentChatsExpanded(page);
         const nav = sidebar(page);
         const threadRow = nav.getByRole('button', {name: SIDEBAR_CHAT.title, exact: true});
         await expect(threadRow).toBeVisible({timeout: 30000});
@@ -354,15 +375,20 @@ test.describe('Agents product view', () => {
         await expect(page).toHaveURL(new RegExp(`/agents/chat/${botUserId}/${rootId}$`));
         await expect(page.getByTestId('agent-chat-thread').getByText(SIDEBAR_CHAT.reply)).toBeVisible();
 
-        // Chevron collapses and expands the agent's thread list.
+        // Chevron collapses and expands the agent's thread list, and persists across reloads.
         const collapse = nav.getByRole('button', {name: `Collapse ${botDisplayName} chats`});
         await expect(collapse).toHaveAttribute('aria-expanded', 'true');
         await collapse.click();
         await expect(threadRow).toHaveCount(0);
         const expand = nav.getByRole('button', {name: `Expand ${botDisplayName} chats`});
         await expect(expand).toHaveAttribute('aria-expanded', 'false');
+        await page.reload({waitUntil: 'domcontentloaded'});
+        await expect(expand).toHaveAttribute('aria-expanded', 'false', {timeout: 30000});
+        await expect(threadRow).toHaveCount(0);
         await expand.click();
         await expect(threadRow).toBeVisible();
+        await page.reload({waitUntil: 'domcontentloaded'});
+        await expect(threadRow).toBeVisible({timeout: 30000});
 
         // Keyboard: rows are real buttons reachable and activatable without a mouse.
         await nav.getByRole('button', {name: 'All agents'}).focus();
@@ -501,6 +527,7 @@ test.describe('Agents product view', () => {
         await page.getByRole('button', {name: 'Save'}).click();
         expect((await renameResponse).status()).toBe(200);
         await expect(name).toHaveCount(0);
+        await ensureAgentChatsExpanded(page);
         await expect(sidebar(page).getByRole('button', {name: RENAMED_TITLE, exact: true})).toBeVisible({timeout: 15000});
         await expect(header.getByRole('heading', {level: 1, name: RENAMED_TITLE, exact: true})).toBeVisible();
 
@@ -521,6 +548,7 @@ test.describe('Agents product view', () => {
 
     test('header: Archive chat archives the open chat and lands on a new chat', async ({page}) => {
         const rootId = await startChatViaUi(page, HEADER_ARCHIVE_CHAT);
+        await ensureAgentChatsExpanded(page);
         await expect(sidebar(page).getByRole('button', {name: HEADER_ARCHIVE_CHAT.title, exact: true})).toBeVisible({timeout: 30000});
 
         // Archive chat is enabled once the agent's reply, which carries the conversation id, is in.
@@ -653,6 +681,9 @@ test.describe('Agents product view', () => {
         const rootId = await seedThread(DM_CHAT);
         await login(page);
         await page.goto(`${mattermost.url()}/${teamName}/messages/@${AIMOCK_BOT_NAME}`, {waitUntil: 'domcontentloaded'});
+
+        // Hosts with registerChannelViewComponent show the agent chat here (agent-dm-channel-view.spec.ts); this checks the plain messages.
+        await showAgentDMAsMessages(page, dmChannelId);
 
         const channelView = page.getByTestId('channel_view');
         const messages = channelView.getByTestId('post-message-text');
@@ -848,6 +879,7 @@ test.describe('Agents product view', () => {
         const busyUrl = page.url();
 
         // The wave shows on the chat's row while its agent is answering, open or not.
+        await ensureAgentChatsExpanded(page);
         const indicator = sidebar(page).getByTestId('thread-generating');
         await expect(indicator).toHaveCount(1);
 

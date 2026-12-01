@@ -969,6 +969,7 @@
   "psi3l9IN": "Direct Messages Only",
   "pxJK/O7q": "{count}+ versions",
   "q0NQff9B": "Optional token budget for Gemini thinking. When set this takes priority over the effort level and maps to thinkingConfig.thinkingBudget. Leave blank to use the effort level below.",
+  "q3U1Cn+5": "Opening chat…",
   "qC3gw/Z5": "Failed to load who has access to the Agents settings.",
   "qDwvZ4p3": "Unknown error",
   "qEk+07Pk": "Lets channel managers enable ambient auto-reply; each evaluated message costs an LLM call. Disabling stops ambient replies immediately while @mentions keep working.",
