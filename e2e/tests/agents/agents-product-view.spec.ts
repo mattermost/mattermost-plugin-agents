@@ -844,21 +844,22 @@ test.describe('Agents product view', () => {
         await expect(textbox).toBeEnabled({timeout: 30000});
         await expect(composer.locator('input[type="file"]')).toBeAttached({timeout: 30000});
 
+        // Host FileDropZone shipped in Mattermost 12.3; older servers use LegacyAgentChatDropZone.
+        // Drop the legacy branch once min_server_version moves past 12.3.
         const hasHostDropZone = await page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
-        test.skip(!hasHostDropZone, 'the host has no FileDropZone yet');
 
-        // A drop anywhere on the chat is handled by the host FileDropZone + FileUpload.
         const dataTransfer = await page.evaluateHandle(({name, body}) => {
             const dt = new DataTransfer();
             dt.items.add(new File([body], name, {type: 'text/plain'}));
             return dt;
         }, {name: ATTACH_FILE, body: 'attached from the product view'});
-        const zone = '#agent-chat-file-drop-zone';
+        const zone = hasHostDropZone ? '#agent-chat-file-drop-zone' : '[data-testid="agent-chat-file-drop-zone"]';
+        const overlay = hasHostDropZone ? page.locator(`${zone} .file-overlay`) : page.getByTestId('agent-chat-drop-overlay');
         await page.dispatchEvent(zone, 'dragenter', {dataTransfer});
-        await expect(page.locator(`${zone} .file-overlay`)).toBeVisible();
+        await expect(overlay).toBeVisible();
         await page.dispatchEvent(zone, 'dragover', {dataTransfer});
         await page.dispatchEvent(zone, 'drop', {dataTransfer});
-        await expect(page.locator(`${zone} .file-overlay`)).not.toBeVisible();
+        await expect(overlay).not.toBeVisible();
 
         // The host shows the file in its composer and finishes the upload before the message can go out.
         await expect(composer.locator('.file-preview__container')).toContainText(ATTACH_FILE, {timeout: 30000});

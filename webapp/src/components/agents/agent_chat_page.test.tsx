@@ -12,7 +12,7 @@ import manifest from '@/manifest';
 
 import {NEW_CHAT_GREETINGS} from '../agent_chat/agent_new_chat';
 
-import {lastAdvancedTextEditorProps} from '../../../tests/fake_advanced_text_editor';
+import {fakeAdvancedTextEditorUploads, lastAdvancedTextEditorProps} from '../../../tests/fake_advanced_text_editor';
 
 import AgentChatPage from './agent_chat_page';
 
@@ -251,7 +251,7 @@ describe('AgentChatPage', () => {
         expect(mockGetAIThreads).toHaveBeenCalledTimes(listLoads + 1);
     });
 
-    test('wraps the chat in the host FileDropZone when available, and renders without it on older hosts', async () => {
+    test('wraps the chat in the host FileDropZone when available (12.3+)', async () => {
         const originalWebappUtils = window.WebappUtils;
         const mockHostFileDropZone = jest.fn(({children, id, overlayType}: {children: React.ReactNode; id?: string; overlayType?: string}) => (
             <div
@@ -268,15 +268,40 @@ describe('AgentChatPage', () => {
             mockGetChannel.mockResolvedValue({id: 'dm1'});
             mockGetChannelMember.mockResolvedValue({channel_id: 'dm1', roles: 'channel_user'});
 
-            const first = renderPage(makeStore({bots: [makeBot('bot1', '')]}));
-            await screen.findByTestId('host-advanced-text-editor');
-            expect(document.getElementById('agent-chat-file-drop-zone')?.getAttribute('data-overlay-type')).toBe('center');
-            first.unmount();
-
-            window.WebappUtils = {} as any;
             renderPage(makeStore({bots: [makeBot('bot1', '')]}));
             await screen.findByTestId('host-advanced-text-editor');
-            expect(document.getElementById('agent-chat-file-drop-zone')).toBeNull();
+            expect(document.getElementById('agent-chat-file-drop-zone')?.getAttribute('data-overlay-type')).toBe('center');
+        } finally {
+            window.WebappUtils = originalWebappUtils;
+        }
+    });
+
+    test('falls back to the legacy drop zone on servers prior to 12.3 without FileDropZone', async () => {
+        const originalWebappUtils = window.WebappUtils;
+        window.WebappUtils = {} as any;
+        fakeAdvancedTextEditorUploads.length = 0;
+
+        try {
+            mockGetBotDirectChannel.mockResolvedValue('dm1');
+            mockGetChannel.mockResolvedValue({id: 'dm1'});
+            mockGetChannelMember.mockResolvedValue({channel_id: 'dm1', roles: 'channel_user'});
+            renderPage(makeStore({bots: [makeBot('bot1', '')]}));
+            const input = await screen.findByLabelText<HTMLInputElement>('Upload files');
+
+            let handed: unknown = null;
+            Object.defineProperty(input, 'files', {
+                configurable: true,
+                get: () => handed,
+                set: (v) => {
+                    handed = v;
+                },
+            });
+            const file = new File(['hi'], 'notes.txt', {type: 'text/plain'});
+            const dataTransfer = {types: ['Files'], files: [file], dropEffect: ''};
+            await act(async () => {
+                fireEvent.drop(screen.getByTestId('agent-chat-file-drop-zone'), {dataTransfer});
+            });
+            expect(fakeAdvancedTextEditorUploads).toEqual([[file]]);
         } finally {
             window.WebappUtils = originalWebappUtils;
         }

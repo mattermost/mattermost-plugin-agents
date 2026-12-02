@@ -35,6 +35,8 @@ async function setupTestPage(page: Page) {
     return {mmPage, aiPlugin};
 }
 
+// Host FileDropZone shipped in Mattermost 12.3; older servers use LegacyAgentChatDropZone.
+// Drop the legacy branch once min_server_version moves past 12.3.
 async function hostHasFileDropZone(page: Page) {
     return page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
 }
@@ -42,7 +44,7 @@ async function hostHasFileDropZone(page: Page) {
 test.describe('Agents RHS drag-and-drop file upload', () => {
     test('drops a file onto the RHS new chat, attaches it to the host composer and sends it with the message', async ({page}) => {
         const {aiPlugin} = await setupTestPage(page);
-        test.skip(!(await hostHasFileDropZone(page)), 'the host has no FileDropZone yet');
+        const hasHostDropZone = await hostHasFileDropZone(page);
 
         const rhs = aiPlugin.getRhsContainer();
         await expect(rhs).toBeVisible();
@@ -51,7 +53,8 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
         // The host composer offers attachments once the bot DM channel is ready.
         await aiPlugin.expectComposerUploadsReady(composer);
 
-        const zoneSelector = '#rhs-file-drop-zone';
+        const zoneSelector = hasHostDropZone ? '#rhs-file-drop-zone' : '[data-testid="rhs-file-drop-zone"]';
+        const overlay = hasHostDropZone ? rhs.locator(`${zoneSelector} .file-overlay`) : rhs.getByTestId('agent-chat-drop-overlay');
         const dataTransfer = await page.evaluateHandle(
             ({name, type, body}) => {
                 const dt = new DataTransfer();
@@ -62,14 +65,14 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
         );
 
         await page.dispatchEvent(zoneSelector, 'dragenter', {dataTransfer});
-        await expect(rhs.locator(`${zoneSelector} .file-overlay`)).toBeVisible();
+        await expect(overlay).toBeVisible();
         await page.dispatchEvent(zoneSelector, 'dragover', {dataTransfer});
         await page.dispatchEvent(zoneSelector, 'drop', {dataTransfer});
 
         // The drop zone hands the file to the host composer, which shows and uploads it.
         await expect(composer.locator('.file-preview__container')).toContainText('agents-dnd.txt', {timeout: 30000});
         await expect(composer.locator('.post-image__uploadingTxt')).toHaveCount(0, {timeout: 30000});
-        await expect(rhs.locator(`${zoneSelector} .file-overlay`)).not.toBeVisible();
+        await expect(overlay).not.toBeVisible();
 
         await aiPlugin.sendMessage('message with a dropped file');
 
@@ -81,16 +84,18 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
 
     test('a drag that carries no files shows no drop overlay', async ({page}) => {
         const {aiPlugin} = await setupTestPage(page);
-        test.skip(!(await hostHasFileDropZone(page)), 'the host has no FileDropZone yet');
+        const hasHostDropZone = await hostHasFileDropZone(page);
         const rhs = aiPlugin.getRhsContainer();
         await aiPlugin.expectComposerUploadsReady(rhs);
 
+        const zoneSelector = hasHostDropZone ? '#rhs-file-drop-zone' : '[data-testid="rhs-file-drop-zone"]';
+        const overlay = hasHostDropZone ? rhs.locator(`${zoneSelector} .file-overlay`) : rhs.getByTestId('agent-chat-drop-overlay');
         const dataTransfer = await page.evaluateHandle(() => {
             const dt = new DataTransfer();
             dt.setData('text/plain', 'just text');
             return dt;
         });
-        await page.dispatchEvent('#rhs-file-drop-zone', 'dragenter', {dataTransfer});
-        await expect(rhs.locator('#rhs-file-drop-zone .file-overlay')).not.toBeVisible();
+        await page.dispatchEvent(zoneSelector, 'dragenter', {dataTransfer});
+        await expect(overlay).not.toBeVisible();
     });
 });
