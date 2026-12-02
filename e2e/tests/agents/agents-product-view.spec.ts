@@ -853,7 +853,7 @@ test.describe('Agents product view', () => {
             dt.items.add(new File([body], name, {type: 'text/plain'}));
             return dt;
         }, {name: ATTACH_FILE, body: 'attached from the product view'});
-        const zone = hasHostDropZone ? '#agent-chat-file-drop-zone' : '[data-testid="agent-chat-file-drop-zone"]';
+        const zone = hasHostDropZone ? '.agent-chat-file-drop-zone' : '[data-testid="agent-chat-file-drop-zone"]';
         const overlay = hasHostDropZone ? page.locator(`${zone} .file-overlay`) : page.getByTestId('agent-chat-drop-overlay');
         await page.dispatchEvent(zone, 'dragenter', {dataTransfer});
         await expect(overlay).toBeVisible();

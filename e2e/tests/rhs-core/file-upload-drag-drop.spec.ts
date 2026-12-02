@@ -53,7 +53,7 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
         // The host composer offers attachments once the bot DM channel is ready.
         await aiPlugin.expectComposerUploadsReady(composer);
 
-        const zoneSelector = hasHostDropZone ? '#rhs-file-drop-zone' : '[data-testid="rhs-file-drop-zone"]';
+        const zoneSelector = hasHostDropZone ? '.rhs-file-drop-zone' : '[data-testid="rhs-file-drop-zone"]';
         const overlay = hasHostDropZone ? rhs.locator(`${zoneSelector} .file-overlay`) : rhs.getByTestId('agent-chat-drop-overlay');
         const dataTransfer = await page.evaluateHandle(
             ({name, type, body}) => {
@@ -88,7 +88,7 @@ test.describe('Agents RHS drag-and-drop file upload', () => {
         const rhs = aiPlugin.getRhsContainer();
         await aiPlugin.expectComposerUploadsReady(rhs);
 
-        const zoneSelector = hasHostDropZone ? '#rhs-file-drop-zone' : '[data-testid="rhs-file-drop-zone"]';
+        const zoneSelector = hasHostDropZone ? '.rhs-file-drop-zone' : '[data-testid="rhs-file-drop-zone"]';
         const overlay = hasHostDropZone ? rhs.locator(`${zoneSelector} .file-overlay`) : rhs.getByTestId('agent-chat-drop-overlay');
         const dataTransfer = await page.evaluateHandle(() => {
             const dt = new DataTransfer();

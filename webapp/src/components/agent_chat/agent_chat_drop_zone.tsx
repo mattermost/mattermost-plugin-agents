@@ -121,7 +121,7 @@ const AgentChatDropZone = ({children, testId, overlayType}: AgentChatDropZonePro
     return (
         <ZoneShell>
             <HostFileDropZone
-                id={testId}
+                className={testId}
                 overlayType={overlayType}
             >
                 {children}

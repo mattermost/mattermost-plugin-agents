@@ -251,11 +251,12 @@ describe('AgentChatPage', () => {
         expect(mockGetAIThreads).toHaveBeenCalledTimes(listLoads + 1);
     });
 
-    test('wraps the chat in the host FileDropZone when available (12.3+)', async () => {
+    test('wraps the chat in the host FileDropZone when available (12.3+) without setting a duplicate-prone id', async () => {
         const originalWebappUtils = window.WebappUtils;
-        const mockHostFileDropZone = jest.fn(({children, id, overlayType}: {children: React.ReactNode; id?: string; overlayType?: string}) => (
+        const mockHostFileDropZone = jest.fn(({children, id, className, overlayType}: {children: React.ReactNode; id?: string; className?: string; overlayType?: string}) => (
             <div
                 id={id}
+                className={className}
                 data-overlay-type={overlayType}
             >
                 {children}
@@ -268,9 +269,12 @@ describe('AgentChatPage', () => {
             mockGetChannel.mockResolvedValue({id: 'dm1'});
             mockGetChannelMember.mockResolvedValue({channel_id: 'dm1', roles: 'channel_user'});
 
-            renderPage(makeStore({bots: [makeBot('bot1', '')]}));
+            const {container} = renderPage(makeStore({bots: [makeBot('bot1', '')]}));
             await screen.findByTestId('host-advanced-text-editor');
-            expect(document.getElementById('agent-chat-file-drop-zone')?.getAttribute('data-overlay-type')).toBe('center');
+            const zone = container.querySelector('.agent-chat-file-drop-zone');
+            expect(zone).not.toBeNull();
+            expect(zone?.getAttribute('data-overlay-type')).toBe('center');
+            expect(zone?.getAttribute('id')).toBeNull();
         } finally {
             window.WebappUtils = originalWebappUtils;
         }
