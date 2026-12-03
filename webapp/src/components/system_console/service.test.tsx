@@ -583,3 +583,18 @@ describe('ServiceFields model list for a saved service', () => {
         expect(apiKey).toBe('typed-key');
     });
 });
+
+describe('ServiceFields default output token limit', () => {
+    it.each([
+        {type: 'anthropic', defaultModel: 'custom-claude'},
+        {type: 'bedrock', defaultModel: 'anthropic.claude-sonnet-4-6-v1:0'},
+    ])('defaults $type output token limit to 0 when provider does not report one', async ({type, defaultModel}) => {
+        fetchModels.mockResolvedValue([]);
+
+        renderFields({...baseService, type, defaultModel, outputTokenLimit: 0});
+
+        const zeroInputs = await waitFor(() => screen.getAllByDisplayValue('0') as HTMLInputElement[]);
+        expect(zeroInputs.length).toBeGreaterThanOrEqual(2);
+        expect(screen.queryByDisplayValue('8192')).toBeNull();
+    });
+});

@@ -241,14 +241,18 @@ func checkDialableIP(ip net.IP) error {
 // request goes through a proxy, which then dials it instead of this server.
 // Since the proxy picks the address, every address must pass.
 func (c *RealtimeCallClient) checkTarget(ctx context.Context) error {
-	proxyURL, err := http.ProxyFromEnvironment(&http.Request{URL: c.baseURL})
+	return checkProxyTargetURL(ctx, c.baseURL)
+}
+
+func checkProxyTargetURL(ctx context.Context, target *url.URL) error {
+	proxyURL, err := http.ProxyFromEnvironment(&http.Request{URL: target})
 	if err != nil {
 		return fmt.Errorf("invalid proxy settings: %w", err)
 	}
 	if proxyURL == nil {
 		return nil
 	}
-	host := c.baseURL.Hostname()
+	host := target.Hostname()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil {
 		return fmt.Errorf("DNS lookup failed for %s: %w", host, err)
