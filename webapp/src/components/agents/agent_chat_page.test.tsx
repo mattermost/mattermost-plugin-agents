@@ -251,42 +251,64 @@ describe('AgentChatPage', () => {
         expect(mockGetAIThreads).toHaveBeenCalledTimes(listLoads + 1);
     });
 
-    test('a file dropped anywhere on the chat goes to the host composer\'s file input', async () => {
-        fakeAdvancedTextEditorUploads.length = 0;
-        mockGetBotDirectChannel.mockResolvedValue('dm1');
-        mockGetChannel.mockResolvedValue({id: 'dm1'});
-        mockGetChannelMember.mockResolvedValue({channel_id: 'dm1', roles: 'channel_user'});
-        renderPage(makeStore({bots: [makeBot('bot1', '')]}));
-        const input = await screen.findByLabelText<HTMLInputElement>('Upload files');
+    test('wraps the chat in the host FileDropZone when available (12.3+) without setting a duplicate-prone id', async () => {
+        const originalWebappUtils = window.WebappUtils;
+        const mockHostFileDropZone = jest.fn(({children, id, className, overlayType}: {children: React.ReactNode; id?: string; className?: string; overlayType?: string}) => (
+            <div
+                id={id}
+                className={className}
+                data-overlay-type={overlayType}
+            >
+                {children}
+            </div>
+        ));
+        window.WebappUtils = {components: {FileDropZone: mockHostFileDropZone}} as any;
 
-        // jsdom only takes a real FileList: keep what the drop zone hands over.
-        let handed: unknown = null;
-        Object.defineProperty(input, 'files', {
-            configurable: true,
-            get: () => handed,
-            set: (v) => {
-                handed = v;
-            },
-        });
-        const file = new File(['hi'], 'notes.txt', {type: 'text/plain'});
-        const dataTransfer = {types: ['Files'], files: [file], dropEffect: ''};
-        await act(async () => {
-            fireEvent.drop(screen.getByTestId('agent-chat-file-drop-zone'), {dataTransfer});
-        });
-        expect(fakeAdvancedTextEditorUploads).toEqual([[file]]);
+        try {
+            mockGetBotDirectChannel.mockResolvedValue('dm1');
+            mockGetChannel.mockResolvedValue({id: 'dm1'});
+            mockGetChannelMember.mockResolvedValue({channel_id: 'dm1', roles: 'channel_user'});
+
+            const {container} = renderPage(makeStore({bots: [makeBot('bot1', '')]}));
+            await screen.findByTestId('host-advanced-text-editor');
+            const zone = container.querySelector('.agent-chat-file-drop-zone');
+            expect(zone).not.toBeNull();
+            expect(zone?.getAttribute('data-overlay-type')).toBe('center');
+            expect(zone?.getAttribute('id')).toBeNull();
+        } finally {
+            window.WebappUtils = originalWebappUtils;
+        }
     });
 
-    test('a file drag shows no drop overlay while there is no composer to take it', async () => {
+    test('falls back to the legacy drop zone on servers prior to 12.3 without FileDropZone', async () => {
+        const originalWebappUtils = window.WebappUtils;
+        window.WebappUtils = {} as any;
         fakeAdvancedTextEditorUploads.length = 0;
-        mockGetBotDirectChannel.mockRejectedValue(new Error('nope'));
-        jest.spyOn(console, 'error').mockImplementation(() => null);
-        renderPage(makeStore({bots: [makeBot('bot1', '')]}));
-        await screen.findByText('Couldn\'t open this chat');
 
-        const dataTransfer = {types: ['Files'], files: [new File(['hi'], 'notes.txt')], dropEffect: ''};
-        fireEvent.dragEnter(screen.getByTestId('agent-chat-file-drop-zone'), {dataTransfer});
-        expect(screen.queryByTestId('agent-chat-drop-overlay')).toBeNull();
-        expect(fakeAdvancedTextEditorUploads).toEqual([]);
+        try {
+            mockGetBotDirectChannel.mockResolvedValue('dm1');
+            mockGetChannel.mockResolvedValue({id: 'dm1'});
+            mockGetChannelMember.mockResolvedValue({channel_id: 'dm1', roles: 'channel_user'});
+            renderPage(makeStore({bots: [makeBot('bot1', '')]}));
+            const input = await screen.findByLabelText<HTMLInputElement>('Upload files');
+
+            let handed: unknown = null;
+            Object.defineProperty(input, 'files', {
+                configurable: true,
+                get: () => handed,
+                set: (v) => {
+                    handed = v;
+                },
+            });
+            const file = new File(['hi'], 'notes.txt', {type: 'text/plain'});
+            const dataTransfer = {types: ['Files'], files: [file], dropEffect: ''};
+            await act(async () => {
+                fireEvent.drop(screen.getByTestId('agent-chat-file-drop-zone'), {dataTransfer});
+            });
+            expect(fakeAdvancedTextEditorUploads).toEqual([[file]]);
+        } finally {
+            window.WebappUtils = originalWebappUtils;
+        }
     });
 
     test('an open DM channel the bots list does not have yet is used as is, not created again', async () => {
