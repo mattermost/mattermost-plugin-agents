@@ -71,6 +71,11 @@ declare global {
             popouts?: {
                 isPopoutWindow?: () => boolean;
             };
+
+            // Published host editor utilities; supportsAgentComposerStop is absent on older hosts.
+            editor?: {
+                supportsAgentComposerStop?: boolean;
+            };
         };
         PostUtils?: {
             formatText: (text: string, options?: unknown) => string;
