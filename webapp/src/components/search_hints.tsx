@@ -70,9 +70,6 @@ const AgentTrigger = ({$isActive, onKeyDown, role, tabIndex, ...props}: AgentTri
     />
 );
 
-// BotDropdown takes its trigger as a styled component.
-const SelectorTrigger = styled(AgentTrigger)``;
-
 const SearchHints = () => {
     const {bots, activeBot, setActiveBot} = useBotlist();
     const currentBotName = activeBot?.displayName ?? '';
@@ -101,7 +98,7 @@ const SearchHints = () => {
                     bots={bots}
                     activeBot={activeBot}
                     setActiveBot={setActiveBot}
-                    container={SelectorTrigger}
+                    container={AgentTrigger}
 
                     // The host search box closes on clicks outside its DOM subtree but exempts clicks
                     // inside a .MuiModal-root. Rendering the menu inline instead gets it clipped by the box.

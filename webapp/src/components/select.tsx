@@ -83,6 +83,9 @@ const AsyncMultiPicker = (props: AsyncMultiPickerProps) => {
             listboxLabel={props.placeholder}
             selectionsLabel={intl.formatMessage({defaultMessage: 'Selected'})}
             disabled={props.disabled}
+
+            // alpha.37 stopped opening the menu on focus; keep the earlier behavior for these pickers.
+            openOnFocus={true}
             portalContainer={getPortalTarget()}
             zIndex={PORTALED_MENU_Z_INDEX}
         />

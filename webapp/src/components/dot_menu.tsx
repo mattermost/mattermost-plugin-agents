@@ -42,7 +42,7 @@ export const DropdownMenu = PopoverMenu;
 type DotMenuProps = {
     children: React.ReactNode;
     icon: React.ReactNode;
-    dotMenuButton?: React.ReactNode;
+    dotMenuButton?: React.ElementType;
     dropdownMenu?: React.ReactNode;
     title?: string;
     disabled?: boolean;
