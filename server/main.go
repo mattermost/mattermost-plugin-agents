@@ -463,11 +463,13 @@ func (p *Plugin) OnActivate() error {
 		return p.configuration.Config()
 	}, &pluginLogger{service: &pluginAPI.Log}, untrustedHTTPClient, licenseChecker)
 
+	remoteMCPAllowed := func() bool { return licenseChecker.Allows(enterprise.CapRemoteMCP) }
 	toolProvider := mmtools.NewMMToolProvider(
 		mmClient,
 		webSearchService,
 		p.configuration.EnableHTMLArtifacts,
 	)
+	toolProvider.SetUploadHTTPClient(untrustedHTTPClient, remoteMCPAllowed)
 
 	// Build redirect URI
 	siteURL := pluginAPI.Configuration.GetConfig().ServiceSettings.SiteURL
@@ -518,7 +520,6 @@ func (p *Plugin) OnActivate() error {
 	}
 	// Remote and plugin MCP servers are available at Enterprise and above; the
 	// embedded Mattermost server is connected at every level.
-	remoteMCPAllowed := func() bool { return licenseChecker.Allows(enterprise.CapRemoteMCP) }
 	mcpClientManager := mcp.NewClientManager(p.configuration.MCP(), pluginAPI.Log, pluginAPI, mcp.NewOAuthManager(mmClient, oauthCallbackURL, untrustedHTTPClient, serverConfigLookup), ensureEmbeddedMCPServer(), untrustedHTTPClient, mmClient, remoteMCPAllowed, accessChecker)
 	reinitMCP := func() {
 		mcpClientManager.ReInit(p.configuration.MCP(), ensureEmbeddedMCPServer())

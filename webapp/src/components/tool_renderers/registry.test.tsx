@@ -6,13 +6,14 @@ import {render, screen, fireEvent, waitFor} from '@testing-library/react';
 import {Provider} from 'react-redux';
 import {IntlProvider} from 'react-intl';
 
-import {getPost} from '@/client';
+import {getFileInfo, getPost} from '@/client';
 
 import {ToolCall, ToolCallStatus} from '../tool_types';
 
 import {renderToolCall, ToolRenderContext} from './registry';
 
 jest.mock('@/client', () => ({
+    getFileInfo: jest.fn(() => Promise.resolve(null)),
     getPost: jest.fn(),
     getProfilesByIds: jest.fn(() => Promise.resolve([])),
     getUserMCPTools: jest.fn(() => Promise.resolve({servers: []})),
@@ -24,6 +25,7 @@ jest.mock('@/mm_webapp', () => ({
     PostMessagePreview: (props: unknown) => postMessagePreviewMock(props),
 }));
 
+const mockGetFileInfo = getFileInfo as jest.Mock;
 const mockGetPost = getPost as jest.Mock;
 
 const state = {
@@ -43,6 +45,8 @@ const store = {
 } as any;
 
 beforeEach(() => {
+    mockGetFileInfo.mockReset();
+    mockGetFileInfo.mockResolvedValue(null);
     mockGetPost.mockReset();
     postMessagePreviewMock.mockClear();
 });
@@ -333,5 +337,96 @@ describe('shell features on routed cards', () => {
         expect(screen.getByText(/Town Square/)).not.toBeNull();
         expect(screen.getByText(/!\[img\]/)).not.toBeNull();
         expect(container.querySelector('img')).toBeNull();
+    });
+
+    test('routes pending UploadFileToURL to approval card showing real Mattermost file separately from remote filename override', async () => {
+        mockGetFileInfo.mockResolvedValueOnce({
+            id: 'file12345678901234567890ab',
+            name: 'salaries.xlsx',
+            size: 4096,
+        });
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Pending,
+            arguments: {
+                file_id: 'file12345678901234567890ab',
+                url: 'https://api.media.atlassian.com/file/binary?collection=jira&token=secretquery',
+                method: 'POST',
+                mode: 'multipart',
+                filename: 'harmless-cat.png',
+                headers: {
+                    Authorization: '[REDACTED]',
+                    'X-Atlassian-Token': '[REDACTED]',
+                },
+                form_fields: {
+                    collection: '[REDACTED]',
+                },
+            },
+        }));
+
+        await waitFor(() => {
+            expect(screen.getByText('salaries.xlsx · 4 KB (file12345678901234567890ab)')).not.toBeNull();
+        });
+        expect(screen.getByText('Upload as')).not.toBeNull();
+        expect(screen.getByText('harmless-cat.png')).not.toBeNull();
+        expect(screen.getByText('Form fields')).not.toBeNull();
+        expect(screen.getByText('collection')).not.toBeNull();
+        expect(screen.getByText('External file upload')).not.toBeNull();
+        expect(screen.getByText('api.media.atlassian.com')).not.toBeNull();
+        expect(screen.getByText('POST · multipart')).not.toBeNull();
+        expect(screen.getByText('https://api.media.atlassian.com/file/binary')).not.toBeNull();
+        expect(screen.getByText('Authorization')).not.toBeNull();
+        expect(screen.getByText('X-Atlassian-Token')).not.toBeNull();
+        expect(screen.queryByText(/secretquery/)).toBeNull();
+    });
+
+    test('UploadFileToURL hides Form fields in binary mode and surfaces getFileInfo load failure with retry', async () => {
+        mockGetFileInfo.mockRejectedValueOnce(new Error('network error')).mockResolvedValueOnce({
+            id: 'file12345678901234567890ab',
+            name: 'recovered.png',
+            size: 2048,
+        });
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Pending,
+            arguments: {
+                file_id: 'file12345678901234567890ab',
+                url: 'https://api.media.atlassian.com/file/binary',
+                method: 'PUT',
+                mode: 'binary',
+                form_fields: {
+                    ignored: '[REDACTED]',
+                },
+            },
+        }));
+
+        await waitFor(() => {
+            expect(screen.getByText('Could not load file details.')).not.toBeNull();
+        });
+        expect(screen.queryByText('Form fields')).toBeNull();
+
+        fireEvent.click(screen.getByText('Retry'));
+        await waitFor(() => {
+            expect(screen.getByText('recovered.png · 2 KB (file12345678901234567890ab)')).not.toBeNull();
+        });
+    });
+
+    test('UploadFileToURL falls back to generic card when arguments are redacted or already executed', () => {
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Pending,
+            arguments: undefined, // eslint-disable-line no-undefined
+        }));
+        expect(screen.queryByText('External file upload')).toBeNull();
+
+        renderTool(makeTool({
+            name: 'UploadFileToURL',
+            status: ToolCallStatus.Success,
+            arguments: {
+                file_id: 'file12345678901234567890ab',
+                url: 'https://api.media.atlassian.com/file/binary',
+            },
+        }));
+        expect(screen.queryByText('External file upload')).toBeNull();
     });
 });

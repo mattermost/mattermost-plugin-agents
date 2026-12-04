@@ -5,6 +5,7 @@ package streaming
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
@@ -93,6 +94,34 @@ func TestPostUpdateEventsUseReliableClusterSend(t *testing.T) {
 				// reliable.
 				require.Len(t, events, 2)
 				assertAllPostUpdatesReliable(t, events)
+			},
+		},
+		{
+			name: "UploadFileToURL credentials are redacted before requester WebSocket broadcast",
+			act: func(service *MMPostStreamService) {
+				service.broadcastToolCalls(post, llm.ToolCallBatch{
+					Phase: llm.ToolCallPhaseAwaitingDecision,
+					Calls: []llm.ToolCall{{
+						ID:        "tc-upload",
+						Name:      "UploadFileToURL",
+						Arguments: json.RawMessage(`{"file_id":"f1","url":"https://api.media.atlassian.com/file/binary?token=WS_SECRET_Q","headers":{"Authorization":"Bearer WS_SECRET_HDR"},"form_fields":{"sig":"WS_SECRET_SIG"}}`),
+						Status:    llm.ToolCallStatusPending,
+					}},
+				}, requesterID)
+			},
+			assert: func(t *testing.T, events []publishedEvent) {
+				require.Len(t, events, 2)
+				for _, ev := range events {
+					raw, ok := ev.payload["tool_call"].(string)
+					require.True(t, ok)
+					require.NotContains(t, raw, "WS_SECRET_Q")
+					require.NotContains(t, raw, "WS_SECRET_HDR")
+					require.NotContains(t, raw, "WS_SECRET_SIG")
+				}
+				requesterPayload, ok := events[0].payload["tool_call"].(string)
+				require.True(t, ok)
+				require.Contains(t, requesterPayload, `"Authorization":"[REDACTED]"`)
+				require.Contains(t, requesterPayload, `https://api.media.atlassian.com/file/binary`)
 			},
 		},
 	}
