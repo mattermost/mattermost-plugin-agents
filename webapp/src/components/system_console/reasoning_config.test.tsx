@@ -135,9 +135,27 @@ describe('ReasoningConfigItem Gemini', () => {
     it('keeps the optional thinking budget alongside effort', async () => {
         renderItem({reasoningEffort: 'low'}, {type: 'gemini', defaultModel: 'gemini-2.5-pro'});
 
-        expect(screen.getByRole('spinbutton')).toBeTruthy();
+        const budgetInput = screen.getByRole('spinbutton') as HTMLInputElement;
+        expect(budgetInput).toBeTruthy();
+        expect(budgetInput.getAttribute('max')).toBe('4096');
         expect(screen.getByRole('combobox', {name: 'Reasoning Effort'}).textContent).toContain('Low');
         expect(await openOptions('Reasoning Effort')).toEqual(['Minimal', 'Low', 'Medium', 'High']);
+    });
+
+    it('omits the thinking budget max cap when service outputTokenLimit is 0 (unlimited)', () => {
+        render(
+            <IntlProvider locale='en'>
+                <ReasoningConfigItem
+                    bot={{...baseBot, reasoningEffort: 'low'}}
+                    service={{...baseService, type: 'gemini', defaultModel: 'gemini-2.5-pro', outputTokenLimit: 0}}
+                    maxTokens={0}
+                    onChange={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+
+        const budgetInput = screen.getByRole('spinbutton') as HTMLInputElement;
+        expect(budgetInput.getAttribute('max')).toBeNull();
     });
 });
 

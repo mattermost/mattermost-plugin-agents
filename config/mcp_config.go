@@ -39,6 +39,14 @@ type MCPToolConfig struct {
 	RetrievalDescriptionOverride string `json:"retrieval_description_override,omitempty"`
 }
 
+// IsValidMCPToolPolicy reports whether policy is a recognized MCP tool
+// approval policy value ("ask", "auto_run_in_dm", or "auto_run_everywhere").
+func IsValidMCPToolPolicy(policy string) bool {
+	return policy == MCPToolPolicyAsk ||
+		policy == MCPToolPolicyAutoRunInDM ||
+		policy == MCPToolPolicyAutoRunEverywhere
+}
+
 // IsToolPolicyAutoRunInDM returns true when the policy auto-executes in a DM
 // without user approval. Both auto_run_in_dm (DM-only) and auto_run_everywhere
 // satisfy this; the difference is whether the tool also auto-runs in channels.
@@ -369,11 +377,12 @@ func ReconcileEmbeddedMCPServerID(next, prev MCPEmbeddedServerConfig) (MCPEmbedd
 type PluginServerConfig struct {
 	// ID is the ABAC policy identity, keyed by PluginID so it survives re-registration
 	// and Path changes. Runtime tool origin is PluginServerOrigin(PluginID).
-	ID             string          `json:"id,omitempty"`
-	PluginID       string          `json:"plugin_id"`
-	Name           string          `json:"name"`
-	Path           string          `json:"path"`
-	Enabled        bool            `json:"enabled"`
-	ExposeExternal bool            `json:"expose_external"`
-	ToolConfigs    []MCPToolConfig `json:"tool_configs,omitempty"`
+	ID                  string            `json:"id,omitempty"`
+	PluginID            string            `json:"plugin_id"`
+	Name                string            `json:"name"`
+	Path                string            `json:"path"`
+	Enabled             bool              `json:"enabled"`
+	ExposeExternal      bool              `json:"expose_external"`
+	DefaultToolPolicies map[string]string `json:"default_tool_policies,omitempty"`
+	ToolConfigs         []MCPToolConfig   `json:"tool_configs,omitempty"`
 }

@@ -11,9 +11,15 @@ import {
     STALE_GENERATING_MS,
     clearGeneratingPosts,
     recordPostUpdate,
+    stopGeneratingPost,
     useGeneratingThreadRoots,
     useIsThreadGenerating,
+    useThreadGeneratingPostId,
 } from './use_thread_generating';
+
+jest.mock('@/client', () => ({
+    doStopGenerating: jest.fn(() => Promise.resolve()),
+}));
 
 const post = (id: string, rootId: string, requester: string) => ({
     id,
@@ -133,5 +139,47 @@ describe('useIsThreadGenerating', () => {
         const {result} = renderHook(() => useIsThreadGenerating(rootId), {wrapper});
         act(() => update('reply1', 'start'));
         expect(result.current).toBe(expected);
+    });
+});
+
+describe('useThreadGeneratingPostId', () => {
+    beforeEach(() => {
+        act(() => clearGeneratingPosts());
+    });
+
+    test('is the generating post of that thread only, and empty once it ends', () => {
+        const a = renderHook(() => useThreadGeneratingPostId('rootA'), {wrapper});
+        const b = renderHook(() => useThreadGeneratingPostId('rootB'), {wrapper});
+
+        act(() => update('reply1', 'start'));
+        expect(a.result.current).toBe('reply1');
+        expect(b.result.current).toBe('');
+
+        act(() => update('reply1', 'end'));
+        expect(a.result.current).toBe('');
+    });
+
+    test('tracks tool_call events, skips posts already stopping, and clears generating on successful stop', async () => {
+        const a = renderHook(() => useThreadGeneratingPostId('rootA'), {wrapper});
+
+        act(() => update('reply1', 'tool_call'));
+        expect(a.result.current).toBe('reply1');
+
+        await act(async () => {
+            await stopGeneratingPost('reply1');
+        });
+        expect(a.result.current).toBe('');
+    });
+
+    test('heartbeat refreshes an already-tracked post without adding untracked posts', () => {
+        const a = renderHook(() => useThreadGeneratingPostId('rootA'), {wrapper});
+
+        act(() => update('reply1', 'heartbeat'));
+        expect(a.result.current).toBe('');
+
+        act(() => update('reply1', 'start'));
+        expect(a.result.current).toBe('reply1');
+        act(() => update('reply1', 'heartbeat'));
+        expect(a.result.current).toBe('reply1');
     });
 });

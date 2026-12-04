@@ -179,7 +179,7 @@ func TestReasoningIsResolvedPerFallbackHop(t *testing.T) {
 			primaryModel: "claude-opus-4-7", fallbackType: llm.ServiceTypeAnthropic, fallbackModel: "claude-haiku-4-5-20251001",
 			reasoningEnabled: true, effort: "max",
 			wantPrimary:  wantAnthropic{thinkingType: "adaptive", effort: "max", display: "summarized"},
-			wantFallback: wantAnthropic{thinkingType: "enabled", budget: 4096},
+			wantFallback: wantAnthropic{thinkingType: "enabled", budget: 32000},
 		},
 		{
 			name:         "Responses path resolves the fallback hop too",
@@ -515,4 +515,89 @@ func TestApplyHopRequestLeavesSharedRequestIntact(t *testing.T) {
 	assert.Equal(t, "xhigh", *sharedParams.Reasoning.Effort, "the primary's shared params must be untouched")
 	assert.Equal(t, 128000, *sharedParams.MaxCompletionTokens, "the primary's shared params must be untouched")
 	assert.Equal(t, sharedInput, primary.ChatRequest.Input, "the primary's shared input must be untouched")
+}
+
+// TestUnlimitedPrimaryOutputTokenLimit pins that OutputTokenLimit=0 leaves
+// non-Anthropic primaries uncapped on the wire, lets Bifrost apply the Claude
+// ceiling on Anthropic primaries (never the legacy 8192 fallback), preserves
+// explicit fallback output limits, and keeps default adaptive thinking active.
+func TestUnlimitedPrimaryOutputTokenLimit(t *testing.T) {
+	tests := []struct {
+		name             string
+		primaryType      string
+		primaryModel     string
+		fallbackType     string
+		fallbackModel    string
+		fallbackLimit    int
+		reasoningEnabled bool
+		wantPrimarySent  bool
+		wantPrimaryMax   float64
+		wantFallbackSent bool
+		wantFallbackMax  float64
+		wantPrimaryThink string
+	}{
+		{
+			name:             "OpenAI primary at 0 omits max_output_tokens while explicit fallback limit applies",
+			primaryType:      llm.ServiceTypeOpenAI,
+			primaryModel:     "gpt-4o",
+			fallbackType:     llm.ServiceTypeOpenAI,
+			fallbackModel:    "gpt-4o-mini",
+			fallbackLimit:    4096,
+			wantPrimarySent:  false,
+			wantFallbackSent: true,
+			wantFallbackMax:  4096,
+		},
+		{
+			name:             "OpenAI primary at 0 with unlimited fallback omits max tokens on both hops",
+			primaryType:      llm.ServiceTypeOpenAI,
+			primaryModel:     "gpt-4o",
+			fallbackType:     llm.ServiceTypeOpenAI,
+			fallbackModel:    "gpt-4o-mini",
+			wantPrimarySent:  false,
+			wantFallbackSent: false,
+		},
+		{
+			name:             "Anthropic primary at 0 sends model ceiling instead of 8192 and respects fallback limit",
+			primaryType:      llm.ServiceTypeAnthropic,
+			primaryModel:     "claude-opus-4-7",
+			fallbackType:     llm.ServiceTypeAnthropic,
+			fallbackModel:    "claude-sonnet-4-6",
+			fallbackLimit:    4096,
+			reasoningEnabled: true,
+			wantPrimarySent:  true,
+			wantPrimaryMax:   128000,
+			wantFallbackSent: true,
+			wantFallbackMax:  4096,
+			wantPrimaryThink: "adaptive",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bot := llm.BotConfig{ReasoningEnabled: tt.reasoningEnabled}
+			primaryBody, fallbackBody := captureTwoHopFailover(t,
+				llm.ServiceConfig{Type: tt.primaryType, DefaultModel: tt.primaryModel, OutputTokenLimit: 0},
+				llm.ServiceConfig{Type: tt.fallbackType, DefaultModel: tt.fallbackModel, OutputTokenLimit: tt.fallbackLimit},
+				bot,
+			)
+
+			primaryMax, ok := maxTokensOnWire(primaryBody)
+			assert.Equal(t, tt.wantPrimarySent, ok, "primary max tokens presence")
+			if tt.wantPrimarySent {
+				assert.InDelta(t, tt.wantPrimaryMax, primaryMax, 0, "primary max output tokens")
+			}
+
+			fallbackMax, ok := maxTokensOnWire(fallbackBody)
+			assert.Equal(t, tt.wantFallbackSent, ok, "fallback max tokens presence")
+			if tt.wantFallbackSent {
+				assert.InDelta(t, tt.wantFallbackMax, fallbackMax, 0, "fallback max output tokens")
+			}
+
+			if tt.wantPrimaryThink != "" {
+				thinking, _ := anthropicThinkingOnWire(primaryBody)
+				require.NotNil(t, thinking, "primary adaptive thinking must stay enabled when outputTokenLimit is 0")
+				assert.Equal(t, tt.wantPrimaryThink, thinking["type"])
+			}
+		})
+	}
 }
