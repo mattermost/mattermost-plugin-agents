@@ -820,21 +820,22 @@ func AssembleRequest(
 			}
 		}
 	}
+	turnsForActivity := turns
 	turns = ExcludeStreamingTurns(turns)
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
 	}
 
-	mmClient = mmapi.WithFilePolicy(mmClient, firstBuildOptions(opts).SessionID)
-
 	buildOpts := firstBuildOptions(opts)
+	mmClient = mmapi.WithFilePolicy(mmClient, buildOpts.SessionID)
+
 	anchored, err := ResolveAnchoredPosts(conv, turns, buildOpts.PostBatchGetter, mmClient)
 	if err != nil {
 		return nil, err
 	}
 
-	posts := make([]llm.Post, 0, len(turns)+1)
+	posts := make([]llm.Post, 0, len(turns)+2)
 
 	// System prompt is always first.
 	posts = append(posts, llm.Post{
@@ -843,20 +844,33 @@ func AssembleRequest(
 	})
 
 	conversionOpts := PostConversionOptions{
-		RedactUnshared: redactUnshared,
-		MMClient:       mmClient,
-		UserID:         conv.UserID,
-		EnableVision:   enableVision,
-		MaxFileSize:    maxFileSize,
+		RedactUnshared:             redactUnshared,
+		MMClient:                   mmClient,
+		UserID:                     conv.UserID,
+		EnableVision:               enableVision,
+		MaxFileSize:                maxFileSize,
+		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(turns, anchored),
 	}
 	if context != nil {
 		conversionOpts.ToolStore = context.Tools
 	}
-	turnPosts, err := turnsToLLMPosts(turns, conversionOpts, botUsernameFromContext(context), anchored)
+	agentUsername := botUsernameFromContext(context)
+	turnPosts, err := turnsToLLMPosts(turns, conversionOpts, agentUsername, anchored)
 	if err != nil {
 		return nil, err
 	}
 	posts = append(posts, turnPosts...)
+
+	ownActivity := collectOwnActivity(
+		conv,
+		turnsForActivity,
+		anchored,
+		nil,
+		excludeActivityPostIDs(buildOpts),
+		agentUsername,
+		makeUsernameResolver(context, mmClient),
+	)
+	posts = insertActivityNote(posts, formatActivityEntries(ownActivity))
 
 	return &llm.CompletionRequest{
 		Posts:     posts,
@@ -1279,30 +1293,33 @@ func (s *Service) BuildChannelMentionRequest(
 		return s.BuildCompletionRequest(conv, context, opts...)
 	}
 
-	turns, err := s.store.GetTurnsForConversation(conv.ID)
+	allTurns, err := s.store.GetTurnsForConversation(conv.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get turns: %w", err)
 	}
 	// A reply still streaming in this thread is neither history nor user
 	// content: skip its turn and its thread post.
 	streamingPostIDs := map[string]bool{}
-	for _, t := range turns {
+	for _, t := range allTurns {
 		if isStreamingTurn(t) && t.PostID != nil {
 			streamingPostIDs[*t.PostID] = true
 		}
 	}
-	turns = ExcludeStreamingTurns(turns)
+	turns := ExcludeStreamingTurns(allTurns)
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
 	}
 
+	buildOpts := firstBuildOptions(opts)
 	enableVision, maxFileSize := s.attachmentConfigForBot(conv.BotID)
-	mmClient := mmapi.WithFilePolicy(s.mmClient, firstBuildOptions(opts).SessionID)
+	mmClient := mmapi.WithFilePolicy(s.mmClient, buildOpts.SessionID)
 
 	threadPostIDs := make(map[string]bool, len(threadData.Posts))
+	threadPostsByID := make(map[string]*model.Post, len(threadData.Posts))
 	for _, threadPost := range threadData.Posts {
 		threadPostIDs[threadPost.Id] = true
+		threadPostsByID[threadPost.Id] = threadPost
 	}
 	anchored, err := ResolveAnchoredPosts(conv, turns, s.batchPosts, mmClient, threadData.Posts...)
 	if err != nil {
@@ -1436,16 +1453,18 @@ func (s *Service) BuildChannelMentionRequest(
 	// tool_result within the same tool round merge into a single llm.Post,
 	// matching BuildCompletionRequest's behavior.
 	conversionOpts := PostConversionOptions{
-		RedactUnshared: redactUnshared,
-		MMClient:       mmClient,
-		UserID:         conv.UserID,
-		EnableVision:   enableVision,
-		MaxFileSize:    maxFileSize,
+		RedactUnshared:             redactUnshared,
+		MMClient:                   mmClient,
+		UserID:                     conv.UserID,
+		EnableVision:               enableVision,
+		MaxFileSize:                maxFileSize,
+		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(turns, anchored),
 	}
 	if context != nil {
 		conversionOpts.ToolStore = context.Tools
 	}
 	agentUsername := botUsernameFromContext(context)
+	otherLoader := newOtherConvLoader(conv, s.store, s.mmClient, context, threadData, threadPostsByID, agentUsername)
 	leadingPosts, err := turnsToLLMPosts(turnsByPrecedingPost[0], conversionOpts, agentUsername, anchored)
 	if err != nil {
 		return nil, err
@@ -1514,10 +1533,22 @@ func (s *Service) BuildChannelMentionRequest(
 			// Render as user content with @username prefix, preserving any
 			// uploaded files on thread posts that are not stored turns.
 			username := ""
-			if user, ok := threadData.UsersByID[threadPost.UserId]; ok {
+			if user, ok := threadData.UsersByID[threadPost.UserId]; ok && user != nil {
 				username = user.Username
 			}
-			blocks := userBlocksWithAttachments(format.AuthoredPost(threadPost, username), threadPost.FileIds, mmClient)
+			otherConvID, _ := threadPost.GetProp(ConversationIDProp).(string)
+			var rendered string
+			if threadPost.UserId == conv.BotID && otherConvID != "" && otherConvID != conv.ID {
+				botUsername := username
+				if botUsername == "" {
+					botUsername = agentUsername
+				}
+				requesterUsername := otherLoader.requesterUsernameForConv(otherConvID)
+				rendered = format.OtherConversationBotPost(threadPost, botUsername, requesterUsername)
+			} else {
+				rendered = format.AuthoredPost(threadPost, username)
+			}
+			blocks := userBlocksWithAttachments(rendered, threadPost.FileIds, mmClient)
 			posts = append(posts, BlocksToPost(blocks, "user", PostConversionOptions{RedactUnshared: redactUnshared, MMClient: mmClient, UserID: conv.UserID, EnableVision: enableVision, MaxFileSize: maxFileSize}))
 		}
 		emittedPosts[threadPost.Id] = true
@@ -1530,6 +1561,32 @@ func (s *Service) BuildChannelMentionRequest(
 			return nil, err
 		}
 	}
+
+	activityEntries := collectOwnActivity(
+		conv,
+		allTurns,
+		anchored,
+		threadPostsByID,
+		excludeActivityPostIDs(buildOpts),
+		agentUsername,
+		otherLoader.resolveUsername,
+	)
+	for _, threadPost := range threadData.Posts {
+		if threadPost.DeleteAt != 0 || turnPostIDs[threadPost.Id] || streamingPostIDs[threadPost.Id] || threadPost.Id == responsePostID {
+			continue
+		}
+		if skipUnvettedPosts && (vettedCutoff == 0 || threadPost.CreateAt > vettedCutoff || threadPost.UpdateAt > vettedCutoff) {
+			continue
+		}
+		otherConvID, _ := threadPost.GetProp(ConversationIDProp).(string)
+		if threadPost.UserId != conv.BotID || otherConvID == "" || otherConvID == conv.ID {
+			continue
+		}
+		if entry, ok := otherLoader.activityForPost(threadPost, skipUnvettedPosts, vettedCutoff); ok {
+			activityEntries = append(activityEntries, entry)
+		}
+	}
+	posts = insertActivityNote(posts, formatActivityEntries(activityEntries))
 
 	return &llm.CompletionRequest{
 		Posts:     posts,

@@ -62,6 +62,10 @@ func (c *reconcileFakeClient) HasPermissionToChannel(_, channelID string, _ *mod
 	return c.readableChan[channelID]
 }
 
+func (c *reconcileFakeClient) GetUser(_ string) (*model.User, error) {
+	return nil, pluginapi.ErrNotFound
+}
+
 func (c *reconcileFakeClient) LogError(_ string, _ ...any) {}
 
 type countingBatchGetter struct {
@@ -355,7 +359,7 @@ func TestBuildRequestsReconcileAnchoredPosts(t *testing.T) {
 					{Type: BlockTypeToolUse, ID: "tc1", Name: "lookup", Input: json.RawMessage(`{"id":"1"}`), Status: StatusSuccess, Shared: new(true)},
 				})},
 				{Role: "tool_result", Sequence: 3, CreatedAt: 201, Content: mustJSONBlocks(t, []ContentBlock{
-					{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "tool output", Status: StatusSuccess, Shared: new(true)},
+					{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "tool output", Status: StatusSuccess, Shared: new(true), DecidedAt: new(int64(201))},
 				})},
 				{PostID: new(u2PostID), Role: "user", Sequence: 4, CreatedAt: 300, Content: mustJSONBlocks(t, []ContentBlock{
 					{Type: BlockTypeText, Text: "next"},
@@ -414,7 +418,7 @@ func TestBuildRequestsReconcileAnchoredPosts(t *testing.T) {
 					{Type: BlockTypeToolUse, ID: "tc1", Name: "lookup", Input: json.RawMessage(`{"id":"1"}`), Status: StatusSuccess, Shared: new(true)},
 				})},
 				{RunPostID: new(botPostID), Role: "tool_result", Sequence: 3, CreatedAt: 195, Content: mustJSONBlocks(t, []ContentBlock{
-					{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "tool output", Status: StatusSuccess, Shared: new(true)},
+					{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "tool output", Status: StatusSuccess, Shared: new(true), DecidedAt: new(int64(201))},
 				})},
 				{PostID: new(botPostID), Role: "assistant", Sequence: 4, CreatedAt: 200, Content: mustJSONBlocks(t, []ContentBlock{
 					{Type: BlockTypeText, Text: "SECRET_BOT_REPLY"},
@@ -571,7 +575,7 @@ func TestBuildRequestsReconcileAnchoredPosts(t *testing.T) {
 					{Type: BlockTypeToolUse, ID: "tc1", Name: "lookup", Input: json.RawMessage(`{"id":"1"}`), Status: StatusSuccess, Shared: new(true)},
 				})},
 				{RunPostID: new(botPostID), Role: "tool_result", Sequence: 3, CreatedAt: 195, Content: mustJSONBlocks(t, []ContentBlock{
-					{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "tool output", Status: StatusSuccess, Shared: new(true)},
+					{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "tool output", Status: StatusSuccess, Shared: new(true), DecidedAt: new(int64(201))},
 				})},
 				{PostID: new(botPostID), Role: "assistant", Sequence: 4, CreatedAt: 200, Content: mustJSONBlocks(t, []ContentBlock{
 					{Type: BlockTypeText, Text: "original answer"},
