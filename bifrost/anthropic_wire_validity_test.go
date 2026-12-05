@@ -6,6 +6,7 @@ package bifrost
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/maximhq/bifrost/core/providers/anthropic"
@@ -181,6 +182,10 @@ func (c *wireTestPostClient) GetPost(postID string) (*model.Post, error) {
 	return nil, pluginapi.ErrNotFound
 }
 
+func (c *wireTestPostClient) GetUser(_ string) (*model.User, error) {
+	return nil, pluginapi.ErrNotFound
+}
+
 func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 	const (
 		chanID = "chan-wire"
@@ -218,7 +223,7 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 			{Type: conversation.BlockTypeToolUse, ID: "call_1", Name: "search", Input: json.RawMessage(`{"q":"x"}`), Status: conversation.StatusSuccess, Shared: new(true)},
 		})},
 		{ID: "t3", ConversationID: conv.ID, Role: "tool_result", Sequence: 3, Content: marshal([]conversation.ContentBlock{
-			{Type: conversation.BlockTypeToolResult, ToolUseID: "call_1", Content: "found", Status: conversation.StatusSuccess, Shared: new(true)},
+			{Type: conversation.BlockTypeToolResult, ToolUseID: "call_1", Content: "found", Status: conversation.StatusSuccess, Shared: new(true), DecidedAt: new(int64(201))},
 		})},
 		{ID: "t4", ConversationID: conv.ID, PostID: new(u2ID), Role: "user", Sequence: 4, Content: marshal([]conversation.ContentBlock{
 			{Type: conversation.BlockTypeText, Text: "second question"},
@@ -296,5 +301,116 @@ func TestReconciledAnchoredTurnsProduceValidProviderRequests(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func anthropicWireRequestsForModel(t *testing.T, modelName string, posts []llm.Post) map[string][]byte {
+	t.Helper()
+
+	b := &LLM{provider: schemas.Anthropic}
+	cfg := llm.LanguageModelConfig{Model: modelName, MaxGeneratedTokens: 1024}
+	request := llm.CompletionRequest{Posts: posts}
+
+	ctx, cancel := schemas.NewBifrostContextWithCancel(context.Background())
+	defer cancel()
+
+	wireChat, err := anthropic.ToAnthropicChatRequest(ctx, b.convertToBifrostRequest(request, cfg))
+	require.NoError(t, err)
+	chatBody, err := json.Marshal(wireChat)
+	require.NoError(t, err)
+
+	respReq, err := b.convertToBifrostResponsesRequest(request, cfg)
+	require.NoError(t, err)
+	wireResponses, err := anthropic.ToAnthropicResponsesRequest(ctx, respReq)
+	require.NoError(t, err)
+	responsesBody, err := json.Marshal(wireResponses)
+	require.NoError(t, err)
+
+	return map[string][]byte{"chat": chatBody, "responses": responsesBody}
+}
+
+func TestAnthropicMidConversationSystemMessages(t *testing.T) {
+	const activityNote = "<thread_activity>\nPending reply for @alice.\n</thread_activity>"
+	toolRound := llm.Post{Role: llm.PostRoleBot, Message: "checking", ToolUse: []llm.ToolCall{
+		{ID: "call_1", Name: "search", Arguments: json.RawMessage(`{"q":"x"}`), Result: "found", Status: llm.ToolCallStatusSuccess},
+	}}
+
+	shapes := []struct {
+		name             string
+		posts            []llm.Post
+		wantNativeOnOpus bool
+	}{
+		{
+			name: "after trailing user message",
+			posts: []llm.Post{
+				{Role: llm.PostRoleSystem, Message: "You are helpful."},
+				{Role: llm.PostRoleUser, Message: "first question"},
+				{Role: llm.PostRoleSystem, Message: activityNote},
+			},
+			wantNativeOnOpus: true,
+		},
+		{
+			name: "after user message before bot tool round",
+			posts: []llm.Post{
+				{Role: llm.PostRoleSystem, Message: "You are helpful."},
+				{Role: llm.PostRoleUser, Message: "first question"},
+				{Role: llm.PostRoleSystem, Message: activityNote},
+				toolRound,
+			},
+			wantNativeOnOpus: true,
+		},
+		{
+			name: "after tool round before next user message",
+			posts: []llm.Post{
+				{Role: llm.PostRoleSystem, Message: "You are helpful."},
+				{Role: llm.PostRoleUser, Message: "first question"},
+				toolRound,
+				{Role: llm.PostRoleSystem, Message: activityNote},
+				{Role: llm.PostRoleUser, Message: "next question"},
+			},
+			wantNativeOnOpus: false,
+		},
+	}
+
+	for _, shape := range shapes {
+		for _, tc := range []struct {
+			model      string
+			wantNative bool
+		}{
+			{model: "claude-opus-4-8", wantNative: shape.wantNativeOnOpus},
+			{model: "claude-sonnet-4-6", wantNative: false},
+		} {
+			t.Run(shape.name+"/"+tc.model, func(t *testing.T) {
+				for path, body := range anthropicWireRequestsForModel(t, tc.model, shape.posts) {
+					assert.Empty(t, llmtest.AnthropicRequestViolations(body),
+						"%s (%s) invalid Anthropic wire request: %s", path, tc.model, body)
+
+					var wire struct {
+						System   any `json:"system"`
+						Messages []struct {
+							Role    string `json:"role"`
+							Content any    `json:"content"`
+						} `json:"messages"`
+					}
+					require.NoError(t, json.Unmarshal(body, &wire))
+					assert.NotContains(t, unescapedJSON(t, wire.System), "<thread_activity>",
+						"%s (%s): mid-conversation system note must never hoist into top-level system", path, tc.model)
+
+					sawNativeSystem := false
+					sawInlinedReminder := false
+					for _, m := range wire.Messages {
+						content := unescapedJSON(t, m.Content)
+						if m.Role == "system" && strings.Contains(content, "<thread_activity>") {
+							sawNativeSystem = true
+						}
+						if m.Role == "user" && strings.Contains(content, "<system-reminder>") && strings.Contains(content, "<thread_activity>") {
+							sawInlinedReminder = true
+						}
+					}
+					assert.Equal(t, tc.wantNative, sawNativeSystem, "%s (%s) native role:system expectation: %s", path, tc.model, body)
+					assert.Equal(t, !tc.wantNative, sawInlinedReminder, "%s (%s) inlined <system-reminder> expectation: %s", path, tc.model, body)
+				}
+			})
+		}
 	}
 }

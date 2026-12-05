@@ -98,7 +98,11 @@ type fallbackHop struct {
 // one provider. It is shared by the primary Config and every FallbackEntry in
 // the chain.
 type ProviderSettings struct {
-	Provider           schemas.ModelProvider
+	Provider schemas.ModelProvider
+	// ServiceType is the plugin service type (llm.ServiceType*) this hop came
+	// from, distinguishing service types that share a Bifrost base provider
+	// (e.g. openai, openaicompatible, north).
+	ServiceType        string
 	APIKey             string
 	APIURL             string // Custom base URL (for Azure, OpenAI Compatible, etc.)
 	OrgID              string
