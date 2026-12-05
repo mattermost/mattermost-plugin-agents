@@ -30,6 +30,41 @@ type postApprovalInfo struct {
 	undecidedTools []string
 }
 
+// approvalSnapshot decodes a conversation's turns once and indexes tool_result
+// decisions so inspecting multiple posts during request building is O(N) total.
+type approvalSnapshot struct {
+	turns           []store.Turn
+	blocksByTurn    [][]ContentBlock
+	resultSeen      map[string]bool
+	resultUndecided map[string]bool
+}
+
+func newApprovalSnapshot(turns []store.Turn) *approvalSnapshot {
+	snap := &approvalSnapshot{
+		turns:           turns,
+		blocksByTurn:    make([][]ContentBlock, len(turns)),
+		resultSeen:      make(map[string]bool),
+		resultUndecided: make(map[string]bool),
+	}
+	for i, t := range turns {
+		blocks, err := UnmarshalBlocks(t.Content)
+		if err != nil {
+			continue
+		}
+		snap.blocksByTurn[i] = blocks
+		for _, b := range blocks {
+			if b.Type != BlockTypeToolResult || b.ToolUseID == "" {
+				continue
+			}
+			snap.resultSeen[b.ToolUseID] = true
+			if b.DecidedAt == nil {
+				snap.resultUndecided[b.ToolUseID] = true
+			}
+		}
+	}
+	return snap
+}
+
 // ComputePostApprovalState inspects the conversation turns and returns the
 // approval stage for the assistant post identified by postID.
 //
@@ -40,12 +75,12 @@ type postApprovalInfo struct {
 // match their tool_use blocks against tool_result blocks anywhere in the
 // conversation.
 func ComputePostApprovalState(turns []store.Turn, postID string) string {
-	return inspectPostApproval(turns, postID).stage
+	return newApprovalSnapshot(turns).inspectPost(postID).stage
 }
 
-func inspectPostApproval(turns []store.Turn, postID string) postApprovalInfo {
+func (s *approvalSnapshot) inspectPost(postID string) postApprovalInfo {
 	anchorIdx := -1
-	for i, t := range turns {
+	for i, t := range s.turns {
 		if t.Role == "assistant" && t.PostID != nil && *t.PostID == postID {
 			anchorIdx = i
 		}
@@ -53,10 +88,13 @@ func inspectPostApproval(turns []store.Turn, postID string) postApprovalInfo {
 	if anchorIdx == -1 {
 		return postApprovalInfo{stage: ApprovalStageDone, anchorIdx: -1}
 	}
+	return s.inspectAnchor(postID, anchorIdx)
+}
 
+func (s *approvalSnapshot) inspectAnchor(postID string, anchorIdx int) postApprovalInfo {
 	startIdx := anchorIdx
 	for i := anchorIdx - 1; i >= 0; i-- {
-		t := turns[i]
+		t := s.turns[i]
 		if t.Role == "user" {
 			break
 		}
@@ -74,16 +112,12 @@ func inspectPostApproval(turns []store.Turn, postID string) postApprovalInfo {
 	var executedOrder []string
 
 	for i := startIdx; i <= anchorIdx; i++ {
-		t := turns[i]
+		t := s.turns[i]
 		// An anchor that never completed (interrupted mid-stream) holds a
 		// heartbeat snapshot, not a settled batch; its tool calls can't be
 		// decided, matching the tool approval handler.
 		undecidable := i == anchorIdx && t.Status != "" && t.Status != store.TurnStatusComplete
-		blocks, err := UnmarshalBlocks(t.Content)
-		if err != nil {
-			continue
-		}
-		for _, b := range blocks {
+		for _, b := range s.blocksByTurn[i] {
 			if b.Type != BlockTypeToolUse || b.ID == "" {
 				continue
 			}
@@ -120,35 +154,15 @@ func inspectPostApproval(turns []store.Turn, postID string) postApprovalInfo {
 		return postApprovalInfo{stage: ApprovalStageDone, anchorIdx: anchorIdx}
 	}
 
-	undecidedIDs := make(map[string]bool)
 	sawMatchingResult := false
-	for _, t := range turns {
-		blocks, err := UnmarshalBlocks(t.Content)
-		if err != nil {
-			continue
-		}
-		for _, b := range blocks {
-			if b.Type != BlockTypeToolResult || b.ToolUseID == "" {
-				continue
-			}
-			if _, ok := executedToolNames[b.ToolUseID]; !ok {
-				continue
-			}
-			sawMatchingResult = true
-			if b.DecidedAt == nil {
-				undecidedIDs[b.ToolUseID] = true
-			}
-		}
-	}
-
-	if !sawMatchingResult || len(undecidedIDs) == 0 {
-		return postApprovalInfo{stage: ApprovalStageDone, anchorIdx: anchorIdx}
-	}
-
 	var undecidedTools []string
 	seenUndecidedTools := make(map[string]bool)
 	for _, id := range executedOrder {
-		if !undecidedIDs[id] {
+		if !s.resultSeen[id] {
+			continue
+		}
+		sawMatchingResult = true
+		if !s.resultUndecided[id] {
 			continue
 		}
 		name := executedToolNames[id]
@@ -156,6 +170,22 @@ func inspectPostApproval(turns []store.Turn, postID string) postApprovalInfo {
 			seenUndecidedTools[name] = true
 			undecidedTools = append(undecidedTools, name)
 		}
+	}
+
+	if !sawMatchingResult || len(undecidedTools) == 0 {
+		// Check whether any executed tool had an undecided nameless result.
+		if sawMatchingResult {
+			for _, id := range executedOrder {
+				if s.resultUndecided[id] {
+					return postApprovalInfo{
+						stage:          ApprovalStageResult,
+						anchorIdx:      anchorIdx,
+						undecidedTools: undecidedTools,
+					}
+				}
+			}
+		}
+		return postApprovalInfo{stage: ApprovalStageDone, anchorIdx: anchorIdx}
 	}
 	return postApprovalInfo{
 		stage:          ApprovalStageResult,

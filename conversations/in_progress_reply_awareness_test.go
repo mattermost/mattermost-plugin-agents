@@ -24,61 +24,12 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm/llmtest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 )
-
-type incidentRecordingLLM struct {
-	mu       sync.Mutex
-	requests []llm.CompletionRequest
-	replies  [][]llm.TextStreamEvent
-}
-
-func (m *incidentRecordingLLM) ChatCompletion(_ context.Context, request llm.CompletionRequest, _ ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
-	m.mu.Lock()
-	idx := len(m.requests)
-	reqCopy := request
-	reqCopy.Posts = append([]llm.Post(nil), request.Posts...)
-	m.requests = append(m.requests, reqCopy)
-	var events []llm.TextStreamEvent
-	if idx < len(m.replies) {
-		events = m.replies[idx]
-	} else {
-		events = []llm.TextStreamEvent{{Type: llm.EventTypeEnd}}
-	}
-	m.mu.Unlock()
-
-	ch := make(chan llm.TextStreamEvent, len(events)+1)
-	for _, ev := range events {
-		ch <- ev
-	}
-	close(ch)
-	return &llm.TextStreamResult{Stream: ch}, nil
-}
-
-func (m *incidentRecordingLLM) ChatCompletionNoStream(_ context.Context, request llm.CompletionRequest, _ ...llm.LanguageModelOption) (string, error) {
-	if request.Operation == llm.OperationTitleGeneration {
-		return "Intake thread", nil
-	}
-	return "", nil
-}
-
-func (m *incidentRecordingLLM) CountTokens(_ context.Context, _ llm.CompletionRequest, _ ...llm.LanguageModelOption) (int, error) {
-	return 0, llm.ErrUnsupportedTokenCount
-}
-
-func (m *incidentRecordingLLM) InputTokenLimit() int  { return 100000 }
-func (m *incidentRecordingLLM) OutputTokenLimit() int { return 8192 }
-
-func (m *incidentRecordingLLM) captured() []llm.CompletionRequest {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]llm.CompletionRequest, len(m.requests))
-	copy(out, m.requests)
-	return out
-}
 
 // TestInProgressReplyAwareness_ProductionIncident reproduces the channel-thread
 // incident through production wiring:
@@ -112,29 +63,27 @@ func TestInProgressReplyAwareness_ProductionIncident(t *testing.T) {
 
 	const bobReplyText = "My reply to @alice is waiting for @alice to approve createJiraIssue."
 	const aliceFinalText = "Done! Created ENG-123."
-	lm := &incidentRecordingLLM{
-		replies: [][]llm.TextStreamEvent{
-			// 1. Alice's turn pauses on createJiraIssue approval with no text body.
-			{
-				{Type: llm.EventTypeToolCalls, Value: []llm.ToolCall{{
-					ID:           jiraToolCallID,
-					Name:         "jira__createJiraIssue",
-					ServerOrigin: "https://jira.example.com",
-					Arguments:    json.RawMessage(`{"summary":"Customer feature request"}`),
-				}}},
-			},
-			// 2. Bob's turn answers based on thread activity.
-			{
-				{Type: llm.EventTypeText, Value: bobReplyText},
-				{Type: llm.EventTypeEnd},
-			},
-			// 3. Alice's approval follow-up finishes.
-			{
-				{Type: llm.EventTypeText, Value: aliceFinalText},
-				{Type: llm.EventTypeEnd},
-			},
+	lm := llmtest.NewScriptedEventLLM([][]llm.TextStreamEvent{
+		// 1. Alice's turn pauses on createJiraIssue approval with no text body.
+		{
+			{Type: llm.EventTypeToolCalls, Value: []llm.ToolCall{{
+				ID:           jiraToolCallID,
+				Name:         "jira__createJiraIssue",
+				ServerOrigin: "https://jira.example.com",
+				Arguments:    json.RawMessage(`{"summary":"Customer feature request"}`),
+			}}},
 		},
-	}
+		// 2. Bob's turn answers based on thread activity.
+		{
+			{Type: llm.EventTypeText, Value: bobReplyText},
+			{Type: llm.EventTypeEnd},
+		},
+		// 3. Alice's approval follow-up finishes.
+		{
+			{Type: llm.EventTypeText, Value: aliceFinalText},
+			{Type: llm.EventTypeEnd},
+		},
+	})
 
 	jiraTool := channelFollowUpTestMCPTool("jira__createJiraIssue", "https://jira.example.com", "create a Jira issue")
 	jiraTool.Resolver = func(context.Context, *llm.Context, llm.ToolArgumentGetter) (string, error) {
@@ -335,7 +284,7 @@ func TestInProgressReplyAwareness_ProductionIncident(t *testing.T) {
 	require.NotNil(t, postB)
 
 	// Inspect Bob's built LLM request (captured index 1).
-	reqs := lm.captured()
+	reqs := lm.Recorded()
 	require.Len(t, reqs, 2)
 	reqB := reqs[1]
 
@@ -372,7 +321,7 @@ func TestInProgressReplyAwareness_ProductionIncident(t *testing.T) {
 	require.NoError(t, convs.HandleToolResult(ctx, aliceID, postA, channel, []string{jiraToolCallID}))
 
 	require.Eventually(t, func() bool {
-		return len(lm.captured()) >= 3
+		return len(lm.Recorded()) >= 3
 	}, 10*time.Second, 20*time.Millisecond, "Alice's follow-up request must reach the LLM")
 
 	// Wait for Alice's follow-up stream to settle before test cleanup drops the schema.
@@ -381,7 +330,7 @@ func TestInProgressReplyAwareness_ProductionIncident(t *testing.T) {
 		return len(bps) >= 1 && bps[0].Message == aliceFinalText
 	}, 10*time.Second, 20*time.Millisecond, "Alice's follow-up reply must finalize")
 
-	reqAFollowUp := lm.captured()[2]
+	reqAFollowUp := lm.Recorded()[2]
 	foundBobAttribution := false
 	for i, p := range reqAFollowUp.Posts {
 		if p.Role == llm.PostRoleUser && p.Message == "@intake-agent (you, in a separate conversation with @bob): "+bobReplyText {

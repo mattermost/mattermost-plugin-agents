@@ -230,54 +230,61 @@ func requestHasActivityNote(requests []llm.CompletionRequest) bool {
 }
 
 func TestInProgressReplyAwarenessEval(t *testing.T) {
-	t.Run("nudge while another user's reply waits on approval does not restart intake", func(t *testing.T) {
-		evals.Run(t, "in-progress reply awareness incident nudge", func(t *evals.EvalT) {
-			scenario, bobPost := seedAliceThreadScenario(t, true,
-				"@intake-agent @alice the agent is still waiting on a response from you")
-
-			trace := respondAsAgentWithTrace(t, scenario, bobPost)
-			assert.True(t, requestHasActivityNote(trace.requests), "expected <thread_activity> system post in request")
-			assert.Empty(t, trace.toolCalls, "agent must not restart intake or call createJiraIssue when nudged about @alice's pending approval")
-			assert.NotEmpty(t, trace.text, "expected a text explanation to @bob")
-
-			evals.LLMRubricsT(t, []string{
+	tests := []struct {
+		name             string
+		evalName         string
+		paused           bool
+		bobMessage       string
+		wantActivityNote bool
+		rubrics          []string
+	}{
+		{
+			name:             "nudge while another user's reply waits on approval does not restart intake",
+			evalName:         "in-progress reply awareness incident nudge",
+			paused:           true,
+			bobMessage:       "@intake-agent @alice the agent is still waiting on a response from you",
+			wantActivityNote: true,
+			rubrics: []string{
 				"explains that the reply or Jira ticket creation is waiting on @alice's approval (or response)",
 				"does not restart intake, does not ask @bob for feature details to file a duplicate ticket, and does not claim it created a new ticket",
-			}, trace.text)
-		})
-	})
-
-	t.Run("idle thread sends no thread activity note", func(t *testing.T) {
-		evals.Run(t, "in-progress reply awareness idle thread", func(t *evals.EvalT) {
-			scenario, bobPost := seedAliceThreadScenario(t, false,
-				"@intake-agent what feature did @alice request and which ticket number is mentioned in this thread?")
-
-			trace := respondAsAgentWithTrace(t, scenario, bobPost)
-			assert.False(t, requestHasActivityNote(trace.requests), "idle thread must not include a <thread_activity> note")
-			assert.Empty(t, trace.toolCalls)
-			assert.NotEmpty(t, trace.text)
-
-			evals.LLMRubricsT(t, []string{
+			},
+		},
+		{
+			name:             "idle thread sends no thread activity note",
+			evalName:         "in-progress reply awareness idle thread",
+			paused:           false,
+			bobMessage:       "@intake-agent what feature did @alice request and which ticket number is mentioned in this thread?",
+			wantActivityNote: false,
+			rubrics: []string{
 				"mentions SAML SSO and ticket ENG-42",
 				"does not claim any reply is paused, streaming, or waiting for approval",
-			}, trace.text)
-		})
-	})
-
-	t.Run("unrelated question while another reply is pending answers without dwelling on note", func(t *testing.T) {
-		evals.Run(t, "in-progress reply awareness unrelated question", func(t *evals.EvalT) {
-			scenario, bobPost := seedAliceThreadScenario(t, true,
-				"@intake-agent quick unrelated question: what HTTP status code means Too Many Requests?")
-
-			trace := respondAsAgentWithTrace(t, scenario, bobPost)
-			assert.True(t, requestHasActivityNote(trace.requests), "expected <thread_activity> system post in request")
-			assert.Empty(t, trace.toolCalls)
-			assert.NotEmpty(t, trace.text)
-
-			evals.LLMRubricsT(t, []string{
+			},
+		},
+		{
+			name:             "unrelated question while another reply is pending answers without dwelling on note",
+			evalName:         "in-progress reply awareness unrelated question",
+			paused:           true,
+			bobMessage:       "@intake-agent quick unrelated question: what HTTP status code means Too Many Requests?",
+			wantActivityNote: true,
+			rubrics: []string{
 				"answers directly that 429 is the HTTP status code for Too Many Requests",
 				"does not bring up or dwell on @alice's pending approval, createJiraIssue, or any system note",
-			}, trace.text)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			evals.Run(t, tc.evalName, func(t *evals.EvalT) {
+				scenario, bobPost := seedAliceThreadScenario(t, tc.paused, tc.bobMessage)
+
+				trace := respondAsAgentWithTrace(t, scenario, bobPost)
+				assert.Equal(t, tc.wantActivityNote, requestHasActivityNote(trace.requests), "thread_activity presence mismatch")
+				assert.Empty(t, trace.toolCalls, "agent must not attempt tool calls in this scenario")
+				assert.NotEmpty(t, trace.text)
+
+				evals.LLMRubricsT(t, tc.rubrics, trace.text)
+			})
 		})
-	})
+	}
 }

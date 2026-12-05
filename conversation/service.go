@@ -830,10 +830,14 @@ func AssembleRequest(
 	buildOpts := firstBuildOptions(opts)
 	mmClient = mmapi.WithFilePolicy(mmClient, buildOpts.SessionID)
 
-	anchored, err := ResolveAnchoredPosts(conv, turns, buildOpts.PostBatchGetter, mmClient)
+	// Resolve anchored posts against turnsForActivity (before ExcludeStreamingTurns)
+	// so deleted streaming replies are detected as dead and excluded from activity.
+	anchored, err := ResolveAnchoredPosts(conv, turnsForActivity, buildOpts.PostBatchGetter, mmClient)
 	if err != nil {
 		return nil, err
 	}
+
+	approvalSnap := newApprovalSnapshot(turnsForActivity)
 
 	posts := make([]llm.Post, 0, len(turns)+2)
 
@@ -849,7 +853,7 @@ func AssembleRequest(
 		UserID:                     conv.UserID,
 		EnableVision:               enableVision,
 		MaxFileSize:                maxFileSize,
-		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(turns, anchored),
+		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(approvalSnap, anchored),
 	}
 	if context != nil {
 		conversionOpts.ToolStore = context.Tools
@@ -863,7 +867,7 @@ func AssembleRequest(
 
 	ownActivity := collectOwnActivity(
 		conv,
-		turnsForActivity,
+		approvalSnap,
 		anchored,
 		nil,
 		excludeActivityPostIDs(buildOpts),
@@ -1321,10 +1325,11 @@ func (s *Service) BuildChannelMentionRequest(
 		threadPostIDs[threadPost.Id] = true
 		threadPostsByID[threadPost.Id] = threadPost
 	}
-	anchored, err := ResolveAnchoredPosts(conv, turns, s.batchPosts, mmClient, threadData.Posts...)
+	anchored, err := ResolveAnchoredPosts(conv, allTurns, s.batchPosts, mmClient, threadData.Posts...)
 	if err != nil {
 		return nil, err
 	}
+	approvalSnap := newApprovalSnapshot(allTurns)
 
 	// Post-linked turns are rendered where their post sits in the thread.
 	turnPostIDs := make(map[string]bool)
@@ -1458,7 +1463,7 @@ func (s *Service) BuildChannelMentionRequest(
 		UserID:                     conv.UserID,
 		EnableVision:               enableVision,
 		MaxFileSize:                maxFileSize,
-		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(turns, anchored),
+		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(approvalSnap, anchored),
 	}
 	if context != nil {
 		conversionOpts.ToolStore = context.Tools
@@ -1564,7 +1569,7 @@ func (s *Service) BuildChannelMentionRequest(
 
 	activityEntries := collectOwnActivity(
 		conv,
-		allTurns,
+		approvalSnap,
 		anchored,
 		threadPostsByID,
 		excludeActivityPostIDs(buildOpts),

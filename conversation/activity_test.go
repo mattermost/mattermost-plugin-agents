@@ -256,36 +256,61 @@ func TestActivity_ExcludesResponsePostIDAndExcludeAfterPostID(t *testing.T) {
 	require.NoError(t, err)
 	llmCtx := &llm.Context{RequestingUser: &model.User{Id: userID, Username: "alice"}}
 
-	t.Run("ResponsePostID excludes only that post", func(t *testing.T) {
-		req, buildErr := svc.BuildCompletionRequest(conv, llmCtx, BuildOptions{ResponsePostID: "b2"})
-		require.NoError(t, buildErr)
-		idx, note := findActivitySystemPost(req.Posts)
-		require.NotNil(t, note)
-		assert.Contains(t, note.Message, "createIssue")
-		assert.NotContains(t, note.Message, "deployApp")
-		assert.NotContains(t, note.Message, "nope", "tool arguments must never appear in activity note")
-		// Placement: immediately after u2 (last user post), BEFORE b2 (bot tool round).
-		assert.Equal(t, llm.PostRoleUser, req.Posts[idx-1].Role)
-		assert.Equal(t, "second task", req.Posts[idx-1].Message)
-		require.Less(t, idx+1, len(req.Posts))
-		assert.Equal(t, llm.PostRoleBot, req.Posts[idx+1].Role)
-	})
+	tests := []struct {
+		name               string
+		opts               BuildOptions
+		wantNote           bool
+		wantContains       []string
+		wantAbsent         []string
+		wantBeforeBotRound bool
+	}{
+		{
+			name:               "ResponsePostID excludes only that post",
+			opts:               BuildOptions{ResponsePostID: "b2"},
+			wantNote:           true,
+			wantContains:       []string{"createIssue"},
+			wantAbsent:         []string{"deployApp", "nope"},
+			wantBeforeBotRound: true,
+		},
+		{
+			name:         "ExcludeAfterPostID truncates b2 and keeps earlier pending b1",
+			opts:         BuildOptions{ExcludeAfterPostID: "b2"},
+			wantNote:     true,
+			wantContains: []string{"createIssue"},
+			wantAbsent:   []string{"deployApp"},
+		},
+		{
+			name:     "ExcludeAfterPostID on only pending post leaves no note",
+			opts:     BuildOptions{ExcludeAfterPostID: "b1"},
+			wantNote: false,
+		},
+	}
 
-	t.Run("ExcludeAfterPostID truncates b2 and keeps earlier pending b1", func(t *testing.T) {
-		req, buildErr := svc.BuildCompletionRequest(conv, llmCtx, BuildOptions{ExcludeAfterPostID: "b2"})
-		require.NoError(t, buildErr)
-		_, note := findActivitySystemPost(req.Posts)
-		require.NotNil(t, note)
-		assert.Contains(t, note.Message, "createIssue")
-		assert.NotContains(t, note.Message, "deployApp")
-	})
-
-	t.Run("ExcludeAfterPostID on only pending post leaves no note", func(t *testing.T) {
-		req, buildErr := svc.BuildCompletionRequest(conv, llmCtx, BuildOptions{ExcludeAfterPostID: "b1"})
-		require.NoError(t, buildErr)
-		_, note := findActivitySystemPost(req.Posts)
-		assert.Nil(t, note)
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req, buildErr := svc.BuildCompletionRequest(conv, llmCtx, tc.opts)
+			require.NoError(t, buildErr)
+			idx, note := findActivitySystemPost(req.Posts)
+			if !tc.wantNote {
+				assert.Nil(t, note)
+				return
+			}
+			require.NotNil(t, note)
+			for _, want := range tc.wantContains {
+				assert.Contains(t, note.Message, want)
+			}
+			for _, absent := range tc.wantAbsent {
+				assert.NotContains(t, note.Message, absent)
+			}
+			if tc.wantBeforeBotRound {
+				// Placement: immediately after u2 (last user post), BEFORE b2 (bot tool round).
+				assert.Equal(t, llm.PostRoleUser, req.Posts[idx-1].Role)
+				assert.Equal(t, "second task", req.Posts[idx-1].Message)
+				require.Less(t, idx+1, len(req.Posts))
+				assert.Equal(t, llm.PostRoleBot, req.Posts[idx+1].Role)
+			}
+		})
+	}
 }
 
 func TestActivity_DeletedPendingPostReplaysAsNotExecutedAndOmittedFromActivity(t *testing.T) {
@@ -604,122 +629,262 @@ func TestBuildChannelMentionRequest_SkipUnvettedPostsExcludesUnvettedSiblingActi
 }
 
 func TestActivity_RedactsDeletedSiblingAndEditedToEmptyOwnInitiatingExcerpts(t *testing.T) {
-	t.Run("DM initiating post edited to empty does not replay removed text in activity note", func(t *testing.T) {
-		svc, s := setupTestService(t)
-		botID := model.NewId()
-		userID := model.NewId()
-		chanID := "dm_chan"
+	tests := []struct {
+		name         string
+		build        func(t *testing.T, svc *Service, s *store.Store) (*llm.CompletionRequest, error)
+		wantContains []string
+		wantAbsent   []string
+	}{
+		{
+			name: "DM initiating post edited to empty does not replay removed text in activity note",
+			build: func(t *testing.T, svc *Service, s *store.Store) (*llm.CompletionRequest, error) {
+				botID := model.NewId()
+				userID := model.NewId()
+				chanID := "dm_chan"
 
-		svc.mmClient = &activityTestClient{
-			posts: map[string]*model.Post{
-				"u1": {Id: "u1", ChannelId: chanID, UserId: userID, EditAt: 150, Message: "", FileIds: model.StringArray{"file1"}},
-				"b1": {Id: "b1", ChannelId: chanID, UserId: botID, Message: ""},
-				"u2": {Id: "u2", ChannelId: chanID, UserId: userID, Message: "follow up"},
+				svc.mmClient = &activityTestClient{
+					posts: map[string]*model.Post{
+						"u1": {Id: "u1", ChannelId: chanID, UserId: userID, EditAt: 150, Message: "", FileIds: model.StringArray{"file1"}},
+						"b1": {Id: "b1", ChannelId: chanID, UserId: botID, Message: ""},
+						"u2": {Id: "u2", ChannelId: chanID, UserId: userID, Message: "follow up"},
+					},
+				}
+
+				res, err := svc.CreateConversation(CreateConversationParams{
+					UserID:       userID,
+					BotID:        botID,
+					ChannelID:    &chanID,
+					Operation:    "conversation",
+					SystemPrompt: "system",
+					UserMessage:  "SECRET REMOVED DM TEXT",
+					UserPostID:   new("u1"),
+				})
+				require.NoError(t, err)
+
+				b1JSON, _ := json.Marshal([]ContentBlock{
+					{Type: BlockTypeToolUse, ID: "tc1", Name: "createIssue", Input: json.RawMessage(`{}`), Status: StatusPending},
+				})
+				require.NoError(t, s.CreateTurn(&store.Turn{
+					ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("b1"),
+					Role: "assistant", Content: b1JSON, Sequence: 2, CreatedAt: 200,
+				}))
+				u2JSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "follow up"}})
+				require.NoError(t, s.CreateTurn(&store.Turn{
+					ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("u2"),
+					Role: "user", Content: u2JSON, Sequence: 3, CreatedAt: 300,
+				}))
+
+				conv, err := s.GetConversation(res.ConversationID)
+				require.NoError(t, err)
+				return svc.BuildCompletionRequest(conv, &llm.Context{RequestingUser: &model.User{Id: userID, Username: "alice"}})
 			},
-		}
+			wantContains: []string{"Your reply to @alice is paused", "createIssue"},
+			wantAbsent:   []string{"SECRET REMOVED DM TEXT"},
+		},
+		{
+			name: "deleted sibling initiating post absent from thread does not replay stored text in activity note",
+			build: func(t *testing.T, svc *Service, s *store.Store) (*llm.CompletionRequest, error) {
+				botID := model.NewId()
+				aliceID := model.NewId()
+				bobID := model.NewId()
+				chanID := "chan_del_sibling"
+				rootID := "post_root"
 
-		res, err := svc.CreateConversation(CreateConversationParams{
-			UserID:       userID,
-			BotID:        botID,
-			ChannelID:    &chanID,
-			Operation:    "conversation",
-			SystemPrompt: "system",
-			UserMessage:  "SECRET REMOVED DM TEXT",
-			UserPostID:   new("u1"),
+				aliceRes, err := svc.CreateConversation(CreateConversationParams{
+					UserID:       aliceID,
+					BotID:        botID,
+					ChannelID:    &chanID,
+					RootPostID:   &rootID,
+					Operation:    "conversation",
+					SystemPrompt: "system",
+					UserMessage:  "SECRET DELETED SIBLING TEXT",
+					UserPostID:   new("u_alice_deleted"),
+				})
+				require.NoError(t, err)
+				alicePausedJSON, _ := json.Marshal([]ContentBlock{
+					{Type: BlockTypeToolUse, ID: "a_tc1", Name: "createJiraIssue", Input: json.RawMessage(`{}`), Status: StatusPending},
+				})
+				require.NoError(t, s.CreateTurn(&store.Turn{
+					ID: model.NewId(), ConversationID: aliceRes.ConversationID, PostID: new("bot_alice_paused"),
+					Role: "assistant", Content: alicePausedJSON, Sequence: 2, CreatedAt: 200,
+				}))
+
+				bobRes, err := svc.CreateConversation(CreateConversationParams{
+					UserID:       bobID,
+					BotID:        botID,
+					ChannelID:    &chanID,
+					RootPostID:   &rootID,
+					Operation:    "conversation",
+					SystemPrompt: "system",
+					UserMessage:  "what is happening?",
+					UserPostID:   new("u_bob"),
+				})
+				require.NoError(t, err)
+				bobConv, err := s.GetConversation(bobRes.ConversationID)
+				require.NoError(t, err)
+
+				botAlicePausedPost := &model.Post{Id: "bot_alice_paused", ChannelId: chanID, RootId: rootID, UserId: botID, CreateAt: 200, Message: ""}
+				botAlicePausedPost.AddProp(ConversationIDProp, aliceRes.ConversationID)
+
+				threadData := &mmapi.ThreadData{
+					Posts: []*model.Post{
+						{Id: rootID, ChannelId: chanID, UserId: bobID, CreateAt: 100, Message: "thread root"},
+						botAlicePausedPost,
+						{Id: "u_bob", ChannelId: chanID, RootId: rootID, UserId: bobID, CreateAt: 300, Message: "what is happening?"},
+					},
+					UsersByID: map[string]*model.User{
+						aliceID: {Id: aliceID, Username: "alice"},
+						bobID:   {Id: bobID, Username: "bob"},
+						botID:   {Id: botID, Username: "intake-agent"},
+					},
+				}
+				return svc.BuildChannelMentionRequest(bobConv, &llm.Context{BotUsername: "intake-agent"}, threadData)
+			},
+			wantContains: []string{"Your reply to @alice is paused", "createJiraIssue"},
+			wantAbsent:   []string{"SECRET DELETED SIBLING TEXT"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, s := setupTestService(t)
+			req, err := tc.build(t, svc, s)
+			require.NoError(t, err)
+
+			_, note := findActivitySystemPost(req.Posts)
+			require.NotNil(t, note)
+			for _, want := range tc.wantContains {
+				assert.Contains(t, note.Message, want)
+			}
+			for _, absent := range tc.wantAbsent {
+				assert.NotContains(t, note.Message, absent)
+			}
 		})
-		require.NoError(t, err)
+	}
+}
 
-		b1JSON, _ := json.Marshal([]ContentBlock{
-			{Type: BlockTypeToolUse, ID: "tc1", Name: "createIssue", Input: json.RawMessage(`{}`), Status: StatusPending},
-		})
-		require.NoError(t, s.CreateTurn(&store.Turn{
-			ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("b1"),
-			Role: "assistant", Content: b1JSON, Sequence: 2, CreatedAt: 200,
-		}))
-		u2JSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "follow up"}})
-		require.NoError(t, s.CreateTurn(&store.Turn{
-			ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("u2"),
-			Role: "user", Content: u2JSON, Sequence: 3, CreatedAt: 300,
-		}))
+func TestActivity_DeletedStreamingReplyOmittedInDM(t *testing.T) {
+	svc, s := setupTestService(t)
+	botID := model.NewId()
+	userID := model.NewId()
+	chanID := "dm_del_stream"
 
-		conv, err := s.GetConversation(res.ConversationID)
-		require.NoError(t, err)
-		req, err := svc.BuildCompletionRequest(conv, &llm.Context{RequestingUser: &model.User{Id: userID, Username: "alice"}})
-		require.NoError(t, err)
+	svc.mmClient = &activityTestClient{
+		posts: map[string]*model.Post{
+			"u1": {Id: "u1", ChannelId: chanID, UserId: userID, Message: "first question"},
+			"b1": {Id: "b1", ChannelId: chanID, UserId: botID, DeleteAt: 999},
+			"u2": {Id: "u2", ChannelId: chanID, UserId: userID, Message: "second question"},
+		},
+	}
 
-		_, note := findActivitySystemPost(req.Posts)
-		require.NotNil(t, note)
-		assert.Contains(t, note.Message, "Your reply to @alice is paused")
-		assert.Contains(t, note.Message, "createIssue")
-		assert.NotContains(t, note.Message, "SECRET REMOVED DM TEXT")
+	res, err := svc.CreateConversation(CreateConversationParams{
+		UserID:       userID,
+		BotID:        botID,
+		ChannelID:    &chanID,
+		Operation:    "conversation",
+		SystemPrompt: "system",
+		UserMessage:  "first question",
+		UserPostID:   new("u1"),
 	})
+	require.NoError(t, err)
 
-	t.Run("deleted sibling initiating post absent from thread does not replay stored text in activity note", func(t *testing.T) {
-		svc, s := setupTestService(t)
-		botID := model.NewId()
-		aliceID := model.NewId()
-		bobID := model.NewId()
-		chanID := "chan_del_sibling"
-		rootID := "post_root"
+	streamJSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "partial"}})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("b1"),
+		Role: "assistant", Content: streamJSON, Sequence: 2, CreatedAt: 200, Status: store.TurnStatusStreaming,
+	}))
+	u2JSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "second question"}})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("u2"),
+		Role: "user", Content: u2JSON, Sequence: 3, CreatedAt: 300,
+	}))
 
-		// Alice's initiating reply post "u_alice_deleted" was deleted and is
-		// therefore omitted from threadData.Posts, while her paused bot reply remains.
-		aliceRes, err := svc.CreateConversation(CreateConversationParams{
-			UserID:       aliceID,
-			BotID:        botID,
-			ChannelID:    &chanID,
-			RootPostID:   &rootID,
-			Operation:    "conversation",
-			SystemPrompt: "system",
-			UserMessage:  "SECRET DELETED SIBLING TEXT",
-			UserPostID:   new("u_alice_deleted"),
-		})
-		require.NoError(t, err)
-		alicePausedJSON, _ := json.Marshal([]ContentBlock{
-			{Type: BlockTypeToolUse, ID: "a_tc1", Name: "createJiraIssue", Input: json.RawMessage(`{}`), Status: StatusPending},
-		})
-		require.NoError(t, s.CreateTurn(&store.Turn{
-			ID: model.NewId(), ConversationID: aliceRes.ConversationID, PostID: new("bot_alice_paused"),
-			Role: "assistant", Content: alicePausedJSON, Sequence: 2, CreatedAt: 200,
-		}))
+	conv, err := s.GetConversation(res.ConversationID)
+	require.NoError(t, err)
+	req, err := svc.BuildCompletionRequest(conv, &llm.Context{RequestingUser: &model.User{Id: userID, Username: "alice"}})
+	require.NoError(t, err)
 
-		bobRes, err := svc.CreateConversation(CreateConversationParams{
-			UserID:       bobID,
-			BotID:        botID,
-			ChannelID:    &chanID,
-			RootPostID:   &rootID,
-			Operation:    "conversation",
-			SystemPrompt: "system",
-			UserMessage:  "what is happening?",
-			UserPostID:   new("u_bob"),
-		})
-		require.NoError(t, err)
-		bobConv, err := s.GetConversation(bobRes.ConversationID)
-		require.NoError(t, err)
+	_, note := findActivitySystemPost(req.Posts)
+	assert.Nil(t, note, "deleted streaming reply must not be listed in <thread_activity>")
+}
 
-		botAlicePausedPost := &model.Post{Id: "bot_alice_paused", ChannelId: chanID, RootId: rootID, UserId: botID, CreateAt: 200, Message: ""}
-		botAlicePausedPost.AddProp(ConversationIDProp, aliceRes.ConversationID)
+func TestActivity_MovedContinuationAnchorKeepsOriginalInitiatingMessage(t *testing.T) {
+	svc, s := setupTestService(t)
+	botID := model.NewId()
+	userID := model.NewId()
+	chanID := "dm_moved"
 
-		threadData := &mmapi.ThreadData{
-			Posts: []*model.Post{
-				{Id: rootID, ChannelId: chanID, UserId: bobID, CreateAt: 100, Message: "thread root"},
-				botAlicePausedPost,
-				{Id: "u_bob", ChannelId: chanID, RootId: rootID, UserId: bobID, CreateAt: 300, Message: "what is happening?"},
-			},
-			UsersByID: map[string]*model.User{
-				aliceID: {Id: aliceID, Username: "alice"},
-				bobID:   {Id: bobID, Username: "bob"},
-				botID:   {Id: botID, Username: "intake-agent"},
-			},
-		}
+	svc.mmClient = &activityTestClient{
+		posts: map[string]*model.Post{
+			"u1": {Id: "u1", ChannelId: chanID, UserId: userID, Message: "Original task U1"},
+			"b1": {Id: "b1", ChannelId: chanID, UserId: botID, Message: ""},
+			"u2": {Id: "u2", ChannelId: chanID, UserId: userID, Message: "Later unrelated question U2"},
+			"b2": {Id: "b2", ChannelId: chanID, UserId: botID, Message: "Answer to U2"},
+			"u3": {Id: "u3", ChannelId: chanID, UserId: userID, Message: "Checking in"},
+		},
+	}
 
-		req, err := svc.BuildChannelMentionRequest(bobConv, &llm.Context{BotUsername: "intake-agent"}, threadData)
-		require.NoError(t, err)
-
-		_, note := findActivitySystemPost(req.Posts)
-		require.NotNil(t, note)
-		assert.Contains(t, note.Message, "Your reply to @alice is paused")
-		assert.Contains(t, note.Message, "createJiraIssue")
-		assert.NotContains(t, note.Message, "SECRET DELETED SIBLING TEXT")
+	res, err := svc.CreateConversation(CreateConversationParams{
+		UserID:       userID,
+		BotID:        botID,
+		ChannelID:    &chanID,
+		Operation:    "conversation",
+		SystemPrompt: "system",
+		UserMessage:  "Original task U1",
+		UserPostID:   new("u1"),
 	})
+	require.NoError(t, err)
+
+	// Demoted original anchor of b1 (RunPostID preserves linkage to b1).
+	demotedJSON, _ := json.Marshal([]ContentBlock{
+		{Type: BlockTypeToolUse, ID: "tc1", Name: "lookup", Input: json.RawMessage(`{}`), Status: StatusSuccess, Shared: new(true)},
+	})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, RunPostID: new("b1"),
+		Role: "assistant", Content: demotedJSON, Sequence: 2, CreatedAt: 200,
+	}))
+	// U2 + B2 arrive in the middle.
+	u2JSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "Later unrelated question U2"}})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("u2"),
+		Role: "user", Content: u2JSON, Sequence: 3, CreatedAt: 300,
+	}))
+	b2JSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "Answer to U2"}})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("b2"),
+		Role: "assistant", Content: b2JSON, Sequence: 4, CreatedAt: 350,
+	}))
+	// User approves b1 -> tool result + new anchor for b1 appended after U2/B2,
+	// now paused on a second tool call.
+	decided := int64(400)
+	resJSON, _ := json.Marshal([]ContentBlock{
+		{Type: BlockTypeToolResult, ToolUseID: "tc1", Content: "ok", Status: StatusSuccess, Shared: new(true), DecidedAt: &decided},
+	})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, RunPostID: new("b1"),
+		Role: "tool_result", Content: resJSON, Sequence: 5, CreatedAt: 400,
+	}))
+	newAnchorJSON, _ := json.Marshal([]ContentBlock{
+		{Type: BlockTypeToolUse, ID: "tc2", Name: "createTicket", Input: json.RawMessage(`{}`), Status: StatusPending},
+	})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("b1"),
+		Role: "assistant", Content: newAnchorJSON, Sequence: 6, CreatedAt: 410,
+	}))
+	u3JSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "Checking in"}})
+	require.NoError(t, s.CreateTurn(&store.Turn{
+		ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("u3"),
+		Role: "user", Content: u3JSON, Sequence: 7, CreatedAt: 500,
+	}))
+
+	conv, err := s.GetConversation(res.ConversationID)
+	require.NoError(t, err)
+	req, err := svc.BuildCompletionRequest(conv, &llm.Context{RequestingUser: &model.User{Id: userID, Username: "alice"}})
+	require.NoError(t, err)
+
+	_, note := findActivitySystemPost(req.Posts)
+	require.NotNil(t, note)
+	assert.Contains(t, note.Message, `"Original task U1"`)
+	assert.Contains(t, note.Message, "createTicket")
+	assert.NotContains(t, note.Message, `"Later unrelated question U2"`)
 }

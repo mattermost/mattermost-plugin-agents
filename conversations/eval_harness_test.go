@@ -89,6 +89,18 @@ func (s *evalStreamingService) GetStreamingContext(ctx context.Context, _ string
 func (s *evalStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
 	var text strings.Builder
 	var toolCalls []llm.ToolCall
+	seenCallIDs := make(map[string]bool)
+	recordCalls := func(calls []llm.ToolCall) {
+		for _, call := range calls {
+			if call.ID != "" {
+				if seenCallIDs[call.ID] {
+					continue
+				}
+				seenCallIDs[call.ID] = true
+			}
+			toolCalls = append(toolCalls, call)
+		}
+	}
 	var streamErr error
 	for ev := range stream.Stream {
 		switch ev.Type {
@@ -98,7 +110,11 @@ func (s *evalStreamingService) StreamToPost(_ context.Context, stream *llm.TextS
 			}
 		case llm.EventTypeToolCalls:
 			if calls, ok := ev.Value.([]llm.ToolCall); ok {
-				toolCalls = append(toolCalls, calls...)
+				recordCalls(calls)
+			}
+		case llm.EventTypeToolCallBatch:
+			if batch, ok := ev.Value.(llm.ToolCallBatch); ok {
+				recordCalls(batch.Calls)
 			}
 		case llm.EventTypeError:
 			if err, ok := ev.Value.(error); ok {

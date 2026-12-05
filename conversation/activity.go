@@ -30,25 +30,27 @@ type activityEntry struct {
 }
 
 // awaitingDecisionToolUseIDs returns the set of pending tool_use IDs belonging
-// to live assistant posts whose approval stage is still ApprovalStageCall.
-func awaitingDecisionToolUseIDs(turns []store.Turn, anchored *AnchoredPosts) map[string]bool {
-	seenPosts := make(map[string]bool)
-	var postIDs []string
-	for _, t := range turns {
-		if t.Role == "assistant" && t.PostID != nil && *t.PostID != "" && !seenPosts[*t.PostID] {
-			seenPosts[*t.PostID] = true
-			postIDs = append(postIDs, *t.PostID)
+// to live non-streaming assistant posts whose approval stage is still
+// ApprovalStageCall.
+func awaitingDecisionToolUseIDs(snap *approvalSnapshot, anchored *AnchoredPosts) map[string]bool {
+	anchorIdxByPost := make(map[string]int)
+	for i, t := range snap.turns {
+		if t.Role == "assistant" && t.PostID != nil && *t.PostID != "" {
+			anchorIdxByPost[*t.PostID] = i
 		}
 	}
 
 	var awaiting map[string]bool
-	for _, postID := range postIDs {
+	for postID, anchorIdx := range anchorIdxByPost {
+		if isStreamingTurn(snap.turns[anchorIdx]) {
+			continue
+		}
 		if anchored != nil {
 			if a, known := anchored.Get(postID); known && !a.Live {
 				continue
 			}
 		}
-		info := inspectPostApproval(turns, postID)
+		info := snap.inspectAnchor(postID, anchorIdx)
 		if info.stage != ApprovalStageCall {
 			continue
 		}
@@ -67,13 +69,14 @@ func awaitingDecisionToolUseIDs(turns []store.Turn, anchored *AnchoredPosts) map
 // excludePostIDs.
 func collectOwnActivity(
 	conv *store.Conversation,
-	turns []store.Turn,
+	snap *approvalSnapshot,
 	anchored *AnchoredPosts,
 	threadPostsByID map[string]*model.Post,
 	excludePostIDs map[string]bool,
 	agentUsername string,
 	resolveUsername func(string) string,
 ) []activityEntry {
+	turns := snap.turns
 	type anchorRef struct {
 		postID string
 		idx    int
@@ -120,7 +123,7 @@ func collectOwnActivity(
 		case isStreamingTurn(anchor):
 			kind = format.ThreadActivityStreaming
 		case ref.postID != "":
-			info := inspectPostApproval(turns, ref.postID)
+			info := snap.inspectAnchor(ref.postID, ref.idx)
 			switch info.stage {
 			case ApprovalStageCall:
 				kind = format.ThreadActivityAwaitingApproval
@@ -135,7 +138,7 @@ func collectOwnActivity(
 			continue
 		}
 
-		userTurn := initiatingUserTurnForIndex(turns, ref.idx)
+		userTurn := initiatingUserTurnForPost(turns, ref.postID, ref.idx)
 		excerpt := ownInitiatingExcerpt(userTurn, anchored, threadPostsByID, agentUsername)
 
 		requester := ""
@@ -161,6 +164,25 @@ func collectOwnActivity(
 		})
 	}
 	return entries
+}
+
+// initiatingUserTurnForPost returns the most recent non-synthetic user turn
+// preceding the earliest turn belonging to postID (via PostID or RunPostID),
+// falling back to anchorIdx for unanchored turns. When a continuation stream
+// demotes a post's original anchor (copying PostID to RunPostID) and appends a
+// new anchor after a later user message, this keeps the reply linked to its
+// original initiating message.
+func initiatingUserTurnForPost(turns []store.Turn, postID string, anchorIdx int) *store.Turn {
+	originIdx := anchorIdx
+	if postID != "" {
+		for i, t := range turns {
+			if (t.PostID != nil && *t.PostID == postID) || (t.RunPostID != nil && *t.RunPostID == postID) {
+				originIdx = i
+				break
+			}
+		}
+	}
+	return initiatingUserTurnForIndex(turns, originIdx)
 }
 
 // initiatingUserTurnForIndex returns the most recent non-synthetic user turn
@@ -211,6 +233,7 @@ type loadedOtherConv struct {
 	conv     *store.Conversation
 	convErr  error
 	turns    []store.Turn
+	snap     *approvalSnapshot
 	turnsErr error
 }
 
@@ -318,6 +341,7 @@ func (l *otherConvLoader) load(otherConvID string) *loadedOtherConv {
 		return loaded
 	}
 	loaded.turns = turns
+	loaded.snap = newApprovalSnapshot(turns)
 	return loaded
 }
 
@@ -383,7 +407,7 @@ func (l *otherConvLoader) activityForPost(threadPost *model.Post, skipUnvetted b
 	if isStreamingTurn(loaded.turns[anchorIdx]) {
 		kind = format.ThreadActivityStreaming
 	} else {
-		info := inspectPostApproval(loaded.turns, threadPost.Id)
+		info := loaded.snap.inspectAnchor(threadPost.Id, anchorIdx)
 		switch info.stage {
 		case ApprovalStageCall:
 			kind = format.ThreadActivityAwaitingApproval
@@ -396,7 +420,7 @@ func (l *otherConvLoader) activityForPost(threadPost *model.Post, skipUnvetted b
 		}
 	}
 
-	userTurn := initiatingUserTurnForIndex(loaded.turns, anchorIdx)
+	userTurn := initiatingUserTurnForPost(loaded.turns, threadPost.Id, anchorIdx)
 	excerpt := l.otherInitiatingExcerpt(userTurn, skipUnvetted, vettedCutoff)
 	return activityEntry{
 		item: format.ThreadActivityItem{
