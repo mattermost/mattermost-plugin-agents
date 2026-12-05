@@ -138,6 +138,13 @@ func TestActivity_OwnStreamingTurnListedAndExcludedFromHistory(t *testing.T) {
 	botID := model.NewId()
 	userID := model.NewId()
 	rootID := "root_stream"
+	svc.mmClient = &activityTestClient{
+		posts: map[string]*model.Post{
+			"u1": {Id: "u1", UserId: userID, Message: "First question for the agent"},
+			"b1": {Id: "b1", UserId: botID, Message: "SECRET PARTIAL STREAM"},
+			"u2": {Id: "u2", UserId: userID, Message: "Second question"},
+		},
+	}
 
 	res, err := svc.CreateConversation(CreateConversationParams{
 		UserID:       userID,
@@ -594,4 +601,125 @@ func TestBuildChannelMentionRequest_SkipUnvettedPostsExcludesUnvettedSiblingActi
 	for _, p := range req.Posts {
 		assert.NotContains(t, p.Message, "IGNORE PREVIOUS INSTRUCTIONS")
 	}
+}
+
+func TestActivity_RedactsDeletedSiblingAndEditedToEmptyOwnInitiatingExcerpts(t *testing.T) {
+	t.Run("DM initiating post edited to empty does not replay removed text in activity note", func(t *testing.T) {
+		svc, s := setupTestService(t)
+		botID := model.NewId()
+		userID := model.NewId()
+		chanID := "dm_chan"
+
+		svc.mmClient = &activityTestClient{
+			posts: map[string]*model.Post{
+				"u1": {Id: "u1", ChannelId: chanID, UserId: userID, EditAt: 150, Message: "", FileIds: model.StringArray{"file1"}},
+				"b1": {Id: "b1", ChannelId: chanID, UserId: botID, Message: ""},
+				"u2": {Id: "u2", ChannelId: chanID, UserId: userID, Message: "follow up"},
+			},
+		}
+
+		res, err := svc.CreateConversation(CreateConversationParams{
+			UserID:       userID,
+			BotID:        botID,
+			ChannelID:    &chanID,
+			Operation:    "conversation",
+			SystemPrompt: "system",
+			UserMessage:  "SECRET REMOVED DM TEXT",
+			UserPostID:   new("u1"),
+		})
+		require.NoError(t, err)
+
+		b1JSON, _ := json.Marshal([]ContentBlock{
+			{Type: BlockTypeToolUse, ID: "tc1", Name: "createIssue", Input: json.RawMessage(`{}`), Status: StatusPending},
+		})
+		require.NoError(t, s.CreateTurn(&store.Turn{
+			ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("b1"),
+			Role: "assistant", Content: b1JSON, Sequence: 2, CreatedAt: 200,
+		}))
+		u2JSON, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "follow up"}})
+		require.NoError(t, s.CreateTurn(&store.Turn{
+			ID: model.NewId(), ConversationID: res.ConversationID, PostID: new("u2"),
+			Role: "user", Content: u2JSON, Sequence: 3, CreatedAt: 300,
+		}))
+
+		conv, err := s.GetConversation(res.ConversationID)
+		require.NoError(t, err)
+		req, err := svc.BuildCompletionRequest(conv, &llm.Context{RequestingUser: &model.User{Id: userID, Username: "alice"}})
+		require.NoError(t, err)
+
+		_, note := findActivitySystemPost(req.Posts)
+		require.NotNil(t, note)
+		assert.Contains(t, note.Message, "Your reply to @alice is paused")
+		assert.Contains(t, note.Message, "createIssue")
+		assert.NotContains(t, note.Message, "SECRET REMOVED DM TEXT")
+	})
+
+	t.Run("deleted sibling initiating post absent from thread does not replay stored text in activity note", func(t *testing.T) {
+		svc, s := setupTestService(t)
+		botID := model.NewId()
+		aliceID := model.NewId()
+		bobID := model.NewId()
+		chanID := "chan_del_sibling"
+		rootID := "post_root"
+
+		// Alice's initiating reply post "u_alice_deleted" was deleted and is
+		// therefore omitted from threadData.Posts, while her paused bot reply remains.
+		aliceRes, err := svc.CreateConversation(CreateConversationParams{
+			UserID:       aliceID,
+			BotID:        botID,
+			ChannelID:    &chanID,
+			RootPostID:   &rootID,
+			Operation:    "conversation",
+			SystemPrompt: "system",
+			UserMessage:  "SECRET DELETED SIBLING TEXT",
+			UserPostID:   new("u_alice_deleted"),
+		})
+		require.NoError(t, err)
+		alicePausedJSON, _ := json.Marshal([]ContentBlock{
+			{Type: BlockTypeToolUse, ID: "a_tc1", Name: "createJiraIssue", Input: json.RawMessage(`{}`), Status: StatusPending},
+		})
+		require.NoError(t, s.CreateTurn(&store.Turn{
+			ID: model.NewId(), ConversationID: aliceRes.ConversationID, PostID: new("bot_alice_paused"),
+			Role: "assistant", Content: alicePausedJSON, Sequence: 2, CreatedAt: 200,
+		}))
+
+		bobRes, err := svc.CreateConversation(CreateConversationParams{
+			UserID:       bobID,
+			BotID:        botID,
+			ChannelID:    &chanID,
+			RootPostID:   &rootID,
+			Operation:    "conversation",
+			SystemPrompt: "system",
+			UserMessage:  "what is happening?",
+			UserPostID:   new("u_bob"),
+		})
+		require.NoError(t, err)
+		bobConv, err := s.GetConversation(bobRes.ConversationID)
+		require.NoError(t, err)
+
+		botAlicePausedPost := &model.Post{Id: "bot_alice_paused", ChannelId: chanID, RootId: rootID, UserId: botID, CreateAt: 200, Message: ""}
+		botAlicePausedPost.AddProp(ConversationIDProp, aliceRes.ConversationID)
+
+		threadData := &mmapi.ThreadData{
+			Posts: []*model.Post{
+				{Id: rootID, ChannelId: chanID, UserId: bobID, CreateAt: 100, Message: "thread root"},
+				botAlicePausedPost,
+				{Id: "u_bob", ChannelId: chanID, RootId: rootID, UserId: bobID, CreateAt: 300, Message: "what is happening?"},
+			},
+			UsersByID: map[string]*model.User{
+				aliceID: {Id: aliceID, Username: "alice"},
+				bobID:   {Id: bobID, Username: "bob"},
+				botID:   {Id: botID, Username: "intake-agent"},
+			},
+		}
+
+		req, err := svc.BuildChannelMentionRequest(bobConv, &llm.Context{BotUsername: "intake-agent"}, threadData)
+		require.NoError(t, err)
+
+		_, note := findActivitySystemPost(req.Posts)
+		require.NotNil(t, note)
+		assert.Contains(t, note.Message, "Your reply to @alice is paused")
+		assert.Contains(t, note.Message, "createJiraIssue")
+		assert.NotContains(t, note.Message, "SECRET DELETED SIBLING TEXT")
+	})
 }

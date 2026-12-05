@@ -187,9 +187,10 @@ func ownInitiatingExcerpt(userTurn *store.Turn, anchored *AnchoredPosts, threadP
 				if !a.Live {
 					return ""
 				}
-				if a.Message != "" {
-					return WithoutLeadingMention(a.Message, agentUsername)
+				if p := threadPostsByID[*userTurn.PostID]; p != nil && p.DeleteAt == 0 {
+					return WithoutLeadingMention(format.PostBody(p), agentUsername)
 				}
+				return WithoutLeadingMention(a.Message, agentUsername)
 			}
 		}
 		if p := threadPostsByID[*userTurn.PostID]; p != nil {
@@ -414,15 +415,16 @@ func (l *otherConvLoader) otherInitiatingExcerpt(userTurn *store.Turn, skipUnvet
 		return ""
 	}
 	if userTurn.PostID != nil && *userTurn.PostID != "" {
-		if p := l.threadPostsByID[*userTurn.PostID]; p != nil {
-			if p.DeleteAt != 0 {
-				return ""
-			}
-			if skipUnvetted && (vettedCutoff == 0 || p.CreateAt > vettedCutoff || p.UpdateAt > vettedCutoff) {
-				return ""
-			}
-			return WithoutLeadingMention(format.PostBody(p), l.agentUsername)
+		// Post-linked sibling turns must come from the live thread; a post
+		// absent from threadData was deleted, so never replay its stored text.
+		p := l.threadPostsByID[*userTurn.PostID]
+		if p == nil || p.DeleteAt != 0 {
+			return ""
 		}
+		if skipUnvetted && (vettedCutoff == 0 || p.CreateAt > vettedCutoff || p.UpdateAt > vettedCutoff) {
+			return ""
+		}
+		return WithoutLeadingMention(format.PostBody(p), l.agentUsername)
 	}
 	if skipUnvetted && (vettedCutoff == 0 || userTurn.CreatedAt > vettedCutoff) {
 		return ""
