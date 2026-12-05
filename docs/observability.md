@@ -115,6 +115,7 @@ Cached token, reasoning token, and cost attributes appear only when the provider
 | `agents.tool.result.bytes`, `agents.tool.result.tokens_estimate` | Size of the tool result. The result itself is never recorded. |
 | `agents.tool.returned_names`, `agents.tool.loaded_name` | Tools returned by `search_tools`, and loaded by `load_tool`. |
 | `agents.mcp.server`, `agents.mcp.tool` | The MCP server and tool. |
+| `agents.mcp.identity.bot`, `agents.mcp.identity.conversation`, `agents.mcp.identity.post` | On `mcp call tool` spans for plugin MCP servers, whether the call carried the agent's bot ID, the conversation ID, and the response post ID. The IDs aren't recorded on this span. |
 | `agents.stream.outcome` | `completed`, `canceled`, `errored`, or `empty`. |
 | `agents.conversation.id`, `agents.conversation.user_turn.id`, `agents.user.id`, `agents.channel.id`, `agents.post.id`, `agents.thread.root_post.id` | Correlation IDs. |
 | `agents.abac.denied`, `agents.abac.resource_id`, `agents.abac.resource_name`, `agents.abac.decision_source` | Access decisions. `decision_source=legacy` means an agent's allow or block list decided it. |

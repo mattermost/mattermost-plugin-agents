@@ -36,6 +36,24 @@ A bot account or a plugin can start an agent turn by creating a post with the `a
 
 A plugin can expose its own tools to Agents by calling `POST /bridge/v1/mcp/register` with `name`, `path`, `enabled`, `expose_external`, and optional `default_tool_policies` (a map of tool name to `ask`, `auto_run_in_dm`, or `auto_run_everywhere`). The plugin ID comes from the trusted header, not the body. Registering needs an Enterprise license. Avoid declaring `auto_run_everywhere` without good reason: it skips both call approval and channel result-sharing checks and lets unattended bot runs invoke the tool.
 
-For Go plugins, use the [`external/pluginmcp`](https://github.com/mattermost/mattermost-plugin-agents/blob/master/external/pluginmcp/README.md) helper package (`github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp`). It wraps the Go MCP SDK with tool-name sanitization, inter-plugin authentication, user ID propagation, and automatic registration retries.
+For Go plugins, use the [`external/pluginmcp`](https://github.com/mattermost/mattermost-plugin-agents/blob/master/external/pluginmcp/README.md) helper package (`github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp`). It wraps the Go MCP SDK with tool-name sanitization, inter-plugin authentication, user and agent identity propagation, and automatic registration retries.
 
 An admin then enables the server and sets per-tool approval on the **Tools** tab. Setting `expose_external` lets an admin offer the plugin's tools on the HTTP endpoint for external clients. Tool calls carry the requesting user's identity, so your plugin enforces its own permissions. See [Connect agents to MCP servers](mcp_integrations.md#plugin-registered-mcp-servers).
+
+### Identify the calling agent
+
+Agents calls your MCP server over inter-plugin HTTP and sets these headers from its own server-side state. `pluginmcp` exposes them through getters, and only after it checks that the request came from Agents.
+
+| Header | `pluginmcp` getter | Sent |
+|---|---|---|
+| `X-Mattermost-UserID` | `GetUserID` | The user the call acts for. Every tool call. |
+| `X-Mattermost-MCP-Source` | `GetCallSource` | `agent` when an agent made the call, `external` when an external MCP client called through the [Mattermost MCP server](mcp_server.md). |
+| `X-Mattermost-Agent-Bot-ID` | `GetAgentBotID` | The user ID of the agent's bot account. Agent tool calls only. |
+| `X-Mattermost-Conversation-ID` | `GetConversationID` | The Agents conversation. Agent tool calls that run in a conversation: DMs, channel mentions and auto-replies, search, regenerate, tool approvals, and resumed waits. LLM Bridge completions have none. |
+| `X-Mattermost-Post-ID` | `GetPostID` | The agent's response post that shows the tool call. Not sent for LLM Bridge completions. |
+
+All values are Mattermost IDs. An absent header means no agent is involved or the value isn't known, never a default. Calls from external clients never carry the agent headers, even if the client sends them. Read the identity only through the getters, never from `_meta` or tool arguments, which external clients control.
+
+A bot ID without a conversation ID means another server plugin started the run through an LLM Bridge agent completion, for a user it chose. If you need attribution linked to an agent conversation, refuse the action or record it as a bridge run.
+
+Before attributing an action to an agent, check that the bot ID names a current agent and fail closed if the check errors. `GetAgents` with the user's ID returns each agent's bot user ID as `ID`. Store IDs, not display names. The [`pluginmcp` README](https://github.com/mattermost/mattermost-plugin-agents/blob/master/external/pluginmcp/README.md#agent-identity) has the full rules and example code.

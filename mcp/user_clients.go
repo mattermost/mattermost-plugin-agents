@@ -834,6 +834,11 @@ func (c *UserClients) createToolResolver(client *Client, toolName string) llm.To
 		}
 
 		metadata := c.prepareToolCallMetadata(client, llmContext)
+		if client.pluginServer {
+			// Plugin servers learn which agent run made the call; the
+			// transport sends it only on this user's own connection.
+			ctx = withAgentIdentity(ctx, agentIdentityFromLLMContext(llmContext))
+		}
 
 		result, err := client.CallToolWithMetadata(ctx, toolName, args, metadata)
 		if err != nil {

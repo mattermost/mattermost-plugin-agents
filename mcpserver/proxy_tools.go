@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp"
 	mcppkg "github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -22,6 +23,7 @@ func newProxyHTTPClient(ctx context.Context, cfg mcppkg.PluginServerConfig, sour
 	client := mcppkg.PluginServerHTTPClient(
 		mcppkg.NewPluginHTTPRoundTripper(cfg.PluginID, cfg.Path, sourcePluginAPI),
 		callerUserID,
+		pluginmcp.CallSourceExternal,
 	)
 	if deadline, ok := ctx.Deadline(); ok {
 		client.Timeout = time.Until(deadline)
@@ -66,12 +68,23 @@ var callerSessionMetaKeys = []string{
 	gosdkmcp.MetaKeyClientCapabilities,
 }
 
+// agentIdentityMetaKeys are _meta keys Agents itself uses to name the acting
+// agent (bot_user_id, sent to the embedded server). An external caller controls
+// _meta, so these are dropped rather than forwarded as a forged agent identity;
+// source plugins learn the agent only from pluginmcp's identity getters.
+var agentIdentityMetaKeys = []string{
+	"bot_user_id",
+}
+
 func withoutCallerSessionMeta(meta gosdkmcp.Meta) gosdkmcp.Meta {
 	if len(meta) == 0 {
 		return nil
 	}
 	forwarded := maps.Clone(meta)
 	for _, key := range callerSessionMetaKeys {
+		delete(forwarded, key)
+	}
+	for _, key := range agentIdentityMetaKeys {
 		delete(forwarded, key)
 	}
 	if len(forwarded) == 0 {

@@ -186,7 +186,7 @@ Other plugins can register an MCP server with Agents through the LLM Bridge. Reg
 
 Plugins can declare per-tool default approval policies (`ask`, `auto_run_in_dm`, or `auto_run_everywhere`) when they register, which apply at Enterprise and above until an admin saves an explicit policy. Undeclared tools default to **Ask Every Time**. Any explicit policy you save overrides the plugin's default, tools without a saved policy appear as **Not reviewed** until you pick a policy or select **Mark tools as reviewed**, and **Reset to defaults** clears saved overrides for that server.
 
-Your settings are keyed to the plugin ID and survive unregistering and restarts. The plugin controls the server's name and path, and whether it can be exposed on the HTTP endpoint for external clients. You can't change that flag. Tool calls to these servers carry the requesting user's identity, so the source plugin can enforce its own permissions.
+Your settings are keyed to the plugin ID and survive unregistering and restarts. The plugin controls the server's name and path, and whether it can be exposed on the HTTP endpoint for external clients. You can't change that flag. Tool calls to these servers carry the requesting user's identity, so the source plugin can enforce its own permissions. Calls made by an agent also name the agent's bot account and, when the call belongs to an Agents conversation, the conversation and the response post, so the plugin can attribute changes to the agent. LLM Bridge completions carry the bot account only. See [Identify the calling agent](llm_bridge.md#identify-the-calling-agent).
 
 ## External client endpoint
 
