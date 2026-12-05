@@ -58,7 +58,7 @@ func (s *fakeConvStore) CreateConversation(conv *store.Conversation) error {
 	if conv.RootPostID != nil {
 		for _, existing := range s.conversations {
 			if existing.RootPostID != nil && *existing.RootPostID == *conv.RootPostID &&
-				existing.BotID == conv.BotID && existing.DeleteAt == 0 {
+				existing.BotID == conv.BotID && existing.UserID == conv.UserID && existing.DeleteAt == 0 {
 				return store.ErrConversationConflict
 			}
 		}
