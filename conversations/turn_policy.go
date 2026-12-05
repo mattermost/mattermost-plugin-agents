@@ -42,6 +42,9 @@ type turnRequest struct {
 	conv    *store.Conversation
 	trigger *model.Post
 	post    *model.Post
+	// operation is the operation of the conversation a new thread's first
+	// turn will create; turns of an existing conversation use conv's.
+	operation string
 }
 
 // turnPolicy is the resolved behavior of one turn. Every entry point that
@@ -317,6 +320,15 @@ func (c *Conversations) checkSourceChannel(userID, channelID string) error {
 	return nil
 }
 
+// conversationOperation is the operation of the conversation the turn runs
+// in: the existing conversation's, or the one a new thread will create.
+func (p *turnPolicy) conversationOperation() string {
+	if p.conv != nil {
+		return p.conv.Operation
+	}
+	return p.operation
+}
+
 // buildContext builds the turn's LLM context with the tools the policy
 // allows. Skills are offered only in ordinary conversations, and runs with no
 // requester present get only built-in skills, which no user can edit.
@@ -335,7 +347,9 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 			return botChannelAutoEverywhereKeepTool(p.c.toolPolicyChecker, tool)
 		}))
 	}
-	opts = append(opts, builder.WithLLMContextSkills(p.conv == nil || p.conv.Operation == llm.OperationConversation))
+	// A new thread with no operation becomes an ordinary conversation.
+	operation := p.conversationOperation()
+	opts = append(opts, builder.WithLLMContextSkills(operation == llm.OperationConversation || (p.conv == nil && operation == "")))
 	opts = append(opts, p.c.conversationToolOptions(p.bot, p.conv)...)
 	opts = append(opts, extraOpts...)
 
@@ -347,6 +361,19 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 	}
 	if err := builder.AddSkillTools(llmContext, skillsCfg); err != nil {
 		return nil, fmt.Errorf("failed to load skills: %w", err)
+	}
+	if tools, ok := p.c.registeredOperation(p.conversationOperation()); ok && tools != nil {
+		if llmContext.Tools == nil {
+			llmContext.Tools = llm.NewToolStore()
+		}
+		// The filter narrows the agent's own catalog; the operation's tools
+		// are added afterwards so it can never strip them.
+		if filter, isFilter := tools.(OperationCatalogFilter); isFilter {
+			llmContext.Tools.KeepToolsIf(func(tool llm.Tool) bool {
+				return filter.KeepOperationTool(ctx, p.bot, llmContext, tool)
+			})
+		}
+		llmContext.Tools.AddTools(tools.OperationTools(ctx, p.bot, llmContext))
 	}
 	switch {
 	case !p.toolsEnabled && !p.isDM && p.c.channelMentionToolCallingEnabled():
@@ -439,6 +466,11 @@ func (p *turnPolicy) sharedForTurns(turns []toolrunner.ToolTurn, llmCtx *llm.Con
 // persisting a round fails.
 func (p *turnPolicy) runToolLoop(ctx context.Context, llmCtx *llm.Context, convID string, req llm.CompletionRequest, writeFailMsg string, writeFailArgs ...any) (*toolrunner.ToolRunResult, error) {
 	opts := p.c.withProviderWebSearchLicense(p.c.toolsDisabledLLMOptions(p.bot, !p.toolsEnabled))
+	if p.conversationOperation() == llm.OperationAgentSetup {
+		// Provider-native tools run inside the provider, outside the catalog
+		// filter, and fetch content a turn that saves on its own must not see.
+		opts = append(opts, llm.WithSkipNativeTools())
+	}
 	runner := toolrunner.New(p.bot.LLM(), toolrunner.WithMaxRounds(p.bot.GetConfig().EffectiveMaxToolTurns()), toolrunner.WithToolErrorResult(llmcontext.MCPToolErrorResult))
 	return runner.Run(ctx, req, p.autoExecute(llmCtx), func(turns []toolrunner.ToolTurn) {
 		if writeErr := p.c.convService.WriteToolTurns(convID, turns, p.sharedForTurns(turns, llmCtx), llmCtx.ResponsePostID); writeErr != nil {
