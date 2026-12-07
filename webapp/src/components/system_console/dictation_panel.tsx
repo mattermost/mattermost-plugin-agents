@@ -45,6 +45,10 @@ const MODEL_SUGGESTIONS = [DEFAULT_DICTATION_MODEL];
 // Service types the server can create transcription sessions with.
 const DICTATION_SERVICE_TYPES = ['openai', 'azure'];
 
+// Mirrors llm.RealtimeTranscriptionModels: an Azure deployment must be named
+// after one of these so the server knows how to configure its sessions.
+const KNOWN_TRANSCRIPTION_MODELS = ['gpt-live-transcribe', 'gpt-realtime-whisper', 'gpt-transcribe', 'gpt-4o-transcribe', 'gpt-4o-mini-transcribe'];
+
 // dictationServices lists the saved services dictation can use. A service
 // added on this page has no ID until the configuration is saved.
 export function dictationServices(services: LLMService[]): LLMService[] {
@@ -88,6 +92,8 @@ export function validateDictationConfig(config: DictationConfig, services: LLMSe
     }
     if (!config.model.trim()) {
         errors.model = intl.formatMessage({defaultMessage: 'Enter the transcription model.'});
+    } else if (service?.type === 'azure' && !KNOWN_TRANSCRIPTION_MODELS.some((m) => config.model.startsWith(m))) {
+        errors.model = intl.formatMessage({defaultMessage: 'Name the Azure deployment after its model, such as gpt-live-transcribe, so dictation can configure its sessions.'});
     }
     return errors;
 }
@@ -166,7 +172,7 @@ const DictationPanel = ({value, services, errors, saveError, onChange}: Props) =
                     onChange={(model) => update({model})}
                     isClearable={false}
                     error={errors.model}
-                    helptext={intl.formatMessage({defaultMessage: 'The OpenAI transcription model, or for an Azure service the name of its deployment. gpt-live-transcribe shows text while the user speaks.'})}
+                    helptext={intl.formatMessage({defaultMessage: 'The OpenAI transcription model, or for an Azure service the name of its deployment, which must start with the model name, such as gpt-live-transcribe. gpt-live-transcribe shows text while the user speaks.'})}
                 />
                 <TextItem
                     label={intl.formatMessage({defaultMessage: 'Language'})}

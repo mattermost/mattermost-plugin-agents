@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -604,6 +605,14 @@ func TestTurnDetectionForModel(t *testing.T) {
 		t.Run(tt.model, func(t *testing.T) {
 			assert.Equal(t, tt.want, TurnDetectionForModel(tt.model))
 		})
+	}
+}
+
+func TestCapabilityModelsAreKnownTranscriptionModels(t *testing.T) {
+	// Azure deployments must be named after a known model, so every model
+	// with special session settings has to be one.
+	for _, model := range append(slices.Clone(clientTurnDetectionModels), languageListModels...) {
+		assert.True(t, llm.IsRealtimeTranscriptionModel(model), model)
 	}
 }
 

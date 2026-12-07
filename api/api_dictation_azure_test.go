@@ -50,6 +50,11 @@ func TestCreateDictationSessionAzure(t *testing.T) {
 			wantStatus: http.StatusBadGateway,
 		},
 		{
+			name:       "deployment not named after its model",
+			setup:      func(e *dictationEnv) { e.config.dictation.Model = "dictation-prod" },
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
 			name:       "no endpoint",
 			setup:      func(e *dictationEnv) { e.config.services[1].APIURL = "" },
 			wantStatus: http.StatusServiceUnavailable,

@@ -25,7 +25,7 @@ The user sees that dictation stopped. When the user stops dictating, the browser
 ## Set it up
 
 1. Open **Agents** from the product switcher and select **Settings**. On **AI services**, add an OpenAI or Azure service with an API key and save, if you don't have one. For Azure, set **API URL** to the resource endpoint, such as `https://RESOURCE.openai.azure.com`. The service doesn't need an agent. See [Configure LLM services](llm_services.md).
-2. For Azure, deploy a transcription model in the resource, such as `gpt-live-transcribe` under the deployment name `gpt-live-transcribe`.
+2. For Azure, deploy a transcription model in the resource, such as `gpt-live-transcribe`. Name the deployment after its model: the name must start with `gpt-live-transcribe`, `gpt-realtime-whisper`, `gpt-transcribe`, `gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, because the plugin configures the session from that name.
 3. On **Dictation**, set **Enable dictation** to **True**.
 4. Select the **Transcription service**. Only saved OpenAI and Azure services are listed.
 5. Check the **Transcription model**, which for Azure is the deployment name, and optionally set a **Language**, then save.
@@ -34,7 +34,7 @@ The user sees that dictation stopped. When the user stops dictating, the browser
 |---|---|---|---|
 | Enable dictation (experimental) | `dictation.enabled` | Off | Shows the microphone button to users who can dictate. Can't be turned on below Enterprise. |
 | Transcription service | `dictation.serviceID` | None | The ID of an OpenAI or Azure service. Saving with dictation on fails when the service is missing, isn't an OpenAI or Azure service, has no API key, is an Azure service without an **API URL**, or has an **API URL** that isn't an absolute `http` or `https` URL with only a host and path (no credentials, query or fragment). |
-| Transcription model | `dictation.model` | `gpt-live-transcribe` | For OpenAI, the model. For Azure, the name of the deployment. `gpt-live-transcribe` shows text while the user speaks. OpenAI has deprecated its earlier transcription models (`gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1`), so don't use them for new setups. |
+| Transcription model | `dictation.model` | `gpt-live-transcribe` | For OpenAI, the model. For Azure, the name of the deployment, which must start with its model's name; saving fails otherwise. `gpt-live-transcribe` shows text while the user speaks. OpenAI has deprecated its earlier transcription models (`gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1`), so don't use them for new setups. |
 | Language | `dictation.language` | Empty (detected) | An ISO-639-1 code such as `en` or `de` for the language users speak. |
 | Use channel context to improve accuracy | `dictation.useChannelContext` | On | Sends the channel's name and the names of its recent posters and members to the provider as transcription hints. See [Channel context](#channel-context). |
 
@@ -71,7 +71,7 @@ The prompt is capped at 1,000 characters, below the provider's limit of 1,024; n
 
 - The plugin builds the hints only for a channel the user can read. A user who can't read the channel is refused the session.
 - If the channel, its posts or its members can't be read, the session starts without any context.
-- Only `gpt-live-transcribe` and `gpt-transcribe` take a prompt and keywords. With other models no context is sent. For Azure, this goes by the deployment name, so a deployment of `gpt-live-transcribe` under another name gets no context.
+- Only `gpt-live-transcribe` and `gpt-transcribe` take a prompt and keywords. With other models no context is sent. For Azure, this goes by the deployment name, which starts with the model's name.
 - The user's browser can see the session's prompt and keywords. They only contain names the user can already see in the channel.
 - A session whose prompt or keywords change away from the ones the plugin sent is ended, like any other change to its settings.
 

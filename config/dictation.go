@@ -60,6 +60,11 @@ func (c *Config) DictationService() (llm.ServiceConfig, error) {
 	if strings.TrimSpace(d.Model) == "" {
 		return llm.ServiceConfig{}, fmt.Errorf("%w: a transcription model is required", ErrInvalidDictationConfig)
 	}
+	// The session settings depend on the model, and an Azure deployment
+	// name is all the plugin sees of it.
+	if svc.Type == llm.ServiceTypeAzure && !llm.IsRealtimeTranscriptionModel(d.Model) {
+		return llm.ServiceConfig{}, fmt.Errorf("%w: name the Azure deployment after its model, such as gpt-live-transcribe, so dictation can configure its sessions", ErrInvalidDictationConfig)
+	}
 	return svc, nil
 }
 

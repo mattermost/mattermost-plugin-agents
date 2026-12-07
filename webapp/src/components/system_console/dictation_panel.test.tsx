@@ -88,6 +88,9 @@ describe('validateDictationConfig', () => {
         {name: 'deleted service', config: {...enabled, serviceID: 'gone'}, want: {serviceID: expect.stringContaining('no longer exists')}},
         {name: 'wrong service type', config: {...enabled, serviceID: anthropic.id}, want: {serviceID: expect.stringContaining('not an OpenAI or Azure service')}},
         {name: 'azure service', config: {...enabled, serviceID: azure.id}, want: {}},
+        {name: 'azure deployment named after a dated model', config: {...enabled, serviceID: azure.id, model: 'gpt-realtime-whisper-2026-05-06'}, want: {}},
+        {name: 'azure deployment with a custom name', config: {...enabled, serviceID: azure.id, model: 'dictation-prod'}, want: {model: expect.stringContaining('Name the Azure deployment after its model')}},
+        {name: 'openai model with any name', config: {...enabled, model: 'gpt-future-transcribe'}, want: {}},
         {name: 'azure service without an endpoint', config: {...enabled, serviceID: 'svc-azure-noendpoint'}, want: {serviceID: expect.stringContaining('no API URL')}},
         {name: 'empty model', config: {...enabled, model: '  '}, want: {model: 'Enter the transcription model.'}},
     ])('$name', ({config, want}) => {
