@@ -29,6 +29,9 @@ const SLOW_ANSWER_MS = 3000;
 // One POST /v1/realtime/calls the plugin server made.
 export type RecordedCall = {
     callId: string;
+
+    // azure is set for calls made under /openai, as to an Azure OpenAI resource.
+    azure: boolean;
     authorization: string;
     sdp: string;
     session: any;
@@ -46,6 +49,9 @@ export type MockState = {
 // Location header naming the call; GET /v1/realtime?call_id= upgrades to a
 // minimal WebSocket sideband; POST /v1/realtime/calls/<id>/hangup closes it.
 // Closing a sideband is what frees the user's session slot on the server.
+// Under /openai it acts as an Azure OpenAI resource: requests carry an
+// api-key header, and creating a call needs a token from
+// POST /openai/v1/realtime/client_secrets instead of the key.
 function buildServerScript(): string {
     return `
 const http = require('http');
@@ -53,6 +59,8 @@ const crypto = require('crypto');
 
 let mode = 'ok';
 let nextCall = 1;
+let nextToken = 1;
+const tokens = new Set();
 const calls = [];
 const hangups = [];
 const sidebandLog = [];
@@ -143,18 +151,29 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === 'POST' && url.pathname === '/v1/realtime/calls') {
+  const azure = url.pathname.startsWith('/openai/');
+  const pathname = azure ? url.pathname.slice('/openai'.length) : url.pathname;
+  if (azure && pathname !== '/v1/realtime/calls' && !req.headers['api-key']) { json(401, { error: { message: 'missing api-key' } }); return; }
+  if (azure && req.method === 'POST' && pathname === '/v1/realtime/client_secrets') {
+    const token = 'ek_e2e' + (nextToken++);
+    tokens.add(token);
+    json(200, { value: token, expires_at: Math.floor(Date.now() / 1000) + 10 });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/v1/realtime/calls') {
+    const authorization = req.headers.authorization || '';
+    if (azure && !tokens.has(authorization.replace(/^Bearer /, ''))) { json(401, { error: { message: 'This operation requires ephemeral tokens for authentication.' } }); return; }
     const callId = 'rtc_e2e' + (nextCall++);
     let session = null;
     try { session = JSON.parse(formField(body, 'session')); } catch (e) { session = formField(body, 'session'); }
-    calls.push({ callId, authorization: req.headers.authorization || '', sdp: formField(body, 'sdp'), session });
+    calls.push({ callId, azure, authorization, sdp: formField(body, 'sdp'), session });
     if (mode === 'fail') { json(500, { error: { message: '${REALTIME_MOCK_UPSTREAM_ERROR}' } }); return; }
     if (mode === 'slow') { await new Promise((r) => setTimeout(r, ${SLOW_ANSWER_MS})); }
     res.writeHead(201, { 'Content-Type': 'application/sdp', Location: '/v1/realtime/calls/' + callId });
     res.end(${JSON.stringify(REALTIME_MOCK_ANSWER_SDP)});
     return;
   }
-  const hangup = url.pathname.match(/^\\/v1\\/realtime\\/calls\\/([^/]+)\\/hangup$/);
+  const hangup = pathname.match(/^\\/v1\\/realtime\\/calls\\/([^/]+)\\/hangup$/);
   if (req.method === 'POST' && hangup) { hangups.push(hangup[1]); closeSideband(hangup[1]); res.writeHead(200); res.end(); return; }
   res.writeHead(404);
   res.end();
@@ -163,7 +182,8 @@ const server = http.createServer(async (req, res) => {
 server.on('upgrade', (req, socket) => {
   const url = new URL(req.url, 'http://mock');
   const callId = url.searchParams.get('call_id');
-  if (url.pathname !== '/v1/realtime' || !callId) { socket.end('HTTP/1.1 404 Not Found\\r\\n\\r\\n'); return; }
+  const pathname = url.pathname.startsWith('/openai/') ? url.pathname.slice('/openai'.length) : url.pathname;
+  if (pathname !== '/v1/realtime' || !callId) { socket.end('HTTP/1.1 404 Not Found\\r\\n\\r\\n'); return; }
   const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n');
   sidebands.set(callId, socket);

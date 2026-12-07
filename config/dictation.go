@@ -14,9 +14,8 @@ import (
 )
 
 // DictationServiceTypes are the service types that can be selected as the
-// dictation transcription service. Azure joins once its realtime sessions
-// are verified over WebRTC.
-var DictationServiceTypes = []string{llm.ServiceTypeOpenAI}
+// dictation transcription service.
+var DictationServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeAzure}
 
 var (
 	// ErrDictationDisabled is returned by DictationService when dictation is off.
@@ -45,6 +44,9 @@ func (c *Config) DictationService() (llm.ServiceConfig, error) {
 	}
 	if svc.APIKey == "" {
 		return llm.ServiceConfig{}, fmt.Errorf("%w: service %q has no API key", ErrInvalidDictationConfig, svc.Name)
+	}
+	if svc.Type == llm.ServiceTypeAzure && strings.TrimSpace(svc.APIURL) == "" {
+		return llm.ServiceConfig{}, fmt.Errorf("%w: Azure service %q needs its resource endpoint as the API URL", ErrInvalidDictationConfig, svc.Name)
 	}
 	// The server sends the service key to this URL and derives the sideband
 	// WebSocket URL from it.

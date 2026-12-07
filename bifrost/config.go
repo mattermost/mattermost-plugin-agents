@@ -48,7 +48,7 @@ var TranscriptionServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeO
 
 // RealtimeSessionServiceTypes are the service types whose realtime calls
 // (WebRTC SDP exchange, sideband and hangup) are supported for dictation.
-var RealtimeSessionServiceTypes = []string{llm.ServiceTypeOpenAI}
+var RealtimeSessionServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeAzure}
 
 // ProviderForServiceType maps serviceType to its Bifrost provider, returning
 // an error when serviceType is not one of allowed.

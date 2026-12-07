@@ -22,9 +22,17 @@ const FakeAnswerSDP = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
 
 // FakeRealtime is an OpenAI Realtime calls API for tests: SDP exchange on
 // POST /v1/realtime/calls, the sideband WebSocket on /v1/realtime?call_id=,
-// and POST /v1/realtime/calls/{id}/hangup.
+// and POST /v1/realtime/calls/{id}/hangup. NewFakeAzureRealtime serves the
+// Azure OpenAI variant.
 type FakeRealtime struct {
 	Server *httptest.Server
+
+	// azure serves the API under /openai with api-key auth, and creates
+	// calls only with an ephemeral token from client_secrets, as Azure does.
+	azure         bool
+	tokens        map[string]bool
+	tokenSessions []json.RawMessage
+	apiKeys       []string
 
 	mu       sync.Mutex
 	nextID   int
@@ -62,17 +70,77 @@ type FakeRealtime struct {
 	KeepSidebandOnHangup bool
 	// IgnorePings stops answering sideband pings, like a dead connection.
 	IgnorePings bool
+	// TokenStatus, when set, fails Azure token mints with that status.
+	TokenStatus int
 }
 
 // NewFakeRealtime starts a FakeRealtime. Close it when done.
 func NewFakeRealtime() *FakeRealtime {
-	f := &FakeRealtime{conns: map[string]*websocket.Conn{}, pings: map[string]int{}, closed: map[string]bool{}, attached: map[string]chan struct{}{}}
+	return newFakeRealtime(false)
+}
+
+// NewFakeAzureRealtime starts a FakeRealtime that behaves like an Azure
+// OpenAI resource; its URL is the resource endpoint. Close it when done.
+func NewFakeAzureRealtime() *FakeRealtime {
+	return newFakeRealtime(true)
+}
+
+func newFakeRealtime(azure bool) *FakeRealtime {
+	f := &FakeRealtime{azure: azure, tokens: map[string]bool{}, conns: map[string]*websocket.Conn{}, pings: map[string]int{}, closed: map[string]bool{}, attached: map[string]chan struct{}{}}
+	prefix := ""
+	if azure {
+		prefix = "/openai"
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/realtime/calls", f.createCall)
-	mux.HandleFunc("POST /v1/realtime/calls/{id}/hangup", f.hangup)
-	mux.HandleFunc("GET /v1/realtime", f.sideband)
+	mux.HandleFunc("POST "+prefix+"/v1/realtime/calls", f.createCall)
+	mux.HandleFunc("POST "+prefix+"/v1/realtime/calls/{id}/hangup", f.hangup)
+	mux.HandleFunc("GET "+prefix+"/v1/realtime", f.sideband)
+	if azure {
+		mux.HandleFunc("POST /openai/v1/realtime/client_secrets", f.mintToken)
+	}
 	f.Server = httptest.NewServer(mux)
 	return f
+}
+
+// keyAuthorized reports whether r carries the service key the way the
+// provider expects it.
+func (f *FakeRealtime) keyAuthorized(r *http.Request) bool {
+	if f.azure {
+		f.mu.Lock()
+		f.apiKeys = append(f.apiKeys, r.Header.Get("api-key"))
+		f.mu.Unlock()
+		return r.Header.Get("api-key") != "" && r.Header.Get("Authorization") == ""
+	}
+	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+
+func (f *FakeRealtime) mintToken(w http.ResponseWriter, r *http.Request) {
+	if !f.keyAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var body struct {
+		Session json.RawMessage `json:"session"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	status := f.TokenStatus
+	token := fmt.Sprintf("ek_test_%d", len(f.tokenSessions)+1)
+	f.tokenSessions = append(f.tokenSessions, body.Session)
+	if status == 0 {
+		f.tokens[token] = true
+	}
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if status != 0 {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "mint refused", "type": "invalid_request_error"}})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"value": token, "expires_at": time.Now().Add(10 * time.Second).Unix()})
 }
 
 // URL is the base URL to configure as the service API URL.
@@ -89,6 +157,17 @@ func (f *FakeRealtime) Close() {
 }
 
 func (f *FakeRealtime) createCall(w http.ResponseWriter, r *http.Request) {
+	if f.azure {
+		f.mu.Lock()
+		minted := f.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		f.mu.Unlock()
+		if !minted || r.Header.Get("api-key") != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "Unauthorized", "message": "This operation requires ephemeral tokens for authentication."}})
+			return
+		}
+	}
 	fields, err := readMultipartFields(r)
 	if err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
@@ -147,6 +226,10 @@ func readMultipartFields(r *http.Request) (map[string]string, error) {
 }
 
 func (f *FakeRealtime) hangup(w http.ResponseWriter, r *http.Request) {
+	if !f.keyAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	id := r.PathValue("id")
 	f.mu.Lock()
 	delay := f.HangupDelay
@@ -182,7 +265,7 @@ func (f *FakeRealtime) sideband(w http.ResponseWriter, r *http.Request) {
 	status := f.AttachStatus
 	ready := f.attached[id]
 	f.mu.Unlock()
-	if status != 0 || ready == nil || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+	if status != 0 || ready == nil || !f.keyAuthorized(r) {
 		if status == 0 {
 			status = http.StatusNotFound
 		}
@@ -284,6 +367,20 @@ func (f *FakeRealtime) AuthHeaders() []string {
 	return append([]string(nil), f.auth...)
 }
 
+// TokenSessions returns the session configurations of Azure token mints.
+func (f *FakeRealtime) TokenSessions() []json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]json.RawMessage(nil), f.tokenSessions...)
+}
+
+// APIKeys returns the api-key headers of Azure requests made with the key.
+func (f *FakeRealtime) APIKeys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.apiKeys...)
+}
+
 // Hangups returns the call IDs hung up so far.
 func (f *FakeRealtime) Hangups() []string {
 	f.mu.Lock()
@@ -319,8 +416,6 @@ func (f *FakeRealtime) CallCount() int {
 	return f.nextID
 }
 
-// SessionUpdated builds a session.updated event as OpenAI sends it for a
-// transcription session.
 // WithEventType returns a copy of event with its type replaced.
 func WithEventType(event map[string]any, eventType string) map[string]any {
 	renamed := maps.Clone(event)
@@ -328,6 +423,8 @@ func WithEventType(event map[string]any, eventType string) map[string]any {
 	return renamed
 }
 
+// SessionUpdated builds a session.updated event as OpenAI sends it for a
+// transcription session.
 func SessionUpdated(model string, languages []string, prompt *string, turnDetection any) map[string]any {
 	return SessionUpdatedWithKeywords(model, languages, prompt, nil, turnDetection)
 }

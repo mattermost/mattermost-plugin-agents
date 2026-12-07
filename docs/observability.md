@@ -97,7 +97,7 @@ One user message produces one `agent run` trace.
 
 The agent's own reply posts don't start a trace.
 
-A dictation session start has `dictation.create_call` (creating the OpenAI session, with `agents.llm.provider` and `agents.llm.model`) and `dictation.attach_sideband` (the plugin's control connection) under the `POST /dictation/session` request span. Every hangup, whether the user, a policy, the duration cap or shutdown ended the session, has a `dictation.hangup_call` span. Failed OpenAI requests record only the HTTP status and error type and code, never the error message or session content.
+A dictation session start has `dictation.create_call` (creating the OpenAI or Azure OpenAI session, including the Azure session token, with `agents.llm.provider` and `agents.llm.model`) and `dictation.attach_sideband` (the plugin's control connection) under the `POST /dictation/session` request span. Every hangup, whether the user, a policy, the duration cap or shutdown ended the session, has a `dictation.hangup_call` span. Failed provider requests record only the HTTP status and error type and code, never the error message or session content.
 
 ### Span attributes
 

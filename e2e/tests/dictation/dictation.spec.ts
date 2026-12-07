@@ -34,6 +34,8 @@ const password = 'regularuser';
 
 const DICTATION_SERVICE_ID = 'dictation-openai';
 const DICTATION_SERVICE_NAME = 'OpenAI dictation';
+const AZURE_SERVICE_ID = 'dictation-azure';
+const AZURE_SERVICE_NAME = 'Azure OpenAI dictation';
 
 const services = [
     {
@@ -51,6 +53,15 @@ const services = [
         type: 'openai',
         apiKey: 'mock-dictation-key',
         apiURL: REALTIME_MOCK_API_URL,
+        defaultModel: 'gpt-4o',
+        useResponsesAPI: false,
+    },
+    {
+        id: AZURE_SERVICE_ID,
+        name: AZURE_SERVICE_NAME,
+        type: 'azure',
+        apiKey: 'mock-azure-key',
+        apiURL: `${REALTIME_MOCK_API_URL}/`,
         defaultModel: 'gpt-4o',
         useResponsesAPI: false,
     },
@@ -85,9 +96,9 @@ async function adminConfig(mattermost: MattermostContainer) {
     return mattermostAIAdminConfigApiFromClient(await mattermost.getAdminClient(), mattermost.url());
 }
 
-async function setDictationEnabled(mattermost: MattermostContainer, enabled: boolean) {
+async function setDictationEnabled(mattermost: MattermostContainer, enabled: boolean, serviceID = DICTATION_SERVICE_ID) {
     await (await adminConfig(mattermost)).patch({
-        dictation: { enabled, serviceID: enabled ? DICTATION_SERVICE_ID : '', model: 'gpt-live-transcribe', language: '' },
+        dictation: { enabled, serviceID: enabled ? serviceID : '', model: 'gpt-live-transcribe', language: '' },
     });
 }
 
@@ -236,7 +247,7 @@ test.describe('Dictation', () => {
         const serviceSelect = page.getByRole('combobox', { name: 'Transcription service', exact: true });
         await serviceSelect.click();
         const options = page.getByRole('listbox', { name: 'Transcription service' }).getByRole('option');
-        await expect(options).toHaveText([DICTATION_SERVICE_NAME]);
+        await expect(options).toHaveText([DICTATION_SERVICE_NAME, AZURE_SERVICE_NAME]);
         await page.keyboard.press('Escape');
         await chooseCompassOption(serviceSelect, DICTATION_SERVICE_NAME);
 
@@ -400,6 +411,53 @@ test.describe('Dictation', () => {
 
         await expect(dictationButton(center)).toHaveAttribute('data-status', 'error', { timeout: 30000 });
         await expect(dictationStatus(center)).toHaveText('Dictation stopped because its session settings were changed. Start it again.');
+        await expect.poll(async () => (await realtime.state()).hangups).toContain(callId);
+    });
+
+    test('an Azure OpenAI service opens the session with a server-side call token', async ({ page, containers: { mattermost, realtime } }) => {
+        test.setTimeout(120000);
+        await setDictationEnabled(mattermost, true, AZURE_SERVICE_ID);
+        await stubPeerConnection(page);
+        await loginAsUser(page, mattermost);
+        const center = centerComposer(page);
+        await dictationButton(center).click();
+        await expect(dictationButton(center)).toHaveAttribute('data-status', 'listening', { timeout: 30000 });
+
+        // Azure creates calls only with a short-lived token, which the plugin
+        // mints with the key and keeps; the sideband attaches with the key.
+        const state = await realtime.state();
+        const call = state.calls[state.calls.length - 1];
+        expect(call.azure).toBe(true);
+        expect(call.authorization).toMatch(/^Bearer ek_e2e\d+$/);
+        expect(call.session.audio.input.transcription.model).toBe('gpt-live-transcribe');
+        expect(state.openSidebands).toContain(call.callId);
+
+        const ended = page.waitForResponse((response) => response.request().method() === 'DELETE' && response.url().includes('/dictation/session/'));
+        await dictationButton(center).click();
+        expect((await ended).status()).toBe(204);
+        await expect.poll(async () => (await realtime.state()).hangups).toContain(call.callId);
+    });
+
+    test('a session that can\'t transcribe is ended, and the user is told to check the model', async ({ page, containers: { mattermost, realtime } }) => {
+        test.setTimeout(120000);
+        await stubPeerConnection(page);
+        await loginAsUser(page, mattermost);
+        const center = centerComposer(page);
+        await dictationButton(center).click();
+        await expect(dictationButton(center)).toHaveAttribute('data-status', 'listening', { timeout: 30000 });
+
+        // A wrong model or Azure deployment name fails every segment.
+        const { calls } = await realtime.state();
+        const callId = calls[calls.length - 1].callId;
+        await realtime.sendSideband(callId, {
+            type: 'conversation.item.input_audio_transcription.failed',
+            item_id: 'item_e2e',
+            content_index: 0,
+            error: { type: 'invalid_request_error', message: 'The deployment does not exist.' },
+        });
+
+        await expect(dictationButton(center)).toHaveAttribute('data-status', 'error', { timeout: 30000 });
+        await expect(dictationStatus(center)).toHaveText('Dictation stopped because the speech service couldn\'t transcribe your speech. Ask your System Admin to check the transcription model or deployment name.');
         await expect.poll(async () => (await realtime.state()).hangups).toContain(callId);
     });
 

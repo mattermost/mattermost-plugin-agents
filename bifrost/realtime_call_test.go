@@ -181,7 +181,8 @@ func TestNewRealtimeCallClientRejectsUnusableServices(t *testing.T) {
 		service llm.ServiceConfig
 	}{
 		{name: "anthropic", service: llm.ServiceConfig{Type: llm.ServiceTypeAnthropic, APIKey: "k"}},
-		{name: "azure", service: llm.ServiceConfig{Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://res.openai.azure.com"}},
+		{name: "azure without an endpoint", service: llm.ServiceConfig{Type: llm.ServiceTypeAzure, APIKey: "k"}},
+		{name: "azure endpoint with credentials", service: llm.ServiceConfig{Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://user:pw@res.openai.azure.com"}},
 		{name: "no key", service: llm.ServiceConfig{Type: llm.ServiceTypeOpenAI}},
 		{name: "protocol-relative URL", service: llm.ServiceConfig{Type: llm.ServiceTypeOpenAI, APIKey: "k", APIURL: "//api.openai.com"}},
 	}
@@ -244,13 +245,36 @@ func TestSessionEventMatches(t *testing.T) {
 	}
 }
 
+func newTestAzureCallClient(t *testing.T, fake *llmtest.FakeRealtime) *RealtimeCallClient {
+	t.Helper()
+	c, err := NewRealtimeCallClient(llm.ServiceConfig{ID: "svc", Type: llm.ServiceTypeAzure, APIKey: testRealtimeAPIKey, APIURL: fake.URL() + "/"})
+	require.NoError(t, err)
+	return c
+}
+
 func TestSidebandRunAndHangup(t *testing.T) {
 	req := TranscriptionSessionRequest{Model: "gpt-live-transcribe", Language: "en"}
+	failed := map[string]any{"type": TranscriptionFailedEvent, "item_id": "item_2", "error": map[string]any{"message": "no such deployment"}}
 	tests := []struct {
 		name    string
+		azure   bool
 		act     func(f *llmtest.FakeRealtime, callID string, cancel context.CancelFunc)
 		wantErr error
 	}{
+		{name: "first segment fails", act: func(f *llmtest.FakeRealtime, callID string, _ context.CancelFunc) {
+			_ = f.SendEvent(callID, failed)
+		}, wantErr: ErrTranscriptionFailed},
+		{name: "a failure after a transcribed segment is ignored", act: func(f *llmtest.FakeRealtime, callID string, _ context.CancelFunc) {
+			_ = f.SendEvent(callID, map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": "item_1", "transcript": "hi"})
+			_ = f.SendEvent(callID, failed)
+			f.EndCall(callID)
+		}, wantErr: ErrSidebandClosed},
+		{name: "azure: session changed", azure: true, act: func(f *llmtest.FakeRealtime, callID string, _ context.CancelFunc) {
+			_ = f.SendEvent(callID, llmtest.SessionUpdated("gpt-4o-transcribe", nil, nil, nil))
+		}, wantErr: ErrSessionChanged},
+		{name: "azure: first segment fails", azure: true, act: func(f *llmtest.FakeRealtime, callID string, _ context.CancelFunc) {
+			_ = f.SendEvent(callID, failed)
+		}, wantErr: ErrTranscriptionFailed},
 		{name: "session changed", act: func(f *llmtest.FakeRealtime, callID string, _ context.CancelFunc) {
 			_ = f.SendEvent(callID, llmtest.SessionUpdated("gpt-live-transcribe", []string{"en"}, nil, nil))
 			_ = f.SendEvent(callID, llmtest.SessionUpdated("gpt-4o-transcribe", nil, nil, nil))
@@ -261,8 +285,13 @@ func TestSidebandRunAndHangup(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := llmtest.NewFakeRealtime()
-			defer fake.Close()
 			c := newTestCallClient(t, fake)
+			if tt.azure {
+				fake.Close()
+				fake = llmtest.NewFakeAzureRealtime()
+				c = newTestAzureCallClient(t, fake)
+			}
+			defer fake.Close()
 			call, err := c.CreateTranscriptionCall(context.Background(), "v=0\r\n", req)
 			require.NoError(t, err)
 			sb, err := c.Attach(context.Background(), call.CallID, req)
@@ -283,6 +312,40 @@ func TestSidebandRunAndHangup(t *testing.T) {
 
 			require.NoError(t, c.Hangup(context.Background(), call.CallID))
 			assert.Equal(t, []string{call.CallID}, fake.Hangups())
+		})
+	}
+}
+
+func TestAzureCallCreation(t *testing.T) {
+	req := TranscriptionSessionRequest{Model: "gpt-live-transcribe", Language: "en"}
+	tests := []struct {
+		name        string
+		tokenStatus int
+		wantErr     bool
+	}{
+		{name: "token minted with the key, call created with the token"},
+		{name: "token mint refused", tokenStatus: http.StatusUnauthorized, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := llmtest.NewFakeAzureRealtime()
+			defer fake.Close()
+			fake.TokenStatus = tt.tokenStatus
+			c := newTestAzureCallClient(t, fake)
+
+			call, err := c.CreateTranscriptionCall(context.Background(), "v=0\r\n", req)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), testRealtimeAPIKey)
+				assert.Zero(t, fake.CallCount())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, llmtest.FakeAnswerSDP, call.AnswerSDP)
+			require.Len(t, fake.TokenSessions(), 1)
+			assert.JSONEq(t, string(fake.Sessions()[0]), string(fake.TokenSessions()[0]))
+			assert.Equal(t, []string{"Bearer ek_test_1"}, fake.AuthHeaders())
+			assert.Equal(t, []string{testRealtimeAPIKey}, fake.APIKeys())
 		})
 	}
 }
@@ -555,7 +618,8 @@ func TestProviderForServiceType(t *testing.T) {
 		{llm.ServiceTypeAzure, TranscriptionServiceTypes, false},
 		{llm.ServiceTypeAnthropic, TranscriptionServiceTypes, true},
 		{llm.ServiceTypeOpenAI, RealtimeSessionServiceTypes, false},
-		{llm.ServiceTypeAzure, RealtimeSessionServiceTypes, true},
+		{llm.ServiceTypeAzure, RealtimeSessionServiceTypes, false},
+		{llm.ServiceTypeOpenAICompatible, RealtimeSessionServiceTypes, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.serviceType, func(t *testing.T) {

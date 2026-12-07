@@ -23,6 +23,8 @@ func TestValidateDictation(t *testing.T) {
 		{ID: "ftp", Name: "FTP", Type: llm.ServiceTypeOpenAI, APIKey: "k", APIURL: "ftp://proxy.example.com"},
 		{ID: "anthropic1", Name: "Anthropic", Type: llm.ServiceTypeAnthropic, APIKey: "k"},
 		{ID: "azure1", Name: "Azure", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://res.openai.azure.com"},
+		{ID: "azure-noendpoint", Name: "Azure without endpoint", Type: llm.ServiceTypeAzure, APIKey: "k"},
+		{ID: "azure-creds", Name: "Azure with credentials", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://user:secret@res.openai.azure.com"},
 	}
 
 	tests := []struct {
@@ -36,7 +38,9 @@ func TestValidateDictation(t *testing.T) {
 		{name: "no service", dictation: DictationConfig{Enabled: true, Model: "gpt-live-transcribe"}, wantErr: true},
 		{name: "missing service", dictation: DictationConfig{Enabled: true, ServiceID: "gone", Model: "gpt-live-transcribe"}, wantErr: true},
 		{name: "wrong service type", dictation: DictationConfig{Enabled: true, ServiceID: "anthropic1", Model: "gpt-live-transcribe"}, wantErr: true},
-		{name: "azure is not yet supported", dictation: DictationConfig{Enabled: true, ServiceID: "azure1", Model: "gpt-live-transcribe"}, wantErr: true},
+		{name: "azure service", dictation: DictationConfig{Enabled: true, ServiceID: "azure1", Model: "gpt-live-transcribe"}},
+		{name: "azure service without an endpoint", dictation: DictationConfig{Enabled: true, ServiceID: "azure-noendpoint", Model: "gpt-live-transcribe"}, wantErr: true},
+		{name: "azure endpoint with credentials", dictation: DictationConfig{Enabled: true, ServiceID: "azure-creds", Model: "gpt-live-transcribe"}, wantErr: true},
 		{name: "openai service behind a proxy URL", dictation: DictationConfig{Enabled: true, ServiceID: "proxied", Model: "gpt-live-transcribe"}},
 		{name: "service without an API key", dictation: DictationConfig{Enabled: true, ServiceID: "nokey", Model: "gpt-live-transcribe"}, wantErr: true},
 		{name: "API URL with credentials", dictation: DictationConfig{Enabled: true, ServiceID: "creds", Model: "gpt-live-transcribe"}, wantErr: true},

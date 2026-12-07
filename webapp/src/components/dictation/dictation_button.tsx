@@ -147,6 +147,8 @@ const DictationControl = ({draft, getSelectedText, updateText, createTransport =
             return intl.formatMessage({defaultMessage: 'Dictation stopped at its time limit. Start it again to keep going.'});
         case 'session_policy':
             return intl.formatMessage({defaultMessage: 'Dictation stopped because its session settings were changed. Start it again.'});
+        case 'session_transcription_failed':
+            return intl.formatMessage({defaultMessage: 'Dictation stopped because the speech service couldn\'t transcribe your speech. Ask your System Admin to check the transcription model or deployment name.'});
         case 'session_shutdown':
             return intl.formatMessage({defaultMessage: 'Dictation stopped because the Agents plugin restarted. Start it again.'});
         case 'forbidden':

@@ -42,6 +42,10 @@ const (
 	EndReasonDurationLimit = "duration_limit"
 	EndReasonPolicy        = "policy"
 	EndReasonShutdown      = "shutdown"
+	// EndReasonTranscriptionFailed means the provider couldn't transcribe
+	// the session's first segment, as when the model or Azure deployment
+	// name doesn't exist.
+	EndReasonTranscriptionFailed = "transcription_failed"
 )
 
 const (
@@ -499,6 +503,9 @@ func (s *Service) watch(ctx context.Context, client callClient, sb sideband, cal
 	switch {
 	case errors.Is(err, bifrost.ErrSessionChanged):
 		reason = EndReasonPolicy
+	case errors.Is(err, bifrost.ErrTranscriptionFailed):
+		reason = EndReasonTranscriptionFailed
+		s.log.Warn("A dictation session failed to transcribe; check the transcription model or Azure deployment name", "user_id", userID, "session_id", sessionID, "event_type", bifrost.TranscriptionFailedEvent)
 	case s.ctx.Err() != nil:
 		reason = EndReasonShutdown
 	case ctx.Err() != nil:
