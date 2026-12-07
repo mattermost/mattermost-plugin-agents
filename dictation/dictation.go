@@ -516,10 +516,12 @@ func (s *Service) watch(ctx context.Context, client callClient, sb sideband, cal
 		reason = EndReasonDurationLimit
 	}
 	s.log.Info("Ending a dictation session", "user_id", userID, "session_id", sessionID, "reason", cmp.Or(reason, "sideband closed"))
-	s.endCall(client, callID, userID, sessionID)
+	// The user hears why before the hangup, which can take several retries;
+	// the browser treats a provider-closed connection without a reason as lost.
 	if reason != "" && s.notifyEnd != nil {
 		s.notifyEnd(userID, sessionID, reason)
 	}
+	s.endCall(client, callID, userID, sessionID)
 }
 
 // endCall hangs up the call and frees its slot. If the hangup fails, the

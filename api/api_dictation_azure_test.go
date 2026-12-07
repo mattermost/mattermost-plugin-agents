@@ -96,7 +96,7 @@ func TestCreateDictationSessionAzure(t *testing.T) {
 			require.NoError(t, e.fake.SendEvent(callID, llmtest.SessionUpdated("gpt-4o-transcribe", []string{"en"}, nil, nil)))
 			end := e.waitEnd(t)
 			assert.Equal(t, dictation.EndReasonPolicy, end.reason)
-			assert.Equal(t, []string{callID}, e.fake.Hangups())
+			e.requireHungUp(t, callID)
 			for _, key := range e.fake.APIKeys() {
 				assert.Equal(t, dictationAPIKey, key)
 			}
@@ -117,6 +117,24 @@ func TestEndDictationSessionAzure(t *testing.T) {
 
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
 	assert.Contains(t, e.fake.Hangups(), callID)
+}
+
+func TestDictationSessionEndReasonPrecedesSlowHangup(t *testing.T) {
+	e := setupDictationEnv(t, enterprise.LevelEnterprise)
+	defer e.Cleanup(t)
+	e.fake.HangupDelay = 3 * time.Second
+	sessionID, callID := e.startSession(t)
+
+	require.NoError(t, e.fake.SendEvent(callID, map[string]any{"type": "conversation.item.input_audio_transcription.failed", "item_id": "item_1"}))
+
+	select {
+	case end := <-e.ended:
+		assert.Equal(t, sessionEnd{testUserID, sessionID, dictation.EndReasonTranscriptionFailed}, end)
+		assert.Empty(t, e.fake.HangupAttempts(), "the user is told before the hangup finishes")
+	case <-time.After(time.Second):
+		require.FailNow(t, "the end reason waited for the hangup")
+	}
+	require.Eventually(t, func() bool { return len(e.fake.Hangups()) == 1 }, 10*time.Second, 50*time.Millisecond)
 }
 
 func TestDictationSessionEndsWhenTranscriptionFails(t *testing.T) {
@@ -156,7 +174,7 @@ func TestDictationSessionEndsWhenTranscriptionFails(t *testing.T) {
 			}
 
 			assert.Equal(t, sessionEnd{testUserID, sessionID, tt.wantReason}, e.waitEnd(t))
-			assert.Equal(t, []string{callID}, e.fake.Hangups())
+			e.requireHungUp(t, callID)
 			logged := false
 			for _, call := range e.mockAPI.Calls {
 				args := fmt.Sprint(call.Arguments...)

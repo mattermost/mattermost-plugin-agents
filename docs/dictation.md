@@ -16,7 +16,7 @@ Azure OpenAI only creates sessions with a short-lived token, so for an Azure ser
 The plugin ends a session when:
 
 - the session's settings change away from the configured ones (transcription model, language, prompt or keywords, turn detection, or session type), for example because a modified client tried to change them;
-- the provider fails to transcribe the session's first segment, which happens when the transcription model or Azure deployment doesn't exist;
+- the provider reports a failed segment before any segment of the session has transcribed, which happens when the transcription model or Azure deployment doesn't exist. A failure after a segment has transcribed doesn't end the session;
 - it has run for 10 minutes;
 - the plugin is stopped or restarted.
 
@@ -34,7 +34,7 @@ The user sees that dictation stopped. When the user stops dictating, the browser
 |---|---|---|---|
 | Enable dictation (experimental) | `dictation.enabled` | Off | Shows the microphone button to users who can dictate. Can't be turned on below Enterprise. |
 | Transcription service | `dictation.serviceID` | None | The ID of an OpenAI or Azure service. Saving with dictation on fails when the service is missing, isn't an OpenAI or Azure service, has no API key, is an Azure service without an **API URL**, or has an **API URL** that isn't an absolute `http` or `https` URL with only a host and path (no credentials, query or fragment). |
-| Transcription model | `dictation.model` | `gpt-live-transcribe` | For OpenAI, the model. For Azure, the name of the deployment, which must start with its model's name; saving fails otherwise. `gpt-live-transcribe` shows text while the user speaks. OpenAI has deprecated its earlier transcription models (`gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1`), so don't use them for new setups. |
+| Transcription model | `dictation.model` | `gpt-live-transcribe` | For OpenAI, the model. For Azure, the name of the deployment, which must start with its model's name. Saving only checks that the name starts with a known model name, not which model the deployment runs, so keep the name and the deployed model in step. `gpt-live-transcribe` shows text while the user speaks. OpenAI has deprecated its earlier transcription models (`gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and `whisper-1`), so don't use them for new setups. |
 | Language | `dictation.language` | Empty (detected) | An ISO-639-1 code such as `en` or `de` for the language users speak. |
 | Use channel context to improve accuracy | `dictation.useChannelContext` | On | Sends the channel's name and the names of its recent posters and members to the provider as transcription hints. See [Channel context](#channel-context). |
 
@@ -56,7 +56,7 @@ If the transcription service is later deleted, changed to another type, or the l
 
 ### Azure regions and quotas
 
-- `gpt-live-transcribe` and `gpt-realtime-whisper` are offered as Global Standard deployments only, in a limited set of regions, so audio may be processed in any Azure region. Check Microsoft's region availability for Azure OpenAI before you deploy.
+- `gpt-live-transcribe` and `gpt-realtime-whisper` are offered as Global Standard deployments only, in a limited set of regions. With a Global Standard deployment, audio may be processed in any Azure region where the model is deployed, not only the resource's region. Check Microsoft's region availability for Azure OpenAI before you deploy.
 - Azure limits how many realtime sessions a subscription can run at once. Each dictation session counts against that limit.
 
 ## Channel context
@@ -134,5 +134,5 @@ Dictation isn't included in [token usage logging](observability.md#token-usage-l
 | "The connection to the speech service was lost" | The WebRTC connection to the provider dropped. See [Network requirements](#network-requirements). |
 | "Dictation stopped at its time limit" | The session reached 10 minutes. Starting again opens a new session. |
 | "Dictation stopped because its session settings were changed" | The session's settings changed away from the configured ones, which only a modified client does. The server log records it. |
-| "Dictation stopped because the speech service couldn't transcribe your speech" | The provider failed to transcribe the session's first segment. Check that the **Transcription model** exists, or for Azure that a deployment with that name exists in the resource. The server log has a warning for each such session. |
+| "Dictation stopped because the speech service couldn't transcribe your speech" | The provider failed to transcribe a segment before any segment of the session had transcribed. Check that the **Transcription model** exists, or for Azure that a deployment with that name exists in the resource. The server log has a warning for each such session. |
 | "Dictation stopped because the Agents plugin restarted" | The plugin was stopped, upgraded or restarted while the user was dictating. |
