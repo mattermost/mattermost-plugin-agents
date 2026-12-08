@@ -68,6 +68,18 @@ type License interface {
 	Allows(capability enterprise.Capability) bool
 }
 
+// Access applies the access policies that hide AI services and MCP servers
+// from users.
+type Access interface {
+	CanUseService(ctx context.Context, userID, serviceID string) error
+	CanUseMCPServer(ctx context.Context, userID, serverID string) error
+}
+
+// Users reads Mattermost permissions.
+type Users interface {
+	HasPermissionTo(userID string, permission *model.Permission) bool
+}
+
 // AuditRecorder emits server audit records.
 type AuditRecorder interface {
 	Record(rec *model.AuditRecord)
@@ -81,6 +93,8 @@ type Deps struct {
 	Store   Store
 	Config  Config
 	License License
+	Access  Access
+	Users   Users
 	Prompts *llm.Prompts
 	I18n    *i18n.Bundle
 	Audit   AuditRecorder
@@ -98,7 +112,7 @@ type Service struct {
 // llm.OperationAgentSetup so setup conversations get their tools.
 func New(deps Deps) *Service {
 	if deps.Configs == nil || deps.Threads == nil || deps.Bots == nil || deps.Store == nil ||
-		deps.Config == nil || deps.License == nil || deps.Prompts == nil || deps.I18n == nil || deps.Audit == nil {
+		deps.Config == nil || deps.License == nil || deps.Access == nil || deps.Users == nil || deps.Prompts == nil || deps.I18n == nil || deps.Audit == nil {
 		panic("agentsetup: New requires every dependency")
 	}
 	return &Service{deps: deps}

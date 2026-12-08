@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agentsetup"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -32,6 +33,7 @@ import (
 )
 
 const (
+	setupAdminUserID   = "setupadmin00000000000000000"
 	setupAgentID       = "setupagent0000000000000000"
 	setupBotUserID     = "setupbot000000000000000000"
 	setupInstructions  = "SENTINEL-ORIGINAL-INSTRUCTIONS"
@@ -87,8 +89,14 @@ type setupTestEnv struct {
 // service, as the plugin does, with one running agent the test user created.
 func setupAgentSetupEnv(t *testing.T, enabled bool) *setupTestEnv {
 	t.Helper()
+	return setupAgentSetupEnvWithAccess(t, enabled, nil)
+}
+
+func setupAgentSetupEnvWithAccess(t *testing.T, enabled bool, access agentsetup.Access) *setupTestEnv {
+	t.Helper()
 	e := setupAgentTestEnvironment(t)
 	mockLicensed(e.mockAPI)
+	e.mockAPI.On("HasPermissionTo", setupAdminUserID, model.PermissionManageSystem).Return(true).Maybe()
 	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "tester", Locale: "en"}, nil).Maybe()
 	e.mockAPI.On("HasPermissionTo", mock.Anything, mock.Anything).Return(false).Maybe()
 	e.mockAPI.On("PatchBot", mock.Anything, mock.Anything).Return(&model.Bot{}, nil).Maybe()
@@ -123,6 +131,9 @@ func setupAgentSetupEnv(t *testing.T, enabled bool) *setupTestEnv {
 	require.NoError(t, err)
 	cfg := &autoSetupConfig{enabled: enabled}
 	threads := &recordingThreads{}
+	if access == nil {
+		access = e.api.accessChecker
+	}
 	setup := agentsetup.New(agentsetup.Deps{
 		Configs: e.api.AgentConfigService(),
 		Threads: threads,
@@ -130,6 +141,8 @@ func setupAgentSetupEnv(t *testing.T, enabled bool) *setupTestEnv {
 		Store:   e.agentStore,
 		Config:  cfg,
 		License: e.api.licenseChecker,
+		Access:  access,
+		Users:   &e.client.User,
 		Prompts: llmPrompts,
 		I18n:    i18n.Init(),
 		Audit:   &e.client.Audit,
@@ -377,6 +390,7 @@ func TestSetupToolWrites(t *testing.T) {
 		name          string
 		tool          string
 		args          any
+		prepare       func(env *setupTestEnv)
 		wantErr       string
 		wantChanged   []string
 		checkAgent    func(t *testing.T, agent *llm.BotConfig)
@@ -440,11 +454,27 @@ func TestSetupToolWrites(t *testing.T) {
 			args: map[string]any{"all": true}, wantChanged: []string{"disableTools"},
 			checkAgent: func(t *testing.T, agent *llm.BotConfig) { assert.True(t, agent.DisableTools) },
 		},
+		{
+			name: "disable_my_tools with all ignores the MCP tools it also lists", tool: agentsetup.ToolDisableMyTools,
+			prepare: func(env *setupTestEnv) { env.agentStore.agents[setupAgentID].AutoEnableNewMCPTools = true },
+			args: map[string]any{
+				"all":       true,
+				"mcp_tools": []map[string]string{{"server_origin": "https://mcp.example.com", "tool_name": "search"}},
+			},
+			wantChanged: []string{"disableTools"},
+			checkAgent: func(t *testing.T, agent *llm.BotConfig) {
+				assert.True(t, agent.DisableTools)
+				assert.True(t, agent.AutoEnableNewMCPTools)
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setupAgentSetupEnv(t, true)
 			defer env.Cleanup(t)
+			if tt.prepare != nil {
+				tt.prepare(env)
+			}
 			records := env.CaptureAuditRecords()
 			tools := env.setup.OperationTools(context.Background(), env.bot, requesterDMContext(testUserID))
 
@@ -596,6 +626,85 @@ func TestGetMyConfigAndCompleteSetup(t *testing.T) {
 	env.agentStore.agents[setupAgentID].CreatorID = "someoneelse000000000000000"
 	_, err = callSetupTool(t, setupTool(t, tools, agentsetup.ToolGetMyConfig), requesterDMContext(testUserID), map[string]any{})
 	require.ErrorContains(t, err, "not allowed", "reads are re-authorized too")
+}
+
+type denyingDecisionClient struct{ denied map[string]bool }
+
+func (c denyingDecisionClient) EvaluateAccessRequest(_ context.Context, _, _, resourceID, _ string) (*model.AccessDecision, error) {
+	return &model.AccessDecision{Decision: !c.denied[resourceID]}, nil
+}
+
+func TestGetMyConfigHidesWhatAccessPoliciesHideFromTheManager(t *testing.T) {
+	deniedService, allowedService := model.NewId(), model.NewId()
+	deniedMCP, allowedMCP := model.NewId(), model.NewId()
+	deniedEmbedded, deniedPlugin := model.NewId(), model.NewId()
+	denied := map[string]bool{deniedService: true, deniedMCP: true, deniedEmbedded: true, deniedPlugin: true}
+
+	tests := []struct {
+		name        string
+		actorID     string
+		wantService []string
+		wantServers []string
+	}{
+		{
+			name:        "a manager sees only what policies allow",
+			actorID:     testUserID,
+			wantService: []string{"svc-1", "svc-north", "svc-compat", "svc-compat-responses", allowedService},
+			wantServers: []string{"https://mcp.example.com", "https://allowed.example.com"},
+		},
+		{
+			name:        "a system admin sees everything",
+			actorID:     setupAdminUserID,
+			wantService: []string{"svc-1", "svc-north", "svc-compat", "svc-compat-responses", allowedService, deniedService},
+			wantServers: []string{config.MCPEmbeddedServerOrigin, "https://mcp.example.com", "https://allowed.example.com", "https://denied.example.com", config.PluginServerOrigin("com.example.denied")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			access := accesscontrol.New(denyingDecisionClient{denied: denied}, nil, accesscontrol.NoMCPServerIDs, nil)
+			env := setupAgentSetupEnvWithAccess(t, true, access)
+			defer env.Cleanup(t)
+			agent := env.agentStore.agents[setupAgentID]
+			agent.CreatorID = tt.actorID
+			env.setBots(bots.NewBot(*agent, llm.ServiceConfig{ID: "svc-1"}, &model.Bot{UserId: setupBotUserID, Username: "my-agent", DisplayName: "My Agent"}, nil))
+
+			cfg := env.api.configStore.(*mockConfigStore).cfg
+			cfg.Services = append(cfg.Services,
+				llm.ServiceConfig{ID: allowedService, Name: "Allowed", Type: llm.ServiceTypeOpenAI},
+				llm.ServiceConfig{ID: deniedService, Name: "Hidden", Type: llm.ServiceTypeOpenAI},
+			)
+			cfg.MCP.EmbeddedServer = config.MCPEmbeddedServerConfig{ID: deniedEmbedded, Enabled: true}
+			cfg.MCP.Servers = append(cfg.MCP.Servers,
+				config.MCPServerConfig{ID: allowedMCP, Name: "Allowed", Enabled: true, BaseURL: "https://allowed.example.com"},
+				config.MCPServerConfig{ID: deniedMCP, Name: "Denied", Enabled: true, BaseURL: "https://denied.example.com"},
+			)
+			cfg.MCP.PluginServers = []config.PluginServerConfig{{ID: deniedPlugin, PluginID: "com.example.denied", Name: "Hidden plugin", Enabled: true}}
+
+			llmCtx := requesterDMContext(tt.actorID)
+			tools := env.setup.OperationTools(context.Background(), env.bots.GetBotByID(setupBotUserID), llmCtx)
+			result, err := callSetupTool(t, setupTool(t, tools, agentsetup.ToolGetMyConfig), llmCtx, map[string]any{})
+			require.NoError(t, err)
+
+			var got struct {
+				Services []struct {
+					ID string `json:"id"`
+				} `json:"services_available"`
+				MCPServers []struct {
+					ServerOrigin string `json:"server_origin"`
+				} `json:"mcp_servers_available"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(result), &got))
+			var services, servers []string
+			for _, service := range got.Services {
+				services = append(services, service.ID)
+			}
+			for _, server := range got.MCPServers {
+				servers = append(servers, server.ServerOrigin)
+			}
+			assert.ElementsMatch(t, tt.wantService, services)
+			assert.ElementsMatch(t, tt.wantServers, servers)
+		})
+	}
 }
 
 func TestSetupToolWriteKeepsAConcurrentManagerSave(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // ToolUpdateMyConfig changes the agent's capabilities, model and service. It
@@ -280,25 +281,37 @@ type mcpServer struct {
 	ServerOrigin string `json:"server_origin"`
 }
 
-func availableMCPServers(cfg config.MCPConfig) []mcpServer {
+// availableMCPServers lists the enabled servers actorID may see. Like
+// GET /mcp/tools, it leaves out servers an access policy denies, except to
+// system admins, who author those policies. A server without a policy ID is
+// not policy-addressable and stays visible.
+func (s *Service) availableMCPServers(ctx context.Context, actorID string, cfg config.MCPConfig) []mcpServer {
 	servers := []mcpServer{}
 	if !cfg.Enabled {
 		return servers
 	}
-	if cfg.EmbeddedServer.Enabled {
+	seesAll := s.seesEveryPolicyTarget(actorID)
+	visible := func(serverID string) bool {
+		return seesAll || serverID == "" || s.deps.Access.CanUseMCPServer(ctx, actorID, serverID) == nil
+	}
+	if cfg.EmbeddedServer.Enabled && visible(cfg.EmbeddedServer.ID) {
 		servers = append(servers, mcpServer{Name: mcp.EmbeddedServerName, ServerOrigin: config.MCPEmbeddedServerOrigin})
 	}
 	for _, server := range cfg.Servers {
-		if server.Enabled && server.BaseURL != "" {
+		if server.Enabled && server.BaseURL != "" && visible(server.ID) {
 			servers = append(servers, mcpServer{Name: server.Name, ServerOrigin: server.BaseURL})
 		}
 	}
 	for _, server := range cfg.PluginServers {
-		if server.Enabled && server.PluginID != "" {
+		if server.Enabled && server.PluginID != "" && visible(server.ID) {
 			servers = append(servers, mcpServer{Name: server.Name, ServerOrigin: config.PluginServerOrigin(server.PluginID)})
 		}
 	}
 	return servers
+}
+
+func (s *Service) seesEveryPolicyTarget(actorID string) bool {
+	return s.deps.Users.HasPermissionTo(actorID, model.PermissionManageSystem)
 }
 
 // nativeToolState is a native tool get_my_config lists.
@@ -325,13 +338,17 @@ type capabilities struct {
 	Services                   []serviceInfo     `json:"services_available"`
 }
 
-func (s *Service) capabilities(pluginCfg *config.Config, agent *llm.BotConfig) capabilities {
+func (s *Service) capabilities(ctx context.Context, actorID string, pluginCfg *config.Config, agent *llm.BotConfig) capabilities {
 	out := capabilities{
 		NativeTools: []nativeToolState{},
-		MCPServers:  availableMCPServers(pluginCfg.MCP),
+		MCPServers:  s.availableMCPServers(ctx, actorID, pluginCfg.MCP),
 		Services:    []serviceInfo{},
 	}
+	seesAll := s.seesEveryPolicyTarget(actorID)
 	for _, service := range config.LicensedServices(pluginCfg, s.deps.License.Level()) {
+		if !seesAll && s.deps.Access.CanUseService(ctx, actorID, service.ID) != nil {
+			continue
+		}
 		out.Services = append(out.Services, serviceInfo{ID: service.ID, Name: service.Name, Type: service.Type})
 	}
 	service, err := s.licensedService(pluginCfg, agent.ServiceID)

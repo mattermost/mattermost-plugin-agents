@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agentconfig"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agentsetup"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
@@ -175,12 +176,18 @@ func setupAgentSetupWiring(t *testing.T, responses ...*llm.TextStreamResult) (*d
 	require.NoError(t, err)
 	setup := agentsetup.New(agentsetup.Deps{
 		Configs: configs, Threads: env.conversations, Bots: env.botService, Store: backend,
-		Config: backend, License: enterprisetest.CheckerAt(enterprise.LevelEnterprise), Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
+		Config: backend, License: enterprisetest.CheckerAt(enterprise.LevelEnterprise),
+		Access: accesscontrol.New(accesscontrol.PassthroughClient{}, nil, accesscontrol.NoMCPServerIDs, nil), Users: noPermissions{},
+		Prompts: promptsManager, I18n: i18n.Init(), Audit: backend,
 	})
 	setup.RegisterExtension(wiringExtension{})
 	env.conversations.RegisterOperation(llm.OperationAgentSetup, setup)
 	return env, backend, setup
 }
+
+type noPermissions struct{}
+
+func (noPermissions) HasPermissionTo(string, *model.Permission) bool { return false }
 
 func TestAgentSetupWritesRunInTheRequestersDMWithoutApproval(t *testing.T) {
 	env, backend, setup := setupAgentSetupWiring(t,

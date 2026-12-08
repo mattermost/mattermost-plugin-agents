@@ -145,7 +145,7 @@ In that thread, and only there, the agent has these tools. Only the setup tools 
 
 | Tool | What it does | Approval |
 |---|---|---|
-| `get_my_config` | Reads its display name, username, instructions, tools, service, model, and reasoning settings. It also lists what it could be given: native tools its AI service supports and the license allows, enabled MCP servers, and the AI services it can run on. | Runs without approval. |
+| `get_my_config` | Reads its display name, username, instructions, tools, service, model, and reasoning settings. It also lists what it could be given: native tools its AI service supports and the license allows, enabled MCP servers, and the AI services it can run on. It lists only the MCP servers and AI services that access policies let you use, unless you are a System Admin. | Runs without approval. |
 | `update_my_instructions` | Replaces its custom instructions. | Runs without approval in your direct message. |
 | `set_my_display_name` | Changes its display name (up to 64 characters). The username never changes. | Runs without approval in your direct message. |
 | `disable_my_tools` | Turns off all of its tools, or specific native or MCP tools. | Runs without approval in your direct message. |

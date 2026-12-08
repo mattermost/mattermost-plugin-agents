@@ -656,6 +656,8 @@ func (p *Plugin) OnActivate() error {
 		Store:   p.store,
 		Config:  &p.configuration,
 		License: licenseChecker,
+		Access:  accessChecker,
+		Users:   &pluginAPI.User,
 		Prompts: prompts,
 		I18n:    i18nBundle,
 		Audit:   &pluginAPI.Audit,

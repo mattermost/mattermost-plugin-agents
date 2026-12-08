@@ -277,7 +277,7 @@ func disableTools(cfg *llm.BotConfig, args disableMyToolsArgs) error {
 			return slices.Contains(args.NativeTools, name)
 		})
 	}
-	if len(args.MCPTools) > 0 {
+	if len(args.MCPTools) > 0 && !args.All {
 		if cfg.AutoEnableNewMCPTools {
 			return errMCPToolsGrantedAll
 		}
@@ -314,7 +314,7 @@ func (s *Service) getMyConfig(ctx context.Context, actorID, agentID string) (str
 		ThinkingBudget:            agent.ThinkingBudget,
 		MaxToolTurns:              agent.MaxToolTurns,
 		SetupCompleted:            agent.SetupCompletedAt != 0,
-		capabilities:              s.capabilities(pluginCfg, agent),
+		capabilities:              s.capabilities(ctx, actorID, pluginCfg, agent),
 		ChangeableFields:          agentconfig.SelfSetupFields,
 		FieldsNeedingConfirmation: confirmableFields(),
 	}
