@@ -195,6 +195,7 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 	if err != nil {
 		return nil, err
 	}
+	model.limitResolver = newModelLimitResolver(serviceConfig)
 	return &ServiceClient{
 		model:            model,
 		serviceConfig:    serviceConfig,
@@ -210,6 +211,13 @@ func (c *ServiceClient) LLM() *LLM {
 // Shutdown releases the worker pool shared by LLM and every ForAgent result.
 func (c *ServiceClient) Shutdown() {
 	c.model.Shutdown()
+}
+
+// ModelTokenLimits holds resolved input and output token limits for a model.
+// Zero means the provider did not report that limit.
+type ModelTokenLimits struct {
+	InputTokenLimit  int
+	OutputTokenLimit int
 }
 
 // ForAgent returns an LLM that sends requests with the agent's model, native
@@ -228,6 +236,7 @@ func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 	agent := *c.model
 	if botConfig.Model != "" {
 		agent.defaultModel = botConfig.Model
+		agent.isModelOverride = botConfig.Model != c.serviceConfig.DefaultModel
 	}
 	agent.enabledNativeTools = nativeTools
 	agent.reasoningEnabled = botConfig.ReasoningEnabled
@@ -242,6 +251,7 @@ func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 func providerSettingsFromService(provider schemas.ModelProvider, svc llm.ServiceConfig) ProviderSettings {
 	return ProviderSettings{
 		Provider:              provider,
+		ServiceType:           svc.Type,
 		APIKey:                svc.APIKey,
 		APIURL:                normalizeServiceBaseURL(provider, svc),
 		OrgID:                 svc.OrgID,

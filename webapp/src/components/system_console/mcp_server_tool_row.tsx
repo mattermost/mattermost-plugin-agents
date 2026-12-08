@@ -21,11 +21,15 @@ import {MCPServerConfig, MCPServerInfo, MCPToolConfig, MCPToolInfo} from './mcp_
 import MCPToolConfigRow, {useToolPolicyOptions} from './mcp_tool_config_row';
 import {reviewToolConfigs} from './mcp_tool_review';
 import {useSettingsReadOnly} from './settings_read_only';
+import {EMBEDDED_MATTERMOST_BASE_URL} from './vetted_tool_configs';
 
 type MCPServerToolRowProps = {
     server: MCPServerInfo;
     serverConfig: MCPServerConfig | null;
     onServerConfigChange: (config: MCPServerConfig) => void;
+
+    // saving disables controls while a plugin server save and refresh are in flight.
+    saving?: boolean;
 
     // reviewing renders the row inside the tool review: expanded, without the
     // server toggle or review markers.
@@ -40,19 +44,24 @@ const MCPServerToolRow = ({
     server,
     serverConfig,
     onServerConfigChange,
+    saving = false,
     reviewing = false,
     visibleTools,
     isSearchFiltered = false,
 }: MCPServerToolRowProps) => {
     const readOnly = useSettingsReadOnly();
+    const isReadOnly = readOnly || saving;
     const [manualExpanded, setManualExpanded] = useState(reviewing);
     const [collapsedInSearch, setCollapsedInSearch] = useState(false);
     const intl = useIntl();
     const remoteMcpLicensed = useIsLicensedFor('remote_mcp');
     const approvalPoliciesLicensed = useIsLicensedFor('tool_approval_policies');
     const policyOptions = useToolPolicyOptions();
-    const isRemoteMcp = server.serverType === 'remote' || server.serverType === 'plugin';
+    const isPlugin = server.serverType === 'plugin';
+    const isEmbedded = server.serverType === 'embedded' || server.url === EMBEDDED_MATTERMOST_BASE_URL;
+    const isRemoteMcp = server.serverType === 'remote' || isPlugin;
     const enableRemoteBlocked = isRemoteMcp && !remoteMcpLicensed;
+    const canResetToDefaults = !reviewing && (isEmbedded || isPlugin);
 
     useEffect(() => {
         if (!isSearchFiltered) {
@@ -72,15 +81,24 @@ const MCPServerToolRow = ({
 
     const findStoredConfig = (toolName: string) => serverConfig?.tool_configs?.find((tc) => tc.name === toolName);
 
-    // A remote server's tool is unreviewed until an admin chooses its policy.
-    const marksUnreviewed = server.serverType === 'remote' && !reviewing;
+    // A remote or plugin server's tool is unreviewed until an admin chooses its policy.
+    const marksUnreviewed = isRemoteMcp && !reviewing;
     const isUnreviewed = (tool: MCPToolInfo) => marksUnreviewed && !findStoredConfig(tool.name)?.policy;
     const unreviewedCount = server.tools.filter(isUnreviewed).length;
 
+    const hasCustomToolConfigs = canResetToDefaults && server.tools.some((tool) => {
+        const defaultPolicy = tool.defaultPolicy || 'ask';
+        const existing = findStoredConfig(tool.name);
+        if (!existing) {
+            return false;
+        }
+        const effectivePolicy = existing.policy || defaultPolicy;
+        return !existing.enabled || effectivePolicy !== defaultPolicy || Boolean(existing.retrieval_description_override);
+    });
+
     // The tool's config as shown: a tool with no stored entry is enabled. A
     // tool with no chosen policy shows its default, or, while unreviewed, the
-    // suggestion that marking it reviewed stores (auto run in DMs for tools
-    // the MCP server marks read-only).
+    // suggestion that marking it reviewed stores.
     const getToolConfig = (tool: MCPToolInfo): MCPToolConfig => {
         const defaultPolicy = (isUnreviewed(tool) && tool.suggestedPolicy) || tool.defaultPolicy || 'ask';
         const existing = findStoredConfig(tool.name);
@@ -95,6 +113,13 @@ const MCPServerToolRow = ({
     const handleMarkReviewed = () => {
         if (serverConfig) {
             onServerConfigChange({...serverConfig, tool_configs: reviewToolConfigs(serverConfig, server.tools)});
+        }
+    };
+
+    // Clears all admin tool overrides so every tool reverts to its default.
+    const handleResetToDefaults = () => {
+        if (serverConfig) {
+            onServerConfigChange({...serverConfig, tool_configs: []});
         }
     };
 
@@ -172,8 +197,8 @@ const MCPServerToolRow = ({
         return policies.size === 1 ? [...policies][0] : '';
     };
 
-    const bulkPolicyDisabled = readOnly || !serverConfig || !serverEnabled || !approvalPoliciesLicensed;
-    const bulkToggleDisabled = readOnly || !serverConfig || !serverEnabled;
+    const bulkPolicyDisabled = isReadOnly || !serverConfig || !serverEnabled || !approvalPoliciesLicensed;
+    const bulkToggleDisabled = isReadOnly || !serverConfig || !serverEnabled;
 
     const bulkPolicyAriaLabel = (scope: MCPBulkScope): string => {
         switch (scope) {
@@ -241,7 +266,6 @@ const MCPServerToolRow = ({
     };
 
     const renderToolRow = (tool: MCPToolInfo) => {
-        const isPlugin = server.serverType === 'plugin';
         const pluginID = isPlugin ? pluginIDFromServerOrigin(server.url) : '';
         const displayName = isPlugin ? stripPluginPrefix(tool.name, pluginID) : tool.name;
 
@@ -253,7 +277,7 @@ const MCPServerToolRow = ({
                 onToolConfigChange={(updatedConfig, policyChosen) =>
                     handleToolConfigChange(tool, updatedConfig, policyChosen)
                 }
-                serverDisabled={!serverEnabled}
+                serverDisabled={!serverEnabled || saving}
                 serverName={server.name}
                 displayName={displayName}
                 notReviewed={isUnreviewed(tool)}
@@ -261,13 +285,29 @@ const MCPServerToolRow = ({
         );
     };
 
+    const unreviewedNoticeDescription = (() => {
+        if (!isPlugin) {
+            return (
+                <FormattedMessage defaultMessage='Suggested policies apply once you mark tools reviewed or pick a policy and save. Until then, they use their default (usually Ask Every Time).'/>
+            );
+        }
+        if (approvalPoliciesLicensed) {
+            return (
+                <FormattedMessage defaultMessage="Unreviewed tools already run with the plugin's declared defaults (or Ask Every Time). Mark tools reviewed or pick a policy to save immediately."/>
+            );
+        }
+        return (
+            <FormattedMessage defaultMessage='Unreviewed tools run with Ask Every Time on your current license. Mark tools reviewed or pick a policy to save immediately.'/>
+        );
+    })();
+
     const markReviewedDisabledByVisibility = !expanded || isSearchFiltered;
     const markReviewedButton = (
         <Button
             emphasis='secondary'
             size='small'
             onClick={handleMarkReviewed}
-            disabled={readOnly || !serverEnabled || markReviewedDisabledByVisibility}
+            disabled={isReadOnly || !serverEnabled || markReviewedDisabledByVisibility}
             aria-label={intl.formatMessage({defaultMessage: 'Mark tools on {serverName} as reviewed'}, {serverName: server.name})}
         >
             <FormattedMessage defaultMessage='Mark tools as reviewed'/>
@@ -293,6 +333,18 @@ const MCPServerToolRow = ({
             </WithTooltip>
         );
     })();
+
+    const allToolsActions = canResetToDefaults && serverConfig ? (
+        <Button
+            emphasis='tertiary'
+            size='small'
+            onClick={handleResetToDefaults}
+            disabled={isReadOnly || !serverEnabled || !hasCustomToolConfigs}
+            aria-label={intl.formatMessage({defaultMessage: 'Reset tools on {serverName} to defaults'}, {serverName: server.name})}
+        >
+            <FormattedMessage defaultMessage='Reset to defaults'/>
+        </Button>
+    ) : null;
 
     const meta = (
         <>
@@ -363,7 +415,7 @@ const MCPServerToolRow = ({
                             values={{count: unreviewedCount}}
                         />
                     )}
-                    description={<FormattedMessage defaultMessage='Suggested policies apply once you mark tools reviewed or pick a policy and save. Until then, they use their default (usually Ask Every Time).'/>}
+                    description={unreviewedNoticeDescription}
                 />
             )}
         </>
@@ -379,7 +431,7 @@ const MCPServerToolRow = ({
             headerActions={headerActions}
             serverToggle={serverConfig && !reviewing ? {
                 checked: serverEnabled,
-                disabled: readOnly || (enableRemoteBlocked && !serverEnabled),
+                disabled: isReadOnly || (enableRemoteBlocked && !serverEnabled),
                 ariaLabel: intl.formatMessage(
                     {defaultMessage: 'Enable {serverName}'},
                     {serverName: server.name},
@@ -396,6 +448,7 @@ const MCPServerToolRow = ({
             totalToolCount={server.tools.length}
             isSearchFiltered={isSearchFiltered}
             allToolsDescription={<FormattedMessage defaultMessage='Enable, disable, or set the approval policy for every tool on this server.'/>}
+            allToolsActions={allToolsActions}
             getBulkToggleState={getBulkToggleState}
             renderBulkPolicy={renderBulkPolicy}
             renderToolRow={renderToolRow}

@@ -2829,7 +2829,7 @@ func TestNewFromServiceConfig_BotModelOverrideCapsOutputTokens(t *testing.T) {
 			require.NoError(t, err)
 			defer llmInstance.Shutdown()
 
-			cfg := llmInstance.createConfig(nil)
+			cfg := llmInstance.createConfig(context.Background(), nil)
 			bifrostReq := llmInstance.convertToBifrostRequest(llm.CompletionRequest{
 				Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hello"}},
 			}, cfg)

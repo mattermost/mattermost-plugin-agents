@@ -253,8 +253,12 @@ export class LLMBotPostHelper {
      * @param postId - Optional post ID to scope the search
      */
     getStopGeneratingButton(postId?: string): Locator {
-        const baseLocator = postId ? this.getLLMBotPost(postId) : this.getLLMBotPost();
-        return baseLocator.getByRole('button', { name: /stop/i });
+        if (postId) {
+            return this.getLLMBotPost(postId).getByRole('button', { name: /stop/i });
+        }
+
+        // Stop lives in the host composer on hosts with supportsAgentComposerStop, and on the post otherwise.
+        return this.page.getByTestId('StopGeneratingButton').or(this.getLLMBotPost().getByRole('button', { name: /stop/i }));
     }
 
     /**
