@@ -369,6 +369,59 @@ func TestHandleUIActionRollsBackWhenTheTurnCannotStart(t *testing.T) {
 	waitForStreams(t, env, 1)
 }
 
+// A retry with the same idempotency key while the first request is still
+// running must not report success: that request may yet roll back.
+func TestHandleUIActionRetryDuringASubmission(t *testing.T) {
+	tests := []struct {
+		name          string
+		firstFails    bool
+		wantFirstPost bool
+	}{
+		{name: "submission that goes on to stand", wantFirstPost: true},
+		{name: "submission that goes on to roll back", firstFails: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupDMTestEnv(t, dmMakeTextStream("Deploying."), dmMakeTextStream("Deploying."))
+			env.streamService.finished = make(chan string, 4)
+			_, reply := setupGenUIReply(t, env, env.channel, genUIReplyOptions{})
+			request := conversations.UIActionRequest{Submission: deploySubmission(), IdempotencyKey: "key-00000001"}
+
+			var retryErr error
+			retried := false
+			env.mmClient.createPostErr = func(post *model.Post) error {
+				if post.UserId != env.botID || retried {
+					return nil
+				}
+				retried = true
+				_, retryErr = env.conversations.HandleUIAction(context.Background(), env.userID, reply, env.channel, request)
+				if tc.firstFails {
+					return errors.New("placeholder unavailable")
+				}
+				return nil
+			}
+
+			first, err := env.conversations.HandleUIAction(context.Background(), env.userID, reply, env.channel, request)
+			require.ErrorIs(t, retryErr, conversations.ErrUIActionInProgress)
+
+			env.mmClient.createPostErr = nil
+			again, againErr := env.conversations.HandleUIAction(context.Background(), env.userID, reply, env.channel, request)
+			require.NoError(t, againErr)
+			if tc.wantFirstPost {
+				require.NoError(t, err)
+				assert.NotEmpty(t, first.PostID)
+				assert.Empty(t, again.PostID, "a retry after the submission stands is a no-op")
+				waitForStreams(t, env, 1)
+				return
+			}
+			require.Error(t, err)
+			assert.NotEmpty(t, again.PostID, "after a rollback the same key submits afresh")
+			waitForStreams(t, env, 1)
+		})
+	}
+}
+
 func TestHandleUIActionMatchesTheReplyAsTheWebappRendersIt(t *testing.T) {
 	fenced := func(program string) string { return "```openui-lang\n" + program + "\n```" }
 	tests := []struct {
@@ -390,6 +443,15 @@ func TestHandleUIActionMatchesTheReplyAsTheWebappRendersIt(t *testing.T) {
 			blocks: []conversation.ContentBlock{
 				{Type: conversation.BlockTypeText, Text: "Pick one.\n\n```openui-lang\nroot = Stack([b])\n"},
 				{Type: conversation.BlockTypeText, Text: "b = Buttons([Button(\"Go\")])\n```"},
+			},
+			submission: genui.Submission{Label: "Go", Fields: []genui.Field{}},
+		},
+		{
+			name: "a fence left open in one round does not hide the next round's block",
+			blocks: []conversation.ContentBlock{
+				{Type: conversation.BlockTypeText, Text: "Running this:\n```python\nprint(1)"},
+				{Type: conversation.BlockTypeServerToolUse, ServerTool: &llm.ServerToolUse{ID: "s1", Tool: "code_interpreter", Status: "completed"}},
+				{Type: conversation.BlockTypeText, Text: fenced("root = Stack([b])\nb = Buttons([Button(\"Go\")])")},
 			},
 			submission: genui.Submission{Label: "Go", Fields: []genui.Field{}},
 		},

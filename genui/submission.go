@@ -173,29 +173,50 @@ func (s Submission) MatchProgram(source string) error {
 	return nil
 }
 
-var choiceCall = regexp.MustCompile(`\b(?:Select|RadioGroup)\(`)
+var choiceCall = regexp.MustCompile(`\b(?:Select|RadioGroup)[ \t]*\(`)
+
+var reference = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
 
 // choiceOptions returns the options of the Select or RadioGroup the source
 // declares under name, and false when it declares no such field. Arguments are
-// JSON-compatible literals: name, label, then the options array.
+// name, label, then the options array, each a JSON-compatible literal or a
+// reference to a statement that assigns one. Options that cannot be resolved
+// are returned empty, so no value matches them.
 func choiceOptions(source, name string) ([]string, bool) {
 	for _, loc := range choiceCall.FindAllStringIndex(source, -1) {
 		rest := source[loc[1]:]
 		var declared, label string
 		var options []string
 		for _, target := range []any{&declared, &label, &options} {
-			rest = strings.TrimLeft(rest, " \t\r\n,")
-			dec := json.NewDecoder(strings.NewReader(rest))
-			if err := dec.Decode(target); err != nil {
+			var ok bool
+			if rest, ok = decodeArgument(source, rest, target); !ok {
 				break
 			}
-			rest = rest[dec.InputOffset():]
 		}
 		if declared == name {
 			return options, true
 		}
 	}
 	return nil, false
+}
+
+// decodeArgument decodes the next call argument in rest into target and
+// returns what follows it. A reference resolves to the value its statement
+// in source assigns.
+func decodeArgument(source, rest string, target any) (string, bool) {
+	rest = strings.TrimLeft(rest, " \t\r\n,")
+	if ref := reference.FindString(rest); ref != "" && ref != "true" && ref != "false" && ref != "null" {
+		statement := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(ref) + `[ \t]*=[ \t]*`).FindStringIndex(source)
+		if statement == nil || json.NewDecoder(strings.NewReader(source[statement[1]:])).Decode(target) != nil {
+			return rest, false
+		}
+		return rest[len(ref):], true
+	}
+	dec := json.NewDecoder(strings.NewReader(rest))
+	if err := dec.Decode(target); err != nil {
+		return rest, false
+	}
+	return rest[dec.InputOffset():], true
 }
 
 // stringLiteral renders value the way OpenUI Lang writes a string argument.

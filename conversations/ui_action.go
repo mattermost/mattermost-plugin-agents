@@ -50,6 +50,12 @@ var ErrGenerativeUIDisabled = errors.New("generative UI is disabled")
 // allowed. The HTTP layer maps it to 403.
 var ErrCannotPostInChannel = errors.New("you do not have permission to post in this channel")
 
+// ErrUIActionInProgress is returned when a retry carries the idempotency key
+// of a submission that is still being processed, so it is not yet known
+// whether that submission will stand. The HTTP layer maps it to 409; the
+// client can retry with the same key.
+var ErrUIActionInProgress = errors.New("this submission is still being processed")
+
 // uiActionClaimTTL only has to cover the window between claiming a reply and
 // persisting the submission's user turn; after that, the latest-reply rule
 // rejects any further submission permanently.
@@ -154,7 +160,7 @@ func (c *Conversations) handleUIAction(ctx context.Context, userID string, post 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get turns: %w", err)
 	}
-	replyText, err := latestReplyText(turns, post.Id)
+	rounds, err := latestReplyRounds(turns, post.Id)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +169,12 @@ func (c *Conversations) handleUIAction(ctx context.Context, userID string, post 
 	if err != nil {
 		return nil, err
 	}
-	blocks := genui.ClosedBlocks(replyText)
+	// The webapp splits each rendered round on its own, so a fence left open
+	// in one round does not swallow blocks in the next.
+	var blocks []string
+	for _, round := range rounds {
+		blocks = append(blocks, genui.ClosedBlocks(round)...)
+	}
 	if submission.Block >= len(blocks) {
 		return nil, fmt.Errorf("%w: the reply has no block %d", genui.ErrInvalidSubmission, submission.Block)
 	}
@@ -204,6 +215,7 @@ func (c *Conversations) handleUIAction(ctx context.Context, userID string, post 
 		c.rollBackUIAction(conv.ID, submissionPost, claimKey, req.IdempotencyKey)
 		return nil, runErr
 	}
+	c.acceptUIAction(claimKey, req.IdempotencyKey)
 	return &UIActionResult{PostID: submissionPost.Id}, nil
 }
 
@@ -217,13 +229,14 @@ func (c *Conversations) runUIActionTurn(ctx context.Context, bot *bots.Bot, post
 	return c.handleMentions(ctx, bot, post, user, channel)
 }
 
-// latestReplyText returns the text of the reply anchored to postID when that
-// reply is the conversation's latest turn and is finished: persisted (so not
-// streaming, on any node) and not waiting on tool decisions. Turns that
-// precede the anchor in the same response (tool rounds) are included, the way
-// the webapp renders them: each rendered round starts on its own line, so
-// fences keep the indexes the webapp counts.
-func latestReplyText(turns []store.Turn, postID string) (string, error) {
+// latestReplyRounds returns the text of each round of the reply anchored to
+// postID, split the way the webapp renders them, when that reply is the
+// conversation's latest turn and is finished: persisted (so not streaming, on
+// any node) and not waiting on tool decisions. Turns that precede the anchor
+// in the same response (tool rounds) are included. A new round starts at each
+// turn, and at a thinking or server tool block that follows content; adjacent
+// text blocks stay in one round.
+func latestReplyRounds(turns []store.Turn, postID string) ([]string, error) {
 	sorted := slices.Clone(turns)
 	slices.SortFunc(sorted, func(a, b store.Turn) int { return a.Sequence - b.Sequence })
 
@@ -231,13 +244,13 @@ func latestReplyText(turns []store.Turn, postID string) (string, error) {
 		return t.Role == "assistant" && t.PostID != nil && *t.PostID == postID
 	})
 	if anchor == -1 {
-		return "", fmt.Errorf("%w: the reply is not finished", ErrStaleUIAction)
+		return nil, fmt.Errorf("%w: the reply is not finished", ErrStaleUIAction)
 	}
 	if anchor != len(sorted)-1 {
-		return "", fmt.Errorf("%w: the conversation has moved on", ErrStaleUIAction)
+		return nil, fmt.Errorf("%w: the conversation has moved on", ErrStaleUIAction)
 	}
 	if sorted[anchor].Status != "" && sorted[anchor].Status != store.TurnStatusComplete {
-		return "", fmt.Errorf("%w: the reply is not finished", ErrStaleUIAction)
+		return nil, fmt.Errorf("%w: the reply is not finished", ErrStaleUIAction)
 	}
 
 	start := anchor
@@ -249,10 +262,12 @@ func latestReplyText(turns []store.Turn, postID string) (string, error) {
 		start--
 	}
 
+	var rounds []string
 	var text strings.Builder
 	roundBreak := func() {
-		if text.Len() > 0 && !strings.HasSuffix(text.String(), "\n") {
-			text.WriteString("\n")
+		if text.Len() > 0 {
+			rounds = append(rounds, text.String())
+			text.Reset()
 		}
 	}
 	for i := start; i <= anchor; i++ {
@@ -261,13 +276,13 @@ func latestReplyText(turns []store.Turn, postID string) (string, error) {
 		}
 		blocks, err := conversation.UnmarshalBlocks(sorted[i].Content)
 		if err != nil {
-			return "", fmt.Errorf("failed to unmarshal turn %s content: %w", sorted[i].ID, err)
+			return nil, fmt.Errorf("failed to unmarshal turn %s content: %w", sorted[i].ID, err)
 		}
 		roundBreak()
 		roundHasText, roundHasActivity := false, false
 		for _, b := range blocks {
 			if i == anchor && b.Type == conversation.BlockTypeToolUse && b.Status == conversation.StatusPending {
-				return "", fmt.Errorf("%w: the reply is waiting on tool calls", ErrStaleUIAction)
+				return nil, fmt.Errorf("%w: the reply is waiting on tool calls", ErrStaleUIAction)
 			}
 			switch {
 			case b.Type == conversation.BlockTypeThinking && b.Text != "":
@@ -287,7 +302,8 @@ func latestReplyText(turns []store.Turn, postID string) (string, error) {
 			}
 		}
 	}
-	return text.String(), nil
+	roundBreak()
+	return rounds, nil
 }
 
 // uiActionClaimKey is per conversation and reply: a reply takes one
@@ -297,11 +313,17 @@ func uiActionClaimKey(convID, postID string) string {
 	return "genui_submit_" + hex.EncodeToString(sum[:16])
 }
 
+// The claim holds "pending:<key>" while a submission is processed and
+// "accepted:<key>" once its user turn is persisted, so a retry with the same
+// key only reports success for a submission that stands.
+func pendingClaim(idempotencyKey string) []byte  { return []byte("pending:" + idempotencyKey) }
+func acceptedClaim(idempotencyKey string) []byte { return []byte("accepted:" + idempotencyKey) }
+
 // claimUIAction claims the reply for one submission. A retry carrying the
 // idempotency key of the accepted submission reports false with no error, so
 // the caller answers it as a no-op success; any other second claim is stale.
 func (c *Conversations) claimUIAction(key, idempotencyKey string) (bool, error) {
-	claimed, err := c.mmClient.KVCompareAndSetWithExpiry(key, nil, []byte(idempotencyKey), uiActionClaimTTL)
+	claimed, err := c.mmClient.KVCompareAndSetWithExpiry(key, nil, pendingClaim(idempotencyKey), uiActionClaimTTL)
 	if err != nil {
 		return false, fmt.Errorf("failed to claim the reply: %w", err)
 	}
@@ -315,6 +337,9 @@ func (c *Conversations) claimUIAction(key, idempotencyKey string) (bool, error) 
 	return false, fmt.Errorf("%w: the reply was already submitted", ErrStaleUIAction)
 }
 
+// isAcceptedUIAction reports whether the claim holds the accepted submission
+// with this idempotency key. While that submission is still pending it
+// returns ErrUIActionInProgress, since it may yet be rolled back.
 func (c *Conversations) isAcceptedUIAction(key, idempotencyKey string) (bool, error) {
 	var holder []byte
 	if err := c.mmClient.KVGet(key, &holder); err != nil {
@@ -323,11 +348,23 @@ func (c *Conversations) isAcceptedUIAction(key, idempotencyKey string) (bool, er
 		}
 		return false, fmt.Errorf("failed to read the reply claim: %w", err)
 	}
-	return string(holder) == idempotencyKey, nil
+	switch string(holder) {
+	case string(acceptedClaim(idempotencyKey)):
+		return true, nil
+	case string(pendingClaim(idempotencyKey)):
+		return false, ErrUIActionInProgress
+	}
+	return false, nil
+}
+
+func (c *Conversations) acceptUIAction(key, idempotencyKey string) {
+	if _, err := c.mmClient.KVCompareAndSetWithExpiry(key, pendingClaim(idempotencyKey), acceptedClaim(idempotencyKey), uiActionClaimTTL); err != nil {
+		c.mmClient.LogError("Failed to mark generative UI submission accepted", "error", err.Error())
+	}
 }
 
 func (c *Conversations) releaseUIAction(key, idempotencyKey string) {
-	if _, err := c.mmClient.KVCompareAndSet(key, []byte(idempotencyKey), nil); err != nil {
+	if _, err := c.mmClient.KVCompareAndSet(key, pendingClaim(idempotencyKey), nil); err != nil {
 		c.mmClient.LogError("Failed to release generative UI submission claim", "error", err.Error())
 	}
 }
@@ -346,6 +383,7 @@ func (c *Conversations) rollBackUIAction(convID string, submissionPost *model.Po
 		return t.Role == "user" && t.PostID != nil && *t.PostID == submissionPost.Id
 	})
 	if persisted {
+		c.acceptUIAction(claimKey, idempotencyKey)
 		return
 	}
 	if err := c.mmClient.DeletePost(submissionPost.Id); err != nil {

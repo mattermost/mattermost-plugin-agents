@@ -524,6 +524,7 @@ func uiActionHTTPStatus(err error) int {
 	case errors.Is(err, conversation.ErrRootPostDeleted):
 		return http.StatusNotFound
 	case errors.Is(err, conversations.ErrStaleUIAction),
+		errors.Is(err, conversations.ErrUIActionInProgress),
 		errors.Is(err, conversation.ErrConversationArchived):
 		return http.StatusConflict
 	case errors.Is(err, conversations.ErrNotRequester),

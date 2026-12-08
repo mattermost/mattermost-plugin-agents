@@ -110,3 +110,36 @@ more = Button("Tell me more")`
 		})
 	}
 }
+
+func TestSubmissionMatchProgramChoiceForms(t *testing.T) {
+	submit := func(value string) Submission {
+		return Submission{Form: "deploy", Label: "Deploy", Fields: []Field{{Name: "env", Label: "Environment", Value: value}}}
+	}
+	const head = "root = Stack([form])\nform = Form(\"deploy\", [env], [Button(\"Deploy\")])\n"
+
+	tests := []struct {
+		name    string
+		program string
+		value   string
+		wantErr bool
+	}{
+		{name: "spaced Select takes a listed option", program: head + `env = Select ("env", "Environment", ["staging", "production"])`, value: "production"},
+		{name: "spaced Select rejects an unlisted value", program: head + `env = Select ("env", "Environment", ["staging", "production"])`, value: "unlisted", wantErr: true},
+		{name: "spaced RadioGroup rejects an unlisted value", program: head + "env = RadioGroup\t(\"env\", \"Environment\", [\"staging\"])", value: "unlisted", wantErr: true},
+		{name: "options defined after use", program: head + "env = Select(\"env\", \"Environment\", opts)\nopts = [\"staging\", \"production\"]", value: "production"},
+		{name: "options defined before use", program: "opts = [\"staging\", \"production\"]\n" + head + "env = RadioGroup(\"env\", \"Environment\", opts)", value: "staging"},
+		{name: "referenced options reject an unlisted value", program: head + "env = Select(\"env\", \"Environment\", opts)\nopts = [\"staging\"]", value: "production", wantErr: true},
+		{name: "options that cannot be resolved accept nothing", program: head + `env = Select("env", "Environment", missing)`, value: "staging", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := submit(tc.value).MatchProgram(tc.program)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrInvalidSubmission)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
