@@ -4,19 +4,26 @@
 package conversations_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
+	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/codes"
 )
@@ -35,6 +42,9 @@ func TestAmbientAutoReply(t *testing.T) {
 		setup          func(env *autoReplyTestEnv)
 		expectFired    bool
 		expectClassify bool
+		// classifyCalls is how many classifier calls run when expectClassify
+		// is set; zero means one.
+		classifyCalls  int
 		expectReminder bool
 		// expectWarn, when set, must appear in a warn-level log line that also
 		// names the post; otherwise nothing is logged at warn.
@@ -79,6 +89,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.rootPost(autoReplyUserID, "hello")
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 		},
 		{
 			name:           "missing should_reply is fail-closed",
@@ -88,6 +99,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.rootPost(autoReplyUserID, "hello")
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 		},
 		{
 			name:          "provider error is fail-closed",
@@ -97,6 +109,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.rootPost(autoReplyUserID, "hello")
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 			expectWarn:     "provider down",
 		},
 		{
@@ -257,6 +270,7 @@ func TestAmbientAutoReply(t *testing.T) {
 				return env.threadReply(autoReplyUserID, "and the invoice?", true)
 			},
 			expectClassify: true,
+			classifyCalls:  2,
 			expectReminder: true,
 			expectWarn:     "provider down",
 		},
@@ -380,7 +394,7 @@ func TestAmbientAutoReply(t *testing.T) {
 			}
 
 			if tc.expectClassify {
-				require.Equal(t, 1, env.llm.classifierCalls)
+				require.Equal(t, max(tc.classifyCalls, 1), env.llm.classifierCalls)
 				require.Equal(t, llm.OperationAmbientClassification, env.llm.lastNoStreamReq.Operation)
 				require.True(t, env.llm.lastNoStreamCfg.ToolsDisabled)
 				require.True(t, env.llm.lastNoStreamCfg.SkipNativeWebSearch, "the classifier must never send thread text to native web search")
@@ -411,6 +425,97 @@ func TestAmbientAutoReply(t *testing.T) {
 				}
 			} else {
 				require.Zero(t, env.llm.classifierCalls)
+			}
+		})
+	}
+}
+
+type autoReplyProjectRuntime struct{}
+
+func (autoReplyProjectRuntime) Scope(context.Context, *bots.Bot, *model.Channel) (llmcontext.ProjectScope, error) {
+	return llmcontext.ProjectScope{WriteChannelIDs: []string{autoReplyChannelID}}, nil
+}
+
+func (autoReplyProjectRuntime) BindPluginTools(context.Context, *bots.Bot, *llm.Context, []llm.Tool) []llm.Tool {
+	return nil
+}
+
+// setupAmbientTestEnv returns an auto-reply environment whose agent is a
+// project agent running in the channel when projectAgent is set.
+func setupAmbientTestEnv(t *testing.T, projectAgent bool) *autoReplyTestEnv {
+	t.Helper()
+	cfg := autoReplyBotConfig()
+	if projectAgent {
+		cfg.ProjectChannelID = autoReplyChannelID
+		cfg.ScopedChannelMode = true
+		cfg.UseServiceAccountAuth = true
+	}
+	env := setupAutoReplyTestEnvWithTools(t, []llm.BotConfig{cfg}, nil,
+		&testToolCallingConfig{enableAmbientAutoReply: true, enableChannelMentionToolCalling: true},
+		dmMakeTextStream("canned reply"))
+	if projectAgent {
+		// A project turn runs only in scoped mode.
+		env.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+		env.mockAPI.On("HasPermissionToTeam", mock.Anything, mock.Anything, model.PermissionReadPublicChannel).Return(true).Maybe()
+		env.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+		env.mockAPI.On("GetBotUsers").Return(nil, nil).Maybe()
+		env.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
+		env.mockAPI.On("LogAuditRec", mock.Anything).Return().Maybe()
+		pluginClient := pluginapi.NewClient(env.mockAPI, nil)
+		manager := mcp.NewClientManager(mcp.Config{IdleTimeoutMinutes: 30}, pluginClient.Log, pluginClient, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
+		t.Cleanup(manager.Close)
+		manager.SetScopedSessions(&scopedTestMinter{})
+		env.mcpMgr.scoped = manager
+		env.builder.SetProjectRuntime(autoReplyProjectRuntime{})
+		env.conversations.SetProjectGate(suffixGate{})
+	}
+	return env
+}
+
+func TestAmbientClassifierRetryAndProjectFailOpen(t *testing.T) {
+	providerDown := classifierResult{err: errors.New("provider down")}
+	malformed := classifierResult{resp: "not-json"}
+	yes := classifierResult{resp: `{"should_reply":true}`}
+	no := classifierResult{resp: `{"should_reply":false}`}
+
+	tests := []struct {
+		name         string
+		projectAgent bool
+		seq          []classifierResult
+		expectFired  bool
+		expectCalls  int
+		expectWarns  []string
+	}{
+		{name: "provider error then reply", seq: []classifierResult{providerDown, yes}, expectFired: true, expectCalls: 2},
+		{name: "malformed then decline", seq: []classifierResult{malformed, no}, expectCalls: 2},
+		{name: "persistent failure stays closed outside a project channel", seq: []classifierResult{providerDown, providerDown}, expectCalls: 2, expectWarns: []string{"provider down"}},
+		{name: "project channel retry then reply", projectAgent: true, seq: []classifierResult{providerDown, yes}, expectFired: true, expectCalls: 2},
+		{name: "project channel persistent provider failure replies anyway", projectAgent: true, seq: []classifierResult{providerDown, providerDown}, expectFired: true, expectCalls: 2, expectWarns: []string{"provider down", "replying anyway"}},
+		{name: "project channel persistent malformed output replies anyway", projectAgent: true, seq: []classifierResult{malformed, malformed}, expectFired: true, expectCalls: 2, expectWarns: []string{"replying anyway"}},
+		{name: "project channel decline stays quiet", projectAgent: true, seq: []classifierResult{no}, expectCalls: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupAmbientTestEnv(t, tc.projectAgent)
+			env.llm.classifierSeq = tc.seq
+			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeAmbient})
+
+			post := env.rootPost(autoReplyUserID, "the cart query is done")
+			env.conversations.MessageHasBeenPosted(nil, post)
+
+			require.Equal(t, tc.expectCalls, env.llm.classifierCalls)
+			if tc.expectFired {
+				require.Len(t, env.mmClient.createdPosts, 1, "expected the auto-reply to fire")
+			} else {
+				require.Empty(t, env.mmClient.createdPosts, "expected no auto-reply")
+				require.Empty(t, env.llm.requests, "expected no reply LLM call")
+			}
+			require.Empty(t, env.mmClient.loggedErrors())
+			warnings := env.mmClient.loggedWarnings()
+			require.Len(t, warnings, len(tc.expectWarns))
+			for i, want := range tc.expectWarns {
+				require.Contains(t, warnings[i], want)
+				require.Contains(t, warnings[i], post.Id)
 			}
 		})
 	}
@@ -708,4 +813,72 @@ func TestAmbientClassifierChannelRateLimit(t *testing.T) {
 		require.Empty(t, env.mmClient.createdPosts)
 		require.Empty(t, env.mmClient.loggedErrors())
 	})
+}
+
+func TestAProjectThreadReplyIsAnsweredInAmbientThreadsMode(t *testing.T) {
+	tests := []struct {
+		name         string
+		projectAgent bool
+		wantFired    bool
+	}{
+		{name: "a reply in a check-in thread the agent has not answered yet", projectAgent: true, wantFired: true},
+		{name: "an ordinary agent's thread it has not replied in is ignored"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupAmbientTestEnv(t, tc.projectAgent)
+			env.conversations.RegisterOperation(llm.OperationProjectCheckin, nil)
+			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeAmbientThreads})
+			root := &model.Post{Id: autoReplyRootID, ChannelId: autoReplyChannelID, UserId: autoReplyBotUserID, CreateAt: 100, Message: "Project check-in"}
+			root.AddProp(conversations.ProjectThreadOperationProp, llm.OperationProjectCheckin)
+			reply := &model.Post{Id: autoReplyReplyID, ChannelId: autoReplyChannelID, UserId: autoReplyUserID, RootId: autoReplyRootID, CreateAt: 200, Message: "all on track"}
+			env.setThread(autoReplyRootID, root, reply)
+			env.mmClient.posts = map[string]*model.Post{root.Id: root}
+			env.llm.classifierSeq = []classifierResult{{resp: `{"should_reply":false}`}}
+
+			env.conversations.MessageHasBeenPosted(nil, reply)
+
+			require.Zero(t, env.llm.classifierCalls, "a project thread reply never goes through the classifier")
+			if tc.wantFired {
+				require.Len(t, env.mmClient.createdPosts, 1)
+			} else {
+				require.Empty(t, env.mmClient.createdPosts)
+			}
+		})
+	}
+}
+
+type refusingProjectGate struct{ suffixGate }
+
+func (refusingProjectGate) CheckTurn(context.Context, *bots.Bot, *model.Channel, *model.User) error {
+	return errors.New("the project is not running")
+}
+
+// Only someone who asked for the project agent is told why it didn't answer;
+// a post the auto-reply picked up never asked.
+func TestProjectRefusalNoticeGoesToWhoAskedForTheAgent(t *testing.T) {
+	tests := []struct {
+		name       string
+		message    string
+		wantNotice bool
+	}{
+		{name: "an @mention", message: "@" + autoReplyBotUsername + " where are we?", wantNotice: true},
+		{name: "a post the auto-reply picked up", message: "where are we?"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupAmbientTestEnv(t, true)
+			env.conversations.SetProjectGate(refusingProjectGate{})
+			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeRootPosts})
+
+			env.conversations.MessageHasBeenPosted(nil, env.rootPost(autoReplyUserID, tc.message))
+
+			require.Empty(t, env.mmClient.createdPosts, "a refused turn answers nothing")
+			if tc.wantNotice {
+				require.Len(t, env.mmClient.ephemeralPosts, 1)
+			} else {
+				require.Empty(t, env.mmClient.ephemeralPosts)
+			}
+		})
+	}
 }

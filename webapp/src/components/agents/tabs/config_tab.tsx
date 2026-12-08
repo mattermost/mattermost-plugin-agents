@@ -53,6 +53,12 @@ type Props = {
 
     /** The saved username when editing an existing agent (empty when creating); used to flag a pending rename. */
     savedUsername?: string;
+
+    /** A project agent keeps the username and avatar it was created with. */
+    identityLocked?: boolean;
+
+    /** Names the agent when fetching models, for people who may configure only this agent. */
+    modelsAgentId?: string;
 }
 
 // Keep in sync with legacy System Console bot form (webapp/src/components/system_console/bot.tsx).
@@ -67,6 +73,8 @@ const ConfigTab = (props: Props) => {
         services,
         errors = {},
         savedUsername,
+        identityLocked = false,
+        modelsAgentId,
     } = props;
     const intl = useIntl();
     const serviceLimit = useServiceLimit();
@@ -191,7 +199,7 @@ const ConfigTab = (props: Props) => {
             setLoadingModels(true);
             setModelsFetchError('');
             try {
-                const data = await fetchModelsForAgentService(draft.serviceId, ac.signal);
+                const data = await fetchModelsForAgentService(draft.serviceId, ac.signal, modelsAgentId);
                 if (!stale) {
                     setAvailableModels(data || []);
                 }
@@ -212,7 +220,7 @@ const ConfigTab = (props: Props) => {
             stale = true;
             ac.abort();
         };
-    }, [draft.serviceId, supportsModelFetching, intl]);
+    }, [draft.serviceId, supportsModelFetching, intl, modelsAgentId]);
 
     const supportsVisionAndTools = selectedService &&
         visionToolServiceTypes.includes(selectedService.type);
@@ -254,10 +262,15 @@ const ConfigTab = (props: Props) => {
     const usernameRulesHelptext = intl.formatMessage({
         defaultMessage: 'Users will mention this name to interact with the agent. Must start with a letter and contain only lowercase letters, numbers, dots, hyphens, or underscores.',
     });
-    const usernameHelptext = savedUsername && draft.username !== savedUsername ? intl.formatMessage(
-        {defaultMessage: '{rules} Renaming keeps the agent\'s conversations, but people and integrations using @{savedUsername} will need to switch to the new name.'},
-        {rules: usernameRulesHelptext, savedUsername},
-    ) : usernameRulesHelptext;
+    let usernameHelptext = usernameRulesHelptext;
+    if (identityLocked) {
+        usernameHelptext = intl.formatMessage({defaultMessage: 'A project agent keeps its username, so people in the project channel can always mention it.'});
+    } else if (savedUsername && draft.username !== savedUsername) {
+        usernameHelptext = intl.formatMessage(
+            {defaultMessage: '{rules} Renaming keeps the agent\'s conversations, but people and integrations using @{savedUsername} will need to switch to the new name.'},
+            {rules: usernameRulesHelptext, savedUsername},
+        );
+    }
 
     const handleReasoningBotChange = (bot: LLMBotConfig) => {
         onChange({
@@ -284,13 +297,16 @@ const ConfigTab = (props: Props) => {
                     onChange={(e) => onChange({username: e.target.value})}
                     error={errors.username}
                     helptext={usernameHelptext}
+                    disabled={identityLocked}
                 />
-                <AvatarItem
-                    botusername={draft.username}
-                    avatarOwnerKey={props.botUserId}
-                    pendingFile={props.avatarFile ?? null}
-                    changedAvatar={(image: File) => onAvatarChange(image)}
-                />
+                {!identityLocked && (
+                    <AvatarItem
+                        botusername={draft.username}
+                        avatarOwnerKey={props.botUserId}
+                        pendingFile={props.avatarFile ?? null}
+                        changedAvatar={(image: File) => onAvatarChange(image)}
+                    />
+                )}
                 <SelectionItem
                     label={intl.formatMessage({defaultMessage: 'AI Service'})}
                     value={draft.serviceId}

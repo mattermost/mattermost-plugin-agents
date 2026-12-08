@@ -46,6 +46,8 @@ func testAgent(creatorID, username, displayName string) *llm.BotConfig {
 		StructuredOutputEnabled: true, //nolint:staticcheck // deprecated but still persisted verbatim
 		MaxToolTurns:            42,
 		UseServiceAccountAuth:   true,
+		ScopedChannelMode:       true,
+		ScopedExtraChannelIDs:   []string{"extra-1", "extra-2"},
 	}
 }
 
@@ -106,6 +108,8 @@ func TestAgentCreateAndGet(t *testing.T) {
 	assert.True(t, fetched.StructuredOutputEnabled) //nolint:staticcheck // deprecated field still round-trips through the store
 	assert.Equal(t, 42, fetched.MaxToolTurns)
 	assert.True(t, fetched.UseServiceAccountAuth)
+	assert.True(t, fetched.ScopedChannelMode)
+	assert.Equal(t, []string{"extra-1", "extra-2"}, fetched.ScopedExtraChannelIDs)
 }
 
 // TestAgentMaxToolTurnsDefaultsToThirty verifies that the SQL DEFAULT 30 supplied
@@ -227,6 +231,8 @@ func TestAgentUpdate(t *testing.T) {
 	agent.EnabledMCPTools = nil
 	agent.ServiceID = "svc-2"
 	agent.UseServiceAccountAuth = false
+	agent.ScopedChannelMode = false
+	agent.ScopedExtraChannelIDs = nil
 
 	require.NoError(t, s.UpdateAgent(agent, SystemAgentVersionMeta()))
 
@@ -244,11 +250,44 @@ func TestAgentUpdate(t *testing.T) {
 	assert.Nil(t, fetched.EnabledMCPTools)
 	assert.Equal(t, "svc-2", fetched.ServiceID)
 	assert.False(t, fetched.UseServiceAccountAuth)
+	assert.False(t, fetched.ScopedChannelMode)
+	assert.Nil(t, fetched.ScopedExtraChannelIDs)
 
 	// Immutable fields should not change
 	assert.Equal(t, agent.CreatorID, fetched.CreatorID)
 	assert.Equal(t, agent.BotUserID, fetched.BotUserID)
 	assert.Equal(t, agent.CreateAt, fetched.CreateAt)
+}
+
+func TestAgentUpdateIfUnchanged(t *testing.T) {
+	s := setupTestStore(t)
+	require.NoError(t, s.RunMigrations())
+
+	agent := testAgent("creator-1", "agent-1", "Agent 1")
+	require.NoError(t, s.CreateAgent(agent, SystemAgentVersionMeta()))
+	stale, err := s.GetAgent(agent.ID)
+	require.NoError(t, err)
+
+	edited := *stale
+	edited.DisplayName = "Edited meanwhile"
+	require.NoError(t, s.UpdateAgent(&edited, SystemAgentVersionMeta()))
+
+	backfill := *stale
+	backfill.EnabledMCPTools = []llm.EnabledMCPTool{{ServerOrigin: "embedded://mattermost", ToolName: "read_channel"}}
+	err = s.UpdateAgentIfUnchanged(&backfill, stale.UpdateAt, SystemAgentVersionMeta())
+	require.ErrorIs(t, err, ErrAgentChanged, "a stale snapshot is not written")
+	fetched, err := s.GetAgent(agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Edited meanwhile", fetched.DisplayName, "the concurrent edit survives")
+	assert.Equal(t, stale.EnabledMCPTools, fetched.EnabledMCPTools)
+
+	fresh := *fetched
+	fresh.EnabledMCPTools = backfill.EnabledMCPTools
+	require.NoError(t, s.UpdateAgentIfUnchanged(&fresh, fetched.UpdateAt, SystemAgentVersionMeta()))
+	fetched, err = s.GetAgent(agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, backfill.EnabledMCPTools, fetched.EnabledMCPTools)
+	assert.Equal(t, "Edited meanwhile", fetched.DisplayName)
 }
 
 func TestAgentUpdateNonexistent(t *testing.T) {
@@ -528,6 +567,87 @@ func TestAgentAdminLifecycleRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"admin-a"}, fetched.AdminUserIDs)
 	assert.GreaterOrEqual(t, fetched.UpdateAt, originalCreateAt)
+}
+
+func TestMarkAgentSetupCompleted(t *testing.T) {
+	s := setupTestStore(t)
+	require.NoError(t, s.RunMigrations())
+
+	agent := testAgent("creator-1", "setup-agent", "Setup Agent")
+	require.NoError(t, s.CreateAgent(agent, SystemAgentVersionMeta()))
+	deleted := testAgent("creator-1", "deleted-agent", "Deleted Agent")
+	require.NoError(t, s.CreateAgent(deleted, SystemAgentVersionMeta()))
+	require.NoError(t, s.DeleteAgent(deleted.ID))
+
+	tests := []struct {
+		name       string
+		agentID    string
+		completeAt int64
+		wantMarked bool
+	}{
+		{name: "an active agent is marked", agentID: agent.ID, completeAt: 1000, wantMarked: true},
+		{name: "a second completion must not move the timestamp", agentID: agent.ID, completeAt: 2000},
+		{name: "a deleted agent is never marked", agentID: deleted.ID, completeAt: 1000},
+	}
+	for _, tt := range tests {
+		marked, err := s.MarkAgentSetupCompleted(tt.agentID, tt.completeAt)
+		require.NoError(t, err, tt.name)
+		assert.Equal(t, tt.wantMarked, marked, tt.name)
+	}
+
+	fetched, err := s.GetAgent(agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1000), fetched.SetupCompletedAt)
+
+	// Saving the agent keeps the completion and records no version for it.
+	fetched.DisplayName = "Renamed"
+	require.NoError(t, s.UpdateAgent(fetched, AgentVersionMeta{ActorID: "creator-1", Source: AgentVersionSourceSelfSetup}))
+	saved, err := s.GetAgent(agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1000), saved.SetupCompletedAt)
+
+	page, err := s.ListAgentVersions(agent.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Versions, 2, "create plus the self-setup save; marking setup complete adds none")
+	assert.Equal(t, AgentVersionSourceSelfSetup, page.Versions[0].Source)
+	assert.Equal(t, []string{"displayName"}, page.Versions[0].ChangedFields)
+}
+
+func TestUpdateAgentIfUnchanged(t *testing.T) {
+	s := setupTestStore(t)
+	require.NoError(t, s.RunMigrations())
+
+	agent := testAgent("creator-1", "cas-agent", "CAS Agent")
+	require.NoError(t, s.CreateAgent(agent, SystemAgentVersionMeta()))
+	read, err := s.GetAgent(agent.ID)
+	require.NoError(t, err)
+
+	// Another save lands after the read.
+	concurrent := *read
+	concurrent.Model = "chosen-by-manager"
+	require.NoError(t, s.UpdateAgent(&concurrent, AgentVersionMeta{ActorID: "creator-1", Source: AgentVersionSourceUpdate}))
+
+	stale := *read
+	stale.CustomInstructions = "from self-setup"
+	err = s.UpdateAgentIfUnchanged(&stale, read.UpdateAt, AgentVersionMeta{ActorID: "creator-1", Source: AgentVersionSourceSelfSetup})
+	require.ErrorIs(t, err, ErrAgentChanged)
+
+	current, err := s.GetAgent(agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "chosen-by-manager", current.Model, "the concurrent save is kept")
+	assert.Equal(t, read.CustomInstructions, current.CustomInstructions)
+
+	fresh := *current
+	fresh.CustomInstructions = "from self-setup"
+	require.NoError(t, s.UpdateAgentIfUnchanged(&fresh, current.UpdateAt, AgentVersionMeta{ActorID: "creator-1", Source: AgentVersionSourceSelfSetup}))
+	saved, err := s.GetAgent(agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "chosen-by-manager", saved.Model)
+	assert.Equal(t, "from self-setup", saved.CustomInstructions)
+
+	page, err := s.ListAgentVersions(agent.ID, 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, page.Versions, 3, "create, the concurrent save, and one self-setup save; the refused write records nothing")
 }
 
 func TestRemapAgentMCPServerOrigins(t *testing.T) {

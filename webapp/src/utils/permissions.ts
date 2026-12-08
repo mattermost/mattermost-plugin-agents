@@ -45,6 +45,19 @@ export function useCurrentUserHasSystemPermission(permissionId: string): boolean
 }
 
 /**
+ * Mirrors mattermost-redux haveITeamPermission: the permission is granted if
+ * any of the current user's system or team-member roles includes it.
+ */
+export function userHasTeamPermission(state: GlobalState, teamId: string, permissionId: string): boolean {
+    const currentUserId = state.entities.users.currentUserId;
+    const roleNames = [
+        ...splitRoleNames(state.entities.users.profiles[currentUserId]?.roles),
+        ...splitRoleNames(state.entities.teams.myMembers[teamId]?.roles),
+    ];
+    return roleNames.some((name) => roleGrantsPermission(state, name, permissionId));
+}
+
+/**
  * Mirrors mattermost-redux haveIChannelPermission: the permission is granted if
  * any of the current user's system, team-member, or channel-member roles
  * includes it. Plain function (no memoization) — role sets are small and this

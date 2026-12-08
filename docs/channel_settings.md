@@ -21,7 +21,7 @@ Auto-reply is a per-channel setting that channel managers configure on the chann
 
 ## Ambient limits and cost
 
-- Every analyzed message costs one LLM call on the selected agent's model.
+- Every analyzed message costs one LLM call on the selected agent's model. A call that fails or takes longer than 20 seconds is retried once. When both attempts fail, the message gets no ambient reply, except in a project channel, where the project agent replies anyway. See [Project channels](project_channels.md#what-a-project-agent-can-do).
 - To bound cost, each server node runs at most 8 classifications at once, and each channel is limited to a burst of 6 messages, then about one every 5 seconds. Messages over a limit get no ambient reply. In a cluster, the limits apply per node.
 - Turning **Enable ambient auto-replies** off stops ambient replies in every channel immediately and blocks saving ambient modes. Stored settings are kept and resume if you turn it back on.
 - Before you downgrade the plugin to a version without ambient modes, switch every ambient channel to another mode or **Off**. Older versions treat an unknown mode as "reply to every message".

@@ -56,6 +56,8 @@ declare global {
             }) => void;
             browserHistory?: {
                 push: (path: string) => void;
+                replace?: (path: string) => void;
+                listen?: (listener: (location: {pathname: string; search: string; hash: string}) => void) => () => void;
             };
 
             // Absent on servers that predate it.
@@ -66,6 +68,13 @@ declare global {
             // Published host API; absent on older hosts. Returns the Redux action that opens the
             // modal: the caller must dispatch it.
             openUserSettings?: (dialogProps: {isContentProductSettings: boolean}) => UnknownAction;
+
+            // Published host modals; absent on older hosts. openModalById returns the Redux action
+            // that opens the modal: the caller must dispatch it.
+            modals?: {
+                canOpenModalId?: (modalId: string) => boolean;
+                openModalById?: (modalId: string, props: Record<string, unknown>) => UnknownAction;
+            };
 
             // Absent on older hosts.
             popouts?: {

@@ -28,6 +28,7 @@ import DictationPanel, {
     validateDictationConfig,
 } from '@/components/system_console/dictation_panel';
 
+import ProjectChannelsSettings from './project_channels_settings';
 import {SettingsSection} from './sections';
 
 /** Minimal fields from GET /ai_bots used for the default-bot dropdown. */
@@ -77,8 +78,15 @@ export const defaultConfig: PluginConfig = {
     allowUnsafeLinks: false,
     allowedLinkDomains: '',
     enableHTMLArtifacts: false,
+    enableChannelArtifacts: false,
+    channelArtifactsMaxPerChannel: 50,
+    channelArtifactVersionsToKeep: 20,
     enableChannelMentionToolCalling: false,
     enableAmbientAutoReply: false,
+    enableAgentAutoSetup: false,
+    enableProjectChannels: false,
+    projectDefaultServiceID: '',
+    projectDefaultModel: '',
     allowNativeWebSearchInChannels: false,
     embeddingSearchConfig: {
         type: '',
@@ -255,6 +263,48 @@ const SettingsSectionContent = ({section, value, savedConfig, runtimeBots, runti
                     <BooleanItem
                         label={
                             <Horizontal>
+                                <FormattedMessage defaultMessage='Enable channel artifacts'/>
+                                <Tag
+                                    type='info'
+                                    label={<FormattedMessage defaultMessage='EXPERIMENTAL'/>}
+                                />
+                            </Horizontal>
+                        }
+                        value={Boolean(value.enableChannelArtifacts)}
+                        onChange={(to) => {
+                            updateConfig({enableChannelArtifacts: to});
+                        }}
+                        helpText={intl.formatMessage({defaultMessage: 'When enabled (and HTML artifacts are enabled), people who may add bookmarks in a channel, and agents on their behalf, can save HTML artifacts to the channel. Members open them from the Channel artifacts panel. The library keeps a link to each artifact\'s original message and file, not a copy: an artifact is available only while that message exists and follows its retention. Channels only: direct and group messages have no library.'})}
+                    />
+                    {Boolean(value.enableChannelArtifacts) && (
+                        <>
+                            <TextItem
+                                label={intl.formatMessage({defaultMessage: 'Max artifacts per channel'})}
+                                type='number'
+                                min='1'
+                                value={String(value.channelArtifactsMaxPerChannel || 50)}
+                                onChange={(e) => {
+                                    const parsed = parseInt(e.target.value, 10);
+                                    updateConfig({channelArtifactsMaxPerChannel: Number.isNaN(parsed) || parsed < 1 ? 50 : parsed});
+                                }}
+                                helptext={intl.formatMessage({defaultMessage: 'Maximum number of saved artifacts in one channel. Default is 50.'})}
+                            />
+                            <TextItem
+                                label={intl.formatMessage({defaultMessage: 'Versions to keep per artifact'})}
+                                type='number'
+                                min='1'
+                                value={String(value.channelArtifactVersionsToKeep || 20)}
+                                onChange={(e) => {
+                                    const parsed = parseInt(e.target.value, 10);
+                                    updateConfig({channelArtifactVersionsToKeep: Number.isNaN(parsed) || parsed < 1 ? 20 : parsed});
+                                }}
+                                helptext={intl.formatMessage({defaultMessage: 'How many versions of one artifact to keep. Older version records are removed when a new version is saved; the original messages are never deleted. Default is 20.'})}
+                            />
+                        </>
+                    )}
+                    <BooleanItem
+                        label={
+                            <Horizontal>
                                 <FormattedMessage defaultMessage='Enable Channel Mention Tool Calling'/>
                                 <Tag
                                     type='info'
@@ -287,6 +337,26 @@ const SettingsSectionContent = ({section, value, savedConfig, runtimeBots, runti
                             updateConfig({enableAmbientAutoReply: to});
                         }}
                         helpText={intl.formatMessage({defaultMessage: 'Lets channel managers enable ambient auto-reply; each evaluated message costs an LLM call. Disabling stops ambient replies immediately while @mentions keep working.'})}
+                    />
+                    <BooleanItem
+                        label={
+                            <Horizontal>
+                                <FormattedMessage defaultMessage='Enable agent auto-setup'/>
+                                <Tag
+                                    type='info'
+                                    label={<FormattedMessage defaultMessage='EXPERIMENTAL'/>}
+                                />
+                            </Horizontal>
+                        }
+                        value={Boolean(value.enableAgentAutoSetup)}
+                        onChange={(to) => {
+                            updateConfig({enableAgentAutoSetup: to});
+                        }}
+                        helpText={intl.formatMessage({defaultMessage: 'Adds “Set up with agent” to the actions of agents people manage. It opens a direct message in which the agent asks about its purpose and then sets its own display name and instructions. It can also change its tools, model, and service, but anything that gives it more access waits for the person’s approval. Each change is saved as a version in the agent’s history that can be restored.'})}
+                    />
+                    <ProjectChannelsSettings
+                        value={value}
+                        updateConfig={updateConfig}
                     />
                     <BooleanItem
                         label={<FormattedMessage defaultMessage='Allow native web search in channels'/>}

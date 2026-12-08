@@ -46,6 +46,7 @@ type fakeMMClient struct {
 	kv              map[string]any
 	createdPosts    []*model.Post
 	allowCreatePost bool
+	config          *model.Config
 	updatedPosts    []*model.Post
 	kvDeletes       []string
 	posts           map[string]*model.Post
@@ -109,7 +110,39 @@ func (c *fakeMMClient) CreatePost(post *model.Post) error {
 	if !c.allowCreatePost {
 		return errors.New("not implemented")
 	}
+	if post.Id == "" {
+		post.Id = model.NewId()
+	}
 	c.createdPosts = append(c.createdPosts, post.Clone())
+	return nil
+}
+
+// latestReply returns the last version of the newest reply posted under
+// rootID.
+func (c *fakeMMClient) latestReply(rootID string) *model.Post {
+	var reply *model.Post
+	for _, post := range slices.Concat(c.createdPosts, c.updatedPosts) {
+		if post.RootId != rootID {
+			continue
+		}
+		if reply == nil || post.Id == reply.Id || post.CreateAt >= reply.CreateAt {
+			reply = post
+		}
+	}
+	return reply
+}
+
+// setPosts makes posts readable with GetPost.
+func (c *fakeMMClient) setPosts(posts ...*model.Post) {
+	if c.posts == nil {
+		c.posts = map[string]*model.Post{}
+	}
+	for _, post := range posts {
+		c.posts[post.Id] = post
+	}
+}
+
+func (c *fakeMMClient) DeletePost(string) error {
 	return nil
 }
 
@@ -202,6 +235,22 @@ func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue 
 	return ok, err
 }
 
+func (c *fakeMMClient) KVList(page, perPage int) ([]string, error) {
+	c.kvMu.Lock()
+	keys := make([]string, 0, len(c.kv))
+	for key := range c.kv {
+		keys = append(keys, key)
+	}
+	c.kvMu.Unlock()
+	slices.Sort(keys)
+	start := page * perPage
+	if start >= len(keys) {
+		return nil, nil
+	}
+	end := min(start+perPage, len(keys))
+	return keys[start:end], nil
+}
+
 func (c *fakeMMClient) KVDelete(key string) error {
 	c.kvMu.Lock()
 	defer c.kvMu.Unlock()
@@ -292,6 +341,9 @@ func (c *fakeMMClient) publishedWebSocketEvents() []fakeWebSocketEvent {
 }
 
 func (c *fakeMMClient) GetConfig() *model.Config {
+	if c.config != nil {
+		return c.config
+	}
 	return &model.Config{LocalizationSettings: model.LocalizationSettings{DefaultServerLocale: model.NewPointer("en")}}
 }
 
@@ -336,6 +388,10 @@ func (c *fakeMMClient) HasPermissionTo(string, *model.Permission) bool {
 
 func (c *fakeMMClient) GetPluginStatus(string) (*model.PluginStatus, error) {
 	return nil, errors.New("not implemented")
+}
+
+func (c *fakeMMClient) RolesGrantPermission([]string, string) bool {
+	return false
 }
 
 func (c *fakeMMClient) PluginHTTP(*http.Request) *http.Response {
@@ -383,6 +439,8 @@ func (c *fakeMMClient) SendEphemeralPost(userID string, post *model.Post) {
 
 type fakeStreamingService struct {
 	streamedPosts []*model.Post
+	// contextErr, when set, fails GetStreamingContext.
+	contextErr error
 	// finished, when set, receives the ID of each post whose stream ends.
 	finished chan string
 	// stopAtExecuting ends a stream once a tool batch starts executing, as a
@@ -391,6 +449,7 @@ type fakeStreamingService struct {
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
+	batches []llm.ToolCallBatch
 }
 
 func (s *fakeStreamingService) StreamToNewPost(_ context.Context, _ string, _ string, _ *llm.TextStreamResult, post *model.Post, _ string) error {
@@ -406,15 +465,25 @@ func (s *fakeStreamingService) consume(stream *llm.TextStreamResult) {
 	if stream == nil {
 		return
 	}
-	if !s.stopAtExecuting {
-		_, _ = stream.ReadAll()
-		return
-	}
 	for event := range stream.Stream {
-		if batch, ok := event.Value.(llm.ToolCallBatch); ok && batch.Phase == llm.ToolCallPhaseExecuting {
+		batch, ok := event.Value.(llm.ToolCallBatch)
+		if !ok {
+			continue
+		}
+		s.mu.Lock()
+		s.batches = append(s.batches, batch)
+		s.mu.Unlock()
+		if s.stopAtExecuting && batch.Phase == llm.ToolCallPhaseExecuting {
 			return
 		}
 	}
+}
+
+// toolCallBatches returns every tool call batch the streamed runs emitted.
+func (s *fakeStreamingService) toolCallBatches() []llm.ToolCallBatch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.batches)
 }
 
 func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
@@ -430,6 +499,9 @@ func (s *fakeStreamingService) StopStreaming(string) {}
 // GetStreamingContext and FinishStreaming mirror the real service: finishing
 // a post's stream cancels its context.
 func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, postID string) (context.Context, error) {
+	if s.contextErr != nil {
+		return nil, s.contextErr
+	}
 	ctx, cancel := context.WithCancel(inCtx)
 	s.mu.Lock()
 	if s.cancels == nil {

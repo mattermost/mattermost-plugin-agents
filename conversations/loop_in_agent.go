@@ -60,5 +60,5 @@ func (c *Conversations) HandleLoopInAgent(ctx context.Context, userID string, bo
 		return fmt.Errorf("unable to get user: %w", err)
 	}
 
-	return c.handleMentions(ctx, bot, cloneWithAgentMention(post, requestedMMBot.Username), postingUser, channel)
+	return c.handleExplicitMention(ctx, bot, cloneWithAgentMention(post, requestedMMBot.Username), postingUser, channel)
 }

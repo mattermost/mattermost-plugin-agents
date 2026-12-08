@@ -76,6 +76,8 @@ function makeDraft(overrides: Partial<AgentDraft> = {}): AgentDraft {
         autoEnableNewMCPTools: true,
         mcpDynamicToolLoading: true,
         useServiceAccountAuth: true,
+        scopedChannelMode: false,
+        scopedExtraChannelIds: [],
         model: '',
         enableVision: true,
         disableTools: false,
@@ -159,6 +161,30 @@ describe('ConfigTab', () => {
         const usernameInput = within(formRowForLabel('Agent username')).getByRole('textbox') as HTMLInputElement;
         expect(usernameInput.disabled).toBe(false);
         expect(screen.queryByText(/people and integrations using @testagent will need to switch/) !== null).toBe(warns);
+    });
+
+    test('a project agent keeps its username and avatar, and fetches models for itself', async () => {
+        const {fetchModelsForAgentService} = jest.requireMock('@/client') as {fetchModelsForAgentService: jest.Mock};
+        fetchModelsForAgentService.mockClear();
+        render(
+            <IntlProvider locale='en'>
+                <ConfigTab
+                    draft={makeDraft()}
+                    onChange={jest.fn()}
+                    onAvatarChange={jest.fn()}
+                    services={[openaiService]}
+                    savedUsername='testagent'
+                    identityLocked={true}
+                    modelsAgentId='agent_1'
+                />
+            </IntlProvider>,
+        );
+
+        await waitFor(() => expect(fetchModelsForAgentService).toHaveBeenCalledWith(openaiService.id, expect.any(AbortSignal), 'agent_1'));
+        const usernameInput = within(formRowForLabel('Agent username')).getByRole('textbox') as HTMLInputElement;
+        expect(usernameInput.disabled).toBe(true);
+        expect(screen.queryByText(/A project agent keeps its username/)).not.toBeNull();
+        expect(screen.queryByText('Upload Image')).toBeNull();
     });
 
     test('shows vision and effort reasoning for north without native tools', async () => {
