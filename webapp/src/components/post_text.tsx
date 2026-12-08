@@ -12,11 +12,11 @@ import {Team} from '@mattermost/types/teams';
 import {getLinkPolicy} from '@/selectors';
 import {LinkRendering, linkRendering} from '@/utils/link_allowlist';
 
-import {insertAnnotationMarkers, replaceCitationMarkers, stripCitationMarkers} from './citations/citation_processor';
+import {insertAnnotationMarkers, replaceCitationMarkers} from './citations/citation_processor';
 import {Annotation} from './citations/types';
 import GenerativeUIBlock from './generative_ui/generative_ui_block';
 import {GenerativeUIPostContext} from './generative_ui/post_context';
-import {splitGenerativeUI} from './generative_ui/split_message';
+import {placeAnnotations, splitGenerativeUI} from './generative_ui/split_message';
 import {StreamingMarkdown} from './llmbot_post/streaming_markdown';
 
 export type ChannelNamesMap = {
@@ -182,22 +182,37 @@ export type MarkdownRenderer = (message: string) => React.ReactNode;
  * agent text (including text inside generative UI) gets the same mentions,
  * link safety, and formatting as any other post.
  */
-const usePostMarkdown = (postID: string, {team, siteURL, links}: PostRenderContext): MarkdownRenderer => {
+const usePostMarkdown = (postID: string, {team, siteURL, links}: PostRenderContext, allowImages: boolean): MarkdownRenderer => {
     return useCallback((message: string) => {
         // @ts-ignore
         const {formatText, messageHtmlToComponent} = window.PostUtils;
 
+        const html = links.restrictLinks(formatText(message, buildMarkdownOptions(team, links, siteURL)));
         return messageHtmlToComponent(
-            links.restrictLinks(formatText(message, buildMarkdownOptions(team, links, siteURL))),
+            allowImages ? html : removeImages(html),
             buildHtmlOptions(postID),
         );
-    }, [team, siteURL, links, postID]);
+    }, [team, siteURL, links, postID, allowImages]);
 };
+
+/** Generated UI never loads images: each one is replaced by its alt text. */
+export function removeImages(html: string): string {
+    if (!html || !(/<img/i).test(html)) {
+        return html;
+    }
+
+    // A template's content is inert, so parsing never loads the images.
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    template.content.querySelectorAll('img').forEach((image) => image.replaceWith(image.getAttribute('alt') ?? ''));
+    return template.innerHTML;
+}
 
 const PostText = (props: Props) => {
     const renderContext = usePostRenderContext(props.channelID);
     const {team, siteURL, links} = renderContext;
-    const renderMarkdown = usePostMarkdown(props.postID, renderContext);
+    const renderMarkdown = usePostMarkdown(props.postID, renderContext, true);
+    const renderUIMarkdown = usePostMarkdown(props.postID, renderContext, false);
     const generativeUIEnabled = Boolean(props.allowGenerativeUI);
 
     // A citation whose URL the policy rejects keeps its marker but loses the
@@ -216,28 +231,31 @@ const PostText = (props: Props) => {
         processedMessage = insertAnnotationMarkers(props.message, annotations);
     }
 
-    const renderText = (message: string) => {
+    const renderText = (message: string, textAnnotations = annotations) => {
         const text = renderMarkdown(message);
         if (!text) {
             return null;
         }
 
         // Post-process the rendered JSX to replace citation markers with React components
-        return annotations && hasAnnotations ? replaceCitationMarkers(text, annotations) : text;
+        return textAnnotations && textAnnotations.length > 0 ? replaceCitationMarkers(text, textAnnotations) : text;
     };
 
+    const renderSegmentText = (text: string, textAnnotations: Annotation[] = []) => (
+        renderText(textAnnotations.length > 0 ? insertAnnotationMarkers(text, textAnnotations) : text, textAnnotations)
+    );
+
     // Generative UI blocks take precedence over the streaming reveal, which
-    // would otherwise show the raw OpenUI Lang fence while it streams.
-    // Citation markers only render in markdown segments, so drop any that land
-    // inside a UI block.
-    const segments = generativeUIEnabled ? splitGenerativeUI(processedMessage).map((segment) => (
-        segment.type === 'ui' ? {...segment, source: stripCitationMarkers(segment.source)} : segment
-    )) : [];
+    // would otherwise show the raw OpenUI Lang fence while it streams. The
+    // message is split before citation markers go in, so a marker can never
+    // land inside a block or break its fence.
+    const segments = generativeUIEnabled ? splitGenerativeUI(props.message) : [];
     if (segments.some((segment) => segment.type === 'ui')) {
         const lastIndex = segments.length - 1;
+        const segmentAnnotations = placeAnnotations(segments, annotations ?? []);
         let uiIndex = props.uiBlockOffset ?? 0;
         return (
-            <GenerativeUIPostContext.Provider value={renderMarkdown}>
+            <GenerativeUIPostContext.Provider value={renderUIMarkdown}>
                 {segments.map((segment, index) => {
                     const key = `${segment.type}-${index}`;
                     if (segment.type === 'ui') {
@@ -259,7 +277,7 @@ const PostText = (props: Props) => {
                             $showCursor={props.showCursor && index === lastIndex}
                             onClick={handleInternalLinkClick}
                         >
-                            {renderText(segment.text)}
+                            {renderSegmentText(segment.text, segmentAnnotations.get(index))}
                         </TextContainer>
                     );
                 })}
