@@ -337,6 +337,12 @@ func TestBridgeScopedRunStopsAutoRunningWhenRevoked(t *testing.T) {
 			}
 			if tt.wantReturned {
 				assert.Len(t, returned, 1, "the call is handed back to the caller")
+			} else {
+				// The non-streaming response carries no tool calls, so the call
+				// that was not run is not in it, and the request still succeeds.
+				assert.Equal(t, http.StatusOK, recorder.Code)
+				var resp bridgeclient.CompletionResponse
+				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
 			}
 		})
 	}

@@ -194,15 +194,7 @@ func resolveInChannelName(ctx context.Context, client *model.Client4, name strin
 // matching name.
 func channelsByName(ctx context.Context, client *model.Client4, name string) ([]*model.Channel, error) {
 	if runsScoped(ctx) {
-		found, _, err := client.SearchAllChannelsForUser(ctx, name)
-		if err != nil {
-			return nil, err
-		}
-		channels := make([]*model.Channel, 0, len(found))
-		for i := range found {
-			channels = append(channels, &found[i].Channel)
-		}
-		return channels, nil
+		return searchScopedChannels(ctx, client, model.ChannelSearch{Term: name})
 	}
 	channels, _, err := client.GetChannelsForUserWithLastDeleteAt(ctx, "me", 0)
 	return channels, err

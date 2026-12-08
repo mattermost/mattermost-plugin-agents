@@ -219,7 +219,7 @@ func (c *Conversations) handleMessages(ctx context.Context, post *model.Post) er
 	// different agent there is a mention of that agent.
 	dmBot := c.bots.GetBotForDMChannel(channel)
 	if bot := c.bots.GetBotMentioned(post.Message); bot != nil && (dmBot == nil || bot.GetMMBot().UserId != dmBot.GetMMBot().UserId) {
-		return c.handleMentions(ctx, bot, post, postingUser, channel)
+		return c.handleExplicitMention(ctx, bot, post, postingUser, channel)
 	}
 
 	if dmBot != nil {
@@ -253,6 +253,17 @@ func (c *Conversations) handleMessages(ctx context.Context, post *model.Post) er
 	return nil
 }
 
+// handleExplicitMention answers a post that asked for bot, and tells its
+// author why a project agent refused. Auto-reply posts never get the notice:
+// they didn't ask for the agent.
+func (c *Conversations) handleExplicitMention(ctx context.Context, bot *bots.Bot, post *model.Post, postingUser *model.User, channel *model.Channel) error {
+	err := c.handleMentions(ctx, bot, post, postingUser, channel)
+	if errors.Is(err, ErrProjectTurnRefused) && errors.Is(err, ErrNoResponse) {
+		c.projectRefusalNotice(bot, post)
+	}
+	return err
+}
+
 func (c *Conversations) handleMentions(ctx context.Context, bot *bots.Bot, post *model.Post, postingUser *model.User, channel *model.Channel) (err error) {
 	policy, policyErr := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: postingUser, channel: channel, trigger: post})
 	if policyErr != nil {
@@ -264,9 +275,6 @@ func (c *Conversations) handleMentions(ctx context.Context, bot *bots.Bot, post 
 			return fmt.Errorf("%w: %w", policyErr, ErrNoResponse)
 		}
 		if errors.Is(policyErr, ErrProjectTurnRefused) {
-			if mentioned := c.bots.GetBotMentioned(post.Message); mentioned != nil && mentioned.BotUserID() == bot.BotUserID() {
-				c.projectRefusalNotice(bot, post)
-			}
 			return fmt.Errorf("%w: %w", policyErr, ErrNoResponse)
 		}
 		return policyErr

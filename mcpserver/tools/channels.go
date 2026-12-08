@@ -1000,9 +1000,23 @@ func (p *MattermostToolProvider) toolListTeamChannels(mcpContext *MCPToolContext
 		return "", fmt.Errorf("error fetching public channels: %w", err)
 	}
 	var private []*model.Channel
-	// The private channel listing is a membership route, which a scoped
-	// session cannot use.
-	if !runsScoped(ctx) {
+	if runsScoped(ctx) {
+		// The private channel listing is a membership route, which a scoped
+		// session cannot use. Its in-scope private channels, the extra
+		// channels an admin picked, come from a search and are listed with
+		// the first page.
+		if page == 0 {
+			inScope, scopeErr := channelsOnTeam(ctx, client, args.TeamID)
+			if scopeErr != nil {
+				return "", fmt.Errorf("error fetching in-scope channels: %w", scopeErr)
+			}
+			for _, ch := range inScope {
+				if ch.Type == model.ChannelTypePrivate {
+					private = append(private, ch)
+				}
+			}
+		}
+	} else {
 		private, _, err = client.GetPrivateChannelsForTeam(ctx, args.TeamID, page, perPage, "")
 		if err != nil {
 			// Private channels require additional permission; degrade gracefully.

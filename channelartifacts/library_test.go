@@ -354,22 +354,36 @@ func TestPostBackedLibraryRefusesAHeadChangeToContentAnotherArtifactHas(t *testi
 }
 
 func TestPostBackedLibraryAppliesTheFilePolicyWhenTheActorHasASession(t *testing.T) {
-	f := newPostFixture(t)
-	writer, unattended, _, _ := f.actors()
-	req := func(body string) channelartifacts.WriteRequest {
-		return channelartifacts.WriteRequest{
-			ChannelID: f.channel, Title: "t" + body,
-			Body: []byte(body),
-		}
+	tests := []struct {
+		name        string
+		unattended  bool
+		wantErr     error
+		wantDeleted int
+	}{
+		{name: "a session that cannot download the file cannot register it", wantErr: channelartifacts.ErrNotFound, wantDeleted: 1},
+		{name: "without a session the agent's own content needs no file policy", unattended: true},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPostFixture(t)
+			writer, unattended, _, _ := f.actors()
+			f.setFilePolicy(false)
+			actor := writer
+			if tt.unattended {
+				actor = unattended
+			}
 
-	f.setFilePolicy(false)
-	_, err := f.lib.Write(t.Context(), writer, req("<html>a</html>"))
-	require.ErrorIs(t, err, channelartifacts.ErrNotFound, "a session that cannot download the file cannot register it")
-	assert.Len(t, f.deleted, 1)
-
-	_, err = f.lib.Write(t.Context(), unattended, req("<html>b</html>"))
-	require.NoError(t, err, "without a session the agent's own content needs no file policy")
+			_, err := f.lib.Write(t.Context(), actor, channelartifacts.WriteRequest{
+				ChannelID: f.channel, Title: "Policy", Body: []byte("<html>a</html>"),
+			})
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Len(t, f.deleted, tt.wantDeleted)
+		})
+	}
 }
 
 func TestPostBackedLibraryThreadsTheMessageWithTheResponse(t *testing.T) {

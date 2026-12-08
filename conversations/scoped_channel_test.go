@@ -378,60 +378,72 @@ func scopedToolBlocks(t *testing.T, env *scopedTestEnv) (toolUse, toolResult []c
 func TestScopedChannelTurnAutoRunsTools(t *testing.T) {
 	toolCall := []llm.ToolCall{{ID: "call-1", Name: scopedToolName, ServerOrigin: scopedRemote, Arguments: json.RawMessage(`{}`)}}
 
-	t.Run("channel mention runs on a scoped session without approval", func(t *testing.T) {
-		channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypePrivate, Name: "evidence"}
-		env := setupScopedTestEnv(t, channel, scopedEnvOpts{}, dmMakeToolCallStream(toolCall), dmMakeTextStream("JIRA-1 has it"))
+	tests := []struct {
+		name      string
+		channel   *model.Channel
+		responses []*llm.TextStreamResult
+		check     func(t *testing.T, env *scopedTestEnv)
+	}{{
+		name:      "channel mention runs on a scoped session without approval",
+		channel:   &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypePrivate, Name: "evidence"},
+		responses: []*llm.TextStreamResult{dmMakeToolCallStream(toolCall), dmMakeTextStream("JIRA-1 has it")},
+		check: func(t *testing.T, env *scopedTestEnv) {
+			assert.Equal(t, 1, env.runs(), "the ask tool runs without approval")
+			assert.Equal(t, 0, env.catalog.unscoped, "a scoped turn never builds the requester's catalog")
+			assert.Positive(t, env.catalog.scoped)
 
-		assert.Equal(t, 1, env.runs(), "the ask tool runs without approval")
-		assert.Equal(t, 0, env.catalog.unscoped, "a scoped turn never builds the requester's catalog")
-		assert.Positive(t, env.catalog.scoped)
+			toolUse, toolResult := scopedToolBlocks(t, env)
+			require.Len(t, toolUse, 1)
+			assert.Equal(t, conversation.StatusAutoApproved, toolUse[0].Status)
+			require.NotNil(t, toolUse[0].Shared)
+			assert.True(t, *toolUse[0].Shared, "scoped results are shared with the channel without a Share step")
+			require.Len(t, toolResult, 1)
+			require.NotNil(t, toolResult[0].Shared)
+			assert.True(t, *toolResult[0].Shared)
 
-		toolUse, toolResult := scopedToolBlocks(t, env)
-		require.Len(t, toolUse, 1)
-		assert.Equal(t, conversation.StatusAutoApproved, toolUse[0].Status)
-		require.NotNil(t, toolUse[0].Shared)
-		assert.True(t, *toolUse[0].Shared, "scoped results are shared with the channel without a Share step")
-		require.Len(t, toolResult, 1)
-		require.NotNil(t, toolResult[0].Shared)
-		assert.True(t, *toolResult[0].Shared)
+			minted, _ := env.minter.snapshot()
+			require.Len(t, minted, 1)
+			assert.Equal(t, scopedBotUserID, minted[0].UserId)
+			require.Eventually(t, func() bool {
+				_, revoked := env.minter.snapshot()
+				return len(revoked) == 1 && revoked[0] == minted[0].Id
+			}, 5*time.Second, 10*time.Millisecond, "the session is revoked when the run ends")
 
-		minted, _ := env.minter.snapshot()
-		require.Len(t, minted, 1)
-		assert.Equal(t, scopedBotUserID, minted[0].UserId)
-		require.Eventually(t, func() bool {
-			_, revoked := env.minter.snapshot()
-			return len(revoked) == 1 && revoked[0] == minted[0].Id
-		}, 5*time.Second, 10*time.Millisecond, "the session is revoked when the run ends")
-
-		grants := env.auditRecords(audit.EventAgentScopedSessionGrant)
-		require.Len(t, grants, 1)
-		assert.Equal(t, scopedUserID, grants[0].Actor.UserId)
-		assert.Equal(t, allConversations(env.convStore)[0].ID, grants[0].EventData.Parameters[audit.KeyConversationID],
-			"the first turn's grant names the conversation created after the context")
-		calls := env.auditRecords(audit.EventAgentScopedToolCall)
-		require.Len(t, calls, 1)
-		assert.Equal(t, scopedUserID, calls[0].Actor.UserId, "the record names the human who triggered the run")
-		assert.Equal(t, model.AuditStatusSuccess, calls[0].Status)
-		params := calls[0].EventData.Parameters
-		assert.Equal(t, scopedToolName, params[audit.KeyToolName])
-		assert.Equal(t, scopedChannelID, params[audit.KeyChannelID])
-		assert.Equal(t, allConversations(env.convStore)[0].ID, params[audit.KeyConversationID])
-		encoded, err := json.Marshal(calls[0])
-		require.NoError(t, err)
-		assert.NotContains(t, string(encoded), "JIRA-1 is the evidence", "tool results never enter audit records")
-	})
-
-	t.Run("DM still waits for approval", func(t *testing.T) {
-		channel := &model.Channel{Id: scopedChannelID, Type: model.ChannelTypeDirect, Name: scopedBotUserID + "__" + scopedUserID}
-		env := setupScopedTestEnv(t, channel, scopedEnvOpts{}, dmMakeToolCallStream(toolCall))
-
-		assert.Equal(t, 0, env.runs())
-		minted, _ := env.minter.snapshot()
-		assert.Empty(t, minted, "DMs never run on a scoped session")
-		assert.Empty(t, env.auditRecords(audit.EventAgentScopedToolCall))
-		toolUse, _ := scopedToolBlocks(t, env)
-		assert.Empty(t, toolUse, "a call awaiting approval is neither run nor persisted as a tool round")
-	})
+			grants := env.auditRecords(audit.EventAgentScopedSessionGrant)
+			require.Len(t, grants, 1)
+			assert.Equal(t, scopedUserID, grants[0].Actor.UserId)
+			assert.Equal(t, allConversations(env.convStore)[0].ID, grants[0].EventData.Parameters[audit.KeyConversationID],
+				"the first turn's grant names the conversation created after the context")
+			calls := env.auditRecords(audit.EventAgentScopedToolCall)
+			require.Len(t, calls, 1)
+			assert.Equal(t, scopedUserID, calls[0].Actor.UserId, "the record names the human who triggered the run")
+			assert.Equal(t, model.AuditStatusSuccess, calls[0].Status)
+			params := calls[0].EventData.Parameters
+			assert.Equal(t, scopedToolName, params[audit.KeyToolName])
+			assert.Equal(t, scopedChannelID, params[audit.KeyChannelID])
+			assert.Equal(t, allConversations(env.convStore)[0].ID, params[audit.KeyConversationID])
+			encoded, err := json.Marshal(calls[0])
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "JIRA-1 is the evidence", "tool results never enter audit records")
+		},
+	}, {
+		name:      "DM still waits for approval",
+		channel:   &model.Channel{Id: scopedChannelID, Type: model.ChannelTypeDirect, Name: scopedBotUserID + "__" + scopedUserID},
+		responses: []*llm.TextStreamResult{dmMakeToolCallStream(toolCall)},
+		check: func(t *testing.T, env *scopedTestEnv) {
+			assert.Equal(t, 0, env.runs())
+			minted, _ := env.minter.snapshot()
+			assert.Empty(t, minted, "DMs never run on a scoped session")
+			assert.Empty(t, env.auditRecords(audit.EventAgentScopedToolCall))
+			toolUse, _ := scopedToolBlocks(t, env)
+			assert.Empty(t, toolUse, "a call awaiting approval is neither run nor persisted as a tool round")
+		},
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.check(t, setupScopedTestEnv(t, tt.channel, scopedEnvOpts{}, tt.responses...))
+		})
+	}
 }
 
 // An always-ask tool, such as starting a Cursor run, waits for the requester's

@@ -6,6 +6,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -302,4 +303,62 @@ func TestScopedOutOfScopeErrorsReachTheModelAsNotFound(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A team can have more in-scope channels than one search answers with, and an
+// admin-picked private channel is in scope too.
+func TestScopedRunSeesEveryInScopeChannelOnALargeTeam(t *testing.T) {
+	teamID := model.NewId()
+	const serverPageCap = 50
+	var all model.ChannelListWithTeamData
+	for i := range 120 {
+		all = append(all, &model.ChannelWithTeamData{
+			Id: model.NewId(), TeamId: teamID, Type: model.ChannelTypeOpen,
+			Name: fmt.Sprintf("room-%03d", i), DisplayName: fmt.Sprintf("Room %03d", i)})
+	}
+	private := model.Channel{Id: model.NewId(), TeamId: teamID, Type: model.ChannelTypePrivate, Name: "war-room", DisplayName: "War Room"}
+	all = append(all, &model.ChannelWithTeamData{Channel: private})
+
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.NewEncoder(w).Encode(v))
+	}
+	mux.HandleFunc("POST /api/v4/channels/search", func(w http.ResponseWriter, r *http.Request) {
+		var search model.ChannelSearch
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&search))
+		page, perPage := 0, serverPageCap
+		if search.Page != nil {
+			page = *search.Page
+		}
+		if search.PerPage != nil {
+			perPage = min(*search.PerPage, serverPageCap)
+		}
+		start := min(page*perPage, len(all))
+		write(w, all[start:min(start+perPage, len(all))])
+	})
+	mux.HandleFunc("GET /api/v4/teams/{team}/channels", func(w http.ResponseWriter, r *http.Request) {
+		write(w, []*model.Channel{})
+	})
+	mux.HandleFunc("GET /api/v4/channels/{id}/stats", func(w http.ResponseWriter, r *http.Request) {
+		write(w, &model.ChannelStats{ChannelId: r.PathValue("id"), MemberCount: 2})
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.Error(w, scopedRefusal, http.StatusForbidden) })
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	provider := newTestProvider(t, server.URL)
+	mcpCtx := &MCPToolContext{Client: newTestClient(server.URL), Ctx: scopedContext(t), UserID: model.NewId()}
+
+	out, err := provider.toolGetChannelInfo(mcpCtx, GetChannelInfoArgs{ChannelName: "Room 119", TeamID: teamID})
+	require.NoError(t, err)
+	assert.Contains(t, out, all[119].Id, "a channel past the server's first page is still found by name")
+
+	out, err = provider.toolListTeamChannels(mcpCtx, ListTeamChannelsArgs{TeamID: teamID})
+	require.NoError(t, err)
+	assert.Contains(t, out, private.Id, "an in-scope private channel is listed")
+
+	out, err = provider.toolListTeamChannels(mcpCtx, ListTeamChannelsArgs{TeamID: teamID, Page: 1})
+	require.NoError(t, err)
+	assert.NotContains(t, out, private.Id, "later pages don't repeat it")
 }

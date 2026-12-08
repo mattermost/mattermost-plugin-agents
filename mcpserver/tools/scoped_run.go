@@ -22,15 +22,7 @@ func runsScoped(ctx context.Context) bool {
 // channels there, or for a scoped run the in-scope channels on the team.
 func channelsOnTeam(ctx context.Context, client *model.Client4, teamID string) ([]*model.Channel, error) {
 	if runsScoped(ctx) {
-		found, _, err := client.SearchAllChannelsForUserWithOpts(ctx, &model.ChannelSearch{TeamIds: []string{teamID}})
-		if err != nil {
-			return nil, err
-		}
-		channels := make([]*model.Channel, 0, len(found))
-		for i := range found {
-			channels = append(channels, &found[i].Channel)
-		}
-		return channels, nil
+		return searchScopedChannels(ctx, client, model.ChannelSearch{TeamIds: []string{teamID}})
 	}
 
 	user, _, err := client.GetMe(ctx, "")
@@ -39,6 +31,40 @@ func channelsOnTeam(ctx context.Context, client *model.Client4, teamID string) (
 	}
 	channels, _, err := client.GetChannelsForTeamForUser(ctx, teamID, user.Id, false, "")
 	return channels, err
+}
+
+const (
+	scopedSearchPageSize = 200
+	scopedSearchMaxPages = 25
+)
+
+// searchScopedChannels returns every in-scope channel matching search. The
+// server answers an unpaged search with its first 50 matches, so a lookup by
+// name would miss a channel beyond them. It reads pages until one adds
+// nothing new, whatever page size the server settles on.
+func searchScopedChannels(ctx context.Context, client *model.Client4, search model.ChannelSearch) ([]*model.Channel, error) {
+	var channels []*model.Channel
+	seen := map[string]bool{}
+	perPage := scopedSearchPageSize
+	for page := range scopedSearchMaxPages {
+		search.Page, search.PerPage = &page, &perPage
+		found, _, err := client.SearchAllChannelsForUserWithOpts(ctx, &search)
+		if err != nil {
+			return nil, err
+		}
+		added := false
+		for i := range found {
+			if !seen[found[i].Id] {
+				seen[found[i].Id] = true
+				channels = append(channels, &found[i].Channel)
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	return channels, nil
 }
 
 // notFoundChannelHint is the lookup suggestion for a channel that was not found.

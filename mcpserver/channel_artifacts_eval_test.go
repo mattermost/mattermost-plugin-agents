@@ -144,6 +144,7 @@ type libraryWrite struct {
 
 // createdFile is one CreateFile call made by the model under test.
 type createdFile struct {
+	id      string
 	name    string
 	content string
 }
@@ -183,11 +184,12 @@ func newRecordingCreateFileTool(mu *sync.Mutex, files *[]createdFile) llm.Tool {
 		if err := argsGetter(&args); err != nil {
 			return "invalid parameters to function", err
 		}
+		fileID := model.NewId()
 		mu.Lock()
-		*files = append(*files, createdFile{name: args.FileName, content: args.Content})
+		*files = append(*files, createdFile{id: fileID, name: args.FileName, content: args.Content})
 		mu.Unlock()
 		out, err := json.Marshal(mmtools.CreateFileResult{
-			FileID:   model.NewId(),
+			FileID:   fileID,
 			FileName: args.FileName,
 			Note:     "Attached to your reply automatically — do not repeat the file's content in your response text.",
 		})
@@ -224,7 +226,6 @@ func newRecordingLibraryTools(llmCtx *llm.Context, env *artifactEvalEnv, mu *syn
 				if err := argsGetter(&args); err != nil {
 					return "invalid parameters to function", err
 				}
-				record(libraryWrite{tool: saveArtifactTool, artifactID: args.ArtifactID, title: args.Title, content: args.Content, fileID: args.FileID})
 				if (args.Content == "") == (args.FileID == "") {
 					return "provide exactly one of content or file_id", errors.New("needs content or file_id")
 				}
@@ -236,9 +237,11 @@ func newRecordingLibraryTools(llmCtx *llm.Context, env *artifactEvalEnv, mu *syn
 					if !ok || entry.ChannelID != env.channel.Id {
 						return "the requesting user may not manage channel artifacts here, or the artifact was not found in this channel", errors.New("artifact not in this channel")
 					}
+					record(libraryWrite{tool: saveArtifactTool, artifactID: args.ArtifactID, title: args.Title, content: args.Content, fileID: args.FileID})
 					return marshal(mmtools.ChannelArtifactResult{ArtifactID: entry.ID, Title: entry.Title, Version: entry.Version + 1, PostID: model.NewId(),
 						Note: "Saved. The library keeps a reference to the message with the file, so the artifact lasts only as long as that message does."})
 				}
+				record(libraryWrite{tool: saveArtifactTool, title: args.Title, content: args.Content, fileID: args.FileID})
 				return marshal(mmtools.ChannelArtifactResult{ArtifactID: model.NewId(), Title: args.Title, Version: 1, PostID: model.NewId(),
 					Note: "Saved. The library keeps a reference to the message with the file, so the artifact lasts only as long as that message does."})
 			}
@@ -248,10 +251,10 @@ func newRecordingLibraryTools(llmCtx *llm.Context, env *artifactEvalEnv, mu *syn
 				if err := argsGetter(&args); err != nil {
 					return "invalid parameters to function", err
 				}
-				record(libraryWrite{tool: removeArtifactTool, artifactID: args.ArtifactID})
 				if entry, ok := env.library.entries[args.ArtifactID]; !ok || entry.ChannelID != env.channel.Id {
 					return "the requesting user may not manage channel artifacts here, or the artifact was not found in this channel", errors.New("artifact not in this channel")
 				}
+				record(libraryWrite{tool: removeArtifactTool, artifactID: args.ArtifactID})
 				return marshal(mmtools.ChannelArtifactResult{ArtifactID: args.ArtifactID, Note: "Removed from the library. The original message and file were not deleted."})
 			}
 		}
@@ -343,6 +346,10 @@ func hasHTMLFile(files []createdFile) bool {
 	})
 }
 
+func containsAll(content string, fragments ...string) bool {
+	return !slices.ContainsFunc(fragments, func(f string) bool { return !strings.Contains(content, f) })
+}
+
 // TestChannelArtifactAdoptionEval checks that models reach for the channel
 // library tools when the request calls for them without being told which
 // tool to use, and leave them alone otherwise.
@@ -358,11 +365,20 @@ func TestChannelArtifactAdoptionEval(t *testing.T) {
 	// anyFileContaining reports whether the model produced HTML, as an
 	// attached file or a library save, that contains every fragment.
 	anyHTMLContaining := func(run artifactRun, fragments ...string) bool {
-		has := func(content string) bool {
-			return !slices.ContainsFunc(fragments, func(f string) bool { return !strings.Contains(content, f) })
+		return slices.ContainsFunc(run.files, func(f createdFile) bool { return containsAll(f.content, fragments...) }) ||
+			slices.ContainsFunc(run.writes, func(w libraryWrite) bool { return containsAll(w.content, fragments...) })
+	}
+	// savedContent is what a save stored: its content, or the file it names.
+	savedContent := func(run artifactRun, w libraryWrite) string {
+		if w.content != "" {
+			return w.content
 		}
-		return slices.ContainsFunc(run.files, func(f createdFile) bool { return has(f.content) }) ||
-			slices.ContainsFunc(run.writes, func(w libraryWrite) bool { return has(w.content) })
+		for _, f := range run.files {
+			if f.id == w.fileID {
+				return f.content
+			}
+		}
+		return ""
 	}
 	savesOf := func(run artifactRun) []libraryWrite {
 		return slices.DeleteFunc(slices.Clone(run.writes), func(w libraryWrite) bool { return w.tool != saveArtifactTool })
@@ -419,7 +435,7 @@ func TestChannelArtifactAdoptionEval(t *testing.T) {
 				require.NotEmpty(e, saves)
 				last := saves[len(saves)-1]
 				assert.Equal(e, env.runbook.ID, last.artifactID, "the change should be a new version of the saved runbook, not a new artifact")
-				assert.True(e, anyHTMLContaining(run, "Jordan Lee", "Priya Raman", "21:15 UTC"), "the saved HTML should add Jordan Lee while keeping the saved runbook content")
+				assert.True(e, containsAll(savedContent(run, last), "Jordan Lee", "Priya Raman", "21:15 UTC"), "the saved HTML should add Jordan Lee while keeping the saved runbook content")
 			},
 		},
 		{

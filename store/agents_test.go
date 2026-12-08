@@ -579,17 +579,21 @@ func TestMarkAgentSetupCompleted(t *testing.T) {
 	require.NoError(t, s.CreateAgent(deleted, SystemAgentVersionMeta()))
 	require.NoError(t, s.DeleteAgent(deleted.ID))
 
-	marked, err := s.MarkAgentSetupCompleted(agent.ID, 1000)
-	require.NoError(t, err)
-	assert.True(t, marked)
-
-	marked, err = s.MarkAgentSetupCompleted(agent.ID, 2000)
-	require.NoError(t, err)
-	assert.False(t, marked, "a second completion must not move the timestamp")
-
-	marked, err = s.MarkAgentSetupCompleted(deleted.ID, 1000)
-	require.NoError(t, err)
-	assert.False(t, marked, "a deleted agent is never marked")
+	tests := []struct {
+		name       string
+		agentID    string
+		completeAt int64
+		wantMarked bool
+	}{
+		{name: "an active agent is marked", agentID: agent.ID, completeAt: 1000, wantMarked: true},
+		{name: "a second completion must not move the timestamp", agentID: agent.ID, completeAt: 2000},
+		{name: "a deleted agent is never marked", agentID: deleted.ID, completeAt: 1000},
+	}
+	for _, tt := range tests {
+		marked, err := s.MarkAgentSetupCompleted(tt.agentID, tt.completeAt)
+		require.NoError(t, err, tt.name)
+		assert.Equal(t, tt.wantMarked, marked, tt.name)
+	}
 
 	fetched, err := s.GetAgent(agent.ID)
 	require.NoError(t, err)

@@ -847,3 +847,38 @@ func TestAProjectThreadReplyIsAnsweredInAmbientThreadsMode(t *testing.T) {
 		})
 	}
 }
+
+type refusingProjectGate struct{ suffixGate }
+
+func (refusingProjectGate) CheckTurn(context.Context, *bots.Bot, *model.Channel, *model.User) error {
+	return errors.New("the project is not running")
+}
+
+// Only someone who asked for the project agent is told why it didn't answer;
+// a post the auto-reply picked up never asked.
+func TestProjectRefusalNoticeGoesToWhoAskedForTheAgent(t *testing.T) {
+	tests := []struct {
+		name       string
+		message    string
+		wantNotice bool
+	}{
+		{name: "an @mention", message: "@" + autoReplyBotUsername + " where are we?", wantNotice: true},
+		{name: "a post the auto-reply picked up", message: "where are we?"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupAmbientTestEnv(t, true)
+			env.conversations.SetProjectGate(refusingProjectGate{})
+			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeRootPosts})
+
+			env.conversations.MessageHasBeenPosted(nil, env.rootPost(autoReplyUserID, tc.message))
+
+			require.Empty(t, env.mmClient.createdPosts, "a refused turn answers nothing")
+			if tc.wantNotice {
+				require.Len(t, env.mmClient.ephemeralPosts, 1)
+			} else {
+				require.Empty(t, env.mmClient.ephemeralPosts)
+			}
+		})
+	}
+}

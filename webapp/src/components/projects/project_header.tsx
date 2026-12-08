@@ -8,6 +8,7 @@ import styled from 'styled-components';
 
 import type {GlobalState} from '@mattermost/types/store';
 
+import {Button} from '@mattermost/compass-ui/components/button';
 import {ProgressBar} from '@mattermost/compass-ui/components/progress-bar';
 
 import {getProfilesByIds} from '@/client';
@@ -110,14 +111,16 @@ const StatusNote = ({note}: {note: string}) => {
                 {note}
             </Note>
             {long && (
-                <ToggleButton
+                <Button
                     type='button'
+                    emphasis='link'
+                    size='x-small'
                     onClick={() => setExpanded(!expanded)}
                     aria-expanded={expanded}
                     data-testid='project-status-note-toggle'
                 >
                     {expanded ? <FormattedMessage defaultMessage='Show less'/> : <FormattedMessage defaultMessage='Show more'/>}
-                </ToggleButton>
+                </Button>
             )}
         </div>
     );
@@ -205,16 +208,6 @@ const Note = styled.div<{$collapsed: boolean}>`
         -webkit-line-clamp: 3;
         overflow: hidden;
     `}
-`;
-
-const ToggleButton = styled.button`
-    padding: 0;
-    border: none;
-    background: none;
-    color: var(--button-bg);
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 600;
 `;
 
 const ProgressButton = styled.button`

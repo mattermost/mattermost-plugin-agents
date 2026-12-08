@@ -160,38 +160,57 @@ func TestAgentSavePublishesTheMatchingEvent(t *testing.T) {
 }
 
 func TestAgentSaveReadsTheFileUnderTheRequestersFilePolicy(t *testing.T) {
-	t.Run("a file needs the session to check its policy", func(t *testing.T) {
-		e := newArtifactToolEnv(t)
-		_, filePost := e.addSource(t, e.botID, "<html>mine</html>")
-		out, err := e.callIn(t.Context(), t, mmtools.SaveChannelArtifactToolName, mmtools.SaveChannelArtifactArgs{Title: "x", FileID: filePost})
-		require.Error(t, err)
-		assert.Contains(t, out, "session")
-		list, listErr := e.svc.List(testUserID, e.channelID)
-		require.NoError(t, listErr)
-		assert.Empty(t, list.Entries)
-	})
+	tests := []struct {
+		name           string
+		arrange        func(t *testing.T, e *artifactToolEnv) mmtools.SaveChannelArtifactArgs
+		withoutSession bool
+		wantText       string
+	}{
+		{
+			name: "a file needs the session to check its policy",
+			arrange: func(t *testing.T, e *artifactToolEnv) mmtools.SaveChannelArtifactArgs {
+				_, fileID := e.addSource(t, e.botID, "<html>mine</html>")
+				return mmtools.SaveChannelArtifactArgs{Title: "x", FileID: fileID}
+			},
+			withoutSession: true,
+			wantText:       "session",
+		},
+		{
+			name: "a file the requester may not download is not registered",
+			arrange: func(t *testing.T, e *artifactToolEnv) mmtools.SaveChannelArtifactArgs {
+				_, fileID := e.addSource(t, e.botID, "<html>restricted</html>")
+				e.setFilePolicy(false)
+				return mmtools.SaveChannelArtifactArgs{Title: "Restricted", FileID: fileID}
+			},
+			wantText: "download",
+		},
+		{
+			name: "content the requester cannot download is not saved either",
+			arrange: func(_ *testing.T, e *artifactToolEnv) mmtools.SaveChannelArtifactArgs {
+				e.setFilePolicy(false)
+				return mmtools.SaveChannelArtifactArgs{Title: "Denied", Content: "<html>x</html>"}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newArtifactToolEnv(t)
+			args := tt.arrange(t, e)
 
-	t.Run("a file the requester may not download is not registered", func(t *testing.T) {
-		e := newArtifactToolEnv(t)
-		_, fileID := e.addSource(t, e.botID, "<html>restricted</html>")
-		e.setFilePolicy(false)
-		out, err := e.call(t, mmtools.SaveChannelArtifactToolName, mmtools.SaveChannelArtifactArgs{Title: "Restricted", FileID: fileID})
-		require.Error(t, err)
-		assert.Contains(t, out, "download")
-		list, listErr := e.svc.List(testUserID, e.channelID)
-		require.NoError(t, listErr)
-		assert.Empty(t, list.Entries)
-	})
-
-	t.Run("content the requester cannot download is not saved either", func(t *testing.T) {
-		e := newArtifactToolEnv(t)
-		e.setFilePolicy(false)
-		_, err := e.call(t, mmtools.SaveChannelArtifactToolName, mmtools.SaveChannelArtifactArgs{Title: "Denied", Content: "<html>x</html>"})
-		require.Error(t, err)
-		list, listErr := e.svc.List(testUserID, e.channelID)
-		require.NoError(t, listErr)
-		assert.Empty(t, list.Entries)
-	})
+			var out string
+			var err error
+			if tt.withoutSession {
+				out, err = e.callIn(t.Context(), t, mmtools.SaveChannelArtifactToolName, args)
+			} else {
+				out, err = e.call(t, mmtools.SaveChannelArtifactToolName, args)
+			}
+			require.Error(t, err)
+			assert.Contains(t, out, tt.wantText)
+			list, listErr := e.svc.List(testUserID, e.channelID)
+			require.NoError(t, listErr)
+			assert.Empty(t, list.Entries)
+		})
+	}
 }
 
 func TestAgentSavesWithoutASession(t *testing.T) {
