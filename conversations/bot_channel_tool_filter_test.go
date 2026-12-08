@@ -275,6 +275,62 @@ func TestBotChannelAutoEverywhereKeepToolAutoExecuteBuiltIn(t *testing.T) {
 	}
 }
 
+func TestBotChannelAutoEverywhereFilterRespectsPluginDeclaredDefaults(t *testing.T) {
+	const pluginID = "com.example.demo"
+	const pluginOrigin = "plugin://" + pluginID
+
+	cfg := mcp.Config{
+		PluginServers: []mcp.PluginServerConfig{{
+			PluginID: pluginID,
+			Name:     "Demo Plugin",
+			Enabled:  true,
+			DefaultToolPolicies: map[string]string{
+				"com_example_demo__dm_default":         mcp.ToolPolicyAutoRunInDM,
+				"com_example_demo__everywhere_default": mcp.ToolPolicyAutoRunEverywhere,
+				"com_example_demo__overridden_to_ask":  mcp.ToolPolicyAutoRunEverywhere,
+			},
+			ToolConfigs: []mcp.ToolConfig{
+				{Name: "com_example_demo__admin_everywhere", Policy: mcp.ToolPolicyAutoRunEverywhere, Enabled: true},
+				{Name: "com_example_demo__overridden_to_ask", Policy: mcp.ToolPolicyAsk, Enabled: true},
+			},
+		}},
+	}
+	checker := mcp.NewConfigToolPolicyChecker(func() mcp.Config { return cfg }, func() bool { return true })
+
+	cases := []struct {
+		name string
+		tool llm.Tool
+		want bool
+	}{
+		{
+			name: "plugin tool declared auto_run_in_dm is dropped",
+			tool: llm.Tool{Name: "demo_plugin__com_example_demo__dm_default", ServerOrigin: pluginOrigin},
+			want: false,
+		},
+		{
+			name: "plugin tool declared auto_run_everywhere is kept",
+			tool: llm.Tool{Name: "demo_plugin__com_example_demo__everywhere_default", ServerOrigin: pluginOrigin},
+			want: true,
+		},
+		{
+			name: "admin ask overrides plugin declared auto_run_everywhere",
+			tool: llm.Tool{Name: "demo_plugin__com_example_demo__overridden_to_ask", ServerOrigin: pluginOrigin},
+			want: false,
+		},
+		{
+			name: "explicit admin auto_run_everywhere plugin tool is kept",
+			tool: llm.Tool{Name: "demo_plugin__com_example_demo__admin_everywhere", ServerOrigin: pluginOrigin},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, botChannelAutoEverywhereKeepTool(checker, tc.tool))
+		})
+	}
+}
+
 func TestBotChannelAutoEverywhereFilterDenormalizesNamespacedTool(t *testing.T) {
 	origin := "https://mcp.atlassian.com"
 	c := &Conversations{

@@ -923,7 +923,13 @@ func TestBuildCompletionRequest_SystemPromptIsFirst(t *testing.T) {
 }
 
 func TestBuildCompletionRequest_ExcludeAfterPostID(t *testing.T) {
-	svc, s := setupTestService(t)
+	_, s := setupTestService(t)
+	client := newReconcileFakeClient()
+	client.posts["user_post1"] = &model.Post{Id: "user_post1", Message: "user1"}
+	client.posts["resp1"] = &model.Post{Id: "resp1", Message: "assistant1"}
+	client.posts["user_post2"] = &model.Post{Id: "user_post2", Message: "user2"}
+	client.posts["resp2"] = &model.Post{Id: "resp2", Message: "assistant2"}
+	svc := NewService(s, nil, client, &testBotLookup{botUserIDs: map[string]bool{}})
 
 	result, err := svc.CreateConversation(CreateConversationParams{
 		UserID:       model.NewId(),
@@ -997,7 +1003,11 @@ func TestBuildCompletionRequest_ExcludeAfterPostID(t *testing.T) {
 // the demoted prior anchor and its tool_result, so the request ends on the
 // user turn (bifrost rejects an assistant-ended prefill).
 func TestBuildCompletionRequest_ExcludeAfterPostID_ToolApprovalContinuationLeavesUserTail(t *testing.T) {
-	svc, s := setupTestService(t)
+	_, s := setupTestService(t)
+	client := newReconcileFakeClient()
+	client.posts["user_post1"] = &model.Post{Id: "user_post1", Message: "user1"}
+	client.posts["resp_post"] = &model.Post{Id: "resp_post", Message: "final answer"}
+	svc := NewService(s, nil, client, &testBotLookup{botUserIDs: map[string]bool{}})
 
 	result, err := svc.CreateConversation(CreateConversationParams{
 		UserID:       model.NewId(),
@@ -2076,6 +2086,7 @@ func TestBuildChannelMentionRequest_ToolRoundsMerged(t *testing.T) {
 			Content:   "72F, sunny",
 			Status:    StatusSuccess,
 			Shared:    new(true),
+			DecidedAt: new(model.GetMillis()),
 		},
 	}
 	toolResultContent, _ := json.Marshal(toolResultBlocks)
@@ -2140,13 +2151,15 @@ func TestBuildChannelMentionRequest_ToolRoundsMerged(t *testing.T) {
 	assert.Equal(t, "Weather in NYC is 72F and sunny.", final.Message)
 }
 
-// A tool call left pending (the user replied instead of approving) replays as
-// not executed; one left accepted (approved, then interrupted) replays as an
-// unknown outcome. Neither may replay as a call that ran.
+// A tool call left pending on a live complete post replays as awaiting
+// decision; one on an interrupted post replays as not executed; one left
+// accepted (or an auto-run batch) replays as an unknown outcome. Neither may
+// replay as a call that ran.
 func TestBuildRequests_UnexecutedToolCallsReplayAsNotExecuted(t *testing.T) {
 	tests := []struct {
 		name       string
 		status     string
+		turnStatus string
 		result     *string
 		autoRun    bool
 		wantResult string
@@ -2167,8 +2180,15 @@ func TestBuildRequests_UnexecutedToolCallsReplayAsNotExecuted(t *testing.T) {
 			wantStatus: llm.ToolCallStatusError,
 		},
 		{
-			name:       "pending without result",
+			name:       "pending without result on actionable post awaits decision",
 			status:     StatusPending,
+			wantResult: AwaitingDecisionToolResult,
+			wantStatus: llm.ToolCallStatusPending,
+		},
+		{
+			name:       "pending without result on interrupted post is not executed",
+			status:     StatusPending,
+			turnStatus: store.TurnStatusInterrupted,
 			wantResult: NotExecutedToolResult,
 			wantStatus: llm.ToolCallStatusRejected,
 		},
@@ -2236,6 +2256,7 @@ func TestBuildRequests_UnexecutedToolCallsReplayAsNotExecuted(t *testing.T) {
 			require.NoError(t, s.CreateTurn(&store.Turn{
 				ID: model.NewId(), ConversationID: convID, PostID: new("postBot1"),
 				Role: "assistant", Content: content, Sequence: 2, CreatedAt: model.GetMillis(),
+				Status: tc.turnStatus,
 			}))
 			followUp, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "never mind"}})
 			require.NoError(t, s.CreateTurn(&store.Turn{
@@ -3243,6 +3264,10 @@ type livePostClient struct {
 
 func (livePostClient) GetPost(postID string) (*model.Post, error) {
 	return &model.Post{Id: postID}, nil
+}
+
+func (livePostClient) GetUser(_ string) (*model.User, error) {
+	return nil, errors.New("not found")
 }
 
 func TestActivateConversation_StaleArchiveGeneration(t *testing.T) {

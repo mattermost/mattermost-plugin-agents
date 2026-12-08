@@ -138,7 +138,7 @@ const ConfigTab = (props: Props) => {
             defaultModel: selectedService.defaultModel,
             tokenLimit: 0,
             streamingTimeoutSeconds: 0,
-            outputTokenLimit: selectedService.outputTokenLimit || 4096,
+            outputTokenLimit: selectedService.outputTokenLimit || 0,
             useResponsesAPI: (selectedService.type === 'openai' || selectedService.type === 'north') ? true : selectedService.useResponsesAPI,
             region: '',
             awsAccessKeyID: '',
@@ -223,7 +223,7 @@ const ConfigTab = (props: Props) => {
         (selectedService.type === 'openai' ||
          (['openaicompatible', 'azure'].includes(selectedService.type) && selectedService.useResponsesAPI)));
 
-    const maxTokens = selectedService?.outputTokenLimit || 4096;
+    const maxTokens = selectedService?.outputTokenLimit || 0;
     const serviceDefaultModel = selectedService?.defaultModel?.trim() || '';
 
     const modelPlaceholder = serviceDefaultModel ? intl.formatMessage({defaultMessage: 'Default: {model}'}, {model: serviceDefaultModel}) : intl.formatMessage({defaultMessage: 'Leave empty to use service default'});

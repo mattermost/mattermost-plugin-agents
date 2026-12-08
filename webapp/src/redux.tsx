@@ -4,6 +4,8 @@
 import {combineReducers, Dispatch, Store, UnknownAction} from 'redux';
 import {GlobalState} from '@mattermost/types/store';
 
+import {agentDMOpenChat} from './agent_dm_open_chat';
+import {agentDMRawView} from './agent_dm_view';
 import {makeCallsPostButtonClickedHandler} from './calls_button';
 import {dictationAvailability} from './dictation/availability';
 import {ChannelArtifactEntry, getCustomPrompts as fetchCustomPromptsAPI, getCustomPromptPins} from './client';
@@ -347,5 +349,7 @@ export const pluginReducer = combineReducers({
     customPrompts,
     pinnedPromptIds,
     showCustomPromptsModal,
+    agentDMRawView,
+    agentDMOpenChat,
     dictationAvailability,
 });
