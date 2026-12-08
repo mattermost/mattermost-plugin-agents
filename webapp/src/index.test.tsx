@@ -104,7 +104,7 @@ function makeStore(dispatch: jest.Mock, siteURL = 'http://localhost:8065', plugi
     };
 }
 
-async function initializePlugin(siteURL?: string, extraRegistry: Record<string, unknown> = {}, state?: Record<string, unknown>, options: {channelSettingsTab?: boolean; pluginState?: Record<string, unknown>} = {}) {
+async function initializePlugin(siteURL?: string, extraRegistry: Record<string, unknown> = {}, state: Record<string, unknown> | null = null, options: {channelSettingsTab?: boolean; pluginState?: Record<string, unknown>} = {}) {
     const websocketHandlers: WebSocketHandlers = new Map();
     const dispatch = jest.fn();
     let desktopHook: DesktopNotificationHook | null = null;
@@ -120,7 +120,8 @@ async function initializePlugin(siteURL?: string, extraRegistry: Record<string, 
             desktopHook = hook;
         },
     });
-    await new Plugin().initialize(registry, makeStore(dispatch, siteURL, options.pluginState, state));
+    // eslint-disable-next-line no-undefined
+    await new Plugin().initialize(registry, makeStore(dispatch, siteURL, options.pluginState, state ?? undefined));
 
     return {websocketHandlers, dispatch, registry, desktopHook: desktopHook as DesktopNotificationHook | null};
 }
@@ -207,7 +208,7 @@ describe('deferred agent post notifications', () => {
     test('the startup bots fetch records server support even without the channel-settings tab', async () => {
         mockGetAIBots.mockResolvedValue({bots: [], deferredNotifications: true});
 
-        const {dispatch} = await initializePlugin('http://localhost:8065', {}, undefined, {channelSettingsTab: false});
+        const {dispatch} = await initializePlugin('http://localhost:8065', {}, null, {channelSettingsTab: false});
         await flush();
 
         expect(mockGetAIBots).toHaveBeenCalledTimes(1);
@@ -222,7 +223,7 @@ describe('deferred agent post notifications', () => {
     ])('$name', async ({deferredNotifications, channel, notify}) => {
         mockGetAIBots.mockResolvedValue({bots: []});
 
-        const {desktopHook} = await initializePlugin('http://localhost:8065', {}, undefined, {pluginState: {deferredNotifications}});
+        const {desktopHook} = await initializePlugin('http://localhost:8065', {}, null, {pluginState: {deferredNotifications}});
         expect(desktopHook).not.toBeNull();
 
         const args = {title: 'Agents', body: 'answer', notify: true};
