@@ -17,6 +17,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -1716,5 +1718,231 @@ func TestUserMCPToolsRoutesFailWhenAccessUnavailable(t *testing.T) {
 				assert.Equal(t, tt.expectedNames, names)
 			})
 		}
+	}
+}
+
+func TestHandleGetUserMCPToolsPluginDeclaredDefaults(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	const pluginID = "com.example.demo"
+	pluginOrigin := config.PluginServerOrigin(pluginID)
+	const remoteURL = "https://remote.example.com/mcp"
+
+	tests := []struct {
+		name                 string
+		level                enterprise.Level
+		wantPluginDM         string
+		wantPluginEverywhere string
+		wantPluginUndeclared string
+		wantPluginExplicit   string
+		wantRemote           string
+	}{
+		{
+			name:                 "licensed applies plugin declared defaults and admin overrides",
+			level:                enterprise.LevelEnterprise,
+			wantPluginDM:         mcp.ToolPolicyAutoRunInDM,
+			wantPluginEverywhere: mcp.ToolPolicyAutoRunEverywhere,
+			wantPluginUndeclared: mcp.ToolPolicyAsk,
+			wantPluginExplicit:   mcp.ToolPolicyAsk,
+			wantRemote:           mcp.ToolPolicyAsk,
+		},
+		{
+			name:                 "unlicensed caps plugin declared defaults to ask",
+			level:                enterprise.LevelUnlicensed,
+			wantPluginDM:         mcp.ToolPolicyAsk,
+			wantPluginEverywhere: mcp.ToolPolicyAsk,
+			wantPluginUndeclared: mcp.ToolPolicyAsk,
+			wantPluginExplicit:   mcp.ToolPolicyAsk,
+			wantRemote:           mcp.ToolPolicyAsk,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := SetupTestEnvironment(t)
+			defer e.Cleanup(t)
+
+			e.api.licenseChecker = enterprisetest.CheckerAt(tt.level)
+			e.config.mcpConfig = mcp.Config{
+				Enabled: true,
+				Servers: []mcp.ServerConfig{
+					{Name: "Remote", Enabled: true, BaseURL: remoteURL},
+				},
+			}
+			pluginCfg := mcp.PluginServerConfig{
+				PluginID: pluginID,
+				Name:     "Demo Plugin",
+				Path:     "/mcp",
+				Enabled:  true,
+				DefaultToolPolicies: map[string]string{
+					"com_example_demo__read_item":     mcp.ToolPolicyAutoRunInDM,
+					"com_example_demo__public_status": mcp.ToolPolicyAutoRunEverywhere,
+					"com_example_demo__explicit_ask":  mcp.ToolPolicyAutoRunEverywhere,
+				},
+				ToolConfigs: []mcp.ToolConfig{
+					{Name: "com_example_demo__explicit_ask", Policy: mcp.ToolPolicyAsk, Enabled: true},
+				},
+			}
+			e.api.mcpClientManager = &mockMCPClientManager{
+				pluginServers: []mcp.PluginServerConfig{pluginCfg},
+				tools: []llm.Tool{
+					{Name: "demo_plugin__com_example_demo__read_item", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__public_status", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__write_item", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__explicit_ask", ServerOrigin: pluginOrigin},
+					{Name: "remote__list_items", ServerOrigin: remoteURL},
+				},
+			}
+
+			response := getUserMCPToolsResponse(t, e.api)
+
+			policiesByOrigin := make(map[string]map[string]string)
+			for _, srv := range response.Servers {
+				policiesByOrigin[srv.ServerOrigin] = make(map[string]string)
+				for _, tool := range srv.Tools {
+					policiesByOrigin[srv.ServerOrigin][tool.Name] = tool.Policy
+				}
+			}
+
+			require.Equal(t, map[string]string{
+				"com_example_demo__read_item":     tt.wantPluginDM,
+				"com_example_demo__public_status": tt.wantPluginEverywhere,
+				"com_example_demo__write_item":    tt.wantPluginUndeclared,
+				"com_example_demo__explicit_ask":  tt.wantPluginExplicit,
+			}, policiesByOrigin[pluginOrigin])
+			require.Equal(t, map[string]string{
+				"list_items": tt.wantRemote,
+			}, policiesByOrigin[remoteURL])
+		})
+	}
+}
+
+func TestUserMCPToolsIncludesSchemaReadOnlyHintAndAgentConfigDisabledTools(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query": map[string]any{"type": "string"},
+		},
+	}
+
+	tests := []struct {
+		name                string
+		method              string
+		path                string
+		wantIncludeDisabled bool
+		wantStatus          int
+	}{
+		{
+			name:                "GET /mcp/tools omits disabled tools flag",
+			method:              http.MethodGet,
+			path:                "/mcp/tools",
+			wantIncludeDisabled: false,
+			wantStatus:          http.StatusOK,
+		},
+		{
+			name:                "GET /mcp/tools?purpose=agent_config requests disabled tools",
+			method:              http.MethodGet,
+			path:                "/mcp/tools?purpose=agent_config",
+			wantIncludeDisabled: true,
+			wantStatus:          http.StatusOK,
+		},
+		{
+			name:                "POST /mcp/tools/refresh omits disabled tools flag by default",
+			method:              http.MethodPost,
+			path:                "/mcp/tools/refresh",
+			wantIncludeDisabled: false,
+			wantStatus:          http.StatusOK,
+		},
+		{
+			name:                "POST /mcp/tools/refresh?purpose=agent_config requests disabled tools",
+			method:              http.MethodPost,
+			path:                "/mcp/tools/refresh?purpose=agent_config",
+			wantIncludeDisabled: true,
+			wantStatus:          http.StatusOK,
+		},
+		{
+			name:       "POST /mcp/tools/refresh rejects invalid purpose",
+			method:     http.MethodPost,
+			path:       "/mcp/tools/refresh?purpose=invalid",
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := SetupTestEnvironment(t)
+			defer e.Cleanup(t)
+			e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Maybe()
+
+			serverOrigin := "https://tracker.example.com/mcp"
+			e.config.mcpConfig = mcp.Config{
+				Enabled: true,
+				Servers: []mcp.ServerConfig{
+					{
+						Name:    "Tracker",
+						Enabled: true,
+						BaseURL: serverOrigin,
+						ToolConfigs: []mcp.ToolConfig{
+							{Name: "search_issues", Policy: mcp.ToolPolicyAutoRunInDM, Enabled: true},
+							{Name: "delete_issue", Policy: mcp.ToolPolicyAsk, Enabled: false},
+						},
+					},
+				},
+			}
+			mcpMock := &mockMCPClientManager{
+				tools: []llm.Tool{
+					{
+						Name:         "tracker__search_issues",
+						Description:  "Search issues",
+						Schema:       schema,
+						ReadOnlyHint: true,
+						ServerOrigin: serverOrigin,
+					},
+					{
+						Name:         "tracker__delete_issue",
+						Description:  "Delete issue",
+						Schema:       schema,
+						ReadOnlyHint: false,
+						ServerOrigin: serverOrigin,
+					},
+				},
+			}
+			e.api.mcpClientManager = mcpMock
+
+			request := httptest.NewRequest(tt.method, tt.path, nil)
+			request.Header.Add("Mattermost-User-Id", testUserID)
+			recorder := httptest.NewRecorder()
+			e.api.ServeHTTP(nil, recorder, request)
+
+			require.Equal(t, tt.wantStatus, recorder.Result().StatusCode, recorder.Body.String())
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
+
+			assert.Equal(t, tt.wantIncludeDisabled, mcpMock.lastCatalogRequest.IncludeDisabledTools)
+
+			var response UserMCPToolsResponse
+			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&response))
+			require.Len(t, response.Servers, 1)
+			require.Len(t, response.Servers[0].Tools, 2)
+
+			// Sorted alphabetically: delete_issue, search_issues.
+			deleteTool := response.Servers[0].Tools[0]
+			searchTool := response.Servers[0].Tools[1]
+			assert.Equal(t, "delete_issue", deleteTool.Name)
+			assert.False(t, deleteTool.Enabled)
+			assert.False(t, deleteTool.ReadOnlyHint)
+			assert.Equal(t, schema, deleteTool.InputSchema)
+
+			assert.Equal(t, "search_issues", searchTool.Name)
+			assert.True(t, searchTool.Enabled)
+			assert.True(t, searchTool.ReadOnlyHint)
+			assert.Equal(t, mcp.ToolPolicyAutoRunInDM, searchTool.Policy)
+			assert.Equal(t, schema, searchTool.InputSchema)
+		})
 	}
 }

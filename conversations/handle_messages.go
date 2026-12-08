@@ -364,7 +364,10 @@ func (c *Conversations) handleMentionViaConversation(
 		convResult.Conversation,
 		llmContext,
 		threadData,
-		conversation.BuildOptions{SessionID: auth.SessionIDFromContext(ctx)},
+		conversation.BuildOptions{
+			SessionID:      auth.SessionIDFromContext(ctx),
+			ResponsePostID: responsePost.Id,
+		},
 	)
 	if reqErr != nil {
 		return fmt.Errorf("failed to build completion request: %w", reqErr)
@@ -418,6 +421,9 @@ func (c *Conversations) handleDMs(ctx context.Context, bot *bots.Bot, channel *m
 	policy, policyErr := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: postingUser, channel: channel, trigger: post})
 	if errors.Is(policyErr, bots.ErrUsageRestriction) {
 		return policyErr
+	}
+	if errors.Is(policyErr, conversation.ErrRootPostDeleted) {
+		return fmt.Errorf("%w: %w", policyErr, ErrNoResponse)
 	}
 
 	responseRootID := post.Id

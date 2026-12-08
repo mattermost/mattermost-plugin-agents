@@ -13,7 +13,7 @@ import {CancelIcon} from '@mattermost/compass-icons/components';
 import {ErrorMessage} from '@mattermost/compass-ui/components/error-message';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 
-import {doPostbackSummary, doRegenerate, doStopGenerating, doWaitCancel, doWaitCheckNow} from '@/client';
+import {doPostbackSummary, doRegenerate, doWaitCancel, doWaitCheckNow} from '@/client';
 import {useIsLicensedFor} from '@/license';
 import {PluginWebSocketMessage} from '@/types';
 import {useSelectNotAIPost} from '@/hooks';
@@ -33,6 +33,7 @@ import {needsViewerDecision, selectDecisionToolCalls} from '../tool_decisions';
 import {ToolApprovalStage, ToolCall, ToolCallPhase, ToolCallStatus} from '../tool_types';
 import {Annotation} from '../citations/types';
 import {AgentChatSurfaceContext} from '../agent_chat/agent_chat_surface_context';
+import {clearPostStopState, stopGeneratingPost, useIsPostStopping} from '../agent_chat/use_thread_generating';
 
 import {
     Round,
@@ -150,16 +151,16 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     const progressCompleteRef = useRef(props.post.message !== '');
     const reasoningSeenRef = useRef(false);
 
-    // Stopped is a flag that is used to prevent the websocket from updating the message after the user has stopped the generation.
+    // Stopping state is shared with the host composer's Stop button via use_thread_generating.
     // Needs a ref because of the useEffect closure.
-    const [stopped, setStopped] = useState(false);
-    const stoppedRef = useRef(stopped);
-    stoppedRef.current = stopped;
+    const isStopping = useIsPostStopping(props.post.id);
+    const stoppedRef = useRef(isStopping);
+    stoppedRef.current = isStopping;
 
     const [reasoningSummary, setReasoningSummary] = useState('');
     const [isReasoningLoading, setIsReasoningLoading] = useState(false);
 
-    const {isAgentChat} = useContext(AgentChatSurfaceContext);
+    const {isAgentChat, composerStop} = useContext(AgentChatSurfaceContext);
 
     const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
 
@@ -193,8 +194,8 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     const smoothReveal = isAgentChat && !prefersReducedMotion();
     const revealed = useSmoothText(message, {
         enabled: smoothReveal,
-        streaming: generating,
-        flushImmediately: revealCut || stopped || error !== '',
+        streaming: generating && !isStopping,
+        flushImmediately: revealCut || isStopping || error !== '',
     });
     const shownMessage = revealed.text;
 
@@ -202,7 +203,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     // persisted turn is then authoritative.
     const postTurns = conversation?.turns.filter((turn) => turn.post_id === props.post.id) ?? [];
     const postTurnSettled = postTurns.length > 0 && postTurns.every((turn) => turn.status !== 'streaming');
-    const liveStreamOpen = generating || (awaitingEnd && !postTurnSettled);
+    const liveStreamOpen = generating || ((awaitingEnd || isStopping) && !postTurnSettled);
 
     // Lets the WebSocket handler snapshot the live round without re-subscribing.
     const liveRef = useRef({message, toolCalls, reasoningSummary, annotations, serverTools});
@@ -308,6 +309,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
             }
 
             if (data.control === 'reasoning_summary' && data.reasoning) {
+                if (stoppedRef.current) {
+                    return;
+                }
                 progressCompleteRef.current = true;
                 reasoningSeenRef.current = true;
                 setProgressPhase(null);
@@ -347,6 +351,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
             }
 
             if (data.control === 'reasoning_summary_done' && data.reasoning) {
+                if (stoppedRef.current) {
+                    return;
+                }
                 progressCompleteRef.current = true;
                 reasoningSeenRef.current = true;
                 setProgressPhase(null);
@@ -358,6 +365,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
             }
 
             if (data.control === 'tool_call' && data.tool_call) {
+                if (stoppedRef.current) {
+                    return;
+                }
                 progressCompleteRef.current = true;
                 setProgressPhase(null);
                 setGenerating(true);
@@ -394,6 +404,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
             }
 
             if (data.control === 'annotations' && data.annotations) {
+                if (stoppedRef.current) {
+                    return;
+                }
                 progressCompleteRef.current = true;
                 setProgressPhase(null);
                 setGenerating(true);
@@ -408,6 +421,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
             }
 
             if (data.control === 'server_tool' && data.server_tool) {
+                if (stoppedRef.current) {
+                    return;
+                }
                 progressCompleteRef.current = true;
                 setProgressPhase(null);
                 setGenerating(true);
@@ -490,7 +506,8 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setGenerating(false);
                 setError('');
                 setPrecontent(false);
-                setStopped(false);
+                stoppedRef.current = false;
+                clearPostStopState(props.post.id);
                 setIsReasoningLoading(false);
                 setAwaitingEnd(false);
                 setPendingRefetch(true);
@@ -507,7 +524,8 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setProgressPhase(null);
                 setGenerating(false);
                 setPrecontent(false);
-                setStopped(false);
+                stoppedRef.current = false;
+                clearPostStopState(props.post.id);
                 setIsReasoningLoading(false);
                 setAwaitingEnd(true);
 
@@ -526,7 +544,8 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setGenerating(true);
                 setAwaitingEnd(false);
                 setPrecontent(true);
-                setStopped(false);
+                stoppedRef.current = false;
+                clearPostStopState(props.post.id);
                 setReasoningSummary('');
                 setIsReasoningLoading(false);
                 setToolCalls([]);
@@ -550,7 +569,8 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 setGenerating(true);
                 setAwaitingEnd(false);
                 setPrecontent(true);
-                setStopped(false);
+                stoppedRef.current = false;
+                clearPostStopState(props.post.id);
                 setMessage('');
                 setReasoningSummary('');
                 setIsReasoningLoading(false);
@@ -619,7 +639,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
         setGenerating(false);
         setAwaitingEnd(false);
         setPrecontent(true);
-        setStopped(false);
+        clearPostStopState(props.post.id);
         setReasoningSummary('');
         setIsReasoningLoading(false);
         setAnnotations([]);
@@ -649,12 +669,17 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     };
 
     const stopGenerating = () => {
-        setStopped(true);
+        stoppedRef.current = true;
         setGenerating(false);
         setAwaitingEnd(true);
         setIsReasoningLoading(false);
-        doStopGenerating(props.post.id).catch((e: unknown) => {
-            console.error('Failed to stop generating:', e); // eslint-disable-line no-console
+        stopGeneratingPost(props.post.id).then((ok) => {
+            // The cancel failed and the run is still going: offer Stop again.
+            if (!ok) {
+                stoppedRef.current = false;
+                setGenerating(true);
+                setAwaitingEnd(false);
+            }
         });
     };
 
@@ -680,7 +705,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
         }
     }
 
-    const isGenerationInProgress = generating || (isReasoningLoading && !interrupted);
+    const isGenerationInProgress = (generating || (isReasoningLoading && !interrupted)) && !isStopping;
     const viewingRef = usePostViewing<HTMLDivElement>(props.post.id, isGenerationInProgress || progressPhase !== null);
 
     let precontentMessage = intl.formatMessage({defaultMessage: 'Working...'});
@@ -717,7 +742,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
 
     // Approved tool runs are not a stream the Stop endpoint can cancel.
     const approvalRunActive = Boolean(knownConversation?.turns.some((turn) => turn.post_id === props.post.id && turn.status === 'streaming' && turn.content.some((block) => block.type === 'tool_use' && block.status === 'accepted')));
-    const showStopGeneratingButton = (isGenerationInProgress || (liveStreamFromTurn && !approvalRunActive)) && requesterIsCurrentUser;
+
+    // Where the host composer owns Stop (or a stop is already in flight), the post omits its own.
+    const showStopGeneratingButton = !isStopping && !composerStop && (isGenerationInProgress || (liveStreamFromTurn && !approvalRunActive)) && requesterIsCurrentUser;
     const hasContent = renderedRounds.length > 0;
 
     // Only the anchor round gets a real approval stage: the latest persisted
@@ -844,7 +871,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
 
     // Only the requester can stop, so the requester is who stopped it.
     // A regenerate leaves the prior run's marker on the post until it finishes.
-    const generationStopped = (stopped || (props.post.props?.generation_stopped === true && !regenerating)) && !isGenerationInProgress && !interrupted;
+    const generationStopped = (isStopping || (props.post.props?.generation_stopped === true && !regenerating)) && !isGenerationInProgress && !interrupted;
     const requesterDisplayName = useSelector<GlobalState, string | undefined>((state) => {
         const profile = requesterUserId ? state.entities.users.profiles?.[requesterUserId] : undefined; // eslint-disable-line no-undefined
         return profile ? displayNameFor(profile, selectTeammateNameDisplay(state)) : undefined; // eslint-disable-line no-undefined
@@ -902,14 +929,15 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 approvalStage={roundApprovalStage(round.id)}
                 canApprove={requesterIsCurrentUser}
                 canExpand={requesterIsCurrentUser}
-                showCursor={generating && isLiveRound && !precontent}
-                reasoningLoading={isLiveRound && isReasoningLoading}
+                showCursor={generating && !isStopping && isLiveRound && !precontent}
+                reasoningLoading={isLiveRound && isReasoningLoading && !isStopping}
                 reasoningCollapsed={!expandedReasoning[round.id]}
                 onToggleReasoning={toggleReasoning}
                 reveal={isLiveRound && smoothReveal}
             />
         );
     }, [
+        isStopping,
         smoothReveal,
         props.post.id,
         props.post.channel_id,
