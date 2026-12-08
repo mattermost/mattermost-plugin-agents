@@ -31,6 +31,10 @@ export function insertAnnotationMarkers(message: string, annotations: Annotation
     return result;
 }
 
+export function stripCitationMarkers(text: string): string {
+    return text.replace(/!!CITE\d+!!/g, '');
+}
+
 // Replace citation markers in the processed JSX with actual citation components
 export function replaceCitationMarkers(element: any, annotations: Annotation[]): any {
     if (typeof element === 'string') {

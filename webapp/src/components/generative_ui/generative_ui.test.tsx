@@ -8,6 +8,7 @@ import {IntlProvider} from 'react-intl';
 
 import manifest from '@/manifest';
 
+import {Annotation} from '../citations/types';
 import PostText from '../post_text';
 
 const program = [
@@ -33,7 +34,7 @@ const makeStore = (pluginState: Record<string, unknown>) => {
     return {getState: () => state, subscribe: () => jest.fn(), dispatch: jest.fn()} as any;
 };
 
-const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true) => render(
+const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true, annotations?: Annotation[]) => render(
     <Provider store={makeStore(pluginState)}>
         <IntlProvider locale='en'>
             <PostText
@@ -41,6 +42,7 @@ const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = tr
                 channelID='chan1'
                 postID='post1'
                 allowGenerativeUI={allowGenerativeUI}
+                annotations={annotations}
             />
         </IntlProvider>
     </Provider>,
@@ -83,6 +85,16 @@ describe('generative UI in agent posts', () => {
             expect(screen.queryByRole('link', {name: /Runbook/})).toBeNull();
             expect(screen.getByText('Runbook (https://example.com/runbook)')).toBeTruthy();
         }
+    });
+
+    it('keeps citation markers out of the UI block', () => {
+        const insideBlock = message.indexOf('Release is **on track**') + 'Release is **on track**'.length;
+        const {container} = renderPost({}, true, [
+            {type: 'url_citation', start_index: 0, end_index: insideBlock, url: 'https://example.com/release', title: 'Release', index: 0},
+        ]);
+
+        expect(within(screen.getByTestId('generative-ui-block')).getByText('Release is **on track**')).toBeTruthy();
+        expect(container.textContent).not.toContain('!!CITE');
     });
 
     it('leaves the block as markdown when the post does not opt in', () => {
