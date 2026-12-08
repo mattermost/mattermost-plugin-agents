@@ -6,11 +6,13 @@ import {useIntl} from 'react-intl';
 import styled from 'styled-components';
 import CodeBracketsIcon from '@mattermost/compass-icons/components/code-brackets';
 import CreationOutlineIcon from '@mattermost/compass-icons/components/creation-outline';
+import SettingsOutlineIcon from '@mattermost/compass-icons/components/settings-outline';
 import {ChannelSidebarItem} from '@mattermost/compass-ui/components/channel-sidebar-item';
 import {Icon} from '@mattermost/compass-ui/components/icon';
 import {Scrollbar} from '@mattermost/compass-ui/components/scrollbar';
 
-import {useBotlist} from '@/bots';
+import {useBotlist, type LLMBot} from '@/bots';
+import {useAgentSidebarExpanded} from '@/hooks/use_agent_sidebar_expanded';
 import {useUnreadThreadRoots} from '@/hooks/use_agent_thread_read';
 import {useAgentThreads} from '@/hooks/use_agent_threads';
 
@@ -19,6 +21,7 @@ import {useGeneratingThreadRoots} from '@/components/agent_chat/use_thread_gener
 import AgentThreadsList from './agent_threads_list';
 import FindAgentsButton from './find_agents_button';
 import SidebarAddMenu from './sidebar_add_menu';
+import {useSettingsAccess} from './settings/use_settings_access';
 import {useAgentsRoute, type AgentsView} from './use_agents_route';
 import {ChatActionsDialogs, useChatActions} from './use_chat_actions';
 
@@ -26,6 +29,7 @@ interface ProductSidebarProps {
     activeView: AgentsView;
     onSelectAll: () => void;
     onSelectPrompts: () => void;
+    onSelectSettings: () => void;
 }
 
 interface NavRowProps {
@@ -54,19 +58,34 @@ const NavRow = ({name, glyph, active, onClick}: NavRowProps) => (
     </NavRowWrapper>
 );
 
-// Data wiring for the "Your agents" section: bots, DM threads (the shared stored list, kept current
-// over the websocket), route highlighting, and the chat actions' dialogs.
-const YourAgentsSection = () => {
-    const route = useAgentsRoute();
-    const {bots} = useBotlist();
-    const {threadsByBot, loading, error, refresh} = useAgentThreads(bots);
+interface AgentThreadsSectionProps {
 
-    // Agents the user created or has chats with, plus the one whose chat is open. The thread list
-    // is a single page, so hasChats covers agents whose chats fall outside it.
-    const yourAgents = useMemo(() => (bots ?? []).filter((bot) => bot.isCreator || bot.hasChats || Boolean(threadsByBot[bot.id]?.length) || bot.id === route.botId), [bots, threadsByBot, route.botId]);
+    // The agents to list (null while loading).
+    bots: LLMBot[] | null;
+    activeBotId?: string;
+    activeRootId?: string;
+    onSelectThread: (botId: string, rootId: string) => void;
+    onNewChat: (botId: string) => void;
+
+    // The host renders the agent row above this list (e.g. a DM item in the Channels sidebar).
+    hostAgentRow?: boolean;
+}
+
+// Data wiring for an agent chats list: DM threads (the shared stored list, kept current over the
+// websocket), the generating and unread markers, the persisted expand/collapse state, and the chat
+// actions' dialogs. The product sidebar lists every agent; an agent's DM in the Channels app lists
+// only that agent.
+export const AgentThreadsSection = ({bots, activeBotId, activeRootId, onSelectThread, onNewChat, hostAgentRow}: AgentThreadsSectionProps) => {
+    const {threadsByBot, loading, error, refresh} = useAgentThreads(bots);
+    const {expandedBots, setExpanded} = useAgentSidebarExpanded();
+
+    // Agents the user created or has chats with, plus the one whose chat is open (all of them where
+    // the caller already chose the agents). The thread list is a single page, so hasChats covers
+    // agents whose chats fall outside it.
+    const yourAgents = useMemo(() => (hostAgentRow ? bots ?? [] : (bots ?? []).filter((bot) => bot.isCreator || bot.hasChats || Boolean(threadsByBot[bot.id]?.length) || bot.id === activeBotId)), [bots, threadsByBot, activeBotId, hostAgentRow]);
     const generatingRoots = useGeneratingThreadRoots();
     const listedRoots = useMemo(() => Object.values(threadsByBot).flat().map((t) => t.root_post_id).filter((id): id is string => Boolean(id)), [threadsByBot]);
-    const unreadRoots = useUnreadThreadRoots(listedRoots, route.rootId ?? '');
+    const unreadRoots = useUnreadThreadRoots(listedRoots, activeRootId ?? '');
     const chatActions = useChatActions();
 
     return (
@@ -76,23 +95,46 @@ const YourAgentsSection = () => {
                 threadsByBot={threadsByBot}
                 loading={loading && Object.keys(threadsByBot).length === 0}
                 error={error}
-                activeBotId={route.botId}
-                activeRootId={route.rootId}
+                activeBotId={activeBotId}
+                activeRootId={activeRootId}
                 generatingRoots={generatingRoots}
                 unreadRoots={unreadRoots}
-                onSelectThread={route.toChat}
-                onNewChat={route.toChat}
+                onSelectThread={onSelectThread}
+                onNewChat={onNewChat}
                 onRetry={refresh}
                 chatActions={chatActions}
+                expandedBots={expandedBots}
+                onSetExpanded={setExpanded}
+                hostAgentRow={hostAgentRow}
             />
             <ChatActionsDialogs actions={chatActions}/>
         </>
     );
 };
 
-const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts}: ProductSidebarProps) => {
+// The product's "Your agents" section: every agent, highlighted from the route.
+const YourAgentsSection = () => {
+    const route = useAgentsRoute();
+    const {bots} = useBotlist();
+
+    return (
+        <AgentThreadsSection
+            bots={bots}
+            activeBotId={route.botId}
+            activeRootId={route.rootId}
+            onSelectThread={route.toChat}
+            onNewChat={route.toChat}
+        />
+    );
+};
+
+const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectSettings}: ProductSidebarProps) => {
     const intl = useIntl();
     const title = intl.formatMessage({defaultMessage: 'Agents'});
+
+    // System admins and the users they delegate settings access to.
+    const settingsAccess = useSettingsAccess();
+    const showSettings = settingsAccess.level !== 'none';
 
     return (
         <Aside aria-label={title}>
@@ -118,6 +160,14 @@ const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts}: ProductSideb
                             active={activeView === 'prompts'}
                             onClick={onSelectPrompts}
                         />
+                        {showSettings && (
+                            <NavRow
+                                name={intl.formatMessage({defaultMessage: 'Settings'})}
+                                glyph={<SettingsOutlineIcon/>}
+                                active={activeView === 'settings'}
+                                onClick={onSelectSettings}
+                            />
+                        )}
                     </NavGroup>
                 </nav>
                 <YourAgentsSection/>

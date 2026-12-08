@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -38,6 +39,14 @@ func normalizeAdminConfig(cfg config.Config) config.Config {
 // configErrorInvalidLinkDomains: the allowedLinkDomains setting has an entry
 // that is not a valid hostname.
 const configErrorInvalidLinkDomains agentErrorCode = "invalid_allowed_link_domains"
+
+// configErrorUnresolvedCredentials: a credential field holds the mask and no
+// stored credential stands behind it.
+const configErrorUnresolvedCredentials agentErrorCode = "unresolved_credentials"
+
+// configErrorInvalidDictation: dictation is enabled without a supported
+// transcription service or a model.
+const configErrorInvalidDictation agentErrorCode = "invalid_dictation"
 
 // validateServiceStructuredOutputPolicies rejects a service whose
 // structured-output policy is not a value the runtime understands. Persisting a
@@ -110,13 +119,23 @@ func (a *API) handleGetConfig(c *gin.Context) {
 
 	// Clone before normalizeAdminConfig: it mutates Services (e.g. UseResponsesAPI); the store
 	// pointer may alias the in-memory cached config, and GET must not mutate shared state.
-	c.JSON(http.StatusOK, normalizeAdminConfig(*cfg.Clone()))
+	c.JSON(http.StatusOK, adminConfigResponse(normalizeAdminConfig(*cfg.Clone())))
+}
+
+// adminConfigResponse shapes a configuration for the admin console. Credentials
+// are masked; the console sends the mask back unchanged for the ones it does not
+// edit. Nobody gets the delegation lists, which have their own system admin
+// route.
+func adminConfigResponse(cfg config.Config) config.Config {
+	cfg = config.RedactSecrets(cfg)
+	cfg.SettingsAccess = nil
+	return cfg
 }
 
 // handleSaveConfig saves a new plugin configuration to the database,
 // updates the in-memory configuration, and notifies other cluster nodes.
-// It responds with the normalized saved config so clients can adopt
-// server-minted service/MCP server IDs without a refetch.
+// It responds with the normalized saved config, credentials masked as in GET,
+// so clients can adopt server-minted service/MCP server IDs without a refetch.
 // PUT /admin/config
 func (a *API) handleSaveConfig(c *gin.Context) {
 	var cfg config.Config
@@ -159,6 +178,7 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		return
 	}
 	resolvedAgentNames := a.resolveAgentReferenceUsernames(cfg)
+	systemAdmin := settingsCallerIsSystemAdmin(c)
 
 	// Read-previous → identity checks → mint empty IDs → save runs atomically
 	// under the config advisory lock. Duplicate IDs and embedded ID mismatch
@@ -166,8 +186,14 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 	// IDs; they never reclaim an existing identity by name or origin.
 	var changedKeys []string
 	var prevServers []config.MCPServerConfig
-	saved, err := a.configStore.UpdateConfig(func(prev *config.Config) (config.Config, error) {
-		next := config.ReconcileAgentReferences(prev, cfg)
+	outcome, err := a.configStore.UpdateConfigWithOutcome(func(prev *config.Config) (config.Config, error) {
+		// A masked credential means "keep the stored one"; any other value is what
+		// the admin typed, including an empty one that clears it.
+		restored := config.RestoreSecrets(cfg, prev)
+		if fields := config.MaskedCredentialFields(restored); len(fields) > 0 {
+			return config.Config{}, fmt.Errorf("%w: %s", config.ErrUnresolvedSecret, strings.Join(fields, ", "))
+		}
+		next := config.ReconcileAgentReferences(prev, restored)
 		next, _ = next.MigrateAgentReferences(resolvedAgentNames)
 		if err := config.ValidateServiceIDUniqueness(next.Services); err != nil {
 			return config.Config{}, err
@@ -183,6 +209,29 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		}
 		next.MCP = reconciledMCP
 		normalized := mintEmptyAdminIDs(normalizeAdminConfig(next))
+		// The delegation lists change only through their own route. Legacy
+		// file bots are live agents whose access, ownership and service
+		// account use are system admin decisions, so delegates cannot change them.
+		normalized.SettingsAccess = nil
+		if prev != nil {
+			normalized.SettingsAccess = prev.SettingsAccess
+		}
+		if !systemAdmin {
+			normalized.Bots = nil
+			if prev != nil {
+				normalized.Bots = slices.Clone(prev.Bots)
+			}
+		}
+		if remaps := mcp.ServerURLRemaps(prevServers, normalized.MCP.Servers); len(remaps) > 0 {
+			for i := range normalized.Bots {
+				if remapped, changed := llm.RemapEnabledMCPTools(normalized.Bots[i].EnabledMCPTools, remaps); changed {
+					normalized.Bots[i].EnabledMCPTools = remapped
+				}
+			}
+		}
+		if err := normalized.ValidateDictation(); err != nil {
+			return config.Config{}, err
+		}
 		if err := config.ValidateLicenseTransition(prev, normalized, a.licenseChecker, vettedDefaultToolPolicy); err != nil {
 			return config.Config{}, err
 		}
@@ -193,9 +242,18 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 	case errors.Is(err, enterprise.ErrNotLicensed):
 		abortNotLicensed(c, err)
 		return
+	case errors.Is(err, config.ErrUnresolvedSecret):
+		// The mask is not a credential and has nothing stored to stand for, e.g. a
+		// System Console page left open across an upgrade or another admin's change.
+		abortAgentRequestWithCode(c, http.StatusBadRequest, configErrorUnresolvedCredentials,
+			fmt.Errorf("the configuration was not saved because these credentials hold a mask with no stored value to restore: %s. Reload the System Console to load the current configuration, then re-enter them", strings.TrimPrefix(err.Error(), config.ErrUnresolvedSecret.Error()+": ")))
+		return
 	case errors.Is(err, config.ErrServiceIDConflict), errors.Is(err, config.ErrMCPServerIDConflict):
 		// Duplicate payload IDs, or an embedded server ID that does not match storage.
 		c.AbortWithError(http.StatusConflict, fmt.Errorf("configuration payload has duplicate service or MCP server IDs, or an embedded server ID that does not match the stored identity: %w", err))
+		return
+	case errors.Is(err, config.ErrInvalidDictationConfig):
+		abortAgentRequestWithCode(c, http.StatusBadRequest, configErrorInvalidDictation, err)
 		return
 	case errors.Is(err, store.ErrLegacyUUIDServiceID):
 		// After the ABAC ID migration, a dashed UUID is an invalid service ID format.
@@ -205,6 +263,9 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to save config: %w", err))
 		return
 	}
+
+	saved := outcome.Config
+	remappedAgentIDs := outcome.RemappedAgentIDs
 
 	// From here on the config HAS changed in the database. If a later step
 	// fails (cluster notify), the audit record's fail status would otherwise
@@ -218,6 +279,14 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		}
 	}
 
+	// DB-backed agents whose EnabledMCPTools referenced an edited server's old
+	// URL were remapped atomically inside UpdateConfigWithOutcome under the
+	// config save advisory lock. Record the affected server and agent IDs in
+	// the audit trail, update local runtime config, notify peers, and refresh
+	// each remapped agent individually.
+	urlRemaps := config.MCPServerURLRemaps(prevServers, saved.MCP.Servers)
+	recordMCPURLRemapAudit(c, urlRemaps, remappedAgentIDs)
+
 	a.configUpdater.Update(&saved)
 
 	// Agents and search availability come from config, so open clients refetch.
@@ -228,6 +297,8 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 
 	notifyErr := a.clusterNotifier.PublishConfigUpdate()
 
+	a.refreshRemappedMCPAgents(remappedAgentIDs, notifyErr == nil)
+
 	// Remove saved sign-ins the change orphaned or that were issued for a
 	// server's old origin. Grants are only used by the server they were
 	// issued for (its origin and configuration ID; see
@@ -235,13 +306,99 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 	// made unusable rather than guarding against misuse. It runs after the
 	// change is applied so a slow sweep never delays that.
 	a.clearMCPServerOAuthState(c, prevServers, saved.MCP.Servers)
+	a.remapMCPUserPreferences(c, urlRemaps)
 
 	if notifyErr != nil {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to notify cluster of config update: %w", notifyErr))
 		return
 	}
 
-	c.JSON(http.StatusOK, saved)
+	c.JSON(http.StatusOK, adminConfigResponse(saved))
+}
+
+func recordMCPURLRemapAudit(c *gin.Context, remaps []config.MCPServerURLRemap, remappedAgentIDs []string) {
+	if len(remaps) > 0 {
+		serverIDs := make([]string, 0, len(remaps))
+		for _, r := range remaps {
+			if r.ServerID != "" && !slices.Contains(serverIDs, r.ServerID) {
+				serverIDs = append(serverIDs, r.ServerID)
+			}
+		}
+		if len(serverIDs) > 0 {
+			audit.AddParam(auditRec(c), audit.KeyMCPURLRemappedServerIDs, audit.TruncateIDs(serverIDs))
+		}
+	}
+	if len(remappedAgentIDs) > 0 {
+		audit.AddParam(auditRec(c), audit.KeyMCPURLRemappedAgentIDs, audit.TruncateIDs(remappedAgentIDs))
+	}
+}
+
+// refreshRemappedMCPAgents refreshes each DB-backed agent whose EnabledMCPTools
+// was atomically remapped inside UpdateConfigWithOutcome, locally via
+// RefreshAgent and (when publishPeers is true) across HA peers via
+// PublishAgentUpdate(agentID), so a failing unrelated agent in EnsureBots
+// cannot leave remapped allowlists stale. Peer notification is skipped when
+// PublishConfigUpdate failed so peers do not reload remapped allowlists
+// against a stale in-memory MCP config.
+func (a *API) refreshRemappedMCPAgents(agentIDs []string, publishPeers bool) {
+	if len(agentIDs) == 0 {
+		return
+	}
+
+	if a.bots != nil {
+		for _, id := range agentIDs {
+			if err := a.bots.RefreshAgent(id); err != nil && a.pluginAPI != nil {
+				a.pluginAPI.Log.Warn("Failed to refresh agent after MCP server URL remap", "agent_id", id, "error", err)
+			}
+		}
+	}
+
+	if publishPeers && a.clusterAgentNotifier != nil {
+		for _, id := range agentIDs {
+			if err := a.clusterAgentNotifier.PublishAgentUpdate(id); err != nil && a.pluginAPI != nil {
+				a.pluginAPI.Log.Warn("Failed to publish agent update after MCP server URL remap", "agent_id", id, "error", err)
+			}
+		}
+	}
+
+	if a.mmClient != nil {
+		a.mmClient.PublishWebSocketEvent(WebsocketEventBotsInvalidate, map[string]any{}, &model.WebsocketBroadcast{})
+	}
+}
+
+// remapMCPUserPreferences updates per-user disabled MCP server preferences in
+// KV so same-origin URL edits (such as adding or removing a query string) keep
+// users' existing provider toggles pointing at the edited server. It resolves
+// each edited server's latest saved URL from configStore so concurrent edits
+// (for example A->B racing with B->C) converge on the final URL.
+func (a *API) remapMCPUserPreferences(c *gin.Context, remaps []config.MCPServerURLRemap) {
+	if len(remaps) == 0 || a.pluginAPI == nil {
+		return
+	}
+	var loadServers func() ([]mcp.ServerConfig, error)
+	if a.configStore != nil {
+		loadServers = func() ([]mcp.ServerConfig, error) {
+			cfg, err := a.configStore.GetConfig()
+			if err != nil {
+				return nil, err
+			}
+			if cfg == nil {
+				return nil, nil
+			}
+			return cfg.MCP.Servers, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), mcpSignInClearTimeout)
+	defer cancel()
+	updated, err := mcp.RemapUserPreferencesConverging(ctx, &a.pluginAPI.KV, remaps, loadServers)
+	if err != nil {
+		a.pluginAPI.Log.Warn("Failed to remap per-user MCP provider preferences after server URL change", "updated", updated, "error", err)
+		audit.AddParam(auditRec(c), audit.KeyMCPPrefsRemapFailed, true)
+		return
+	}
+	if updated > 0 {
+		a.pluginAPI.Log.Info("Remapped per-user MCP provider preferences after server URL change", "updated", updated)
+	}
 }
 
 // clearMCPServerOAuthState deletes users' stored OAuth state for remote MCP

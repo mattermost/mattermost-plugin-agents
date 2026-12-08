@@ -64,9 +64,55 @@ func (s *loadedStateFlowStore) GetConversation(id string) (*store.Conversation, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	conv, ok := s.conversations[id]
+	if !ok || conv.DeleteAt != 0 {
+		return nil, store.ErrConversationNotFound
+	}
+	cp := *conv
+	return &cp, nil
+}
+
+func (s *loadedStateFlowStore) GetConversationIncludingArchived(id string) (*store.Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv, ok := s.conversations[id]
 	if !ok {
 		return nil, store.ErrConversationNotFound
 	}
+	cp := *conv
+	return &cp, nil
+}
+
+func (s *loadedStateFlowStore) GetLatestConversationByThreadBotUser(rootPostID, botID, userID string) (*store.Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var latest *store.Conversation
+	for _, conv := range s.conversations {
+		if conv.RootPostID == nil || *conv.RootPostID != rootPostID || conv.BotID != botID || conv.UserID != userID {
+			continue
+		}
+		if conv.DeleteAt == 0 {
+			latest = conv
+			break
+		}
+		if latest == nil || conv.DeleteAt > latest.DeleteAt {
+			latest = conv
+		}
+	}
+	if latest == nil {
+		return nil, store.ErrConversationNotFound
+	}
+	cp := *latest
+	return &cp, nil
+}
+
+func (s *loadedStateFlowStore) RestoreConversation(id string, archivedAt int64) (*store.Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv, ok := s.conversations[id]
+	if !ok || conv.DeleteAt == 0 || conv.DeleteAt != archivedAt {
+		return nil, store.ErrConversationNotFound
+	}
+	conv.DeleteAt = 0
 	cp := *conv
 	return &cp, nil
 }
@@ -75,7 +121,7 @@ func (s *loadedStateFlowStore) GetConversationByThreadBotUser(rootPostID, botID,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, conv := range s.conversations {
-		if conv.RootPostID != nil && *conv.RootPostID == rootPostID && conv.BotID == botID && conv.UserID == userID {
+		if conv.RootPostID != nil && *conv.RootPostID == rootPostID && conv.BotID == botID && conv.UserID == userID && conv.DeleteAt == 0 {
 			cp := *conv
 			return &cp, nil
 		}
@@ -192,6 +238,76 @@ func (s *loadedStateFlowStore) updateTurnContentLocked(id string, content json.R
 		}
 	}
 	return nil
+}
+
+func (s *loadedStateFlowStore) CompareAndSwapTurnContentAndStatus(id string, expectedContent json.RawMessage, expectedStatus string, content json.RawMessage, status string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	turn, ok := s.allTurns[id]
+	if !ok || turn.Status != expectedStatus || !jsonContentEqual(turn.Content, expectedContent) {
+		return false, nil
+	}
+	s.updateTurnLocked(id, func(t *store.Turn) {
+		t.Content = content
+		t.Status = status
+	})
+	return true, nil
+}
+
+func (s *loadedStateFlowStore) TouchStreamingTurn(id string) (bool, error) {
+	return s.TransitionTurnStatus(id, store.TurnStatusStreaming, store.TurnStatusStreaming)
+}
+
+// rewriteToolStatus mirrors the store's block rewrite on interrupt and release.
+func rewriteToolStatus(content json.RawMessage, from, to string) json.RawMessage {
+	var blocks []conversation.ContentBlock
+	if json.Unmarshal(content, &blocks) != nil {
+		return content
+	}
+	for i := range blocks {
+		if blocks[i].Type == conversation.BlockTypeToolUse && blocks[i].Status == from {
+			blocks[i].Status = to
+		}
+	}
+	out, err := json.Marshal(blocks)
+	if err != nil {
+		return content
+	}
+	return out
+}
+
+func (s *loadedStateFlowStore) TransitionTurnStatus(id, from, to string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	turn, ok := s.allTurns[id]
+	if !ok || turn.Status != from {
+		return false, nil
+	}
+	s.updateTurnLocked(id, func(t *store.Turn) {
+		t.Status = to
+		if to == store.TurnStatusInterrupted {
+			t.Content = rewriteToolStatus(t.Content, conversation.StatusAccepted, conversation.StatusInterrupted)
+		}
+	})
+	return true, nil
+}
+
+// updateTurnLocked applies update to both copies of turn id and stamps
+// UpdatedAt, as every store write does.
+func (s *loadedStateFlowStore) updateTurnLocked(id string, update func(*store.Turn)) {
+	now := time.Now().UnixMilli()
+	if turn, ok := s.allTurns[id]; ok {
+		update(turn)
+		turn.UpdatedAt = now
+	}
+	for convID, turns := range s.turns {
+		for i := range turns {
+			if turns[i].ID == id {
+				update(&s.turns[convID][i])
+				s.turns[convID][i].UpdatedAt = now
+			}
+		}
+	}
 }
 
 // jsonContentEqual mirrors the store's JSONB comparison.
@@ -311,6 +427,7 @@ func (s *loadedStateFlowStore) ClaimStaleStreamingTurn(id string, staleAfterMill
 		}
 		turns[idx].Sequence = free
 		turns[idx].Status = store.TurnStatusInterrupted
+		turns[idx].Content = rewriteToolStatus(turns[idx].Content, conversation.StatusAccepted, conversation.StatusInterrupted)
 		slices.SortFunc(turns, func(a, b store.Turn) int { return a.Sequence - b.Sequence })
 		for i := range turns {
 			cp := turns[i]
@@ -365,7 +482,11 @@ func (s *loadedStateFlowStore) ReleaseStreamingTurnClaim(id string) error {
 		for i := range turns {
 			if turns[i].ID == id && turns[i].Status == store.TurnStatusInterrupted {
 				s.turns[convID][i].Status = store.TurnStatusStreaming
+				s.turns[convID][i].UpdatedAt = 0
+				s.turns[convID][i].Content = rewriteToolStatus(s.turns[convID][i].Content, conversation.StatusInterrupted, conversation.StatusAccepted)
 				s.allTurns[id].Status = store.TurnStatusStreaming
+				s.allTurns[id].UpdatedAt = 0
+				s.allTurns[id].Content = s.turns[convID][i].Content
 			}
 		}
 	}

@@ -102,6 +102,7 @@ func (b *LLM) chatHopParams(params schemas.ChatParameters, name schemas.ModelPro
 	cfg = b.configForHop(cfg, name, model)
 	params.MaxCompletionTokens = maxTokensParam(cfg)
 	params.Reasoning = b.chatReasoningFor(name, cfg)
+	params.ServiceTier = b.serviceTierFor(name, cfg)
 	return &params
 }
 
@@ -110,7 +111,17 @@ func (b *LLM) responsesHopParams(params schemas.ResponsesParameters, name schema
 	cfg = b.configForHop(cfg, name, model)
 	params.MaxOutputTokens = maxTokensParam(cfg)
 	params.Reasoning = b.responsesReasoningFor(name, cfg)
+	params.ServiceTier = b.serviceTierFor(name, cfg)
 	return &params
+}
+
+// serviceTierFor returns the requested processing tier for an OpenAI hop.
+// Other providers define their own tier values, so they get none.
+func (b *LLM) serviceTierFor(name schemas.ModelProvider, cfg llm.LanguageModelConfig) *schemas.BifrostServiceTier {
+	if cfg.ServiceTier == "" || b.baseProvider(name) != schemas.OpenAI {
+		return nil
+	}
+	return new(schemas.BifrostServiceTier(cfg.ServiceTier))
 }
 
 // configForHop returns cfg for model on the provider registered as name, with
@@ -121,7 +132,9 @@ func (b *LLM) responsesHopParams(params schemas.ResponsesParameters, name schema
 func (b *LLM) configForHop(cfg llm.LanguageModelConfig, name schemas.ModelProvider, model string) llm.LanguageModelConfig {
 	cfg.Model = model
 	if entry := b.registration(name); entry != nil && entry.outputTokenLimit > 0 {
-		cfg.MaxGeneratedTokens = min(cfg.MaxGeneratedTokens, entry.outputTokenLimit)
+		if cfg.MaxGeneratedTokens <= 0 || entry.outputTokenLimit < cfg.MaxGeneratedTokens {
+			cfg.MaxGeneratedTokens = entry.outputTokenLimit
+		}
 	}
 	cfg.MaxGeneratedTokens = clampToModelOutputLimit(b.baseProvider(name), model, cfg.MaxGeneratedTokens)
 	return cfg
@@ -129,8 +142,12 @@ func (b *LLM) configForHop(cfg llm.LanguageModelConfig, name schemas.ModelProvid
 
 // clampToModelOutputLimit lowers requested to model's max output tokens.
 // Bifrost sends max tokens as given and the provider rejects a value above the
-// model's limit. Models without a known limit keep requested.
+// model's limit. Non-positive values stay 0 (unlimited) and models without a
+// known limit keep requested.
 func clampToModelOutputLimit(provider schemas.ModelProvider, model string, requested int) int {
+	if requested <= 0 {
+		return 0
+	}
 	return min(requested, providerutils.GetMaxOutputTokensOrDefault(provider, model, requested))
 }
 

@@ -4,7 +4,10 @@
 import {combineReducers, Dispatch, Store, UnknownAction} from 'redux';
 import {GlobalState} from '@mattermost/types/store';
 
+import {agentDMOpenChat} from './agent_dm_open_chat';
+import {agentDMRawView} from './agent_dm_view';
 import {makeCallsPostButtonClickedHandler} from './calls_button';
+import {dictationAvailability} from './dictation/availability';
 import {getCustomPrompts as fetchCustomPromptsAPI, getCustomPromptPins} from './client';
 import {licenseAllows} from './license';
 import manifest from './manifest';
@@ -35,6 +38,9 @@ export async function setupRedux(registry: any, store: WebappStore) {
         customPrompts,
         pinnedPromptIds,
         showCustomPromptsModal,
+        agentDMRawView,
+        agentDMOpenChat,
+        dictationAvailability,
     });
     registry.registerReducer(reducer);
 
@@ -132,6 +138,9 @@ export const AIThreadsReceived = 'AI_THREADS_RECEIVED';
 export const AIThreadsFailed = 'AI_THREADS_FAILED';
 export const AIThreadTitleSet = 'AI_THREAD_TITLE_SET';
 
+// An archive takes the chat out of the list at once; a failed archive puts it back.
+export const AIThreadRemoved = 'AI_THREAD_REMOVED';
+
 export interface AIThreadsState {
 
     // null until the first successful load.
@@ -180,6 +189,8 @@ export function aiThreads(state: AIThreadsState = initialAIThreadsState, action:
             threads: state.threads?.map((t) => (t.id === action.conversationId ? {...t, title: action.title} : t)) ?? null,
             titles: state.loading ? {...state.titles, [action.conversationId]: action.title} : state.titles,
         };
+    case AIThreadRemoved:
+        return {...state, threads: state.threads?.filter((t) => t.id !== action.conversationId) ?? null};
     default:
         return state;
     }

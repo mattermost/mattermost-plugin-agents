@@ -2,7 +2,7 @@
 
 An LLM service connects Agents to a model provider: credentials, default model, token limits, fallback, and structured output. Several agents can share one service.
 
-To add a service, go to **System Console > Plugins > Agents** and select **Add an AI Service**. Free and Professional licenses allow one service. Enterprise and above allow several. Provider-specific fields are in [Provider configuration](providers.md).
+To add a service, go to **Agents > Settings > AI services** and select **Add an AI Service**. Free and Professional licenses allow one service. Enterprise and above allow several. Provider-specific fields are in [Provider configuration](providers.md).
 
 ## Service settings
 
@@ -10,37 +10,27 @@ To add a service, go to **System Console > Plugins > Agents** and select **Add a
 |---|---|
 | **Service name** | A label that appears in the service list and in the agent editor's **AI Service** menu. |
 | **Service type** | OpenAI, Anthropic, Google Gemini, Google Vertex AI, AWS Bedrock, OpenAI Compatible, Azure, Cohere, Cohere North, or Mistral. The list also shows Scale AI and asksage (Experimental), but this version of the plugin can't create a connection for either. Agents on Scale AI show as active but every request fails, and agents on asksage show **Inactive**. Use one of the others. |
-| Credentials and endpoint | Differ by type. See the [required settings](#required-settings-by-type). |
+| Credentials and endpoint | Differ by type. See [Provider configuration](providers.md). |
 | **Default model** | The model agents on this service use unless the agent sets its own. For most types the field offers a live list from the provider, and you can type a custom name. |
 | **Input token limit** | Maximum tokens sent to the model per request. |
-| **Output token limit** | Maximum tokens the model may generate per response. When unset, Mattermost requests 8192. |
+| **Output token limit** | Maximum tokens the model may generate per response. At `0`, Mattermost imposes no explicit cap and uses the provider's model limit. |
 | **Streaming Timeout Seconds** | Timeout for streaming responses. Shown for OpenAI, OpenAI Compatible, Azure, Cohere, Cohere North, and Mistral. When unset, Mattermost uses 5 minutes. |
 | **Use Responses API** | OpenAI Compatible and Azure only. See [Responses API](#responses-api). |
 | **Fallback Service** | Another service to use when this one fails. Default is **No fallback**. Needs Enterprise Advanced. |
 | **Structured output** | How JSON-schema requests are fulfilled. See [Structured output](#structured-output). |
 
-A service is valid only when its required settings are filled in. An agent that uses an invalid or deleted service is marked **Inactive** on the Agents page.
-
-### Required settings by type
-
-| Type | Required |
-|---|---|
-| OpenAI | API key |
-| OpenAI Compatible | API URL (API key is optional) |
-| Anthropic | API key |
-| Google Gemini | API key |
-| Google Vertex AI | GCP Project ID, GCP Region (credentials optional) |
-| AWS Bedrock | AWS Region (credentials optional) |
-| Azure | API key, API URL |
-| Cohere | API key |
-| Cohere North | North instance URL, Service token |
-| Mistral | API key |
+A service is valid only when its required provider fields are filled in (see [Provider configuration](providers.md)). An agent that uses an invalid or deleted service is marked **Inactive** on the Agents page.
 
 ## Token limits
 
-**Input token limit** is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost does no client-side trimming and the provider rejects oversized requests.
+**Input token limit** (`tokenLimit`) is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost does no client-side trimming and the provider rejects oversized requests.
 
-For models whose limits the provider reports, Mattermost fills in the input and output limits, disables the fields, and shows **Auto-detected from provider**. The two limits are detected separately, so one can be automatic while the other stays editable. For an unknown or custom model, the fields are editable, and Mattermost uses the values you save. If you switch back from an auto-detected model to a custom one, Mattermost restores your earlier manual values.
+**Output token limit** (`outputTokenLimit`) caps generated tokens per response. At `0`, Mattermost imposes no explicit cap: most providers omit the output limit parameter so the provider's default applies, while Anthropic (and Bedrock Claude models), which require `max_tokens`, use the model's ceiling. When a fallback service is set to `0` behind a primary service with a positive limit, the fallback inherits the primary's request cap, clamped to the fallback model's ceiling when Bifrost knows it; set an explicit fallback limit when targeting a model whose ceiling is unknown.
+
+For models whose limits the provider reports (including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`), Mattermost detects and fills in the input and output limits automatically:
+
+- In the UI, detected fields are filled in, disabled, and marked **Auto-detected from provider**. The two limits are detected separately, so one can be automatic while the other stays editable. For an unknown or custom model, the fields are editable, and Mattermost uses the values you save. If you switch back from an auto-detected model to a custom one, Mattermost restores your earlier manual values.
+- At runtime, when a service is configured with `tokenLimit` or `outputTokenLimit` left at `0` (for example through the admin API or Terraform), or when an agent overrides the service's default model with a different model, the server lazily queries the provider's model list once per service client and applies any reported limits for that model. If the provider does not report a limit or is unreachable, Mattermost falls back to the service's configured limit (`0` when unset).
 
 ## Responses API
 

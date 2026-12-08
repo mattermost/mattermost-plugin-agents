@@ -23,13 +23,13 @@ An agent runs tools in one of two modes. The mode is a setting on the agent, not
 
 Admins set a policy for each tool on the **Tools** tab of the MCP settings. The agent's tool grants decide what the agent may use. They never change the policy.
 
-| Policy (System Console label) | Stored value | Behavior |
+| Policy (Agents settings label) | Stored value | Behavior |
 |---|---|---|
 | **Ask Every Time** | `ask` | The initiator must accept every call, in direct messages and channels. |
 | **Auto Run (DM)** | `auto_run_in_dm` | Runs without a prompt in a direct message with the agent. In channels it asks. |
 | **Auto Run (Everywhere)** | `auto_run_everywhere` | Runs without a prompt in direct messages and channels. |
 
-A tool with no stored setting is enabled and set to `ask`. Tools are off in channels unless an admin turns on **Enable Channel Mention Tool Calling**, which is experimental. See [Control agents in channels](channel_settings.md). Per call, the server decides like this:
+A tool with no stored setting is enabled and set to `ask`, except for curated read-only defaults (Mattermost, Atlassian, and Figma) and per-tool defaults declared by plugin-registered servers at Enterprise and above. Tools are off in channels unless an admin turns on **Enable Channel Mention Tool Calling**, which is experimental. See [Control agents in channels](channel_settings.md). Per call, the server decides like this:
 
 | Conversation | Policy `ask` | Policy `auto_run_in_dm` | Policy `auto_run_everywhere` |
 |---|---|---|---|
@@ -41,7 +41,7 @@ Some tools have no policy:
 - `search_tools` and `load_tool`, the dynamic loading helpers, always run without approval.
 - The built-in `CreateFile` tool always runs without approval, because it only attaches a file to the agent's own reply. `wait_for_async_work`, which schedules the agent's own follow-up, does too.
 - `AskUserQuestion` always waits for the user's answer.
-- The built-in web search tool (Brave, Google, or SearXNG) always asks. Native provider web search runs inside the provider, so it has no approval card.
+- The built-in web search tool (Brave or SearXNG) always asks. Native provider web search runs inside the provider, so it has no approval card.
 
 ### Choose a policy
 

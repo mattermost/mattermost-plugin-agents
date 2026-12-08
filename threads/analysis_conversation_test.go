@@ -17,6 +17,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	mmapimocks "github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -106,12 +107,25 @@ func setupTest(t *testing.T) testSetup {
 	err = s.RunMigrations()
 	require.NoError(t, err)
 
+	// The plugin store shares Mattermost's database; listing conversations
+	// reads its Posts table.
+	_, err = db.Exec(`CREATE TABLE Posts (Id VARCHAR(26) PRIMARY KEY, DeleteAt BIGINT NOT NULL DEFAULT 0)`)
+	require.NoError(t, err)
+
 	p, err := llm.NewPrompts(prompts.PromptsFolder)
 	require.NoError(t, err)
 
 	bots := &testBotLookup{botUserIDs: map[string]bool{}}
-	svc := conversation.NewService(s, p, nil, bots)
+	svc := conversation.NewService(s, p, livePostClient{}, bots)
 	return testSetup{convService: svc, store: s, prompts: p}
+}
+
+type livePostClient struct {
+	mmapi.Client
+}
+
+func (livePostClient) GetPost(postID string) (*model.Post, error) {
+	return &model.Post{Id: postID}, nil
 }
 
 // setupMockThread sets up a mock client that returns thread data for a given post ID.

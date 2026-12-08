@@ -24,7 +24,7 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
 
-	conv, err := a.conversationStore.GetConversation(conversationID)
+	conv, err := a.getReadableConversation(conversationID)
 	if err != nil {
 		if errors.Is(err, store.ErrConversationNotFound) {
 			c.AbortWithError(http.StatusNotFound, fmt.Errorf("conversation not found"))
@@ -55,7 +55,8 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 	enableVision, maxFileSize := a.attachmentConfigForBot(conv.BotID)
 	llmCtx := a.buildContextForConversation(c.Request.Context(), userID, conv)
 	req, err := conversation.AssembleRequest(conv, turns, llmCtx, a.mmClient, enableVision, maxFileSize, conversation.BuildOptions{
-		SessionID: auth.SessionIDFromContext(c.Request.Context()),
+		SessionID:       auth.SessionIDFromContext(c.Request.Context()),
+		PostBatchGetter: a.postBatchGetter(),
 	})
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to build composition: %w", err))

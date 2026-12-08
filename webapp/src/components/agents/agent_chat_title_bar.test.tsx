@@ -15,11 +15,13 @@ import {aiThreads} from '@/redux';
 import AgentChatTitleBar from './agent_chat_title_bar';
 
 const mockRename = jest.fn();
+const mockArchive = jest.fn();
 const mockGetConversation = jest.fn();
 const mockGetThreads = jest.fn();
 const mockGetTools = jest.fn();
 jest.mock('@/client', () => ({
     renameConversation: (...args: unknown[]) => mockRename(...args),
+    archiveConversation: (...args: unknown[]) => mockArchive(...args),
     getConversation: (...args: unknown[]) => mockGetConversation(...args),
     getProfilePictureUrl: (id: string) => `/users/${id}/image`,
     getAIThreads: () => mockGetThreads(),
@@ -180,8 +182,8 @@ describe('AgentChatTitleBar', () => {
     test.each([
         {name: 'new chat, no edit access', props: {}, expected: ['Recent chats', 'View all agents']},
         {name: 'new chat, can edit', props: {onOpenSettings: jest.fn()}, expected: ['Recent chats', 'Agent settings', 'View all agents']},
-        {name: 'open chat, no edit access', props: {rootId: 'root1'}, expected: ['Recent chats', 'New chat', 'Rename chat', 'View all agents']},
-        {name: 'open chat, can edit', props: {rootId: 'root1', onOpenSettings: jest.fn()}, expected: ['Recent chats', 'New chat', 'Rename chat', 'Agent settings', 'View all agents']},
+        {name: 'open chat, no edit access', props: {rootId: 'root1'}, expected: ['Recent chats', 'New chat', 'Rename chat', 'Archive chat', 'View all agents']},
+        {name: 'open chat, can edit', props: {rootId: 'root1', onOpenSettings: jest.fn()}, expected: ['Recent chats', 'New chat', 'Rename chat', 'Archive chat', 'Agent settings', 'View all agents']},
     ])('name menu items, chats in a submenu: $name', async ({props, expected}) => {
         renderHeader(props);
         await openActions();
@@ -213,7 +215,7 @@ describe('AgentChatTitleBar', () => {
         await waitFor(() => expect(mockGetThreads).toHaveBeenCalled());
         openMenu();
         expect(screen.queryByRole('menuitem', {name: 'Recent chats'})).toBeNull();
-        expect(menuItems()).toEqual(['New chat', 'Rename chat', 'View all agents']);
+        expect(menuItems()).toEqual(['New chat', 'Rename chat', 'Archive chat', 'View all agents']);
     });
 
     test('name menu opens with the keyboard-reachable button and Escape returns focus', async () => {
@@ -266,17 +268,19 @@ describe('AgentChatTitleBar', () => {
     test.each([
         {name: 'confirmed thread', reply: true, disabled: false},
         {name: 'thread without a known conversation id', reply: false, disabled: true},
-    ])('name menu Rename enabled state: $name', ({reply, disabled}) => {
+    ])('name menu Rename and Archive enabled state: $name', ({reply, disabled}) => {
         renderHeader({rootId: 'root1'}, reply);
         openMenu();
-        expect((screen.getByRole('menuitem', {name: 'Rename chat'}) as HTMLButtonElement).disabled).toBe(disabled);
+        for (const name of ['Rename chat', 'Archive chat']) {
+            expect((screen.getByRole('menuitem', {name}) as HTMLButtonElement).disabled).toBe(disabled);
+        }
     });
 
     test.each([
         {name: 'listed in this agent\'s DM, no bot post in the store', rootId: 'listed-root', disabled: false},
         {name: 'listed only outside this agent\'s DM', rootId: 'foreign-root', disabled: true},
         {name: 'not listed at all', rootId: 'unlisted-root', disabled: true},
-    ])('Rename falls back to the thread list id: $name', async ({rootId, disabled}) => {
+    ])('Rename and Archive fall back to the thread list id: $name', async ({rootId, disabled}) => {
         renderHeader({rootId}, false);
         await waitFor(() => expect(mockGetThreads).toHaveBeenCalled());
         await waitFor(() => {
@@ -284,9 +288,10 @@ describe('AgentChatTitleBar', () => {
             const item = screen.getByRole('menuitem', {name: 'Rename chat'}) as HTMLButtonElement;
             expect(item.disabled).toBe(disabled);
         });
+        expect((screen.getByRole('menuitem', {name: 'Archive chat'}) as HTMLButtonElement).disabled).toBe(disabled);
     });
 
-    test('name menu New chat calls onNewChat; Rename opens its dialog', async () => {
+    test('name menu New chat calls onNewChat; Rename and Archive open their dialogs', async () => {
         const {onNewChat} = renderHeader({rootId: 'root1'});
         openMenu();
         await clickItem('New chat');
@@ -297,6 +302,34 @@ describe('AgentChatTitleBar', () => {
         expect(await screen.findByLabelText('Chat name')).toBeTruthy();
         fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
         await waitFor(() => expect(screen.queryByLabelText('Chat name')).toBeNull());
+
+        fireEvent.click(screen.getByTestId('agent-chat-menu-button'));
+        await clickItem('Archive chat');
+        expect(await screen.findByRole('button', {name: 'Archive'})).toBeTruthy();
+        expect(mockArchive).not.toHaveBeenCalled();
+    });
+
+    test('the product chat does not list All agent chats even when a handler is passed', async () => {
+        renderHeader({rootId: 'root1', onShowAllChats: jest.fn()});
+        await waitFor(() => expect(mockGetThreads).toHaveBeenCalled());
+        fireEvent.click(screen.getByTestId('agent-chat-menu-button'));
+        await waitFor(() => expect(menuItems()).toContain('Recent chats'));
+        expect(screen.queryByRole('menuitem', {name: 'All agent chats'})).toBeNull();
+    });
+
+    test.each([
+        {name: 'a new RHS chat', props: {surface: 'rhs' as const}},
+        {name: 'an established RHS chat', props: {surface: 'rhs' as const, rootId: 'root1'}},
+    ])('$name lists All agent chats under Recent chats and runs the history handler', async ({props}) => {
+        const onShowAllChats = jest.fn();
+        renderHeader({...props, onShowAllChats});
+        await waitFor(() => expect(mockGetThreads).toHaveBeenCalled());
+        fireEvent.click(screen.getByTestId('bot-selector-rhs'));
+        await waitFor(() => expect(menuItems()).toContain('All agent chats'));
+        const items = menuItems();
+        expect(items.indexOf('All agent chats')).toBe(items.indexOf('Recent chats') + 1);
+        await clickItem('All agent chats');
+        expect(onShowAllChats).toHaveBeenCalledTimes(1);
     });
 
     test('name menu View all agents navigates to the all-agents view', async () => {
@@ -398,5 +431,31 @@ describe('AgentChatTitleBar', () => {
         expect(save.disabled).toBe(true);
         fireEvent.change(input, {target: {value: '   '}});
         expect(save.disabled).toBe(true);
+    });
+
+    test('archive asks for confirmation, archives and lands on a new chat', async () => {
+        mockArchive.mockResolvedValue({});
+        const {onNewChat} = renderHeader({rootId: 'root1'});
+        await openActions();
+        await clickItem('Archive chat');
+        expect(mockArchive).not.toHaveBeenCalled();
+
+        await act(async () => {
+            fireEvent.click(await screen.findByRole('button', {name: 'Archive'}));
+        });
+        expect(mockArchive).toHaveBeenCalledWith(CONVERSATION_ID);
+        expect(onNewChat).toHaveBeenCalledTimes(1);
+    });
+
+    test('archive failure shows an error and stays on the chat', async () => {
+        mockArchive.mockRejectedValue(new Error('500'));
+        const {onNewChat} = renderHeader({rootId: 'root1'});
+        await openActions();
+        await clickItem('Archive chat');
+        await act(async () => {
+            fireEvent.click(await screen.findByRole('button', {name: 'Archive'}));
+        });
+        expect(screen.getByRole('alert').textContent).toBe('Couldn\'t archive this chat. Try again.');
+        expect(onNewChat).not.toHaveBeenCalled();
     });
 });

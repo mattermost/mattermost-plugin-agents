@@ -113,6 +113,18 @@ func (m *mockConvServiceStore) GetConversation(id string) (*store.Conversation, 
 	return conv, nil
 }
 
+func (m *mockConvServiceStore) GetConversationIncludingArchived(id string) (*store.Conversation, error) {
+	return m.GetConversation(id)
+}
+
+func (m *mockConvServiceStore) GetLatestConversationByThreadBotUser(rootPostID, botID, userID string) (*store.Conversation, error) {
+	return m.GetConversationByThreadBotUser(rootPostID, botID, userID)
+}
+
+func (*mockConvServiceStore) RestoreConversation(_ string, _ int64) (*store.Conversation, error) {
+	return nil, store.ErrConversationNotFound
+}
+
 func (m *mockConvServiceStore) GetConversationByThreadBotUser(_, _, _ string) (*store.Conversation, error) {
 	return nil, store.ErrConversationNotFound
 }
@@ -174,6 +186,18 @@ func (m *mockConvServiceStore) CompareAndSwapTurnContent(id string, expected, co
 		}
 	}
 	return false, nil
+}
+
+func (m *mockConvServiceStore) CompareAndSwapTurnContentAndStatus(_ string, _ json.RawMessage, _ string, _ json.RawMessage, _ string) (bool, error) {
+	return true, nil
+}
+
+func (m *mockConvServiceStore) TouchStreamingTurn(_ string) (bool, error) {
+	return true, nil
+}
+
+func (m *mockConvServiceStore) TransitionTurnStatus(_, _, _ string) (bool, error) {
+	return true, nil
 }
 
 func (m *mockConvServiceStore) HeartbeatStreamingTurn(id string, content json.RawMessage) (bool, error) {

@@ -22,6 +22,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
+	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/files"
@@ -77,7 +78,8 @@ type Plugin struct {
 	autoreplyService     channelAutoReplyRefresher
 	configMigrated       bool
 
-	accessChecker *accesscontrol.Checker
+	accessChecker    *accesscontrol.Checker
+	dictationService *dictation.Service
 
 	// licenseChangeListeners re-apply license-dependent runtime state (active
 	// agents, embedding search, MCP connections) when the server license
@@ -549,6 +551,7 @@ func (p *Plugin) OnActivate() error {
 	)
 
 	convService := conversation.NewService(p.store, prompts, mmClient, bots)
+	convService.SetPostBatchGetter(dbClient)
 	conversationsService.SetConversationService(convService)
 	conversationsService.SetAutoReplySettings(autoreplyService)
 
@@ -644,6 +647,9 @@ func (p *Plugin) OnActivate() error {
 
 	apiService.SetConversationService(convService)
 
+	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)
+	apiService.SetDictationService(p.dictationService)
+
 	// Apply OpenTelemetry config now and re-apply on every config change so
 	// admins don't need to restart the plugin to switch modes.
 	p.applyTelemetryConfig()
@@ -691,6 +697,9 @@ func (p *Plugin) OnDeactivate() error {
 	// fail before bots is assigned, so guard against a nil registry.
 	if p.bots != nil {
 		p.bots.ShutdownServiceLLMs()
+	}
+	if p.dictationService != nil {
+		p.dictationService.Shutdown()
 	}
 
 	p.mcpLifecycle.close()
@@ -843,11 +852,12 @@ func (p *Plugin) MessageHasBeenDeleted(c *plugin.Context, post *model.Post) {
 			p.pluginAPI.Log.Error("Failed to delete post from vector database", "error", err)
 		}
 	}
-	if p.conversationsService != nil {
-		if err := p.conversationsService.DeleteConversationsForDeletedPost(post); err != nil {
-			p.pluginAPI.Log.Error("Failed to soft-delete conversations for deleted post", "error", err, "post_id", post.Id)
-		}
-	}
+	// Conversations of a deleted root post are left as they are: DeleteAt on
+	// LLM_Conversations means "archived by its owner", and every read, restore
+	// and list path hides a conversation whose root post is deleted
+	// (conversation.CheckRootPost). Keeping the rows mirrors Mattermost's own
+	// soft delete of posts, which keeps their content for compliance export
+	// and data retention to remove.
 }
 
 func (p *Plugin) RunDataRetention(nowTime, batchSize int64) (int64, error) {

@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {BotsHandler, SearchEnabledHandler} from './redux';
+import {AVAILABILITY_REFRESH_DEBOUNCE_MS, SetDictationAvailability} from './dictation/availability';
 import {LLMBot} from './bots';
 import {ChannelAccessLevel, UserAccessLevel} from './components/system_console/bot';
 
@@ -30,27 +31,14 @@ jest.mock('react-intl', () => ({
     }),
 }));
 
-// react-bootstrap and react-router-dom are webpack externals supplied by the
-// host webapp, so they are not installed here; the entrypoint's component tree
-// imports them at module load.
-jest.mock('react-bootstrap', () => ({OverlayTrigger: () => null, Tooltip: () => null}), {virtual: true});
-jest.mock('react-router-dom', () => ({
-    Link: () => null,
-    Redirect: () => null,
-    Route: () => null,
-    Switch: () => null,
-    useHistory: () => ({push: jest.fn()}),
-    useLocation: () => ({pathname: '/'}),
-    useParams: () => ({}),
-    useRouteMatch: () => ({url: '/'}),
-}), {virtual: true});
-
 // @/client is the real HTTP boundary; stub the calls initialize() makes.
 const mockGetAIBots = jest.fn();
 const mockSetSiteURL = jest.fn();
 const mockGetAIThreads = jest.fn();
+const mockGetDictationAvailability = jest.fn();
 jest.mock('@/client', () => ({
     getAIBots: (...args: unknown[]) => mockGetAIBots(...args),
+    getDictationAvailability: (...args: unknown[]) => mockGetDictationAvailability(...args),
     setSiteURL: (...args: unknown[]) => mockSetSiteURL(...args),
     getAIThreads: (...args: unknown[]) => mockGetAIThreads(...args),
     doReaction: jest.fn(),
@@ -81,8 +69,9 @@ const RECONNECT = 'reconnect';
 // Only the registry members initialize() calls unconditionally, plus the
 // channel-settings tab (its presence is what makes the bots cache load-bearing
 // for a synchronous shouldRender).
-function makeRegistry(websocketHandlers: WebSocketHandlers) {
+function makeRegistry(websocketHandlers: WebSocketHandlers, extra: Record<string, unknown> = {}) {
     return {
+        ...extra,
         registerReducer: jest.fn(),
         registerDesktopNotificationHook: jest.fn(),
         registerTranslations: jest.fn(),
@@ -94,6 +83,7 @@ function makeRegistry(websocketHandlers: WebSocketHandlers) {
         registerReconnectHandler: (handler: (msg: unknown) => void) => {
             websocketHandlers.set(RECONNECT, handler);
         },
+        registerPostEditorActionComponent: jest.fn(),
         registerWebSocketEventHandler: (event: string, handler: (msg: unknown) => void) => {
             websocketHandlers.set(event, handler);
         },
@@ -112,7 +102,7 @@ function makeStore(dispatch: jest.Mock, siteURL = 'http://localhost:8065', state
     };
 }
 
-async function initializePlugin(siteURL?: string, state?: Record<string, unknown>) {
+async function initializePlugin(siteURL?: string, extraRegistry: Record<string, unknown> = {}, state?: Record<string, unknown>) {
     const websocketHandlers: WebSocketHandlers = new Map();
     const dispatch = jest.fn();
 
@@ -121,9 +111,10 @@ async function initializePlugin(siteURL?: string, state?: Record<string, unknown
 
     // eslint-disable-next-line global-require
     const Plugin = require('./index').default;
-    await new Plugin().initialize(makeRegistry(websocketHandlers), makeStore(dispatch, siteURL, state));
+    const registry = makeRegistry(websocketHandlers, extraRegistry);
+    await new Plugin().initialize(registry, makeStore(dispatch, siteURL, state));
 
-    return {websocketHandlers, dispatch};
+    return {websocketHandlers, dispatch, registry};
 }
 
 // Lets the floating fetch promises inside initialize()/the handlers settle.
@@ -215,6 +206,115 @@ describe('bots cache websocket handlers', () => {
     });
 });
 
+describe('dictation', () => {
+    const available = {enabled: true, available: true, provider: 'openai', model: 'gpt-live-transcribe', transport: 'webrtc'};
+    const unlicensed = {enabled: true, available: false, provider: '', model: '', transport: 'webrtc', reason: 'license'};
+    const afterDebounce = async () => {
+        await new Promise((resolve) => setTimeout(resolve, AVAILABILITY_REFRESH_DEBOUNCE_MS + 50));
+        await flush();
+    };
+
+    beforeEach(() => {
+        jest.resetModules();
+        mockGetAIBots.mockReset();
+        mockGetAIBots.mockResolvedValue({bots: [], searchEnabled: false, allowUnsafeLinks: false});
+        mockGetDictationAvailability.mockReset();
+    });
+
+    test('registers the dictation button in every message box', async () => {
+        const {registry} = await initializePlugin();
+
+        // eslint-disable-next-line global-require
+        const DictationButton = require('./components/dictation/dictation_button').default;
+        expect(registry.registerPostEditorActionComponent).toHaveBeenCalledWith(DictationButton);
+    });
+
+    test.each([
+        ['config_changed'],
+        ['custom_mattermost-ai_dictation_availability_changed'],
+    ])('%s refreshes availability', async (event) => {
+        const {websocketHandlers, dispatch} = await initializePlugin();
+        mockGetDictationAvailability.mockResolvedValue(unlicensed);
+
+        fireWebSocketEvent(websocketHandlers, event);
+        await afterDebounce();
+
+        expect(dispatch).toHaveBeenCalledWith({type: SetDictationAvailability, availability: unlicensed});
+    });
+
+    test('the session-ended event reaches the session it names', async () => {
+        const {websocketHandlers} = await initializePlugin();
+
+        // eslint-disable-next-line global-require
+        const {onDictationSessionEnded} = require('./dictation/session_events');
+        const listener = jest.fn();
+        onDictationSessionEnded('session-1', listener);
+
+        fireWebSocketEvent(websocketHandlers, 'custom_mattermost-ai_dictation_session_ended', {data: {session_id: 'session-1', reason: 'duration_limit'}});
+        expect(listener).toHaveBeenCalledWith('duration_limit');
+    });
+
+    test('repeated availability-changed events from HA nodes refetch once', async () => {
+        const {websocketHandlers, dispatch} = await initializePlugin();
+        mockGetDictationAvailability.mockResolvedValue(unlicensed);
+
+        for (let i = 0; i < 3; i++) {
+            fireWebSocketEvent(websocketHandlers, 'custom_mattermost-ai_dictation_availability_changed');
+        }
+        await afterDebounce();
+
+        expect(mockGetDictationAvailability).toHaveBeenCalledTimes(1);
+        expect(dispatch).toHaveBeenCalledWith({type: SetDictationAvailability, availability: unlicensed});
+    });
+
+    test('a failed refresh hides the button instead of keeping a stale availability', async () => {
+        const {websocketHandlers, dispatch} = await initializePlugin();
+        mockGetDictationAvailability.mockResolvedValue(available);
+        fireWebSocketEvent(websocketHandlers, 'custom_mattermost-ai_dictation_availability_changed');
+        await afterDebounce();
+        expect(dispatch).toHaveBeenCalledWith({type: SetDictationAvailability, availability: available});
+        dispatch.mockClear();
+
+        mockGetDictationAvailability.mockRejectedValue(new Error('network'));
+        fireWebSocketEvent(websocketHandlers, 'custom_mattermost-ai_dictation_availability_changed');
+        await afterDebounce();
+
+        expect(dispatch).toHaveBeenCalledWith({type: SetDictationAvailability, availability: null});
+    });
+});
+
+describe('agent DM channel view', () => {
+    beforeEach(() => {
+        jest.resetModules();
+        mockGetAIBots.mockReset();
+        mockGetAIBots.mockResolvedValue({bots: [], searchEnabled: false, allowUnsafeLinks: false});
+    });
+
+    test.each([
+        ['registerSidebarChannelChildrenComponent, where its chats are listed', {registerChannelViewComponent: jest.fn()}],
+        ['registerChannelViewComponent', {registerSidebarChannelChildrenComponent: jest.fn()}],
+    ])('is not registered on a server without %s', async (_name, registry) => {
+        await initializePlugin('http://localhost:8065', registry);
+
+        expect(Object.values(registry).every((fn) => !fn.mock.calls.length)).toBe(true);
+    });
+
+    test('registers the agent DM view and its chats under the agent in the sidebar', async () => {
+        const registerChannelViewComponent = jest.fn();
+        const registerSidebarChannelChildrenComponent = jest.fn();
+        await initializePlugin('http://localhost:8065', {registerChannelViewComponent, registerSidebarChannelChildrenComponent});
+
+        // eslint-disable-next-line global-require
+        const {isAgentDMChannel} = require('./agent_dm_view');
+        // eslint-disable-next-line global-require
+        const AgentDMChannelView = require('./components/agents/agent_dm_channel_view').default;
+        // eslint-disable-next-line global-require
+        const AgentDMSidebarChats = require('./components/agents/agent_dm_sidebar_chats').default;
+        expect(registerChannelViewComponent).toHaveBeenCalledWith({matcher: isAgentDMChannel, component: AgentDMChannelView});
+        expect(registerSidebarChannelChildrenComponent).toHaveBeenCalledWith({matcher: isAgentDMChannel, component: AgentDMSidebarChats});
+    });
+});
+
 describe('agent thread list websocket handlers', () => {
     beforeEach(() => {
         jest.resetModules();
@@ -237,7 +337,7 @@ describe('agent thread list websocket handlers', () => {
             },
             'plugins-mattermost-ai': {aiThreads: {threads: [], loading: false, error: false, requestId: 0}, bots: []},
         };
-        const {websocketHandlers} = await initializePlugin('http://localhost:8065', state);
+        const {websocketHandlers} = await initializePlugin('http://localhost:8065', {}, state);
         await flush();
 
         jest.useFakeTimers();
