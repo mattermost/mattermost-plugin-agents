@@ -64,6 +64,7 @@ import AgentDMSidebarChats from './components/agents/agent_dm_sidebar_chats';
 import {isAgentDMChannel} from './agent_dm_view';
 import IconAI from './components/assets/icon_ai';
 import {licenseAllows} from './license';
+import {AGENTS_SEARCH_PRIORITY, syncSearchRegistration} from './search_registration';
 import DictationButton from './components/dictation/dictation_button';
 import {refreshDictationAvailability, scheduleDictationAvailabilityRefresh} from './dictation/availability';
 import {notifyDictationSessionEnded} from './dictation/session_events';
@@ -200,6 +201,7 @@ export default class Plugin {
             registry.registerReconnectHandler(() => {
                 clearGeneratingPosts();
                 agentThreadsSync.handleReconnect();
+                fetchAndStoreBots(store.dispatch).catch(() => { /* best effort */ });
                 refreshDictationAvailability(store.dispatch);
             });
         }
@@ -381,10 +383,11 @@ export default class Plugin {
         }
 
         if (registry.registerSearchComponents) {
-            registry.registerSearchComponents({
+            const registerSearch = (): string => registry.registerSearchComponents({
                 buttonComponent: SearchButton,
                 suggestionsComponent: () => null,
                 hintsComponent: SearchHints,
+                priority: AGENTS_SEARCH_PRIORITY,
                 action: async (searchTerms: string) => {
                     if (!licenseAllows(store.getState(), 'semantic_search')) {
                         return;
@@ -407,6 +410,11 @@ export default class Plugin {
                     }
                 },
             });
+            syncSearchRegistration(store, registerSearch, (id) => registry.unregisterComponent(id));
+
+            // Search availability comes from the bots response, so load it
+            // before the user first opens search.
+            fetchAndStoreBots(store.dispatch).catch(() => { /* best effort */ });
         }
 
         // Register Custom Prompts AI action menu item

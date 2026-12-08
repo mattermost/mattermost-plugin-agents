@@ -11,6 +11,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/api"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
@@ -93,7 +94,9 @@ func TestDictationAvailabilityChangePublishesWebsocketEvent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &Plugin{}
+			pluginAPI := &plugintest.API{}
+			pluginAPI.On("PublishWebSocketEvent", api.WebsocketEventBotsInvalidate, mock.Anything, mock.Anything).Maybe()
+			p := &Plugin{pluginAPI: pluginapi.NewClient(pluginAPI, nil)}
 			p.configuration.Update(enabledCfg)
 			license := &mutableLicense{level: enterprise.LevelEnterprise}
 			ws := &recordingPublisher{}
