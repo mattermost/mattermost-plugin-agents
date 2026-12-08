@@ -24,10 +24,10 @@ func IsRemoteServerOrigin(origin string) bool {
 //
 // Only Mattermost-curated READ-only tools are seeded, enabled with policy
 // auto_run_in_dm. Non-READ tools are intentionally not persisted here; tools
-// without config fall back to DefaultToolPolicy (ask, or auto_run_in_dm when
-// the server marks the tool read-only), enabled=true, until an admin
-// explicitly configures them. Servers that annotate their read tools with
-// readOnlyHint, such as GitHub's, need no seed.
+// without config fall back to DefaultToolPolicy (or the plugin's declared
+// default), enabled=true, until an admin explicitly configures them. Servers
+// that annotate their read tools with readOnlyHint, such as GitHub's, need no
+// seed.
 func SeedVettedToolConfigs(baseURL string) []ToolConfig {
 	if baseURL == EmbeddedClientKey {
 		return cloneToolConfigs(mattermostVettedToolConfigs)

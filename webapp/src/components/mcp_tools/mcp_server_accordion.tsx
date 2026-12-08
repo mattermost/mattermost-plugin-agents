@@ -39,6 +39,7 @@ export type MCPServerAccordionProps<TTool extends {name: string; readOnlyHint?: 
     totalToolCount: number;
     isSearchFiltered?: boolean;
     allToolsDescription: React.ReactNode;
+    allToolsActions?: React.ReactNode;
     getBulkToggleState: (tools: TTool[], scope: MCPBulkScope) => MCPBulkToggleState;
     renderBulkPolicy?: (tools: TTool[], scope: MCPBulkScope) => React.ReactNode;
     renderToolRow: (tool: TTool) => React.ReactNode;
@@ -59,6 +60,7 @@ function MCPServerAccordion<TTool extends {name: string; readOnlyHint?: boolean}
     totalToolCount,
     isSearchFiltered = false,
     allToolsDescription,
+    allToolsActions,
     getBulkToggleState,
     renderBulkPolicy,
     renderToolRow,
@@ -182,6 +184,7 @@ function MCPServerAccordion<TTool extends {name: string; readOnlyHint?: boolean}
                                             {allToolsDescription}
                                         </BulkDescription>
                                     </BulkLabel>
+                                    {allToolsActions}
                                     {renderBulkControls(tools, 'all')}
                                 </BulkRow>
                             )}

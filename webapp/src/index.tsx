@@ -62,8 +62,14 @@ import {shouldSuppressBotNotification} from './notifications';
 import AgentsTour from './components/tutorial/agents_tour';
 import AgentsHeaderSettings from './components/agents/agents_header_settings';
 import AgentsPage, {AGENTS_ROUTE} from './components/agents/agents_page';
+import AgentDMChannelView from './components/agents/agent_dm_channel_view';
+import AgentDMSidebarChats from './components/agents/agent_dm_sidebar_chats';
+import {isAgentDMChannel} from './agent_dm_view';
 import IconAI from './components/assets/icon_ai';
 import {licenseAllows} from './license';
+import DictationButton from './components/dictation/dictation_button';
+import {refreshDictationAvailability, scheduleDictationAvailabilityRefresh} from './dictation/availability';
+import {notifyDictationSessionEnded} from './dictation/session_events';
 
 type WebappStore = Store<GlobalState, UnknownAction>
 
@@ -200,6 +206,7 @@ export default class Plugin {
                 agentThreadsSync.handleReconnect();
                 resetChannelContextRequests();
                 store.dispatch({type: ChannelContextPostsCleared});
+                refreshDictationAvailability(store.dispatch);
             });
         }
 
@@ -230,7 +237,29 @@ export default class Plugin {
             fetchAndStoreBots(store.dispatch).catch(() => { /* best effort */ });
         };
 
-        registry.registerWebSocketEventHandler('config_changed', refreshRuntimeBotsCache);
+        // The plugin server announces dictation availability changes from plugin
+        // config and license changes itself, but not from server config changes,
+        // which can change the license level of a development server.
+        registry.registerWebSocketEventHandler('config_changed', () => {
+            refreshRuntimeBotsCache();
+            scheduleDictationAvailabilityRefresh(store.dispatch);
+        });
+
+        registry.registerWebSocketEventHandler('custom_mattermost-ai_dictation_availability_changed', () => {
+            scheduleDictationAvailabilityRefresh(store.dispatch);
+        });
+
+        // The server ended one of this user's dictation sessions.
+        registry.registerWebSocketEventHandler(
+            'custom_mattermost-ai_dictation_session_ended',
+            (msg: PluginWebSocketMessage<{session_id?: unknown; reason?: unknown}>) => {
+                notifyDictationSessionEnded(msg.data?.session_id, msg.data?.reason);
+            },
+        );
+
+        if (registry.registerPostEditorActionComponent) {
+            registry.registerPostEditorActionComponent(DictationButton);
+        }
 
         // Agent CRUD refreshes server-side bot cache but does not emit config_changed; mirror that refresh so RHS dropdown updates.
         registry.registerWebSocketEventHandler('custom_mattermost-ai_bots_invalidate', refreshRuntimeBotsCache);
@@ -356,6 +385,19 @@ export default class Plugin {
                 () => null,
                 AgentsHeaderSettings,
             );
+        }
+
+        // An agent's DM in the Channels app shows the agent chat, and its recent chats nest under its
+        // sidebar item. The chat view has no chat list of its own, so it needs both APIs; servers
+        // without them keep the plain DM.
+        if (registry.registerChannelViewComponent && registry.registerSidebarChannelChildrenComponent) {
+            registry.registerChannelViewComponent({matcher: isAgentDMChannel, component: AgentDMChannelView});
+            registry.registerSidebarChannelChildrenComponent({matcher: isAgentDMChannel, component: AgentDMSidebarChats});
+
+            // The matchers read the bots list: load it before the first agent DM opens.
+            if (!registry.registerChannelSettingsTab) {
+                fetchAndStoreBots(store.dispatch).catch(() => { /* best effort */ });
+            }
         }
 
         if (registry.registerSearchComponents) {

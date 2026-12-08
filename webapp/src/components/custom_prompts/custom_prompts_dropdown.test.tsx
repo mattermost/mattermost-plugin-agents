@@ -33,6 +33,7 @@ jest.mock('@/client', () => ({
 jest.mock('@/redux', () => ({
     fetchCustomPrompts: () => ({type: 'FETCH_CUSTOM_PROMPTS'}),
     fetchPinnedPromptIds: () => ({type: 'FETCH_PINNED_PROMPT_IDS'}),
+    ShowCustomPromptsModalHandler: 'SHOW_CUSTOM_PROMPTS_MODAL',
 }));
 
 jest.mock('@/components/bot_selector', () => ({
@@ -85,5 +86,17 @@ describe('CustomPromptsDropdown', () => {
 
         fireEvent.click(item);
         await waitFor(() => expect(updateText).toHaveBeenCalledWith('Summarize this channel'));
+    });
+
+    test('renders disabled empty state and Manage skills action', () => {
+        mockPluginState = {customPrompts: [], pinnedPromptIds: []};
+        mockDispatch.mockClear();
+        renderDropdown();
+
+        const emptyItem = screen.getByRole('menuitem', {name: 'No skills yet'}) as HTMLButtonElement;
+        expect(emptyItem.disabled).toBe(true);
+
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Manage skills'}));
+        expect(mockDispatch).toHaveBeenCalledWith({type: 'SHOW_CUSTOM_PROMPTS_MODAL', show: true});
     });
 });

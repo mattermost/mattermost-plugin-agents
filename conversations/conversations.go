@@ -259,7 +259,10 @@ func (c *Conversations) processDMRequest(
 	completionReq, err := c.convService.BuildCompletionRequest(
 		conv,
 		llmCtx,
-		conversation.BuildOptions{SessionID: auth.SessionIDFromContext(ctx)},
+		conversation.BuildOptions{
+			SessionID:      auth.SessionIDFromContext(ctx),
+			ResponsePostID: llmCtx.ResponsePostID,
+		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build completion request: %w", err)

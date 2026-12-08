@@ -88,6 +88,10 @@ const (
 	AuditEventDeleteServicePolicy = "deleteServiceAccessPolicy"
 	AuditEventPutMCPPolicy        = "putMCPAccessPolicy"
 	AuditEventDeleteMCPPolicy     = "deleteMCPAccessPolicy"
+
+	// Dictation: minting a provider session billed to the organization.
+	AuditEventCreateDictationSession = "createDictationSession"
+	AuditEventEndDictationSession    = "endDictationSession"
 )
 
 // handlerFuncName returns the fully-qualified function name of h, which is
@@ -170,5 +174,9 @@ func buildAuditEventRegistry(a *API) map[string]string {
 		handlerFuncName(a.handleDeleteServicePolicy): AuditEventDeleteServicePolicy,
 		handlerFuncName(a.handlePutMCPPolicy):        AuditEventPutMCPPolicy,
 		handlerFuncName(a.handleDeleteMCPPolicy):     AuditEventDeleteMCPPolicy,
+
+		// Dictation.
+		handlerFuncName(a.handleCreateDictationSession): AuditEventCreateDictationSession,
+		handlerFuncName(a.handleEndDictationSession):    AuditEventEndDictationSession,
 	}
 }
