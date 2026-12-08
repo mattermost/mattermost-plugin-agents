@@ -65,6 +65,7 @@ const MCPToolsViewer = ({mcpConfig, onConfigChange, toolsData, toolsError, onRef
     const readOnly = useSettingsReadOnly();
     const [loading, setLoading] = useState(false);
     const [clearing, setClearing] = useState(false);
+    const [savingPluginIDs, setSavingPluginIDs] = useState<Set<string>>(() => new Set());
     const [searchQuery, setSearchQuery] = useState('');
 
     // A failed action (clearing the cache, saving a plugin server). Load
@@ -232,12 +233,24 @@ const MCPToolsViewer = ({mcpConfig, onConfigChange, toolsData, toolsError, onRef
             }
 
             setError(null);
+            setSavingPluginIDs((prevIDs) => {
+                const next = new Set(prevIDs);
+                next.add(pluginID);
+                return next;
+            });
             updatePluginServer(pluginID, update).
                 then(() => onRefreshTools()).
                 catch((err) => {
                     setError(
                         err instanceof Error ? err.message : intl.formatMessage({id: 'mcp_tools.update_plugin_server_failed', defaultMessage: 'Failed to update plugin server'}),
                     );
+                }).
+                finally(() => {
+                    setSavingPluginIDs((prevIDs) => {
+                        const next = new Set(prevIDs);
+                        next.delete(pluginID);
+                        return next;
+                    });
                 });
             return;
         }
@@ -365,20 +378,24 @@ const MCPToolsViewer = ({mcpConfig, onConfigChange, toolsData, toolsError, onRef
             ) : null}
             noSearchResults={hasServers && searchQuery.trim() !== '' && filteredEntries.length === 0}
         >
-            {filteredEntries.map(({server, index, matchedTools, isFiltered}) => (
-                <MCPServerToolRow
+            {filteredEntries.map(({server, index, matchedTools, isFiltered}) => {
+                const pluginID = server.serverType === 'plugin' ? pluginIDFromServerOrigin(server.url) : '';
+                return (
+                    <MCPServerToolRow
 
-                    // Servers in a duplicate-endpoint conflict share a URL.
-                    key={`${index}:${server.name}:${server.url}`}
-                    server={server}
-                    serverConfig={findServerConfig(server)}
-                    onServerConfigChange={(updatedConfig) =>
-                        handleServerConfigChange(server, updatedConfig)
-                    }
-                    visibleTools={matchedTools}
-                    isSearchFiltered={isFiltered}
-                />
-            ))}
+                        // Servers in a duplicate-endpoint conflict share a URL.
+                        key={`${index}:${server.name}:${server.url}`}
+                        server={server}
+                        serverConfig={findServerConfig(server)}
+                        saving={Boolean(pluginID && savingPluginIDs.has(pluginID))}
+                        onServerConfigChange={(updatedConfig) =>
+                            handleServerConfigChange(server, updatedConfig)
+                        }
+                        visibleTools={matchedTools}
+                        isSearchFiltered={isFiltered}
+                    />
+                );
+            })}
         </MCPToolsBrowser>
     );
 };

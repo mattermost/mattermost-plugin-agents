@@ -59,7 +59,7 @@ func (s *fakeConvStore) CreateConversation(conv *store.Conversation) error {
 	if conv.RootPostID != nil {
 		for _, existing := range s.conversations {
 			if existing.RootPostID != nil && *existing.RootPostID == *conv.RootPostID &&
-				existing.BotID == conv.BotID && existing.DeleteAt == 0 {
+				existing.BotID == conv.BotID && existing.UserID == conv.UserID && existing.DeleteAt == 0 {
 				return store.ErrConversationConflict
 			}
 		}
@@ -1543,6 +1543,10 @@ func TestDMCompletionRequest_BuiltFromTurns(t *testing.T) {
 		RootId:    rootPostID,
 		Message:   "And what is 3+3?",
 	}
+	if env.mmClient.posts == nil {
+		env.mmClient.posts = map[string]*model.Post{}
+	}
+	env.mmClient.posts[post.Id] = post
 
 	convResult, err := env.conversations.CreateOrGetDMConversation(
 		env.botID,

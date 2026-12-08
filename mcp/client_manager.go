@@ -965,16 +965,23 @@ func (m *ClientManager) MCPServerIDByOrigin() map[string]string {
 	return cfg.ServerIDByOrigin()
 }
 
+func clonePluginServerConfig(cfg PluginServerConfig) PluginServerConfig {
+	cfg.DefaultToolPolicies = maps.Clone(cfg.DefaultToolPolicies)
+	cfg.ToolConfigs = slices.Clone(cfg.ToolConfigs)
+	return cfg
+}
+
 // RegisterPluginServer stores or overwrites a plugin-server registration.
 // Callers must ensure cfg.PluginID is non-empty. Identity-affecting changes
 // (name, path, enabled, registration) invalidate that origin immediately;
-// ToolConfigs and ExposeExternal alone do not.
+// ToolConfigs, DefaultToolPolicies, and ExposeExternal alone do not.
 func (m *ClientManager) RegisterPluginServer(cfg PluginServerConfig) {
-	m.updatePluginRegistry(cfg.PluginID, func() {
-		m.pluginServers[cfg.PluginID] = cfg
-		m.markPluginRegisteredLocked(cfg.PluginID)
+	cloned := clonePluginServerConfig(cfg)
+	m.updatePluginRegistry(cloned.PluginID, func() {
+		m.pluginServers[cloned.PluginID] = cloned
+		m.markPluginRegisteredLocked(cloned.PluginID)
 		m.mutatePersistedPluginRegistrations(func(registrations map[string]PluginServerConfig) {
-			registrations[cfg.PluginID] = cfg
+			registrations[cloned.PluginID] = cloned
 		})
 	})
 }
@@ -993,17 +1000,18 @@ func (m *ClientManager) UpdatePluginServerAdminFields(pluginID string, enabled b
 			return
 		}
 		updated.Enabled = enabled
-		updated.ToolConfigs = toolConfigs
+		updated.ToolConfigs = slices.Clone(toolConfigs)
 		m.pluginServers[pluginID] = updated
 	})
-	return updated, found
+	return clonePluginServerConfig(updated), found
 }
 
 // UpdatePluginServer replaces a live registration and preserves the
 // identity-change invalidation used by existing registry callers.
 func (m *ClientManager) UpdatePluginServer(cfg PluginServerConfig) {
-	m.updatePluginRegistry(cfg.PluginID, func() {
-		m.pluginServers[cfg.PluginID] = cfg
+	cloned := clonePluginServerConfig(cfg)
+	m.updatePluginRegistry(cloned.PluginID, func() {
+		m.pluginServers[cloned.PluginID] = cloned
 	})
 }
 
@@ -1093,7 +1101,7 @@ func (m *ClientManager) KnownPluginServers() []PluginServerConfig {
 	out := make([]PluginServerConfig, 0, len(m.pluginServers))
 	for pluginID, cfg := range m.pluginServers {
 		if m.pluginRegistered[pluginID] == 0 {
-			out = append(out, cfg)
+			out = append(out, clonePluginServerConfig(cfg))
 		}
 	}
 	slices.SortFunc(out, func(a, b PluginServerConfig) int {
@@ -1164,7 +1172,7 @@ func (m *ClientManager) ListPluginServers() []PluginServerConfig {
 		if m.pluginRegistered[cfg.PluginID] == 0 {
 			continue
 		}
-		out = append(out, cfg)
+		out = append(out, clonePluginServerConfig(cfg))
 	}
 	slices.SortFunc(out, func(a, b PluginServerConfig) int {
 		return cmp.Compare(a.PluginID, b.PluginID)
@@ -1177,7 +1185,10 @@ func (m *ClientManager) GetPluginServer(pluginID string) (PluginServerConfig, bo
 	m.pluginServersMu.RLock()
 	defer m.pluginServersMu.RUnlock()
 	cfg, ok := m.pluginServers[pluginID]
-	return cfg, ok
+	if !ok {
+		return PluginServerConfig{}, false
+	}
+	return clonePluginServerConfig(cfg), true
 }
 
 // IsPluginRegistered reports whether an entry is live: the source plugin
@@ -1271,11 +1282,12 @@ func (m *ClientManager) loadPersistedPluginRegistrationsLocked() (map[string]Plu
 }
 
 // ApplyPersistedPluginServerFields overlays admin-owned persisted fields
-// (Enabled, ToolConfigs, ID) onto a live registration. Name/Path/ExposeExternal
-// remain plugin-owned.
+// (Enabled, ToolConfigs, ID) onto a live registration. Name, Path,
+// ExposeExternal, and DefaultToolPolicies remain plugin-owned.
 func ApplyPersistedPluginServerFields(live, persisted PluginServerConfig) PluginServerConfig {
+	live = clonePluginServerConfig(live)
 	live.Enabled = persisted.Enabled
-	live.ToolConfigs = persisted.ToolConfigs
+	live.ToolConfigs = slices.Clone(persisted.ToolConfigs)
 	if persisted.ID != "" {
 		live.ID = persisted.ID
 	}

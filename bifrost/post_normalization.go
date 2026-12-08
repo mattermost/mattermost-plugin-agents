@@ -25,21 +25,57 @@ func isBlank(s string) bool {
 	return strings.TrimSpace(s) == ""
 }
 
+// wrapSystemReminder wraps a mid-conversation system message in the same
+// envelope Bifrost uses when inlining system reminders into user text.
+func wrapSystemReminder(text string) string {
+	return "<system-reminder>\n" + text + "\n</system-reminder>"
+}
+
 // normalizePosts removes what a hop with rules would reject from a
 // conversation, so the chat and Responses paths render the same valid history:
 // blank text, tool calls that cannot form a tool_use/tool_result pair, and,
 // for strict hops, reasoning without a provider signature. Posts left with
-// nothing to send are dropped. For strict hops, a tool round directly followed
-// by a user post (one that was stopped, awaited approval, or ended without an
-// answer) gets a placeholder answer, so roles keep alternating. The text of a
-// user post with files is checked by multimodalContent.
+// nothing to send are dropped. When midConversationSystem is false, any system
+// post after the first non-system post is wrapped as a <system-reminder> and
+// merged into the preceding user post when there is one (otherwise emitted as a
+// user post). For strict hops, a tool round directly followed by a user post or
+// mid-conversation system post gets a placeholder answer, so roles keep
+// alternating. The text of a user post with files is checked by
+// multimodalContent.
 func normalizePosts(posts []llm.Post, rules messageRules) []llm.Post {
 	normalized := make([]llm.Post, 0, len(posts))
+	seenNonSystem := false
 	for _, post := range posts {
 		switch post.Role {
 		case llm.PostRoleSystem:
 			if isBlank(post.Message) {
 				continue
+			}
+			if seenNonSystem {
+				if !rules.midConversationSystem {
+					reminder := wrapSystemReminder(post.Message)
+					if len(normalized) > 0 && normalized[len(normalized)-1].Role == llm.PostRoleUser {
+						prev := &normalized[len(normalized)-1]
+						if isBlank(prev.Message) {
+							prev.Message = reminder
+						} else {
+							prev.Message += "\n\n" + reminder
+						}
+						continue
+					}
+					if rules.strictMessages && len(normalized) > 0 {
+						if prev := normalized[len(normalized)-1]; prev.Role == llm.PostRoleBot && len(prev.ToolUse) > 0 {
+							normalized = append(normalized, llm.Post{Role: llm.PostRoleBot, Message: missingAnswerPlaceholder})
+						}
+					}
+					normalized = append(normalized, llm.Post{Role: llm.PostRoleUser, Message: reminder})
+					continue
+				}
+				if rules.strictMessages && len(normalized) > 0 {
+					if prev := normalized[len(normalized)-1]; prev.Role == llm.PostRoleBot && len(prev.ToolUse) > 0 {
+						normalized = append(normalized, llm.Post{Role: llm.PostRoleBot, Message: missingAnswerPlaceholder})
+					}
+				}
 			}
 		case llm.PostRoleUser:
 			if isBlank(post.Message) && len(post.Files) == 0 {
@@ -50,12 +86,14 @@ func normalizePosts(posts []llm.Post, rules messageRules) []llm.Post {
 					normalized = append(normalized, llm.Post{Role: llm.PostRoleBot, Message: missingAnswerPlaceholder})
 				}
 			}
+			seenNonSystem = true
 		case llm.PostRoleBot:
 			p, ok := normalizeBotPost(post, rules.strictMessages)
 			if !ok {
 				continue
 			}
 			post = p
+			seenNonSystem = true
 		}
 		normalized = append(normalized, post)
 	}
