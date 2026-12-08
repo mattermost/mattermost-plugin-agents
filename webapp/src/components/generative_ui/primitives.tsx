@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React, {useMemo} from 'react';
+import {useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
 import styled, {css} from 'styled-components';
 import {
@@ -12,6 +13,7 @@ import {
     OpenInNewIcon,
 } from '@mattermost/compass-icons/components';
 
+import {VisuallyHidden} from '@/components/visually_hidden';
 import {getLinkPolicy} from '@/selectors';
 import {linkRendering} from '@/utils/link_allowlist';
 
@@ -238,21 +240,50 @@ const StepIcon = ({status}: {status: StepStatus}) => {
     }
 };
 
-export const Steps = ({items}: {items: Array<{title: string; status: StepStatus; description?: string}>}) => (
-    <StepList>
-        {items.map((item, index) => (
-            <StepItem key={`${item.title}-${index}`}>
-                <StepIconWrapper $status={item.status}>
-                    <StepIcon status={item.status}/>
-                </StepIconWrapper>
-                <span>
-                    <StepTitle $status={item.status}>{item.title}</StepTitle>
-                    {item.description && <StepDescription>{item.description}</StepDescription>}
-                </span>
-            </StepItem>
-        ))}
-    </StepList>
-);
+const useStepStatusLabel = () => {
+    const intl = useIntl();
+    return (status: StepStatus): string => {
+        switch (status) {
+        case 'done':
+            return intl.formatMessage({defaultMessage: 'Done'});
+        case 'current':
+            return intl.formatMessage({defaultMessage: 'In progress'});
+        case 'todo':
+            return intl.formatMessage({defaultMessage: 'Not started'});
+        case 'blocked':
+            return intl.formatMessage({defaultMessage: 'Blocked'});
+        default: {
+            const unhandled: never = status;
+            return unhandled;
+        }
+        }
+    };
+};
+
+export const Steps = ({items}: {items: Array<{title: string; status: StepStatus; description?: string}>}) => {
+    const statusLabel = useStepStatusLabel();
+    return (
+        <StepList>
+            {items.map((item, index) => (
+                <StepItem key={`${item.title}-${index}`}>
+                    <StepIconWrapper
+                        $status={item.status}
+                        aria-hidden='true'
+                    >
+                        <StepIcon status={item.status}/>
+                    </StepIconWrapper>
+                    <span>
+                        <StepTitle $status={item.status}>
+                            <VisuallyHidden>{`${statusLabel(item.status)}: `}</VisuallyHidden>
+                            {item.title}
+                        </StepTitle>
+                        {item.description && <StepDescription>{item.description}</StepDescription>}
+                    </span>
+                </StepItem>
+            ))}
+        </StepList>
+    );
+};
 
 const ExternalLink = styled.a`
     display: inline-flex;

@@ -48,6 +48,21 @@ describe('splitGenerativeUI', () => {
     ];
 
     test.each(cases)('$name', ({message, expected}) => {
-        expect(splitGenerativeUI(message)).toEqual(expected);
+        expect(splitGenerativeUI(message)).toMatchObject(expected);
+    });
+
+    test.each(cases)('offsets of "$name" locate each segment in the message', ({message}) => {
+        for (const segment of splitGenerativeUI(message)) {
+            const range = message.slice(segment.start, segment.end);
+            if (segment.type === 'markdown') {
+                expect(range).toBe(segment.text);
+            } else {
+                expect(range).toMatch(/^(`{3,}|~{3,})openui/);
+                expect(range).toContain(segment.source);
+                if (segment.closed) {
+                    expect(range).toMatch(/\n(`{3,}|~{3,})$/);
+                }
+            }
+        }
     });
 });

@@ -657,6 +657,10 @@ func (p *Plugin) OnActivate() error {
 	p.applyTelemetryConfig()
 	p.configuration.RegisterUpdateListener(p.applyTelemetryConfig)
 
+	registerGenerativeUISwitchListener(&p.configuration, func() {
+		mmClient.PublishWebSocketEvent(api.WebsocketEventBotsInvalidate, map[string]any{}, &model.WebsocketBroadcast{})
+	})
+
 	// Keep only what we need
 	p.apiService = apiService
 	p.bots = bots

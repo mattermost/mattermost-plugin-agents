@@ -87,6 +87,6 @@ It requires two settings, and both must be on:
 
 The instructions ship as a [built-in skill](skills.md#let-agents-load-skills), so the agent also needs **Enable Tools** and **Enable skills** on. Only a one-line description is in the system prompt; the agent loads the full component reference (roughly 2,700 tokens) when it decides a reply should be visual, which takes one extra tool round. Like other skills, it is offered in direct messages, and in channels only when **Enable Channel Mention Tool Calling** is on. Replies render as UI only while generative UI is enabled for the agent that wrote them; otherwise the block shows as code.
 
-- Only the plugin's display components can render. Generated UI can't run scripts, load images, call tools, or submit data.
-- Links inside generated UI follow the agent link policy (**Render AI-generated links** and **Allowed Link Domains**): a link the policy rejects shows its destination as plain text.
+- Only the plugin's display components can render. Generated UI can't run scripts, load images, call tools, or submit data. An image in generated text shows its alt text instead.
+- Links inside generated UI follow the agent link policy (**Render AI-generated links** and **Allowed Link Domains**): a link the policy rejects shows its destination as plain text. A `Link` whose URL isn't an absolute `http`, `https`, or `mailto` URL shows only its label.
 - Clients that don't load the plugin webapp, such as the mobile apps, show the block as a code block. The agent is instructed to state the key takeaway in plain text before the block.
