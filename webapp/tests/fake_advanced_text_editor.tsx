@@ -12,8 +12,8 @@ export type FakeAdvancedTextEditorProps = {
     [prop: string]: unknown;
 };
 
-// The files the fake's file input received (its change handler stands in for the host's
-// FileUpload.handleChange), newest last.
+// The files the fake's file input received (used by the <12.3 LegacyAgentChatDropZone fallback tests),
+// newest last.
 export const fakeAdvancedTextEditorUploads: File[][] = [];
 
 // Every props object the fake rendered with, newest last.
