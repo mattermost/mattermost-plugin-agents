@@ -42,6 +42,23 @@ func MapServiceTypeToProvider(serviceType string) (schemas.ModelProvider, error)
 	}
 }
 
+// TranscriptionServiceTypes are the service types that can transcribe
+// recorded audio files (Meetings).
+var TranscriptionServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure}
+
+// RealtimeSessionServiceTypes are the service types whose realtime calls
+// (WebRTC SDP exchange, sideband and hangup) are supported for dictation.
+var RealtimeSessionServiceTypes = []string{llm.ServiceTypeOpenAI}
+
+// ProviderForServiceType maps serviceType to its Bifrost provider, returning
+// an error when serviceType is not one of allowed.
+func ProviderForServiceType(serviceType string, allowed []string) (schemas.ModelProvider, error) {
+	if !slices.Contains(allowed, serviceType) {
+		return "", fmt.Errorf("service type %q is not supported for this feature", serviceType)
+	}
+	return MapServiceTypeToProvider(serviceType)
+}
+
 // SupportsNativeTools reports whether the given service type can use provider
 // native tools (currently, web search). This gates both request-time filtering
 // and the effective-behavior checks used by built-in Mattermost tools so that
@@ -178,6 +195,7 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 	if err != nil {
 		return nil, err
 	}
+	model.limitResolver = newModelLimitResolver(serviceConfig)
 	return &ServiceClient{
 		model:            model,
 		serviceConfig:    serviceConfig,
@@ -193,6 +211,13 @@ func (c *ServiceClient) LLM() *LLM {
 // Shutdown releases the worker pool shared by LLM and every ForAgent result.
 func (c *ServiceClient) Shutdown() {
 	c.model.Shutdown()
+}
+
+// ModelTokenLimits holds resolved input and output token limits for a model.
+// Zero means the provider did not report that limit.
+type ModelTokenLimits struct {
+	InputTokenLimit  int
+	OutputTokenLimit int
 }
 
 // ForAgent returns an LLM that sends requests with the agent's model, native
@@ -211,6 +236,7 @@ func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 	agent := *c.model
 	if botConfig.Model != "" {
 		agent.defaultModel = botConfig.Model
+		agent.isModelOverride = botConfig.Model != c.serviceConfig.DefaultModel
 	}
 	agent.enabledNativeTools = nativeTools
 	agent.reasoningEnabled = botConfig.ReasoningEnabled
@@ -225,6 +251,7 @@ func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 func providerSettingsFromService(provider schemas.ModelProvider, svc llm.ServiceConfig) ProviderSettings {
 	return ProviderSettings{
 		Provider:              provider,
+		ServiceType:           svc.Type,
 		APIKey:                svc.APIKey,
 		APIURL:                normalizeServiceBaseURL(provider, svc),
 		OrgID:                 svc.OrgID,

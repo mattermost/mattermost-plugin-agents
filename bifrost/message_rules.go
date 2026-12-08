@@ -5,6 +5,8 @@ package bifrost
 
 import (
 	"github.com/maximhq/bifrost/core/schemas"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 )
 
 // messageRules are the message rules of one hop: one Bifrost registration
@@ -23,6 +25,12 @@ type messageRules struct {
 	// Bedrock models with cache points, which Bifrost turns the marker into;
 	// other providers reject the marker.
 	promptCaching bool
+	// midConversationSystem is set when Bifrost handles mid-conversation
+	// system messages for this hop (natively or via its own provider-specific
+	// inlining). When false, normalizePosts inlines them as <system-reminder>
+	// user text so endpoints such as OpenAI-compatible servers, North, Mistral,
+	// and Cohere never receive a native mid-conversation system role.
+	midConversationSystem bool
 }
 
 // messageRulesFor returns the rules for model on the provider registered as
@@ -31,14 +39,47 @@ func (b *LLM) messageRulesFor(name schemas.ModelProvider, model string, imageCou
 	base := b.baseProvider(name)
 	messagesAPI := messagesAPIProvider(base, model)
 	rules := messageRules{
-		imageDimensionLimit: maxImageDimension(messagesAPI, imageCount),
-		promptCaching:       base == schemas.Anthropic || (base == schemas.Bedrock && schemas.BedrockModelSupportsCachePoints(model)),
+		imageDimensionLimit:   maxImageDimension(messagesAPI, imageCount),
+		promptCaching:         base == schemas.Anthropic || (base == schemas.Bedrock && schemas.BedrockModelSupportsCachePoints(model)),
+		midConversationSystem: supportsMidConversationSystem(base, b.serviceTypeFor(name)),
 	}
 	switch messagesAPI {
 	case schemas.Anthropic, schemas.Bedrock, schemas.BedrockMantle:
 		rules.strictMessages = true
 	}
 	return rules
+}
+
+func (b *LLM) serviceTypeFor(name schemas.ModelProvider) string {
+	if entry := b.registration(name); entry != nil {
+		return entry.ServiceType
+	}
+	return ""
+}
+
+func supportsMidConversationSystem(base schemas.ModelProvider, serviceType string) bool {
+	if serviceType != "" {
+		switch serviceType {
+		case llm.ServiceTypeAnthropic,
+			llm.ServiceTypeBedrock,
+			llm.ServiceTypeGemini,
+			llm.ServiceTypeVertex,
+			llm.ServiceTypeOpenAI,
+			llm.ServiceTypeAzure:
+			return true
+		default:
+			return false
+		}
+	}
+	// OpenAI is shared by openaicompatible and north, so an empty service type
+	// on OpenAI fails safe to inlining alongside Mistral and Cohere.
+	switch base {
+	case schemas.Anthropic, schemas.Bedrock, schemas.BedrockMantle,
+		schemas.Gemini, schemas.Vertex, schemas.Azure:
+		return true
+	default:
+		return false
+	}
 }
 
 // messagesAPIProvider returns the provider whose message rules model follows

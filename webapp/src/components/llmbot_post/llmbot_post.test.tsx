@@ -6,7 +6,7 @@ import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/
 import {IntlProvider} from 'react-intl';
 import {useSelector} from 'react-redux';
 
-import {doRegenerate} from '@/client';
+import {doRegenerate, doStopGenerating} from '@/client';
 import {invalidateConversation, useConversation} from '@/hooks/use_conversation';
 import manifest from '@/manifest';
 import {PluginWebSocketMessage} from '@/types';
@@ -15,6 +15,7 @@ import type {ConversationResponse, Turn} from '@/types/conversation';
 import {ToolCallStatus} from '../tool_types';
 
 import {AGENT_CHAT_SURFACE, AgentChatSurfaceContext} from '../agent_chat/agent_chat_surface_context';
+import {clearGeneratingPosts, stopGeneratingPost} from '../agent_chat/use_thread_generating';
 
 import {LLMBotPost, PostUpdateWebsocketMessage} from './llmbot_post';
 import {advanceAnimation} from './test_support';
@@ -1553,6 +1554,27 @@ describe('LLMBotPost stopped generation notice', () => {
         expect(stoppedNotice()).toBe('You stopped generating this response.');
     });
 
+    test('a failed cancel from the post\'s own Stop brings Stop back and drops the stopped notice', async () => {
+        mockUseConversation.mockReturnValue({conversation: makeConversation([]), loading: false, error: null});
+        (doStopGenerating as jest.Mock).mockRejectedValueOnce(new Error('network'));
+        let listener: PostUpdateHandler | undefined;
+        renderPost(makePost(), (postID, listenerID, handler) => {
+            listener = handler;
+        });
+
+        act(() => {
+            listener?.(postUpdateMessage({post_id: 'post_1', control: 'start'}));
+            listener?.(postUpdateMessage({post_id: 'post_1', next: 'Partial'}));
+        });
+
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('stop-generating-button'));
+        });
+
+        expect(stoppedNotice()).toBeNull();
+        expect(screen.queryByTestId('stop-generating-button')).not.toBeNull();
+    });
+
     test('tells the requester right away when they stop a regenerate', () => {
         mockUseConversation.mockReturnValue({
             conversation: makeConversation([makeTurn({content: [{type: 'text', text: 'Old answer'}]})]),
@@ -2566,6 +2588,58 @@ describe('LLMBotPost interrupted and stale generation notices', () => {
             const lastCall = mockToolApprovalSet.mock.calls[mockToolApprovalSet.mock.calls.length - 1][0] as unknown as {approvalStage: string; toolCalls: Array<{status: ToolCallStatus; interrupted?: boolean}>};
             expect(lastCall.approvalStage).toBe('done');
             expect(lastCall.toolCalls).toEqual([expect.objectContaining({status: ToolCallStatus.Error, interrupted: true})]);
+        });
+    });
+
+    describe('composer stop integration', () => {
+        afterEach(() => {
+            clearGeneratingPosts();
+        });
+
+        test('hides the post Stop button when composerStop is true, stops on stopGeneratingPost, and resumes if cancel fails', async () => {
+            const mockStop = doStopGenerating as jest.Mock;
+            let rejectCancel: (err: Error) => void = jest.fn();
+            mockStop.mockReturnValueOnce(new Promise((_resolve, reject) => {
+                rejectCancel = reject;
+            }));
+
+            let listener: ((msg: PluginWebSocketMessage<PostUpdateWebsocketMessage>) => void) | null = null;
+            const post = makePost('', {llm_requester_user_id: 'user_1'});
+            post.id = 'post_stop_1';
+
+            render(
+                <AgentChatSurfaceContext.Provider value={{...AGENT_CHAT_SURFACE, composerStop: true}}>
+                    <IntlProvider locale='en'>
+                        <LLMBotPost
+                            post={post}
+                            websocketRegister={(_postID, _listenerID, cb) => {
+                                listener = cb;
+                            }}
+                            websocketUnregister={jest.fn()}
+                        />
+                    </IntlProvider>
+                </AgentChatSurfaceContext.Provider>,
+            );
+
+            act(() => {
+                listener?.(postUpdateMessage({post_id: 'post_stop_1', control: 'start'}));
+                listener?.(postUpdateMessage({post_id: 'post_stop_1', next: 'Working on it'}));
+            });
+
+            expect(screen.queryByText('Stop Generating')).toBeNull();
+            expect(screen.queryByTestId('llm-bot-generation-stopped')).toBeNull();
+
+            act(() => {
+                stopGeneratingPost('post_stop_1');
+            });
+
+            expect(screen.getByTestId('llm-bot-generation-stopped')).toBeTruthy();
+
+            await act(async () => {
+                rejectCancel(new Error('network'));
+            });
+
+            expect(screen.queryByTestId('llm-bot-generation-stopped')).toBeNull();
         });
     });
 });
