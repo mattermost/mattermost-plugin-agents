@@ -75,3 +75,18 @@ Treat a downloaded file like any file from an untrusted source. A PDF in particu
 - An artifact can write to the clipboard on a click. What it copies can differ from what it shows. Treat anything copied out of an artifact, especially commands, as untrusted.
 - An artifact can imitate a sign-in dialog inside its frame. The always-visible header is the countermeasure.
 - Artifact content can include conversation or channel content the model saw, and a prompt injection could make the model write an artifact that tries to leak it. This is why artifacts run only after a click and the feature is off by default.
+
+## Generative UI
+
+Generative UI lets agents reply with structured UI, such as status cards, metric tiles, tables, comparisons, progress bars, and checklists, rendered with Mattermost components directly inside the reply. The agent writes the UI in [OpenUI Lang](https://github.com/thesysdev/openui) inside an `openui-lang` code block, and the webapp renders it with a fixed library of display components that follow the user's theme. Generative UI is experimental and off by default.
+
+It requires two settings, and both must be on:
+
+- **Enable generative UI** under **Agents > Settings > General** (`enableGenerativeUI`) is the server-wide switch.
+- **Generative UI** on the agent's [Skills tab](managing_agents.md#skills-tab) (`skills.generativeUI`) opts that agent in.
+
+The instructions ship as a [built-in skill](skills.md#let-agents-load-skills), so the agent also needs **Enable Tools** and **Enable skills** on. Only a one-line description is in the system prompt; the agent loads the full component reference (roughly 2,700 tokens) when it decides a reply should be visual, which takes one extra tool round. Like other skills, it is offered in direct messages, and in channels only when **Enable Channel Mention Tool Calling** is on. Replies render as UI only while generative UI is enabled for the agent that wrote them; otherwise the block shows as code.
+
+- Only the plugin's display components can render. Generated UI can't run scripts, load images, call tools, or submit data. An image in generated text shows its alt text instead.
+- Links inside generated UI follow the agent link policy (**Render AI-generated links** and **Allowed Link Domains**): a link the policy rejects shows its destination as plain text. A `Link` whose URL isn't an absolute `http`, `https`, or `mailto` URL shows only its label.
+- Clients that don't load the plugin webapp, such as the mobile apps, show the block as a code block. The agent is instructed to state the key takeaway in plain text before the block.

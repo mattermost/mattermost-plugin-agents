@@ -111,6 +111,7 @@ Available only when **Enable Tools** is on. It controls which [skills](skills.md
 - **Allow personal skills** lets each user's own skills be used by this agent in that user's direct messages with it. Personal skills are never used in channels.
 - **Shared skills** lists skills shared with the workspace. Turn on each one for this agent. Skills shared later aren't added automatically. Enabling shared skills needs Enterprise. See [License requirements](admin_guide.md#license-requirements).
 - **Description override** replaces a skill's description for this agent only, up to 1024 characters. Use it to say when this agent should use the skill.
+- **Generative UI** (experimental, off by default) lets the agent reply with structured UI, such as tables, cards, metrics, and checklists, by loading a built-in skill when a reply suits it. It also requires **Enable generative UI** under **Agents > Settings > General**; see [Generative UI](ai_output_security.md#generative-ui).
 - **Your personal skills** lists skills only you can use. Select **Share** to share one with the workspace and turn it on for this agent.
 
 Built-in skills aren't listed. They're offered whenever the tools they need are available. A skill without a description isn't offered to the agent automatically.

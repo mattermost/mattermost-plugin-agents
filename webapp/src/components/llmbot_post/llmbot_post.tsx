@@ -15,6 +15,7 @@ import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 
 import {doPostbackSummary, doRegenerate, doWaitCancel, doWaitCheckNow} from '@/client';
 import {useIsLicensedFor} from '@/license';
+import {isGenerativeUIEnabledForBot} from '@/selectors';
 import {PluginWebSocketMessage} from '@/types';
 import {useSelectNotAIPost} from '@/hooks';
 import {useConversation, invalidateConversation} from '@/hooks/use_conversation';
@@ -132,6 +133,7 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
         (state) => state.entities.channels.channels[props.post.channel_id],
     );
     const isDM = channel?.type === 'D';
+    const allowGenerativeUI = useSelector((state: GlobalState) => isGenerativeUIEnabledForBot(state, props.post.user_id));
     const rootPost = useSelector<GlobalState, any>((state) => state.entities.posts.posts[props.post.root_id]);
 
     const interruptReason = authorIsAgentBot ? parseInterruptReason(props.post.props?.llm_interrupted) : null;
@@ -932,11 +934,13 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
                 reasoningCollapsed={!expandedReasoning[round.id]}
                 onToggleReasoning={toggleReasoning}
                 reveal={isLiveRound && smoothReveal}
+                allowGenerativeUI={allowGenerativeUI}
             />
         );
     }, [
         isStopping,
         smoothReveal,
+        allowGenerativeUI,
         props.post.id,
         props.post.channel_id,
         conversationId,

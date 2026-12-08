@@ -608,9 +608,11 @@ func (p *Plugin) OnActivate() error {
 	}
 
 	customPromptsStore := customprompts.NewStore(dbClient)
-	contextBuilder.SetSkillProvider(skills.NewProvider(customPromptsStore, prompts, func() bool {
+	skillProvider := skills.NewProvider(customPromptsStore, prompts, func() bool {
 		return licenseChecker.Allows(enterprise.CapSharedPrompts)
-	}))
+	})
+	skillProvider.SetGenerativeUIEnabled(p.configuration.GenerativeUIEnabledForAgent)
+	contextBuilder.SetSkillProvider(skillProvider)
 
 	apiService := api.New(
 		bots,
@@ -654,6 +656,10 @@ func (p *Plugin) OnActivate() error {
 	// admins don't need to restart the plugin to switch modes.
 	p.applyTelemetryConfig()
 	p.configuration.RegisterUpdateListener(p.applyTelemetryConfig)
+
+	registerGenerativeUISwitchListener(&p.configuration, func() {
+		mmClient.PublishWebSocketEvent(api.WebsocketEventBotsInvalidate, map[string]any{}, &model.WebsocketBroadcast{})
+	})
 
 	// Keep only what we need
 	p.apiService = apiService

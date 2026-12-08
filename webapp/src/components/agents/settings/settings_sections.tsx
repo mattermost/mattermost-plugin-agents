@@ -77,6 +77,7 @@ export const defaultConfig: PluginConfig = {
     allowUnsafeLinks: false,
     allowedLinkDomains: '',
     enableHTMLArtifacts: false,
+    enableGenerativeUI: false,
     enableChannelMentionToolCalling: false,
     enableAmbientAutoReply: false,
     allowNativeWebSearchInChannels: false,
@@ -251,6 +252,22 @@ const SettingsSectionContent = ({section, value, savedConfig, runtimeBots, runti
                             updateConfig({enableHTMLArtifacts: to});
                         }}
                         helpText={intl.formatMessage({defaultMessage: 'Renders agent-attached HTML files as sandboxed artifacts when a viewer clicks Run.'})}
+                    />
+                    <BooleanItem
+                        label={
+                            <Horizontal>
+                                <FormattedMessage defaultMessage='Enable generative UI'/>
+                                <Tag
+                                    type='info'
+                                    label={<FormattedMessage defaultMessage='EXPERIMENTAL'/>}
+                                />
+                            </Horizontal>
+                        }
+                        value={Boolean(value.enableGenerativeUI)}
+                        onChange={(to) => {
+                            updateConfig({enableGenerativeUI: to});
+                        }}
+                        helpText={intl.formatMessage({defaultMessage: 'Lets agents with Generative UI turned on in their Skills settings reply with structured UI rendered inside the post.'})}
                     />
                     <BooleanItem
                         label={

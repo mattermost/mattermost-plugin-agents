@@ -55,7 +55,7 @@ An agent can also load a skill on its own. When a conversation starts, the agent
 
 What an agent may load is set on the agent's **Skills** tab. See [Skills tab](managing_agents.md#skills-tab).
 
-- **Built-in skills** are always available while the tools they need are, such as the summary instructions the agent uses when it can read channels.
+- **Built-in skills** are always available while the tools they need are, such as the summary instructions the agent uses when it can read channels. The experimental generative UI skill, which lets the agent reply with tables, cards, metrics, and checklists, is available only when [generative UI](ai_output_security.md#generative-ui) is enabled on the server and for the agent.
 - **Your personal skills** are available in your direct messages with an agent that allows personal skills. They are never used in channels.
 - **Shared skills** are available only after they are turned on for that agent.
 
