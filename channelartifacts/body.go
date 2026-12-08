@@ -79,26 +79,26 @@ func (s *Service) SaveBody(actor Actor, req WriteRequest, lim Limits) (*Entry, e
 
 	saved := req.SaveRequest
 	saved.PostID, saved.FileID = post.Id, info.Id
-	entry, err := s.saveUploaded(actor, saved, title, format, body, lim)
-	if err != nil {
-		if delErr := s.mm.DeletePost(post.Id); delErr != nil {
-			s.mm.LogError("Failed to remove the message of a channel artifact that was not saved", "error", delErr, "post_id", post.Id)
+	src, err := s.uploadedSource(actor, saved, title, format, body, lim)
+	if err == nil {
+		var id string
+		if id, err = s.record(actor.UserID, saved, title, src, lim); err == nil {
+			// The version is stored, so its source message stays even when
+			// reading the entry back fails.
+			return s.GetReadable(actor.UserID, id)
 		}
-		return nil, err
 	}
-	return entry, nil
+	if delErr := s.mm.DeletePost(post.Id); delErr != nil {
+		s.mm.LogError("Failed to remove the message of a channel artifact that was not saved", "error", delErr, "post_id", post.Id)
+	}
+	return nil, err
 }
 
-func (s *Service) saveUploaded(actor Actor, req SaveRequest, title string, format Format, body []byte, lim Limits) (*Entry, error) {
+func (s *Service) uploadedSource(actor Actor, req SaveRequest, title string, format Format, body []byte, lim Limits) (*source, error) {
 	if actor.SessionID != "" {
-		src, err := s.checkSource(mmapi.WithFilePolicy(s.mm, actor.SessionID), req.ChannelID, req.PostID, req.FileID, format, lim.MaxSize)
-		if err != nil {
-			return nil, err
-		}
-		return s.persist(actor.UserID, req, title, src, lim)
+		return s.checkSource(mmapi.WithFilePolicy(s.mm, actor.SessionID), req.ChannelID, req.PostID, req.FileID, format, lim.MaxSize)
 	}
-	src := &source{postID: req.PostID, sha256: hashHex(body), size: int64(len(body)), botID: actor.BotUserID, fileName: fileNameFor(title, format), format: format}
-	return s.persist(actor.UserID, req, title, src, lim)
+	return &source{postID: req.PostID, sha256: hashHex(body), size: int64(len(body)), botID: actor.BotUserID, fileName: fileNameFor(title, format), format: format}, nil
 }
 
 // checkUpload fails closed unless the server allows attachments and userID may

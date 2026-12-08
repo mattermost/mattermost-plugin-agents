@@ -106,9 +106,16 @@ const LibraryArtifactDeepLink = () => {
             return;
         }
 
+        // A link to another artifact replaced this one while it loaded.
+        const urlNamesAnotherArtifact = () => parseLibraryArtifactIdFromSearch(window.location.search) !== artifactId;
         try {
             const match = await getChannelLibraryClient().get(artifactId);
             if (seq !== openSeq.current) {
+                return;
+            }
+            if (urlNamesAnotherArtifact()) {
+                openedIdsRef.current.delete(artifactId);
+                openingRef.current = null;
                 return;
             }
             if (channelIdRef.current !== channelId) {
@@ -135,7 +142,7 @@ const LibraryArtifactDeepLink = () => {
             }
             openedIdsRef.current.delete(artifactId);
             openingRef.current = null;
-            if (channelIdRef.current !== channelId || libraryUrlAwaitingChannelSwitch(window.location.pathname, teamName, channelName)) {
+            if (urlNamesAnotherArtifact() || channelIdRef.current !== channelId || libraryUrlAwaitingChannelSwitch(window.location.pathname, teamName, channelName)) {
                 return;
             }
             setNotice('unavailable');

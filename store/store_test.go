@@ -209,7 +209,7 @@ func TestRunMigrations(t *testing.T) {
 				err := s.db.Get(&count, `
 					SELECT COUNT(*) FROM Agents_DB_Migrations`)
 				require.NoError(t, err)
-				assert.Equal(t, 26, count, "Should have 26 migration records")
+				assert.Equal(t, 27, count, "Should have 27 migration records")
 			},
 		},
 		{
@@ -407,5 +407,5 @@ func TestRunMigrationsAfterEarlierNumbering(t *testing.T) {
 
 	var count int
 	require.NoError(t, s.db.Get(&count, `SELECT COUNT(*) FROM Agents_DB_Migrations`))
-	assert.Equal(t, 26, count, "no migration runs again under its new number")
+	assert.Equal(t, 27, count, "no migration runs again under its new number")
 }

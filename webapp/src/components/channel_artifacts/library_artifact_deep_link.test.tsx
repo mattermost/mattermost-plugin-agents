@@ -272,6 +272,7 @@ describe('LibraryArtifactDeepLink', () => {
                     channelArtifactsEnabled: true,
                 });
             });
+            window.history.replaceState({}, '', `/test/channels/off-topic?mm_ai_library_artifact=${artifactId}`);
             act(() => {
                 listeners[listeners.length - 1]?.({search: `?mm_ai_library_artifact=${artifactId}`});
             });
@@ -376,6 +377,47 @@ describe('LibraryArtifactDeepLink', () => {
             });
         });
         expect((await screen.findByTestId('html-artifact-fullscreen')).textContent).toBe(artifactId);
+    });
+
+    test('does not open an artifact whose link was replaced by a link to another channel while it loaded', async () => {
+        const otherArtifactId = 'zyxwvutsrqponmlkjihgfedcba';
+        const townSquareId = 'townsquare012345678901234';
+        let resolveFirst: ((value: ChannelArtifactEntry) => void) | null = null;
+        jest.mocked(getChannelArtifact).mockImplementationOnce(() => new Promise((resolve) => {
+            resolveFirst = resolve;
+        }));
+        const store = renderLink();
+        act(() => {
+            store.dispatch({
+                type: 'SET_CHANNEL_ARTIFACTS_ENABLED',
+                channelArtifactsEnabled: true,
+            });
+            store.dispatch({
+                type: 'SET_CHANNEL',
+                id: channelId,
+                channel: {name: 'off-topic', team_id: 'team1'},
+                team: {id: 'team1', name: 'test'},
+            });
+        });
+        await waitFor(() => expect(getChannelArtifact).toHaveBeenCalledWith(artifactId));
+
+        window.history.replaceState({}, '', `/test/channels/town-square?mm_ai_library_artifact=${otherArtifactId}`);
+        await act(async () => {
+            resolveFirst?.(entry);
+        });
+        expect(screen.queryByTestId('html-artifact-fullscreen')).toBeNull();
+        expect(window.location.search).toContain(otherArtifactId);
+
+        jest.mocked(getChannelArtifact).mockResolvedValue({...entry, id: otherArtifactId, channel_id: townSquareId});
+        act(() => {
+            store.dispatch({
+                type: 'SET_CHANNEL',
+                id: townSquareId,
+                channel: {name: 'town-square', team_id: 'team1'},
+                team: {id: 'team1', name: 'test'},
+            });
+        });
+        expect((await screen.findByTestId('html-artifact-fullscreen')).textContent).toBe(otherArtifactId);
     });
 
     test('reports unavailable when the open channel matches the url and the artifact is missing', async () => {

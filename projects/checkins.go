@@ -17,7 +17,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-const checkinTickInterval = time.Minute
+var checkinTickInterval = time.Minute
 
 // maxScheduleSearch bounds how far ahead Next looks for a matching minute.
 const maxScheduleSearch = 366 * 24 * time.Hour
@@ -148,20 +148,19 @@ func (s *Schedule) matches(t time.Time) bool {
 func (s *Service) StartCheckinTicker() {
 	s.tickerMu.Lock()
 	defer s.tickerMu.Unlock()
-	if s.tickerStop != nil {
+	if s.tickerCancel != nil {
 		return
 	}
-	stop, done := make(chan struct{}), make(chan struct{})
-	s.tickerStop, s.tickerDone = stop, done
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.tickerCancel, s.tickerDone = cancel, done
 	go func() {
 		defer close(done)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		ticker := time.NewTicker(checkinTickInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stop:
+			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				s.RunDueCheckins(ctx, time.Now())
@@ -170,16 +169,17 @@ func (s *Service) StartCheckinTicker() {
 	}()
 }
 
-// StopCheckinTicker stops the ticker and waits for it to finish.
+// StopCheckinTicker stops the ticker, cancels the check-ins in flight, and
+// waits for them to finish.
 func (s *Service) StopCheckinTicker() {
 	s.tickerMu.Lock()
-	stop, done := s.tickerStop, s.tickerDone
-	s.tickerStop, s.tickerDone = nil, nil
+	cancel, done := s.tickerCancel, s.tickerDone
+	s.tickerCancel, s.tickerDone = nil, nil
 	s.tickerMu.Unlock()
-	if stop == nil {
+	if cancel == nil {
 		return
 	}
-	close(stop)
+	cancel()
 	<-done
 }
 
@@ -213,9 +213,12 @@ func (s *Service) runCheckin(ctx context.Context, project *store.Project, now ti
 	}
 
 	lead, err := s.checkinLead(project)
-	if err != nil {
+	if errors.Is(err, ErrForbidden) {
 		s.pauseCheckins(project, "Scheduled check-ins are paused because the project lead is no longer a member who can run them. Transfer the lead to resume them.")
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check the project lead: %w", err)
 	}
 	bot := s.deps.Bots.GetBotByID(project.AgentBotUserID)
 	if bot == nil || bot.GetConfig().ID != project.AgentID {
@@ -240,14 +243,22 @@ func (s *Service) runCheckin(ctx context.Context, project *store.Project, now ti
 	return s.deps.Store.SetProjectLastCheckinPost(project.ChannelID, thread.RootPost.Id)
 }
 
-// checkinLead returns the lead a check-in runs on behalf of, failing when
-// the lead can no longer act for the project.
+// checkinLead returns the lead a check-in runs on behalf of. It returns
+// ErrForbidden only when the lead can no longer act for the project; a failed
+// lookup is returned as is.
 func (s *Service) checkinLead(project *store.Project) (*model.User, error) {
 	lead, err := s.deps.Platform.GetUser(project.LeadUserID)
 	if err != nil {
 		return nil, err
 	}
-	if lead.DeleteAt != 0 || lead.IsGuest() || lead.IsBot || !s.isMember(project.ChannelID, lead.Id) {
+	if lead.DeleteAt != 0 || lead.IsGuest() || lead.IsBot {
+		return nil, ErrForbidden
+	}
+	member, err := s.memberOf(project.ChannelID, lead.Id)
+	if err != nil {
+		return nil, err
+	}
+	if !member {
 		return nil, ErrForbidden
 	}
 	return lead, nil

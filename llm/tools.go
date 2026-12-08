@@ -704,7 +704,8 @@ func (s *ToolStore) GetServerOrigin(toolName string) string {
 	return ""
 }
 
-// KeepToolsIf removes tools for which keep returns false.
+// KeepToolsIf removes tools for which keep returns false, including MCP tools
+// not loaded yet, so load_tool can't bring one back.
 func (s *ToolStore) KeepToolsIf(keep func(Tool) bool) {
 	if s == nil || keep == nil {
 		return
@@ -713,6 +714,14 @@ func (s *ToolStore) KeepToolsIf(keep func(Tool) bool) {
 		if !keep(tool) {
 			delete(s.tools, name)
 		}
+	}
+	for name, tool := range s.unloadedMCPTools {
+		if !keep(tool) {
+			delete(s.unloadedMCPTools, name)
+		}
+	}
+	if len(s.unloadedMCPTools) == 0 {
+		s.unloadedMCPTools = nil
 	}
 }
 

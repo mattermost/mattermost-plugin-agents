@@ -107,7 +107,7 @@ const (
 		"The content is read from the original message's file, so it is unavailable once that message or file is deleted. " +
 		"Parameters: artifact_id (required), include_content (default true), offset (character offset, default 0), " +
 		"content_limit (characters, default 8000, maximum 20000), version (default: current). " +
-		"When has_more is true, call again with offset set to next_offset to read the rest."
+		"When has_more is true, call again with offset set to next_offset and version set to the version of the first response, so every page comes from the same version."
 )
 
 // getChannelArtifactTools returns the channel artifact read tools. The
@@ -179,7 +179,7 @@ func (p *MattermostToolProvider) toolGetChannelArtifact(mcpContext *MCPToolConte
 	if view.ContentIncluded {
 		fmt.Fprintf(&b, "%s content (characters %d-%d of %d)", contentLabel(view.Entry.Format), view.Offset, view.Offset+view.Returned, view.TotalRunes)
 		if view.HasMore {
-			fmt.Fprintf(&b, "; more remains: call again with offset=%d", view.NextOffset)
+			fmt.Fprintf(&b, "; more remains: call again with offset=%d and version=%d", view.NextOffset, view.Entry.Version)
 		}
 		b.WriteString(":\n\n")
 		b.WriteString(view.Content)

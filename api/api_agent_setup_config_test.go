@@ -93,6 +93,16 @@ func TestUpdateMyConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "other settings of an agent on a service the license no longer covers",
+			prepare: func(env *setupTestEnv) {
+				withoutNativeTools(env)
+				unlicensed(env)
+				env.agentStore.agents[setupAgentID].ServiceID = "svc-north"
+				env.agentStore.agents[setupAgentID].EnableVision = false
+			},
+			args: map[string]any{"vision": true}, wantChanged: []string{"enableVision"},
+		},
+		{
 			name: "a service the license does not cover", prepare: func(env *setupTestEnv) { withoutNativeTools(env); unlicensed(env) },
 			args: map[string]any{"service_id": "svc-north"}, wantErr: "not available",
 		},

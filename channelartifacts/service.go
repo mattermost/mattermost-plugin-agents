@@ -408,6 +408,15 @@ func (s *Service) authorizeWrite(userID string, req SaveRequest) (string, Format
 // persist records the checked source as a new artifact, or as a new current
 // version of req.ArtifactID.
 func (s *Service) persist(userID string, req SaveRequest, title string, src *source, lim Limits) (*Entry, error) {
+	id, err := s.record(userID, req, title, src, lim)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetReadable(userID, id)
+}
+
+// record writes the artifact or its new version and returns the artifact's ID.
+func (s *Service) record(userID string, req SaveRequest, title string, src *source, lim Limits) (string, error) {
 	version := NewVersion{
 		PostID: src.postID, FileID: req.FileID, SHA256: src.sha256, Size: src.size,
 		SourceBotUserID: src.botID, UserID: userID, At: model.GetMillis(), Title: title,
@@ -423,10 +432,7 @@ func (s *Service) persist(userID string, req SaveRequest, title string, src *sou
 	} else {
 		err = s.store.AddVersion(id, version, resolveMax(lim.VersionsToKeep, DefaultVersionsToKeep))
 	}
-	if err != nil {
-		return nil, err
-	}
-	return s.GetReadable(userID, id)
+	return id, err
 }
 
 // Save registers the file as a new artifact in req.ChannelID, or as a new

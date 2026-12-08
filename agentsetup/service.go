@@ -135,7 +135,7 @@ func (s *Service) enabledFor(agent *llm.BotConfig) (Extension, bool) {
 // Available reports whether actorID could start setting up agent now, for
 // clients deciding whether to offer it.
 func (s *Service) Available(ctx context.Context, actorID string, agent *llm.BotConfig) bool {
-	if agent == nil || agent.ID == "" || agent.BotUserID == "" {
+	if agent == nil || agent.ID == "" || agent.BotUserID == "" || agent.IsProjectAgent() {
 		return false
 	}
 	if _, enabled := s.enabledFor(agent); !enabled {
@@ -153,8 +153,9 @@ func (s *Service) Start(ctx context.Context, actor *model.User, agentID string) 
 	if err != nil {
 		return nil, err
 	}
+	// A project agent is set up in its project channel, never in a DM.
 	ext, enabled := s.enabledFor(agent)
-	if !enabled {
+	if !enabled || agent.IsProjectAgent() {
 		return nil, ErrDisabled
 	}
 	bot := s.deps.Bots.GetBotByID(agent.BotUserID)
@@ -251,10 +252,25 @@ func (s *Service) OperationTools(ctx context.Context, bot *bots.Bot, llmCtx *llm
 		// Most writes run without approval, so they need the requester present.
 		tools = slices.DeleteFunc(tools, func(tool llm.Tool) bool { return tool.Name != ToolGetMyConfig })
 	}
+	if !isRequesterDM(bot.BotUserID(), llmCtx) {
+		askBeforeWidening(tools)
+	}
 	if ext != nil {
 		tools = append(tools, ext.Tools(ctx, &agent, llmCtx)...)
 	}
 	return tools
+}
+
+// askBeforeWidening makes update_my_config, which can give the agent more
+// access, wait for the requester's approval. A scoped channel turn runs every
+// tool unasked unless it always asks.
+func askBeforeWidening(tools []llm.Tool) {
+	for i := range tools {
+		if tools[i].Name == ToolUpdateMyConfig {
+			tools[i].AlwaysAsk = true
+			tools[i].AutoExecute = false
+		}
+	}
 }
 
 // KeepOperationTool narrows the agent's own catalog on a setup turn so content

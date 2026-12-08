@@ -86,6 +86,16 @@ func (p projectPlatform) UpdateChannel(channel *model.Channel) error {
 	return p.client.Channel.Update(channel)
 }
 func (p projectPlatform) ArchiveChannel(channelID string) error {
+	channel, err := p.client.Channel.Get(channelID)
+	if errors.Is(err, pluginapi.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if channel.DeleteAt != 0 {
+		return nil
+	}
 	return p.client.Channel.Delete(channelID)
 }
 func (p projectPlatform) AddTeamMember(teamID, userID string) error {
@@ -93,7 +103,11 @@ func (p projectPlatform) AddTeamMember(teamID, userID string) error {
 	return err
 }
 func (p projectPlatform) RemoveTeamMember(teamID, userID string) error {
-	return p.client.Team.DeleteMember(teamID, userID, "")
+	err := p.client.Team.DeleteMember(teamID, userID, "")
+	if errors.Is(err, pluginapi.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 func (p projectPlatform) AddChannelMember(channelID, userID string) error {
 	_, err := p.client.Channel.AddMember(channelID, userID)
@@ -103,7 +117,11 @@ func (p projectPlatform) RemoveChannelMember(channelID, userID string) error {
 	return p.client.Channel.DeleteMember(channelID, userID)
 }
 func (p projectPlatform) GetChannelMember(channelID, userID string) (*model.ChannelMember, error) {
-	return p.client.Channel.GetMember(channelID, userID)
+	member, err := p.client.Channel.GetMember(channelID, userID)
+	if errors.Is(err, pluginapi.ErrNotFound) {
+		return nil, nil
+	}
+	return member, err
 }
 func (p projectPlatform) ChannelMemberIDs(channelID string) ([]string, error) {
 	const perPage = 200
@@ -127,6 +145,9 @@ func (p projectPlatform) SetChannelAdmin(channelID, userID string, admin bool) e
 		roles += " " + model.ChannelAdminRoleId
 	}
 	_, err := p.client.Channel.UpdateChannelMemberRoles(channelID, userID, roles)
+	if !admin && errors.Is(err, pluginapi.ErrNotFound) {
+		return nil
+	}
 	return err
 }
 func (p projectPlatform) BotChannels(userID string) ([]*model.Channel, error) {

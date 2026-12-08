@@ -88,3 +88,27 @@ func TestProjectThreadExternalIDIsWriteOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectLinksCloseWhenTheProjectStartsEnding(t *testing.T) {
+	tests := []struct {
+		name    string
+		state   string
+		wantErr error
+	}{
+		{name: "an active project takes the link", state: ProjectStateActive},
+		{name: "an ending project does not", state: ProjectStateEnding, wantErr: ErrProjectLinkSet},
+		{name: "an ended project does not", state: ProjectStateEnded, wantErr: ErrProjectLinkSet},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := setupTestStore(t)
+			require.NoError(t, s.RunMigrations())
+			require.NoError(t, s.ClaimProject(&Project{ChannelID: "P", TeamID: "T", LeadUserID: "lead", CreatedBy: "lead", CreateAt: 1000}))
+			_, err := s.db.Exec(`UPDATE Agents_Projects SET State = $1 WHERE ChannelID = 'P'`, tt.state)
+			require.NoError(t, err)
+
+			assert.ErrorIs(t, s.SetProjectBoard("P", "B"), tt.wantErr)
+			assert.ErrorIs(t, s.SetProjectRun("P", "R"), tt.wantErr)
+		})
+	}
+}

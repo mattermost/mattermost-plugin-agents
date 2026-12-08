@@ -195,6 +195,13 @@ func TestStartAgentSetup(t *testing.T) {
 			}},
 		{name: "someone who cannot manage the agent", enabled: true, agentID: setupAgentID, wantStatus: http.StatusForbidden,
 			setup: func(env *setupTestEnv) { env.agentStore.agents[setupAgentID].CreatorID = "someoneelse000000000000000" }},
+		{name: "a project agent is set up in its channel, not a DM", enabled: true, agentID: setupAgentID, wantStatus: http.StatusForbidden,
+			setup: func(env *setupTestEnv) {
+				env.setup.RegisterExtension(&projectOnlyExtension{})
+				configs := env.api.AgentConfigService()
+				configs.SetAuthorizer(creatorManagesProjectAgents{base: configs.Authorizer()})
+				env.agentStore.agents[setupAgentID].ProjectChannelID = "setupproject00000000000000"
+			}},
 		{name: "an unknown agent", enabled: true, agentID: "missingagent00000000000000", wantStatus: http.StatusNotFound},
 		{name: "an agent that is not running", enabled: true, agentID: setupAgentID, wantStatus: http.StatusConflict,
 			setup: func(env *setupTestEnv) { env.bots.SetBotsForTesting(nil) }},
@@ -338,6 +345,7 @@ func TestSetupOperationTools(t *testing.T) {
 				if tool.Name != "extension_tool" {
 					assert.Equal(t, tool.Name != agentsetup.ToolUpdateMyConfig, tool.AutoExecute,
 						"only update_my_config, which can give the agent more access, needs approval")
+					assert.False(t, tool.AlwaysAsk, "in the requester's own DM nobody else's posts reach a write, so the usual approval flow applies")
 				}
 			}
 			assert.ElementsMatch(t, tt.wantTools, names)

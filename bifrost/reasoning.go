@@ -40,11 +40,13 @@ func NewAgentReasoning(service llm.ServiceConfig, model string) (enabled bool, e
 	case llm.ServiceTypeGemini:
 		return withEffort(geminiModelThinks(model))
 	case llm.ServiceTypeOpenAI, llm.ServiceTypeNorth, llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
-		if !llm.ServiceUsesResponsesAPI(service) {
-			return false, ""
-		}
+		// Bifrost sends Claude on Azure to Anthropic's Messages API, whatever
+		// the service says about the Responses API.
 		if service.Type == llm.ServiceTypeAzure && schemas.IsAnthropicModel(model) {
 			return anthropicModelThinks(model), ""
+		}
+		if !llm.ServiceUsesResponsesAPI(service) {
+			return false, ""
 		}
 		return withEffort(openai.IsOpenAIReasoningModel(model))
 	default:
@@ -61,7 +63,7 @@ func withEffort(enabled bool) (bool, string) {
 	return true, "medium"
 }
 
-var legacyClaudePattern = regexp.MustCompile(`claude-(?:instant|2|3-(?:[0-6]\b|opus|sonnet|haiku))`)
+var legacyClaudePattern = regexp.MustCompile(`claude-(?:instant|2|3[-.](?:[0-6]\b|opus|sonnet|haiku))`)
 
 // anthropicModelThinks reports whether a Claude model supports extended
 // thinking: every model from Claude 3.7 on. An unset model gets the

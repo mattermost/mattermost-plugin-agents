@@ -9,8 +9,6 @@ CREATE TABLE IF NOT EXISTS Agents_ChannelArtifacts (
     UpdateAt BIGINT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_agents_channelartifacts_channel ON Agents_ChannelArtifacts(ChannelID, CreateAt);
-
 CREATE TABLE IF NOT EXISTS Agents_ChannelArtifactVersions (
     ArtifactID VARCHAR(26) NOT NULL,
     Version INT NOT NULL,

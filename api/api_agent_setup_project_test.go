@@ -74,8 +74,10 @@ func TestSetupToolsInProjectChannel(t *testing.T) {
 				return
 			}
 			for _, name := range setupToolNames {
-				setupTool(t, tools, name)
+				tool := setupTool(t, tools, name)
+				assert.False(t, tool.AlwaysAsk, "%s runs for the channel admin without an approval card", name)
 			}
+			assert.True(t, setupTool(t, tools, agentsetup.ToolUpdateMyConfig).AlwaysAsk, "a change that can widen the agent's access waits for approval in a channel too")
 
 			_, err := callSetupTool(t, setupTool(t, tools, agentsetup.ToolUpdateMyInstructions), tt.llmCtx, map[string]any{"instructions": setupNewPromptText})
 			require.NoError(t, err)

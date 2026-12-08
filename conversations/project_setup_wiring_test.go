@@ -120,6 +120,22 @@ func TestProjectSetupThreadRunsChannelAdminWritesWithoutApproval(t *testing.T) {
 	}
 }
 
+// update_my_config can give the agent more access, so a channel admin's turn
+// waits for approval before it runs, unlike the other setup writes.
+func TestProjectSetupThreadAsksBeforeWideningTheAgent(t *testing.T) {
+	channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "launch"}
+	env, backend := setupProjectSetupEnv(t, channel, []string{scopedUserID}, scopedEnvOpts{projectAgent: true},
+		dmMakeToolCallStream([]llm.ToolCall{{
+			ID: "call_widen", Name: agentsetup.ToolUpdateMyConfig, Arguments: json.RawMessage(`{"vision":true}`),
+		}}),
+	)
+	_, err := startProjectSetupThread(env, channel, true)
+	require.NoError(t, err)
+	awaitStreamFinished(t, env, "the setup turn")
+
+	assert.False(t, backend.storedAgent().EnableVision, "nothing changed before approval")
+}
+
 // setupProjectSetupEnv is a project channel whose agent runs setup threads
 // with the production setup service, trusting admins with its setup.
 func setupProjectSetupEnv(t *testing.T, channel *model.Channel, admins []string, opts scopedEnvOpts, responses ...*llm.TextStreamResult) (*scopedTestEnv, *setupBackend) {

@@ -45,7 +45,7 @@ If you need full isolation, enable artifacts only where everyone uses a supporte
 
 ### Channel artifact library
 
-With **Enable channel artifacts** (`enableChannelArtifacts`), channel members who can add bookmarks can save an artifact so it can be reopened later. The library applies the same boundary as inline artifacts: only HTML files on posts written by Agents' own bots can be saved, and rendering uses the same sandbox, consent prompt, and **Run** step. The library stores a reference, not a copy. Each read checks the viewer's channel access and the source file's download policy, fails closed on a denial, and verifies the stored SHA-256. See [Channel artifacts](channel_artifacts.md).
+With **Enable channel artifacts** (`enableChannelArtifacts`), channel members who can add bookmarks can save an artifact so it can be reopened later. The library applies the same boundary as inline artifacts: only HTML and Markdown files on posts written by Agents' own bots can be saved. HTML artifacts render in the same sandbox with the same consent prompt and **Run** step; Markdown artifacts open in a reader that runs no script. The library stores a reference, not a copy. Each read checks the viewer's channel access and the source file's download policy, fails closed on a denial, and verifies the stored SHA-256. See [Channel artifacts](channel_artifacts.md).
 
 ### How artifacts are contained
 

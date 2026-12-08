@@ -42,6 +42,10 @@ export type ChannelLibraryWrite = {
  * status_code follows HTTP: 404 not found, 403 forbidden, 409 limit reached
  * or (message `duplicate:<id>`) identical content, 410 source gone, 413 too
  * large, 422 ineligible file.
+ *
+ * Previewing an HTML artifact is the exception: the preview frame still asks
+ * the plugin for its token and frame URL, so a replacement backend must keep
+ * the artifacts it serves reachable through the plugin's HTML artifact routes.
  */
 export interface ChannelLibraryClient {
     list(channelId: string): Promise<ChannelArtifactList>;

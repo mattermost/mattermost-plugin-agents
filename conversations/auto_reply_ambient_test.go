@@ -440,6 +440,38 @@ func (autoReplyProjectRuntime) BindPluginTools(context.Context, *bots.Bot, *llm.
 	return nil
 }
 
+// setupAmbientTestEnv returns an auto-reply environment whose agent is a
+// project agent running in the channel when projectAgent is set.
+func setupAmbientTestEnv(t *testing.T, projectAgent bool) *autoReplyTestEnv {
+	t.Helper()
+	cfg := autoReplyBotConfig()
+	if projectAgent {
+		cfg.ProjectChannelID = autoReplyChannelID
+		cfg.ScopedChannelMode = true
+		cfg.UseServiceAccountAuth = true
+	}
+	env := setupAutoReplyTestEnvWithTools(t, []llm.BotConfig{cfg}, nil,
+		&testToolCallingConfig{enableAmbientAutoReply: true, enableChannelMentionToolCalling: true},
+		dmMakeTextStream("canned reply"))
+	if projectAgent {
+		// A project turn runs only in scoped mode.
+		env.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+		env.mockAPI.On("HasPermissionToTeam", mock.Anything, mock.Anything, model.PermissionReadPublicChannel).Return(true).Maybe()
+		env.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+		env.mockAPI.On("GetBotUsers").Return(nil, nil).Maybe()
+		env.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
+		env.mockAPI.On("LogAuditRec", mock.Anything).Return().Maybe()
+		pluginClient := pluginapi.NewClient(env.mockAPI, nil)
+		manager := mcp.NewClientManager(mcp.Config{IdleTimeoutMinutes: 30}, pluginClient.Log, pluginClient, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
+		t.Cleanup(manager.Close)
+		manager.SetScopedSessions(&scopedTestMinter{})
+		env.mcpMgr.scoped = manager
+		env.builder.SetProjectRuntime(autoReplyProjectRuntime{})
+		env.conversations.SetProjectGate(suffixGate{})
+	}
+	return env
+}
+
 func TestAmbientClassifierRetryAndProjectFailOpen(t *testing.T) {
 	providerDown := classifierResult{err: errors.New("provider down")}
 	malformed := classifierResult{resp: "not-json"}
@@ -464,31 +496,7 @@ func TestAmbientClassifierRetryAndProjectFailOpen(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := autoReplyBotConfig()
-			if tc.projectAgent {
-				cfg.ProjectChannelID = autoReplyChannelID
-				cfg.ScopedChannelMode = true
-				cfg.UseServiceAccountAuth = true
-			}
-			env := setupAutoReplyTestEnvWithTools(t, []llm.BotConfig{cfg}, nil,
-				&testToolCallingConfig{enableAmbientAutoReply: true, enableChannelMentionToolCalling: true},
-				dmMakeTextStream("canned reply"))
-			if tc.projectAgent {
-				// A project turn runs only in scoped mode.
-				env.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
-				env.mockAPI.On("HasPermissionToTeam", mock.Anything, mock.Anything, model.PermissionReadPublicChannel).Return(true).Maybe()
-				env.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
-				env.mockAPI.On("GetBotUsers").Return(nil, nil).Maybe()
-				env.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
-				env.mockAPI.On("LogAuditRec", mock.Anything).Return().Maybe()
-				pluginClient := pluginapi.NewClient(env.mockAPI, nil)
-				manager := mcp.NewClientManager(mcp.Config{IdleTimeoutMinutes: 30}, pluginClient.Log, pluginClient, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
-				t.Cleanup(manager.Close)
-				manager.SetScopedSessions(&scopedTestMinter{})
-				env.mcpMgr.scoped = manager
-				env.builder.SetProjectRuntime(autoReplyProjectRuntime{})
-				env.conversations.SetProjectGate(suffixGate{})
-			}
+			env := setupAmbientTestEnv(t, tc.projectAgent)
 			env.llm.classifierSeq = tc.seq
 			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeAmbient})
 
@@ -805,4 +813,37 @@ func TestAmbientClassifierChannelRateLimit(t *testing.T) {
 		require.Empty(t, env.mmClient.createdPosts)
 		require.Empty(t, env.mmClient.loggedErrors())
 	})
+}
+
+func TestAProjectThreadReplyIsAnsweredInAmbientThreadsMode(t *testing.T) {
+	tests := []struct {
+		name         string
+		projectAgent bool
+		wantFired    bool
+	}{
+		{name: "a reply in a check-in thread the agent has not answered yet", projectAgent: true, wantFired: true},
+		{name: "an ordinary agent's thread it has not replied in is ignored"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupAmbientTestEnv(t, tc.projectAgent)
+			env.conversations.RegisterOperation(llm.OperationProjectCheckin, nil)
+			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeAmbientThreads})
+			root := &model.Post{Id: autoReplyRootID, ChannelId: autoReplyChannelID, UserId: autoReplyBotUserID, CreateAt: 100, Message: "Project check-in"}
+			root.AddProp(conversations.ProjectThreadOperationProp, llm.OperationProjectCheckin)
+			reply := &model.Post{Id: autoReplyReplyID, ChannelId: autoReplyChannelID, UserId: autoReplyUserID, RootId: autoReplyRootID, CreateAt: 200, Message: "all on track"}
+			env.setThread(autoReplyRootID, root, reply)
+			env.mmClient.posts = map[string]*model.Post{root.Id: root}
+			env.llm.classifierSeq = []classifierResult{{resp: `{"should_reply":false}`}}
+
+			env.conversations.MessageHasBeenPosted(nil, reply)
+
+			require.Zero(t, env.llm.classifierCalls, "a project thread reply never goes through the classifier")
+			if tc.wantFired {
+				require.Len(t, env.mmClient.createdPosts, 1)
+			} else {
+				require.Empty(t, env.mmClient.createdPosts)
+			}
+		})
+	}
 }

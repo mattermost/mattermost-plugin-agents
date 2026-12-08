@@ -15,8 +15,8 @@
   `PostID`, `FileID`, `SHA256 CHAR(64)`, `Size BIGINT`, `SourceBotUserID`, `CreatedBy`,
   `CreateAt`; primary key `(ArtifactID, Version)`)
 - [ ] New column(s): —
-- [x] New index(es): `idx_agents_channelartifacts_channel` on `(ChannelID, CreateAt)`
-  (channel list, per-channel cap count); the versions primary key serves version lookups
+- [ ] New index(es): none here; the channel index is created concurrently by 000028. The
+  versions primary key serves version lookups
 - [ ] Modified column(s): —
 - [ ] Dropped object(s): —
 
@@ -24,8 +24,8 @@
 
 | Check | Status | Notes |
 |-------|--------|-------|
-| No ALTER COLUMN TYPE | ✅ | Only CREATE TABLE / CREATE INDEX. |
-| CREATE INDEX uses CONCURRENTLY | N/A | Index is created on a table created in the same transaction. |
+| No ALTER COLUMN TYPE | ✅ | Only CREATE TABLE. |
+| CREATE INDEX uses CONCURRENTLY | N/A | No index here; 000028 creates it concurrently. |
 | DROP INDEX uses CONCURRENTLY | N/A | No DROP INDEX. |
 | No FOREIGN KEY via ALTER TABLE | ✅ | No FKs; `ArtifactID`, `PostID`, `FileID`, `ChannelID` reference Mattermost or plugin rows logically, consistent with project convention. |
 | No full-table DELETE/UPDATE | ✅ | No DML. |

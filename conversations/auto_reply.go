@@ -99,14 +99,14 @@ func (c *Conversations) handleAutoReply(ctx context.Context, setting *autoreply.
 			c.mmClient.LogWarn("Ambient auto-reply failed to load thread", "post_id", post.Id, "channel_id", channel.Id, "error", threadErr.Error())
 			return fmt.Errorf("ambient auto-reply failed to load thread: %v: %w", threadErr, ErrNoResponse)
 		}
-		if setting.Mode == autoreply.ModeAmbientThreads && !threadHasReplyFrom(thread, bot.GetMMBot().UserId) {
-			return fmt.Errorf("auto-reply mode ambient_threads ignores threads the agent has not replied in: %w", ErrNoResponse)
-		}
 		// A reply in a thread a project agent started (its setup interview, a
 		// run thread, a check-in) is addressed to it, so it always answers.
 		projectThreadOp := ""
 		if bot.IsProjectAgent() {
 			projectThreadOp, _ = c.projectThreadOperation(turnRequest{bot: bot, user: postingUser, channel: channel, trigger: post})
+		}
+		if projectThreadOp == "" && setting.Mode == autoreply.ModeAmbientThreads && !threadHasReplyFrom(thread, bot.GetMMBot().UserId) {
+			return fmt.Errorf("auto-reply mode ambient_threads ignores threads the agent has not replied in: %w", ErrNoResponse)
 		}
 		if projectThreadOp == "" {
 			release, acquired := c.ambientLimiter.tryAcquire(channel.Id)

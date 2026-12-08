@@ -79,34 +79,45 @@ func TestStoreCreateAndListReportAvailability(t *testing.T) {
 func TestStoreCreateEnforcesCapAndDedupe(t *testing.T) {
 	db := testDB(t)
 	s := channelartifacts.NewStore(db)
-	channelID := model.NewId()
-	first := model.NewId()
-	require.NoError(t, s.Create(first, channelID, "One", channelartifacts.FormatHTML, newVersion(t, db, sha(1)), 2))
 
 	tests := []struct {
-		name    string
-		sha     string
-		channel string
-		wantErr error
-		wantDup string
+		name string
+		// existing is the SHA of each artifact already in the channel.
+		existing []string
+		sha      string
+		otherCh  bool
+		wantErr  error
+		wantDup  int
 	}{
-		{name: "same content in the channel", sha: sha(1), channel: channelID, wantErr: channelartifacts.ErrDuplicate, wantDup: first},
-		{name: "same content in another channel", sha: sha(1), channel: model.NewId()},
-		{name: "second entry fits", sha: sha(2), channel: channelID},
-		{name: "third entry is over the cap", sha: sha(3), channel: channelID, wantErr: channelartifacts.ErrLimitReached},
+		{name: "same content in the channel", existing: []string{sha(1)}, sha: sha(1), wantErr: channelartifacts.ErrDuplicate, wantDup: 1},
+		{name: "same content in another channel", existing: []string{sha(1)}, sha: sha(1), otherCh: true},
+		{name: "second entry fits", existing: []string{sha(1)}, sha: sha(2)},
+		{name: "third entry is over the cap", existing: []string{sha(1), sha(2)}, sha: sha(3), wantErr: channelartifacts.ErrLimitReached},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := s.Create(model.NewId(), tt.channel, "T", channelartifacts.FormatHTML, newVersion(t, db, tt.sha), 2)
+			channelID := model.NewId()
+			var existingIDs []string
+			for i, existingSHA := range tt.existing {
+				id := model.NewId()
+				existingIDs = append(existingIDs, id)
+				require.NoError(t, s.Create(id, channelID, fmt.Sprintf("Existing %d", i), channelartifacts.FormatHTML, newVersion(t, db, existingSHA), 2))
+			}
+			target := channelID
+			if tt.otherCh {
+				target = model.NewId()
+			}
+
+			err := s.Create(model.NewId(), target, "T", channelartifacts.FormatHTML, newVersion(t, db, tt.sha), 2)
 			if tt.wantErr == nil {
 				require.NoError(t, err)
 				return
 			}
 			require.ErrorIs(t, err, tt.wantErr)
-			if tt.wantDup != "" {
+			if tt.wantErr == channelartifacts.ErrDuplicate {
 				dup, ok := err.(*channelartifacts.DuplicateError)
 				require.True(t, ok)
-				assert.Equal(t, tt.wantDup, dup.ArtifactID)
+				assert.Equal(t, existingIDs[tt.wantDup-1], dup.ArtifactID)
 			}
 		})
 	}

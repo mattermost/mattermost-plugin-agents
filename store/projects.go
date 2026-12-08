@@ -219,7 +219,8 @@ func (s *Store) EndProject(channelID, endedBy string, withoutWrapUp bool) error 
 		ProjectStateEnded, endedBy, now, withoutWrapUp, channelID)
 }
 
-// SetProjectBoard records the project's board channel once.
+// SetProjectBoard records the project's board channel once. Links are closed
+// while the project is ending, so its cleanup sees the final ones.
 func (s *Store) SetProjectBoard(channelID, boardChannelID string) error {
 	return s.setLinkOnce(channelID, "BoardChannelID", boardChannelID)
 }
@@ -243,8 +244,8 @@ func (s *Store) SetProjectArtifact(channelID string, wrapUp bool, artifactID str
 func (s *Store) setLinkOnce(channelID, column, value string) error {
 	//nolint:gosec // column is a constant chosen by the caller
 	res, err := s.db.Exec(`UPDATE Agents_Projects SET `+column+` = $1, UpdateAt = $2
-		WHERE ChannelID = $3 AND State <> $4 AND `+column+` = ''`,
-		value, model.GetMillis(), channelID, ProjectStateEnded)
+		WHERE ChannelID = $3 AND State NOT IN ($4, $5) AND `+column+` = ''`,
+		value, model.GetMillis(), channelID, ProjectStateEnding, ProjectStateEnded)
 	if err != nil {
 		return fmt.Errorf("failed to set project %s: %w", column, err)
 	}

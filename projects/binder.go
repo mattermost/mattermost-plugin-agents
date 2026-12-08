@@ -78,11 +78,13 @@ var cursorAgentTools = map[string]bool{
 	"get_agent_conversation": true,
 }
 
-// ErrNoBoardYet and ErrNoChecklistYet are returned by a board or checklist
-// tool called before the project has one.
-var (
-	ErrNoBoardYet     = errors.New("the project has no board yet: create it with create_board first")
-	ErrNoChecklistYet = errors.New("the project has no checklist yet: create it with create_checklist first")
+// NoBoardYet and NoChecklistYet are what a board or checklist tool answers
+// when called before the project has one. They are results, not errors: a
+// turn's parallel calls of these tools would otherwise count as failures and
+// switch tools off before the board or checklist is created.
+const (
+	NoBoardYet     = "the project has no board yet: create it with create_board first"
+	NoChecklistYet = "the project has no checklist yet: create it with create_checklist first"
 )
 
 // ErrNotInRunThread is returned when create_agent is called outside a run
@@ -108,9 +110,10 @@ type BinderCallbacks struct {
 	// CursorAgents returns the Cursor agents the project's run threads
 	// started.
 	CursorAgents func(channelID string) ([]string, error)
-	// CursorCreates guards create_agent per run thread across the binders
-	// of every turn. Without it the guard covers only this binder.
-	CursorCreates *OnceStates
+	// Creates guards the once-only creates (board, checklist, a run thread's
+	// Cursor agent) across the binders of every turn. Without it the guard
+	// covers only this binder.
+	Creates *OnceStates
 }
 
 // Binder wraps plugin MCP tools so every call is bound to one project. Tools
@@ -120,18 +123,14 @@ type Binder struct {
 	interactiveUserPresent bool
 	callbacks              BinderCallbacks
 
-	mu            sync.Mutex
-	boardCreate   onceState
-	runCreate     onceState
-	cursorCreates *OnceStates
+	creates *OnceStates
 }
 
 // onceState tracks one once-only create. inFlight reserves it while the
-// create runs without holding the binder's lock. pending holds the result of
-// a create whose link failed, so a retry links it instead of creating again.
+// create runs. pending holds the result of a create whose link failed, so a
+// retry links it instead of creating again.
 type onceState struct {
 	inFlight bool
-	done     bool
 	pending  string
 }
 
@@ -178,11 +177,11 @@ func (o *OnceStates) release(key, created string, recorded bool) {
 
 // NewBinder returns a binder for project.
 func NewBinder(project *store.Project, interactiveUserPresent bool, callbacks BinderCallbacks) *Binder {
-	cursorCreates := callbacks.CursorCreates
-	if cursorCreates == nil {
-		cursorCreates = NewOnceStates()
+	creates := callbacks.Creates
+	if creates == nil {
+		creates = NewOnceStates()
 	}
-	return &Binder{project: project, interactiveUserPresent: interactiveUserPresent, callbacks: callbacks, cursorCreates: cursorCreates}
+	return &Binder{project: project, interactiveUserPresent: interactiveUserPresent, callbacks: callbacks, creates: creates}
 }
 
 // Bind returns the tools bound to the project, dropping every tool without a
@@ -249,7 +248,7 @@ func (b *Binder) bindBoards(tool llm.Tool, name string) (llm.Tool, bool) {
 	switch {
 	case boardBoundTools[name]:
 		if boardID == "" {
-			return b.bindOnceLinked(tool, "board_id", projectBoard, ErrNoBoardYet), true
+			return b.bindOnceLinked(tool, "board_id", projectBoard, NoBoardYet), true
 		}
 		return tool.WithBoundParams(map[string]any{"board_id": boardID}), true
 	case boardCardTools[name]:
@@ -258,7 +257,7 @@ func (b *Binder) bindBoards(tool llm.Tool, name string) (llm.Tool, bool) {
 			if schemaHasProperty(tool.Schema, "board_id") {
 				param = "board_id"
 			}
-			return b.bindOnceLinked(tool, param, projectBoard, ErrNoBoardYet), true
+			return b.bindOnceLinked(tool, param, projectBoard, NoBoardYet), true
 		}
 		if schemaHasProperty(tool.Schema, "board_id") {
 			return tool.WithBoundParams(map[string]any{"board_id": boardID}), true
@@ -271,7 +270,7 @@ func (b *Binder) bindBoards(tool llm.Tool, name string) (llm.Tool, bool) {
 		if schemaHasProperty(tool.Schema, "team_id") {
 			tool = tool.WithBoundParams(map[string]any{"team_id": b.project.TeamID})
 		}
-		return b.onceOnly(tool, &b.boardCreate, func(c *store.Project) bool { return c.BoardChannelID == "" },
+		return b.onceOnly(tool, b.project.ChannelID+"/board", func(c *store.Project) bool { return c.BoardChannelID == "" },
 			func(ctx context.Context, llmCtx *llm.Context, result string) error {
 				id := resultID(result, "board_id", "channel_id", "id")
 				if id == "" {
@@ -292,7 +291,7 @@ func (b *Binder) bindPlaybooks(tool llm.Tool, name string) (llm.Tool, bool) {
 	switch {
 	case playbookRunTools[name]:
 		if runID == "" {
-			return b.bindOnceLinked(tool, "run_id", projectRun, ErrNoChecklistYet), true
+			return b.bindOnceLinked(tool, "run_id", projectRun, NoChecklistYet), true
 		}
 		return tool.WithBoundParams(map[string]any{"run_id": runID}), true
 	case name == "create_checklist":
@@ -300,7 +299,7 @@ func (b *Binder) bindPlaybooks(tool llm.Tool, name string) (llm.Tool, bool) {
 			return llm.Tool{}, false
 		}
 		tool = tool.WithBoundParams(map[string]any{"channel_id": b.project.ChannelID})
-		return b.onceOnly(tool, &b.runCreate, func(c *store.Project) bool { return c.PlaybookRunID == "" },
+		return b.onceOnly(tool, b.project.ChannelID+"/checklist", func(c *store.Project) bool { return c.PlaybookRunID == "" },
 			func(ctx context.Context, llmCtx *llm.Context, result string) error {
 				id := resultID(result, "run_id", "id")
 				if id == "" {
@@ -355,12 +354,12 @@ func (b *Binder) cursorCreate(tool llm.Tool) llm.Tool {
 			return "", ErrNotInRunThread
 		}
 		key := b.project.ChannelID + "/" + rootID
-		pending, ok := b.cursorCreates.claim(key)
+		pending, ok := b.creates.claim(key)
 		if !ok {
 			return "", ErrCreateInProgress
 		}
 		agentID, recorded := pending, false
-		defer func() { b.cursorCreates.release(key, agentID, recorded) }()
+		defer func() { b.creates.release(key, agentID, recorded) }()
 
 		// Read the thread after claiming, so an agent another call recorded
 		// meanwhile is seen.
@@ -457,7 +456,7 @@ func projectRun(p *store.Project) string   { return p.PlaybookRunID }
 // bindOnceLinked offers a tool that acts on the project's board or checklist
 // before the project has it, so the turn that creates it can use it next.
 // The link is read at call time and, when param is set, bound to param.
-func (b *Binder) bindOnceLinked(tool llm.Tool, param string, link func(*store.Project) string, missing error) llm.Tool {
+func (b *Binder) bindOnceLinked(tool llm.Tool, param string, link func(*store.Project) string, missing string) llm.Tool {
 	original := tool
 	if param != "" {
 		tool = tool.WithBoundParams(map[string]any{param: ""})
@@ -475,7 +474,7 @@ func (b *Binder) bindOnceLinked(tool llm.Tool, param string, link func(*store.Pr
 		}
 		id := link(current)
 		if id == "" {
-			return "", missing
+			return missing, nil
 		}
 		resolver := original.Resolver
 		if param != "" {
@@ -486,34 +485,25 @@ func (b *Binder) bindOnceLinked(tool llm.Tool, param string, link func(*store.Pr
 	return tool
 }
 
-// onceOnly lets a create tool succeed at most once per project: once per
-// binder, and only while the project, re-read at call time, still lacks the
-// link. record runs after the create succeeded.
-func (b *Binder) onceOnly(tool llm.Tool, state *onceState, missing func(*store.Project) bool, record func(ctx context.Context, llmCtx *llm.Context, result string) error) llm.Tool {
+// onceOnly lets a create tool succeed at most once per project, across every
+// turn's binder, and only while the project, re-read at call time, still lacks
+// the link. record runs after the create succeeded; a result it failed to
+// record is recorded by the next call instead of creating again.
+func (b *Binder) onceOnly(tool llm.Tool, key string, missing func(*store.Project) bool, record func(ctx context.Context, llmCtx *llm.Context, result string) error) llm.Tool {
 	inner := tool.Resolver
 	tool.Resolver = func(ctx context.Context, llmCtx *llm.Context, args llm.ToolArgumentGetter) (string, error) {
-		b.mu.Lock()
-		if state.done || state.inFlight {
-			b.mu.Unlock()
-			return "", ErrToolOutsideProject
+		pending, ok := b.creates.claim(key)
+		if !ok {
+			return "", ErrCreateInProgress
 		}
-		state.inFlight = true
-		pending := state.pending
-		b.mu.Unlock()
 		created, linked := pending, false
-		defer func() {
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			state.inFlight = false
-			if linked {
-				state.done, state.pending = true, ""
-			} else {
-				state.pending = created
-			}
-		}()
+		defer func() { b.creates.release(key, created, linked) }()
 
 		if pending != "" {
 			if err := record(ctx, llmCtx, pending); err != nil {
+				if errors.Is(err, store.ErrProjectLinkSet) {
+					created = ""
+				}
 				return "", fmt.Errorf("created, but failed to link it to the project: %w", err)
 			}
 			linked = true

@@ -100,6 +100,7 @@ type Platform interface {
 	RemoveTeamMember(teamID, userID string) error
 	AddChannelMember(channelID, userID string) error
 	RemoveChannelMember(channelID, userID string) error
+	// GetChannelMember returns nil, nil when userID is not a member.
 	GetChannelMember(channelID, userID string) (*model.ChannelMember, error)
 	ChannelMemberIDs(channelID string) ([]string, error)
 	SetChannelAdmin(channelID, userID string, admin bool) error
@@ -210,11 +211,11 @@ type Deps struct {
 type Service struct {
 	deps Deps
 
-	tickerMu   sync.Mutex
-	tickerStop chan struct{}
-	tickerDone chan struct{}
+	tickerMu     sync.Mutex
+	tickerCancel context.CancelFunc
+	tickerDone   chan struct{}
 
-	cursorCreates *OnceStates
+	creates *OnceStates
 }
 
 var (
@@ -230,7 +231,7 @@ func New(deps Deps) *Service {
 		deps.Config == nil || deps.AutoReply == nil {
 		panic("projects: New requires Store, Platform, Bots, Threads, Config, and AutoReply")
 	}
-	return &Service{deps: deps, cursorCreates: NewOnceStates()}
+	return &Service{deps: deps, creates: NewOnceStates()}
 }
 
 func (s *Service) enabled() bool {
@@ -647,7 +648,9 @@ func (s *Service) undoCreate(project *store.Project, agent *llm.BotConfig) {
 	if agent != nil {
 		undo := *project
 		undo.AgentBotUserID = agent.BotUserID
-		s.revokeGrants(&undo)
+		if err := s.revokeGrants(&undo); err != nil {
+			s.deps.Platform.LogError("Failed to revoke the grants of a failed project create", "channel_id", project.ChannelID, "error", err)
+		}
 		if err := s.deps.Store.DeleteAgent(agent.ID); err != nil {
 			s.deps.Platform.LogError("Failed to delete project agent after failed create", "agent_id", agent.ID, "error", err)
 		}
@@ -729,8 +732,18 @@ func (s *Service) canAdminChannel(actorID string, project *store.Project) bool {
 }
 
 func (s *Service) isMember(channelID, userID string) bool {
+	member, err := s.memberOf(channelID, userID)
+	return err == nil && member
+}
+
+// memberOf reports whether userID belongs to the channel, keeping a failed
+// lookup apart from a "no".
+func (s *Service) memberOf(channelID, userID string) (bool, error) {
 	member, err := s.deps.Platform.GetChannelMember(channelID, userID)
-	return err == nil && member != nil
+	if err != nil {
+		return false, err
+	}
+	return member != nil, nil
 }
 
 // EndProject ends an active project: wrap-up, checklist, archive, agent.
@@ -796,30 +809,32 @@ func (s *Service) end(ctx context.Context, project *store.Project, actorID strin
 		withoutWrapUp = skipWrapUp || !s.writeWrapUp(ctx, project)
 	}
 
-	if project.PlaybookRunID != "" && s.deps.Playbooks != nil {
-		if err := s.deps.Playbooks.FinishRun(ctx, project.PlaybookRunID, actorID); err != nil {
-			s.deps.Platform.LogError("Failed to finish project checklist", "channel_id", project.ChannelID, "error", err)
-		}
-	}
-
-	if err := s.deps.Store.EndProject(project.ChannelID, actorID, withoutWrapUp); err != nil {
-		if errors.Is(err, store.ErrProjectStateChanged) {
-			return nil, ErrNotActive
-		}
+	// Links can no longer change while the project is ending, so the board
+	// and checklist read here are the ones to clean up.
+	project, err := s.deps.Store.GetProject(project.ChannelID)
+	if err != nil {
 		return nil, err
 	}
 
-	s.revokeGrants(project)
-	if project.BoardChannelID != "" {
-		if err := s.deps.Platform.ArchiveChannel(project.BoardChannelID); err != nil {
-			s.deps.Platform.LogError("Failed to archive project board", "channel_id", project.ChannelID, "error", err)
+	if project.PlaybookRunID != "" && s.deps.Playbooks != nil {
+		if finishErr := s.deps.Playbooks.FinishRun(ctx, project.PlaybookRunID, actorID); finishErr != nil {
+			s.deps.Platform.LogError("Failed to finish project checklist", "channel_id", project.ChannelID, "error", finishErr)
 		}
 	}
-	if archiveProjectChannel {
-		if err := s.deps.Platform.ArchiveChannel(project.ChannelID); err != nil {
-			s.deps.Platform.LogError("Failed to archive project channel", "channel_id", project.ChannelID, "error", err)
-		}
+
+	// A cleanup step that fails leaves the project ending, so a later end
+	// resumes it.
+	if cleanErr := s.cleanUp(project, archiveProjectChannel); cleanErr != nil {
+		return nil, fmt.Errorf("the project is still ending: %w", cleanErr)
 	}
+
+	if endErr := s.deps.Store.EndProject(project.ChannelID, actorID, withoutWrapUp); endErr != nil {
+		if errors.Is(endErr, store.ErrProjectStateChanged) {
+			return nil, ErrNotActive
+		}
+		return nil, endErr
+	}
+
 	s.retireAgent(project)
 
 	ended, err := s.deps.Store.GetProject(project.ChannelID)
@@ -862,12 +877,36 @@ func (s *Service) writeWrapUp(ctx context.Context, project *store.Project) bool 
 	return true
 }
 
-func (s *Service) revokeGrants(project *store.Project) {
+// cleanUp revokes the agent's grants and archives the board and, when asked,
+// the project channel. Every step can run again after a failure.
+func (s *Service) cleanUp(project *store.Project, archiveProjectChannel bool) error {
+	failures := []error{s.revokeGrants(project)}
+	if project.BoardChannelID != "" {
+		failures = append(failures, s.archiveChannel(project.ChannelID, project.BoardChannelID, "project board"))
+	}
+	if archiveProjectChannel {
+		failures = append(failures, s.archiveChannel(project.ChannelID, project.ChannelID, "project channel"))
+	}
+	return errors.Join(failures...)
+}
+
+func (s *Service) archiveChannel(projectChannelID, channelID, what string) error {
+	if err := s.deps.Platform.ArchiveChannel(channelID); err != nil {
+		s.deps.Platform.LogError("Failed to archive the "+what, "channel_id", projectChannelID, "error", err)
+		return fmt.Errorf("failed to archive the %s: %w", what, err)
+	}
+	return nil
+}
+
+// revokeGrants removes what the platform still grants the agent. A grant the
+// platform fails to remove stays recorded as outstanding.
+func (s *Service) revokeGrants(project *store.Project) error {
 	grants, err := s.deps.Store.ListProjectGrants(project.ChannelID)
 	if err != nil {
 		s.deps.Platform.LogError("Failed to list project grants", "channel_id", project.ChannelID, "error", err)
-		return
+		return fmt.Errorf("failed to list the project's grants: %w", err)
 	}
+	var failures []error
 	for _, g := range grants {
 		var revokeErr error
 		switch g.TargetType {
@@ -878,11 +917,15 @@ func (s *Service) revokeGrants(project *store.Project) {
 		}
 		if revokeErr != nil {
 			s.deps.Platform.LogError("Failed to revoke project grant", "channel_id", project.ChannelID, "target_type", g.TargetType, "error", revokeErr)
+			failures = append(failures, fmt.Errorf("failed to revoke a %s grant: %w", g.TargetType, revokeErr))
+			continue
 		}
 		if err := s.deps.Store.RevokeProjectGrant(project.ChannelID, g.TargetType, g.TargetID); err != nil {
 			s.deps.Platform.LogError("Failed to record revoked project grant", "channel_id", project.ChannelID, "error", err)
+			failures = append(failures, err)
 		}
 	}
+	return errors.Join(failures...)
 }
 
 func (s *Service) retireAgent(project *store.Project) {
@@ -1224,8 +1267,8 @@ func (s *Service) binderCallbacks(bot *bots.Bot) BinderCallbacks {
 		CursorAgentCreated: func(_ context.Context, project *store.Project, rootPostID, agentID string) error {
 			return s.deps.Store.SetProjectThreadExternalID(project.ChannelID, rootPostID, agentID)
 		},
-		CursorAgents:  s.cursorAgentIDs,
-		CursorCreates: s.cursorCreates,
+		CursorAgents: s.cursorAgentIDs,
+		Creates:      s.creates,
 		RunCreated: func(ctx context.Context, llmCtx *llm.Context, project *store.Project, runID string) error {
 			linked, err := s.linkOnce(project.ChannelID, runID, s.deps.Store.SetProjectRun, func(p *store.Project) string { return p.PlaybookRunID })
 			if err != nil {
@@ -1293,7 +1336,11 @@ func (s *Service) addBoardMember(channelID, boardChannelID, userID string) error
 	if err := s.deps.Platform.AddChannelMember(boardChannelID, userID); err != nil {
 		return err
 	}
-	if _, err := s.deps.Platform.GetChannelMember(channelID, userID); err != nil {
+	member, err := s.memberOf(channelID, userID)
+	if err != nil {
+		return fmt.Errorf("failed to check whether the user is still in the project channel: %w", err)
+	}
+	if !member {
 		return s.deps.Platform.RemoveChannelMember(boardChannelID, userID)
 	}
 	return nil

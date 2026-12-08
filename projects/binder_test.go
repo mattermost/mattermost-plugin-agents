@@ -185,8 +185,11 @@ func TestOnceOnlyCreateDoesNotHoldTheLockAcrossTheCall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			current := &store.Project{ChannelID: "P", TeamID: "T", State: store.ProjectStateActive}
 			callbacks := BinderCallbacks{
-				Current:      func(string) (*store.Project, error) { return current, nil },
-				BoardCreated: func(context.Context, *llm.Context, *store.Project, string) error { return nil },
+				Current: func(string) (*store.Project, error) { return current, nil },
+				BoardCreated: func(_ context.Context, _ *llm.Context, _ *store.Project, id string) error {
+					current.BoardChannelID = id
+					return nil
+				},
 			}
 			started, release := make(chan struct{}), make(chan struct{})
 			calls := 0
@@ -219,7 +222,7 @@ func TestOnceOnlyCreateDoesNotHoldTheLockAcrossTheCall(t *testing.T) {
 			go call(concurrent)
 			select {
 			case err := <-concurrent:
-				assert.ErrorIs(t, err, ErrToolOutsideProject, "a create already in flight refuses a second one")
+				assert.ErrorIs(t, err, ErrCreateInProgress, "a create already in flight refuses a second one")
 			case <-time.After(5 * time.Second):
 				assert.Fail(t, "a second call blocked behind the in-flight create")
 			}
@@ -303,6 +306,7 @@ func TestOnceOnlyCreateRetriesTheLinkWithoutCreatingAgain(t *testing.T) {
 				return linkErr
 			}
 			linked = append(linked, id)
+			current.BoardChannelID = id
 			return nil
 		},
 	}

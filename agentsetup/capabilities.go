@@ -209,7 +209,7 @@ func (s *Service) applyConfigChange(pluginCfg *config.Config, cfg *llm.BotConfig
 		cfg.MaxToolTurns = *args.MaxToolTurns
 	}
 
-	service, err := s.licensedService(pluginCfg, cfg.ServiceID)
+	service, err := s.serviceFor(pluginCfg, &stored, cfg.ServiceID)
 	if err != nil {
 		return err
 	}
@@ -237,6 +237,18 @@ func (s *Service) applyConfigChange(pluginCfg *config.Config, cfg *llm.BotConfig
 }
 
 var errMCPDisabled = errors.New("MCP servers are turned off on this server")
+
+// serviceFor returns the service the agent will run on. An agent that stays on
+// its current service may change its other settings even when the license no
+// longer covers that service; moving to a service needs the license.
+func (s *Service) serviceFor(pluginCfg *config.Config, stored *llm.BotConfig, serviceID string) (llm.ServiceConfig, error) {
+	if serviceID == stored.ServiceID {
+		if service, ok := pluginCfg.GetServiceByID(serviceID); ok {
+			return service, nil
+		}
+	}
+	return s.licensedService(pluginCfg, serviceID)
+}
 
 // licensedService returns the service id names, failing unless the server's
 // license lets agents run on it.

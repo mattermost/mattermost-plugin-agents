@@ -67,9 +67,15 @@ func (m *memStore) update(channelID string, ok func(*store.Project) bool, apply 
 
 func notEnded(p *store.Project) bool { return p.State != store.ProjectStateEnded }
 
+// linkable reports whether the project still takes board and checklist
+// links: they close once it starts ending.
+func linkable(p *store.Project) bool {
+	return p.State != store.ProjectStateEnded && p.State != store.ProjectStateEnding
+}
+
 // setLinkOnce sets the link field once, failing like the store does.
 func (m *memStore) setLinkOnce(channelID string, field func(*store.Project) *string, id string) error {
-	err := m.update(channelID, func(p *store.Project) bool { return notEnded(p) && *field(p) == "" }, func(p *store.Project) { *field(p) = id })
+	err := m.update(channelID, func(p *store.Project) bool { return linkable(p) && *field(p) == "" }, func(p *store.Project) { *field(p) = id })
 	if errors.Is(err, store.ErrProjectStateChanged) {
 		return store.ErrProjectLinkSet
 	}
@@ -314,6 +320,12 @@ type fakePlatform struct {
 	posts         []*model.Post
 	events        int
 	addMemberErr  map[string]error
+	// memberLookupErr makes GetChannelMember fail for a user.
+	memberLookupErr map[string]error
+	// archiveErr makes ArchiveChannel fail for a channel; removeTeamErr makes
+	// RemoveTeamMember fail.
+	archiveErr    map[string]error
+	removeTeamErr error
 	// leavesOnAdd names users who leave P while being added elsewhere.
 	leavesOnAdd map[string]bool
 	// usernames are taken by accounts, active or not; createBotErr names
@@ -371,6 +383,9 @@ func (f *fakePlatform) CreateChannel(c *model.Channel) (*model.Channel, error) {
 func (f *fakePlatform) ArchiveChannel(id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.archiveErr[id]; err != nil {
+		return err
+	}
 	f.archived = append(f.archived, id)
 	return nil
 }
@@ -378,6 +393,9 @@ func (f *fakePlatform) AddTeamMember(string, string) error { return nil }
 func (f *fakePlatform) RemoveTeamMember(teamID, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.removeTeamErr != nil {
+		return f.removeTeamErr
+	}
 	f.removedTeams = append(f.removedTeams, teamID)
 	return nil
 }
@@ -417,10 +435,13 @@ func (f *fakePlatform) ChannelMemberIDs(channelID string) ([]string, error) {
 func (f *fakePlatform) GetChannelMember(channelID, userID string) (*model.ChannelMember, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.memberLookupErr[userID]; err != nil {
+		return nil, err
+	}
 	if slices.Contains(f.members[channelID], userID) {
 		return &model.ChannelMember{ChannelId: channelID, UserId: userID}, nil
 	}
-	return nil, errors.New("not a member")
+	return nil, nil
 }
 func (f *fakePlatform) SetChannelAdmin(channelID, _ string, admin bool) error {
 	f.mu.Lock()
@@ -514,9 +535,14 @@ type fakeThreads struct {
 	mu    sync.Mutex
 	calls []conversations.AgentThreadRequest
 	err   error
+	// block runs before the thread starts, holding it until the test lets go.
+	block func(ctx context.Context)
 }
 
-func (f *fakeThreads) StartAgentThread(_ context.Context, req conversations.AgentThreadRequest) (*conversations.AgentThread, error) {
+func (f *fakeThreads) StartAgentThread(ctx context.Context, req conversations.AgentThreadRequest) (*conversations.AgentThread, error) {
+	if f.block != nil {
+		f.block(ctx)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
@@ -724,6 +750,119 @@ func TestEndProject(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEndProjectResumesAfterACleanupFailure(t *testing.T) {
+	tests := []struct {
+		name string
+		fail func(f *fixture)
+		fix  func(f *fixture)
+	}{
+		{
+			name: "the board can't be archived",
+			fail: func(f *fixture) { f.platform.archiveErr = map[string]error{"B": errors.New("channel API down")} },
+			fix:  func(f *fixture) { f.platform.archiveErr = nil },
+		},
+		{
+			name: "the project channel can't be archived",
+			fail: func(f *fixture) { f.platform.archiveErr = map[string]error{"P": errors.New("channel API down")} },
+			fix:  func(f *fixture) { f.platform.archiveErr = nil },
+		},
+		{
+			name: "the team grant can't be removed",
+			fail: func(f *fixture) { f.platform.removeTeamErr = errors.New("team API down") },
+			fix:  func(f *fixture) { f.platform.removeTeamErr = nil },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := activeProject()
+			p.BoardChannelID = "B"
+			f := newFixture(t, true, p)
+			f.platform.members["P"] = append(f.platform.members["P"], "lead")
+			require.NoError(t, f.store.RecordProjectGrant(store.ProjectGrant{ProjectChannelID: "P", TargetType: store.ProjectGrantTeam, TargetID: "T"}))
+			require.NoError(t, f.store.RecordProjectGrant(store.ProjectGrant{ProjectChannelID: "P", TargetType: store.ProjectGrantChannel, TargetID: "P"}))
+			tc.fail(f)
+
+			_, err := f.svc.EndProject(context.Background(), "lead", "P", true)
+			require.Error(t, err)
+			current, err := f.store.GetProject("P")
+			require.NoError(t, err)
+			assert.Equal(t, store.ProjectStateEnding, current.State, "an incomplete cleanup doesn't end the project")
+			assert.Empty(t, f.store.deleted, "the agent stays while its grants may remain")
+
+			tc.fix(f)
+			f.store.projects["P"].UpdateAt = time.Now().Add(-time.Hour).UnixMilli()
+			ended, err := f.svc.EndProject(context.Background(), "lead", "P", true)
+			require.NoError(t, err)
+			assert.Equal(t, store.ProjectStateEnded, ended.State)
+			assert.Subset(t, f.platform.archived, []string{"B", "P"}, "archiving is repeated until it succeeds")
+			assert.Contains(t, f.platform.removedTeams, "T")
+			grants, err := f.store.ListProjectGrants("P")
+			require.NoError(t, err)
+			assert.Empty(t, grants, "every grant is revoked once the platform removed it")
+		})
+	}
+}
+
+func TestEndProjectKeepsAFailedRevocationOutstanding(t *testing.T) {
+	f := newFixture(t, true, activeProject())
+	f.platform.members["P"] = append(f.platform.members["P"], "lead")
+	require.NoError(t, f.store.RecordProjectGrant(store.ProjectGrant{ProjectChannelID: "P", TargetType: store.ProjectGrantTeam, TargetID: "T"}))
+	f.platform.removeTeamErr = errors.New("team API down")
+
+	_, err := f.svc.EndProject(context.Background(), "lead", "P", true)
+	require.Error(t, err)
+	grants, err := f.store.ListProjectGrants("P")
+	require.NoError(t, err)
+	assert.Len(t, grants, 1, "a grant the platform failed to remove stays outstanding")
+}
+
+func TestEndProjectDoesNotPickUpALinkMadeWhileEnding(t *testing.T) {
+	f := newFixture(t, true, activeProject())
+	f.platform.members["P"] = append(f.platform.members["P"], "lead")
+	_, err := f.svc.EndProject(context.Background(), "lead", "P", true)
+	require.NoError(t, err)
+
+	err = f.store.SetProjectBoard("P", "LATE")
+	assert.ErrorIs(t, err, store.ErrProjectLinkSet, "no board can be linked once the project is over")
+}
+
+func TestStoppingTheCheckinTickerCancelsACheckinInFlight(t *testing.T) {
+	previous := checkinTickInterval
+	checkinTickInterval = 5 * time.Millisecond
+	t.Cleanup(func() { checkinTickInterval = previous })
+
+	p := activeProject()
+	p.CheckinCron = "* * * * *"
+	p.NextCheckinAt = time.Now().Add(-time.Minute).UnixMilli()
+	f := newFixture(t, true, p)
+	f.platform.members["P"] = append(f.platform.members["P"], "lead")
+	started, canceled := make(chan struct{}), make(chan struct{})
+	f.threads.block = func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+	}
+
+	f.svc.StartCheckinTicker()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the check-in never started")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		f.svc.StopCheckinTicker()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "stopping the ticker waited on a check-in that was never told to stop")
+	}
+	<-canceled
 }
 
 func TestEndProjectConcurrentOnlyOneWins(t *testing.T) {
@@ -1141,6 +1280,50 @@ func TestBoardLinkRetryFinishesTheGrant(t *testing.T) {
 	assert.Equal(t, "NEWB", project.BoardChannelID)
 }
 
+func TestBoardCreatesAreOnceOnlyAcrossTurns(t *testing.T) {
+	f := newFixture(t, true, activeProject())
+	f.platform.adminErr = errors.New("permission denied")
+	var creates atomic.Int32
+	release := make(chan struct{})
+	tool := llm.Tool{
+		Name:         llm.NamespaceMCPToolName("boards", "create_board"),
+		ServerOrigin: BoardsOrigin,
+		Schema:       map[string]any{"type": "object", "properties": map[string]any{}},
+		Resolver: func(context.Context, *llm.Context, llm.ToolArgumentGetter) (string, error) {
+			creates.Add(1)
+			<-release
+			return `{"board":{"channel_id":"NEWB"}}`, nil
+		},
+	}
+	turn := func() llm.Tool {
+		bound := f.svc.BindPluginTools(context.Background(), f.bot, &llm.Context{Channel: &model.Channel{Id: "P"}}, []llm.Tool{tool})
+		require.Len(t, bound, 1)
+		return bound[0]
+	}
+	first, second, third := turn(), turn(), turn()
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := first.Resolver(context.Background(), &llm.Context{}, func(v any) error { return json.Unmarshal([]byte("{}"), v) })
+		firstDone <- err
+	}()
+	require.Eventually(t, func() bool { return creates.Load() == 1 }, 5*time.Second, time.Millisecond)
+
+	_, err := callTool(t, second, map[string]any{})
+	require.ErrorIs(t, err, ErrCreateInProgress, "another turn's create waits for the one running")
+	close(release)
+	require.Error(t, <-firstDone, "the grant failed after the board was created")
+
+	f.platform.adminErr = nil
+	_, err = callTool(t, third, map[string]any{})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), creates.Load(), "a later turn links the board that was created instead of creating another")
+	project, err := f.store.GetProject("P")
+	require.NoError(t, err)
+	assert.Equal(t, "NEWB", project.BoardChannelID)
+	assert.Contains(t, f.platform.admins, "NEWB")
+}
+
 func TestProjectLinksAcceptOnlyTheSameID(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1273,11 +1456,11 @@ func TestTrackerToolsWorkInTheTurnThatCreatesTheTracker(t *testing.T) {
 		createRes  string
 		use        string
 		param      string
-		wantMissed error
+		wantMissed string
 		wantID     string
 	}{
-		{name: "board", origin: BoardsOrigin, create: "create_board", createRes: `{"board":{"channel_id":"NEWB"}}`, use: "create_card", param: "board_id", wantMissed: ErrNoBoardYet, wantID: "NEWB"},
-		{name: "checklist", origin: PlaybooksOrigin, create: "create_checklist", createRes: `{"run_id":"NEWR"}`, use: "add_checklist_item", param: "run_id", wantMissed: ErrNoChecklistYet, wantID: "NEWR"},
+		{name: "board", origin: BoardsOrigin, create: "create_board", createRes: `{"board":{"channel_id":"NEWB"}}`, use: "create_card", param: "board_id", wantMissed: NoBoardYet, wantID: "NEWB"},
+		{name: "checklist", origin: PlaybooksOrigin, create: "create_checklist", createRes: `{"run_id":"NEWR"}`, use: "add_checklist_item", param: "run_id", wantMissed: NoChecklistYet, wantID: "NEWR"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1291,8 +1474,9 @@ func TestTrackerToolsWorkInTheTurnThatCreatesTheTracker(t *testing.T) {
 			require.Len(t, bound, 2, "the tracker's tools are offered before it exists")
 			use := bound[1]
 
-			_, err := callTool(t, use, map[string]any{"title": "first"})
-			require.ErrorIs(t, err, tt.wantMissed)
+			missed, err := callTool(t, use, map[string]any{"title": "first"})
+			require.NoError(t, err, "an early call is an answer, not a failure that counts against the turn's tools")
+			assert.Equal(t, tt.wantMissed, missed)
 			assert.Nil(t, used, "nothing reaches the plugin before the tracker exists")
 
 			_, err = callTool(t, bound[0], map[string]any{"title": "Launch"})
@@ -1346,6 +1530,36 @@ func TestBoardMembershipFollowsTheProjectChannel(t *testing.T) {
 			assert.ElementsMatch(t, tt.wantInB, members)
 		})
 	}
+}
+
+func TestBoardAccessSurvivesAFailedMembershipLookup(t *testing.T) {
+	project := activeProject()
+	project.BoardChannelID = "B"
+	f := newFixture(t, true, project)
+	f.platform.members["P"] = append(f.platform.members["P"], "newcomer")
+	f.platform.memberLookupErr = map[string]error{"newcomer": errors.New("database down")}
+
+	require.Error(t, f.svc.OnChannelMemberJoined("P", "newcomer"), "the failed lookup is reported")
+	members, err := f.platform.ChannelMemberIDs("B")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"newcomer"}, members, "a member whose membership couldn't be checked keeps board access")
+}
+
+func TestACheckinLeadLookupFailureDoesNotPauseCheckins(t *testing.T) {
+	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	p := activeProject()
+	p.CheckinCron = "0 9 * * *"
+	p.NextCheckinAt = now.UnixMilli()
+	f := newFixture(t, true, p)
+	f.platform.memberLookupErr = map[string]error{"lead": errors.New("database down")}
+
+	f.svc.RunDueCheckins(context.Background(), now)
+
+	current, err := f.store.GetProject("P")
+	require.NoError(t, err)
+	assert.Equal(t, now.Add(24*time.Hour).UnixMilli(), current.NextCheckinAt, "the schedule keeps running")
+	assert.Empty(t, f.threads.calls)
+	assert.Empty(t, f.platform.posts, "no notice claims the lead can no longer run check-ins")
 }
 
 type fakeArtifacts struct {

@@ -10,6 +10,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
@@ -41,6 +42,12 @@ type postFixture struct {
 	botID, writerID, readerID, outsiderID string
 	channel, otherChannel                 string
 
+	// readsDenied turns the writer's channel read permission off, as when it
+	// is revoked while a write is under way.
+	readsDenied atomic.Bool
+	// afterCreate runs once a post is created.
+	afterCreate func()
+
 	mu       sync.Mutex
 	content  map[string]string
 	infos    map[string]*model.FileInfo
@@ -71,7 +78,9 @@ func newPostFixture(t *testing.T) *postFixture {
 	f.mm.EXPECT().HasPermissionToChannel(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
 		func(user, _ string, p *model.Permission) bool {
 			switch user {
-			case f.writerID, f.botID:
+			case f.writerID:
+				return !f.readsDenied.Load() || p != model.PermissionReadChannel
+			case f.botID:
 				return true
 			case f.readerID:
 				return p == model.PermissionReadChannel
@@ -153,6 +162,9 @@ func (f *postFixture) createPost(post *model.Post) error {
 		if _, err := f.db.Exec(`INSERT INTO FileInfo (Id, PostId) VALUES ($1, $2)`, fileID, post.Id); err != nil {
 			return err
 		}
+	}
+	if f.afterCreate != nil {
+		f.afterCreate()
 	}
 	return nil
 }
@@ -290,6 +302,21 @@ func TestPostBackedLibraryRemovesTheMessageOfARefusedWrite(t *testing.T) {
 	require.ErrorIs(t, err, channelartifacts.ErrDuplicate)
 	assert.Len(t, f.deleted, 1, "the message posted for the refused write is removed")
 	assert.Len(t, f.events, 1, "a refused write publishes nothing")
+}
+
+func TestPostBackedLibraryKeepsTheMessageOfASavedWriteItCannotReadBack(t *testing.T) {
+	f := newPostFixture(t)
+	_, unattended, _, _ := f.actors()
+	f.afterCreate = func() { f.readsDenied.Store(true) }
+
+	_, err := f.lib.Write(t.Context(), unattended, channelartifacts.WriteRequest{ChannelID: f.channel, Title: "Note", Body: []byte("<html>kept</html>")})
+	require.Error(t, err, "the entry can't be read back")
+	assert.Empty(t, f.deleted, "the saved version keeps its source message")
+
+	f.readsDenied.Store(false)
+	list, err := f.lib.List(t.Context(), unattended, f.channel)
+	require.NoError(t, err)
+	require.Len(t, list.Entries, 1, "the version was stored")
 }
 
 func TestPostBackedLibraryRefusesAHeadChangeToContentAnotherArtifactHas(t *testing.T) {
