@@ -10,6 +10,7 @@ import (
 
 	"github.com/maximhq/bifrost/core/providers/anthropic"
 	"github.com/maximhq/bifrost/core/providers/openai"
+	providerutils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -94,7 +95,11 @@ func (b *LLM) anthropicReasoning(cfg llm.LanguageModelConfig) (reasoningParams, 
 		// A budget makes Bifrost send adaptive thinking without an effort, so
 		// the model applies its own default (medium on Opus 5.5, high elsewhere).
 	}
-	budget, ok := anthropicThinkingBudget(cmp.Or(level, "high"), cfg.MaxGeneratedTokens)
+	maxTokens := cfg.MaxGeneratedTokens
+	if maxTokens <= 0 {
+		maxTokens = providerutils.GetMaxOutputTokensOrDefault(schemas.Anthropic, cfg.Model, anthropic.AnthropicDefaultMaxTokens)
+	}
+	budget, ok := anthropicThinkingBudget(cmp.Or(level, "high"), maxTokens)
 	if !ok {
 		return reasoningParams{}, false
 	}

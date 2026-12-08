@@ -58,7 +58,7 @@ func (s *fakeConvStore) CreateConversation(conv *store.Conversation) error {
 	if conv.RootPostID != nil {
 		for _, existing := range s.conversations {
 			if existing.RootPostID != nil && *existing.RootPostID == *conv.RootPostID &&
-				existing.BotID == conv.BotID && existing.DeleteAt == 0 {
+				existing.BotID == conv.BotID && existing.UserID == conv.UserID && existing.DeleteAt == 0 {
 				return store.ErrConversationConflict
 			}
 		}
@@ -822,6 +822,7 @@ func TestDMContinueConversation_ReadsTurnsNotPosts(t *testing.T) {
 
 	// Pre-create a conversation
 	rootPostID := "root1"
+	env.mmClient.posts = map[string]*model.Post{rootPostID: {Id: rootPostID}}
 	channelID := env.channelID
 	createResult, err := env.convService.CreateConversation(conversation.CreateConversationParams{
 		UserID:       env.userID,
@@ -1287,6 +1288,7 @@ func TestDMConversationIDProp_ReturnedForResponsePost(t *testing.T) {
 					UserMessage:  "first",
 				})
 				require.NoError(t, err)
+				env.mmClient.posts = map[string]*model.Post{rootPostID: {Id: rootPostID}}
 				return rootPostID
 			},
 		},
@@ -1367,6 +1369,7 @@ func TestDMTitleGeneration_IsNewFlagForCaller(t *testing.T) {
 					UserMessage:  "first",
 				})
 				require.NoError(t, err)
+				env.mmClient.posts = map[string]*model.Post{rootPostID: {Id: rootPostID}}
 				return &model.Post{
 					Id:        "post2",
 					UserId:    env.userID,
@@ -1474,6 +1477,7 @@ func TestDMCompletionRequest_BuiltFromTurns(t *testing.T) {
 
 	// Pre-create conversation with known content
 	rootPostID := "root1"
+	env.mmClient.posts = map[string]*model.Post{rootPostID: {Id: rootPostID}}
 	channelID := env.channelID
 	createResult, err := env.convService.CreateConversation(conversation.CreateConversationParams{
 		UserID:       env.userID,
@@ -1493,6 +1497,10 @@ func TestDMCompletionRequest_BuiltFromTurns(t *testing.T) {
 		RootId:    rootPostID,
 		Message:   "And what is 3+3?",
 	}
+	if env.mmClient.posts == nil {
+		env.mmClient.posts = map[string]*model.Post{}
+	}
+	env.mmClient.posts[post.Id] = post
 
 	convResult, err := env.conversations.CreateOrGetDMConversation(
 		env.botID,
