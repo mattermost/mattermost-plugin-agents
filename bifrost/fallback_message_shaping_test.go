@@ -365,3 +365,153 @@ func TestCountTokensFallbackIsBuiltForItsOwnHop(t *testing.T) {
 	assert.Contains(t, string(fallback), "Image omitted", "the Anthropic hop gets its own image limit")
 	assert.NotContains(t, string(fallback), oversizedBase64)
 }
+
+func unescapedJSON(t *testing.T, v any) string {
+	t.Helper()
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	require.NoError(t, enc.Encode(v))
+	return buf.String()
+}
+
+// TestMidConversationSystemShapingPerFallbackHop verifies that a mid-conversation
+// system post is sent natively on hops whose upstream supports it (OpenAI,
+// Anthropic Opus 4.8+) and inlined as <system-reminder> into the preceding user
+// message on hops where native mid-conversation system roles are unsafe
+// (OpenAI-compatible, North, Mistral, Cohere), including across mixed failover
+// chains.
+func TestMidConversationSystemShapingPerFallbackHop(t *testing.T) {
+	const activityNote = "<thread_activity>\nYour reply to @alice is paused waiting for approval.\n</thread_activity>"
+
+	posts := []llm.Post{
+		{Role: llm.PostRoleSystem, Message: "You are a helpful agent."},
+		{Role: llm.PostRoleUser, Message: "Can you check the ticket?"},
+		{Role: llm.PostRoleSystem, Message: activityNote},
+	}
+
+	t.Run("chat failover chain mixing non-native and native hops", func(t *testing.T) {
+		hops := []captureHop{
+			{svc: llm.ServiceConfig{Type: llm.ServiceTypeOpenAICompatible, DefaultModel: "llama-3.3"}},
+			{svc: llm.ServiceConfig{Type: llm.ServiceTypeAnthropic, DefaultModel: "claude-opus-4-8"}},
+			{svc: llm.ServiceConfig{Type: llm.ServiceTypeMistral, DefaultModel: "mistral-large-latest"}},
+			{svc: llm.ServiceConfig{Type: llm.ServiceTypeCohere, DefaultModel: "command-r-plus"}},
+			localHop,
+		}
+
+		_, bodies := captureFailover(t, hops, llm.BotConfig{}, llm.CompletionRequest{Posts: posts})
+		for i, h := range hops {
+			require.NotNil(t, bodies[i], "hop %d (%s) must be tried", i, h.svc.Type)
+		}
+
+		// OpenAI-compatible, Mistral, and Cohere must inline into the preceding user message.
+		for _, idx := range []int{0, 2, 3, 4} {
+			parsed := bodies[idx]
+			label := hops[idx].svc.Type
+			assert.Empty(t, adjacentSameRoleMessages(parsed), "%s must not repeat user role", label)
+
+			msgs, _ := parsed["messages"].([]any)
+			require.Len(t, msgs, 2, "%s must have only leading system + merged user message: %v", label, parsed)
+			sysMsg, _ := msgs[0].(map[string]any)
+			userMsg, _ := msgs[1].(map[string]any)
+			assert.Equal(t, "system", sysMsg["role"], label)
+			assert.Equal(t, "user", userMsg["role"], label)
+			userText := unescapedJSON(t, userMsg["content"])
+			assert.Contains(t, userText, "Can you check the ticket?", label)
+			assert.Contains(t, userText, "<system-reminder>", label)
+			assert.Contains(t, userText, "<thread_activity>", label)
+		}
+
+		// Anthropic Opus 4.8 receives a native mid-conversation role:"system" message.
+		anthBody, err := json.Marshal(bodies[1])
+		require.NoError(t, err)
+		assert.Empty(t, llmtest.AnthropicRequestViolations(anthBody), "Anthropic hop must be valid: %s", anthBody)
+		anthMsgs, _ := bodies[1]["messages"].([]any)
+		require.Len(t, anthMsgs, 2, "Anthropic Opus 4.8 must have [user, system]: %s", anthBody)
+		secondMsg, _ := anthMsgs[1].(map[string]any)
+		assert.Equal(t, "system", secondMsg["role"], "Anthropic Opus 4.8 must keep native mid-conversation system role")
+		secondText := unescapedJSON(t, secondMsg["content"])
+		assert.Contains(t, secondText, "<thread_activity>")
+		assert.NotContains(t, secondText, "<system-reminder>")
+	})
+
+	t.Run("responses failover chain mixing native OpenAI, North, and Anthropic Opus", func(t *testing.T) {
+		hops := []captureHop{
+			{svc: llm.ServiceConfig{Type: llm.ServiceTypeOpenAI, DefaultModel: "gpt-4o"}},
+			{svc: llm.ServiceConfig{Type: llm.ServiceTypeNorth, DefaultModel: "command-a"}},
+			{svc: llm.ServiceConfig{Type: llm.ServiceTypeAnthropic, DefaultModel: "claude-opus-4-8"}},
+			localHop,
+		}
+
+		_, bodies := captureFailover(t, hops, llm.BotConfig{}, llm.CompletionRequest{Posts: posts})
+		for i, h := range hops {
+			require.NotNil(t, bodies[i], "hop %d (%s) must be tried", i, h.svc.Type)
+		}
+
+		// OpenAI Responses keeps native mid-conversation system message.
+		openAIInput, _ := bodies[0]["input"].([]any)
+		require.Len(t, openAIInput, 3, "OpenAI Responses must keep [system, user, system]: %v", bodies[0])
+		lastOpenAI, _ := openAIInput[2].(map[string]any)
+		assert.Equal(t, "system", lastOpenAI["role"])
+		lastOpenAIText := unescapedJSON(t, lastOpenAI["content"])
+		assert.Contains(t, lastOpenAIText, "<thread_activity>")
+		assert.NotContains(t, lastOpenAIText, "<system-reminder>")
+
+		// North inlines into the preceding user message on Responses.
+		northInput, _ := bodies[1]["input"].([]any)
+		require.Len(t, northInput, 2, "North Responses must merge mid-conv system into preceding user: %v", bodies[1])
+		northUser, _ := northInput[1].(map[string]any)
+		assert.Equal(t, "user", northUser["role"])
+		northUserText := unescapedJSON(t, northUser["content"])
+		assert.Contains(t, northUserText, "Can you check the ticket?")
+		assert.Contains(t, northUserText, "<system-reminder>")
+		assert.Contains(t, northUserText, "<thread_activity>")
+
+		// Anthropic Opus 4.8 fallback still receives native role:"system".
+		anthBody, err := json.Marshal(bodies[2])
+		require.NoError(t, err)
+		assert.Empty(t, llmtest.AnthropicRequestViolations(anthBody), "Anthropic hop must be valid: %s", anthBody)
+		anthMsgs, _ := bodies[2]["messages"].([]any)
+		require.Len(t, anthMsgs, 2)
+		secondMsg, _ := anthMsgs[1].(map[string]any)
+		assert.Equal(t, "system", secondMsg["role"])
+	})
+}
+
+func TestNormalizePostsMidConversationSystemEdgeCases(t *testing.T) {
+	t.Run("non-native hop merges into image-only user post", func(t *testing.T) {
+		img := llm.File{MimeType: "image/png", Data: []byte("png")}
+		got := normalizePosts([]llm.Post{
+			{Role: llm.PostRoleSystem, Message: "sys"},
+			{Role: llm.PostRoleUser, Message: "", Files: []llm.File{img}},
+			{Role: llm.PostRoleSystem, Message: "activity"},
+		}, messageRules{midConversationSystem: false})
+		require.Len(t, got, 2)
+		assert.Equal(t, llm.PostRoleSystem, got[0].Role)
+		assert.Equal(t, llm.PostRoleUser, got[1].Role)
+		assert.Equal(t, "<system-reminder>\nactivity\n</system-reminder>", got[1].Message)
+		assert.Len(t, got[1].Files, 1)
+	})
+
+	t.Run("non-native hop after bot post emits standalone user reminder", func(t *testing.T) {
+		got := normalizePosts([]llm.Post{
+			{Role: llm.PostRoleSystem, Message: "sys"},
+			{Role: llm.PostRoleUser, Message: "hi"},
+			{Role: llm.PostRoleBot, Message: "hello"},
+			{Role: llm.PostRoleSystem, Message: "activity"},
+		}, messageRules{midConversationSystem: false})
+		require.Len(t, got, 4)
+		assert.Equal(t, llm.PostRoleUser, got[3].Role)
+		assert.Equal(t, "<system-reminder>\nactivity\n</system-reminder>", got[3].Message)
+	})
+
+	t.Run("blank mid-conversation system post is dropped", func(t *testing.T) {
+		got := normalizePosts([]llm.Post{
+			{Role: llm.PostRoleSystem, Message: "sys"},
+			{Role: llm.PostRoleUser, Message: "hi"},
+			{Role: llm.PostRoleSystem, Message: "  \n "},
+		}, messageRules{midConversationSystem: false})
+		require.Len(t, got, 2)
+		assert.Equal(t, "hi", got[1].Message)
+	})
+}

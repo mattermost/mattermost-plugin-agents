@@ -2086,6 +2086,7 @@ func TestBuildChannelMentionRequest_ToolRoundsMerged(t *testing.T) {
 			Content:   "72F, sunny",
 			Status:    StatusSuccess,
 			Shared:    new(true),
+			DecidedAt: new(model.GetMillis()),
 		},
 	}
 	toolResultContent, _ := json.Marshal(toolResultBlocks)
@@ -2150,13 +2151,15 @@ func TestBuildChannelMentionRequest_ToolRoundsMerged(t *testing.T) {
 	assert.Equal(t, "Weather in NYC is 72F and sunny.", final.Message)
 }
 
-// A tool call left pending (the user replied instead of approving) replays as
-// not executed; one left accepted (approved, then interrupted) replays as an
-// unknown outcome. Neither may replay as a call that ran.
+// A tool call left pending on a live complete post replays as awaiting
+// decision; one on an interrupted post replays as not executed; one left
+// accepted (or an auto-run batch) replays as an unknown outcome. Neither may
+// replay as a call that ran.
 func TestBuildRequests_UnexecutedToolCallsReplayAsNotExecuted(t *testing.T) {
 	tests := []struct {
 		name       string
 		status     string
+		turnStatus string
 		result     *string
 		autoRun    bool
 		wantResult string
@@ -2177,8 +2180,15 @@ func TestBuildRequests_UnexecutedToolCallsReplayAsNotExecuted(t *testing.T) {
 			wantStatus: llm.ToolCallStatusError,
 		},
 		{
-			name:       "pending without result",
+			name:       "pending without result on actionable post awaits decision",
 			status:     StatusPending,
+			wantResult: AwaitingDecisionToolResult,
+			wantStatus: llm.ToolCallStatusPending,
+		},
+		{
+			name:       "pending without result on interrupted post is not executed",
+			status:     StatusPending,
+			turnStatus: store.TurnStatusInterrupted,
 			wantResult: NotExecutedToolResult,
 			wantStatus: llm.ToolCallStatusRejected,
 		},
@@ -2246,6 +2256,7 @@ func TestBuildRequests_UnexecutedToolCallsReplayAsNotExecuted(t *testing.T) {
 			require.NoError(t, s.CreateTurn(&store.Turn{
 				ID: model.NewId(), ConversationID: convID, PostID: new("postBot1"),
 				Role: "assistant", Content: content, Sequence: 2, CreatedAt: model.GetMillis(),
+				Status: tc.turnStatus,
 			}))
 			followUp, _ := json.Marshal([]ContentBlock{{Type: BlockTypeText, Text: "never mind"}})
 			require.NoError(t, s.CreateTurn(&store.Turn{
@@ -3253,6 +3264,10 @@ type livePostClient struct {
 
 func (livePostClient) GetPost(postID string) (*model.Post, error) {
 	return &model.Post{Id: postID}, nil
+}
+
+func (livePostClient) GetUser(_ string) (*model.User, error) {
+	return nil, errors.New("not found")
 }
 
 func TestActivateConversation_StaleArchiveGeneration(t *testing.T) {

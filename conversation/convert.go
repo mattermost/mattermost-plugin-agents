@@ -34,9 +34,14 @@ const UnsharedToolResultRedaction = "[arguments and result not shared by user]"
 // decision the requester has not made yet.
 const PendingShareToolResultRedaction = "[result pending the user's decision to share it]"
 
+// AwaitingDecisionToolResult is replayed as the result of a pending tool call
+// whose approval card is still actionable, so the model knows the call has not
+// run yet and may still be approved later.
+const AwaitingDecisionToolResult = "Not run yet: this tool call is waiting for the user to approve or reject it. They can still approve it later, and it will run then."
+
 // NotExecutedToolResult is replayed as the result of a tool call that was
-// still pending when the turn ended, so the model does not read it as a call
-// that ran and returned nothing.
+// still pending when the turn ended and can no longer be approved, so the model
+// does not read it as a call that ran and returned nothing.
 const NotExecutedToolResult = "Not executed: the user stopped the response or moved on without approving this tool call."
 
 // InterruptedToolResult is replayed for an approved or auto-run tool call
@@ -59,6 +64,9 @@ type PostConversionOptions struct {
 	EnableVision bool
 	MaxFileSize  int64
 	ToolStore    *llm.ToolStore
+	// AwaitingDecisionToolUseIDs names pending tool_use calls whose approval
+	// card is still actionable (stage "call" per ComputePostApprovalState).
+	AwaitingDecisionToolUseIDs map[string]bool
 }
 
 // canReadFileChannel reports whether opts.UserID may read the channel the file
@@ -303,6 +311,11 @@ func BlocksToPost(
 		if tc.Status == llm.ToolCallStatusAccepted || wasExecuting {
 			tc.Result = InterruptedToolResult
 			tc.Status = llm.ToolCallStatusError
+			continue
+		}
+		if opts.AwaitingDecisionToolUseIDs[tc.ID] {
+			tc.Result = AwaitingDecisionToolResult
+			tc.Status = llm.ToolCallStatusPending
 			continue
 		}
 		tc.Result = NotExecutedToolResult
