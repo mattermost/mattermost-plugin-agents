@@ -366,11 +366,12 @@ func buildAgentConfigForCreate(req CreateAgentRequest, userID, botUserID string)
 // checkScopedChannelMode enforces the scoped channel mode prerequisites a
 // config cannot check on its own: turning the mode on needs a server that can
 // mint scoped sessions, and every newly added extra channel must be an
-// existing public or private channel. Channels already stored are not
+// existing public or private channel that the person saving can read, since
+// the agent reads it on behalf of everyone who uses the agent. Channels already stored are not
 // re-checked, so a later-archived channel does not block unrelated saves; it
 // is simply unreadable. It writes the abort response and returns false when a
 // check fails.
-func (a *API) checkScopedChannelMode(c *gin.Context, proposed llm.BotConfig, prev *llm.BotConfig) bool {
+func (a *API) checkScopedChannelMode(c *gin.Context, userID string, proposed llm.BotConfig, prev *llm.BotConfig) bool {
 	var stored llm.BotConfig
 	if prev != nil {
 		stored = *prev
@@ -390,6 +391,10 @@ func (a *API) checkScopedChannelMode(c *gin.Context, proposed llm.BotConfig, pre
 		}
 		if channel.DeleteAt != 0 || (channel.Type != model.ChannelTypeOpen && channel.Type != model.ChannelTypePrivate) {
 			abortAgentRequest(c, http.StatusBadRequest, fmt.Errorf("scoped extra channel %s must be an active public or private channel", channelID))
+			return false
+		}
+		if !a.pluginAPI.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
+			abortAgentRequest(c, http.StatusForbidden, fmt.Errorf("you can only add scoped extra channels you can read; %s is not one", channelID))
 			return false
 		}
 	}
@@ -620,7 +625,7 @@ func (a *API) handleCreateAgent(c *gin.Context) {
 	if !a.checkAgentLicenseGates(c, *proposed, nil) {
 		return
 	}
-	if !a.checkScopedChannelMode(c, *proposed, nil) {
+	if !a.checkScopedChannelMode(c, userID, *proposed, nil) {
 		return
 	}
 
@@ -861,7 +866,7 @@ func (a *API) updateAgent(c *gin.Context, userID string, cfg *llm.BotConfig, req
 	if !a.checkAgentLicenseGates(c, proposed, cfg) {
 		return nil, false
 	}
-	if !a.checkScopedChannelMode(c, proposed, cfg) {
+	if !a.checkScopedChannelMode(c, userID, proposed, cfg) {
 		return nil, false
 	}
 

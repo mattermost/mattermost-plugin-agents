@@ -75,6 +75,7 @@ func TestAgentScopedChannelModeSave(t *testing.T) {
 		overrides   map[string]any
 		systemAdmin bool
 		noScoped    bool
+		cannotRead  []string
 		wantStatus  int
 		wantErr     string
 		wantScoped  bool
@@ -153,6 +154,25 @@ func TestAgentScopedChannelModeSave(t *testing.T) {
 			wantErr:     "can create scoped sessions",
 		},
 		{
+			name:        "a channel the saving user cannot read cannot be added",
+			stored:      llm.BotConfig{UseServiceAccountAuth: true, EnabledMCPTools: allowlist},
+			overrides:   map[string]any{"scopedChannelMode": true, "scopedExtraChannelIDs": []string{publicID, privateID}},
+			systemAdmin: true,
+			cannotRead:  []string{privateID},
+			wantStatus:  http.StatusForbidden,
+			wantErr:     "channels you can read",
+		},
+		{
+			name:        "a stored channel the saving user cannot read does not block saves",
+			stored:      llm.BotConfig{UseServiceAccountAuth: true, EnabledMCPTools: allowlist, ScopedChannelMode: true, ScopedExtraChannelIDs: []string{privateID}},
+			overrides:   map[string]any{"customInstructions": "be brief"},
+			systemAdmin: true,
+			cannotRead:  []string{privateID},
+			wantStatus:  http.StatusOK,
+			wantScoped:  true,
+			wantExtras:  []string{privateID},
+		},
+		{
 			name:        "a DM cannot be an extra channel",
 			stored:      llm.BotConfig{UseServiceAccountAuth: true, EnabledMCPTools: allowlist},
 			overrides:   map[string]any{"scopedChannelMode": true, "scopedExtraChannelIDs": []string{dmID}},
@@ -199,6 +219,9 @@ func TestAgentScopedChannelModeSave(t *testing.T) {
 			e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(tt.systemAdmin).Maybe()
 			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
 			e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Return(&model.Bot{}, nil).Maybe()
+			for _, id := range []string{publicID, privateID, dmID, archivedID} {
+				e.mockAPI.On("HasPermissionToChannel", testUserID, id, model.PermissionReadChannel).Return(!slices.Contains(tt.cannotRead, id)).Maybe()
+			}
 			e.mockAPI.On("GetChannel", publicID).Return(&model.Channel{Id: publicID, Type: model.ChannelTypeOpen}, nil).Maybe()
 			e.mockAPI.On("GetChannel", privateID).Return(&model.Channel{Id: privateID, Type: model.ChannelTypePrivate}, nil).Maybe()
 			e.mockAPI.On("GetChannel", dmID).Return(&model.Channel{Id: dmID, Type: model.ChannelTypeDirect}, nil).Maybe()
