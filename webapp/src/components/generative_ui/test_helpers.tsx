@@ -8,6 +8,7 @@ import {IntlProvider} from 'react-intl';
 
 import manifest from '@/manifest';
 
+import type {Annotation} from '../citations/types';
 import PostText from '../post_text';
 
 const makeStore = (pluginState: Record<string, unknown>) => {
@@ -34,7 +35,8 @@ export const renderAgentPost = (message: string, {
     pluginState = {},
     allowGenerativeUI = true,
     streaming = false,
-}: {pluginState?: Record<string, unknown>; allowGenerativeUI?: boolean; streaming?: boolean} = {}) => render(
+    annotations,
+}: {pluginState?: Record<string, unknown>; allowGenerativeUI?: boolean; streaming?: boolean; annotations?: Annotation[]} = {}) => render(
     <Provider store={makeStore(pluginState)}>
         <IntlProvider locale='en'>
             <PostText
@@ -43,6 +45,7 @@ export const renderAgentPost = (message: string, {
                 postID='post1'
                 allowGenerativeUI={allowGenerativeUI}
                 showCursor={streaming}
+                annotations={annotations}
             />
         </IntlProvider>
     </Provider>,

@@ -3,6 +3,8 @@
 
 import {screen, within} from '@testing-library/react';
 
+import type {Annotation} from '../citations/types';
+
 import {installPostUtils, renderAgentPost} from './test_helpers';
 
 const program = [
@@ -16,7 +18,7 @@ const program = [
 
 const message = `Two services need attention.\n\n\`\`\`openui-lang\n${program}\n\`\`\`\n\nLet me know if you want details.`;
 
-const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true) => renderAgentPost(message, {pluginState, allowGenerativeUI});
+const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true, annotations?: Annotation[]) => renderAgentPost(message, {pluginState, allowGenerativeUI, annotations});
 
 beforeAll(installPostUtils);
 
@@ -50,6 +52,16 @@ describe('generative UI in agent posts', () => {
             expect(screen.queryByRole('link', {name: /Runbook/})).toBeNull();
             expect(screen.getByText('Runbook (https://example.com/runbook)')).toBeTruthy();
         }
+    });
+
+    it('keeps citation markers out of the UI block', () => {
+        const insideBlock = message.indexOf('Release is **on track**') + 'Release is **on track**'.length;
+        const {container} = renderPost({}, true, [
+            {type: 'url_citation', start_index: 0, end_index: insideBlock, url: 'https://example.com/release', title: 'Release', index: 0},
+        ]);
+
+        expect(within(screen.getByTestId('generative-ui-block')).getByText('Release is **on track**')).toBeTruthy();
+        expect(container.textContent).not.toContain('!!CITE');
     });
 
     it('leaves the block as markdown when the post does not opt in', () => {
