@@ -7,6 +7,20 @@ import type {Annotation} from '../citations/types';
 
 import {installPostUtils, renderAgentPost} from './test_helpers';
 
+jest.mock('react-intl', () => {
+    const actual = jest.requireActual('react-intl');
+    const real = actual.createIntl({locale: 'en', defaultLocale: 'en', onError: () => null});
+    const intl = {
+        formatMessage: (descriptor: {id?: string; defaultMessage: string}, values?: Record<string, string | number>) =>
+            real.formatMessage({id: descriptor.id ?? descriptor.defaultMessage, ...descriptor}, values),
+    };
+    return {...actual, useIntl: () => intl};
+});
+
+jest.mock('../citations/citation_component', () => ({
+    CitationComponent: () => <span data-testid='llm-citation'/>,
+}));
+
 const program = [
     'root = Stack([intro, stats, table, plan, link])',
     'intro = Text("Release is **on track**")',
@@ -18,9 +32,12 @@ const program = [
 
 const message = `Two services need attention.\n\n\`\`\`openui-lang\n${program}\n\`\`\`\n\nLet me know if you want details.`;
 
-const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true, annotations?: Annotation[]) => renderAgentPost(message, {pluginState, allowGenerativeUI, annotations});
+const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true, annotations?: Annotation[], postMessage = message) => renderAgentPost(postMessage, {pluginState, allowGenerativeUI, annotations});
 
-beforeAll(installPostUtils);
+beforeAll(() => {
+    installPostUtils();
+    (window as any).PostUtils.formatText = (text: string) => text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1">');
+});
 
 describe('generative UI in agent posts', () => {
     it('renders an OpenUI Lang block as Mattermost components between the prose', () => {
@@ -35,7 +52,7 @@ describe('generative UI in agent posts', () => {
         expect(within(table).getByText('Degraded')).toBeTruthy();
         expect(within(block).getByText('Open PRs')).toBeTruthy();
         expect(within(block).getByText('41')).toBeTruthy();
-        expect(within(block).getByText('Code freeze')).toBeTruthy();
+        expect(within(block).getByText('Code freeze', {exact: false})).toBeTruthy();
         expect(within(block).queryByText('root = Stack', {exact: false})).toBeNull();
     });
 
@@ -54,14 +71,51 @@ describe('generative UI in agent posts', () => {
         }
     });
 
-    it('keeps citation markers out of the UI block', () => {
-        const insideBlock = message.indexOf('Release is **on track**') + 'Release is **on track**'.length;
-        const {container} = renderPost({}, true, [
-            {type: 'url_citation', start_index: 0, end_index: insideBlock, url: 'https://example.com/release', title: 'Release', index: 0},
-        ]);
+    it('names each step status for screen readers and hides the decorative icon', () => {
+        renderPost({});
 
-        expect(within(screen.getByTestId('generative-ui-block')).getByText('Release is **on track**')).toBeTruthy();
+        const [freeze, ship] = within(screen.getByTestId('generative-ui-block')).getAllByRole('listitem').filter((item) => item.textContent?.includes(':'));
+        expect(freeze.textContent).toContain('Done: Code freeze');
+        expect(ship.textContent).toContain('Not started: Ship');
+        expect(freeze.querySelector('svg')?.closest('[aria-hidden="true"]')).not.toBeNull();
+    });
+
+    const citation = (endIndex: number): Annotation => ({type: 'url_citation', start_index: 0, end_index: endIndex, url: 'https://example.com/release', title: 'Release', index: 0});
+
+    it.each([
+        {name: 'inside the UI block', endIndex: message.indexOf('Release is **on track**') + 'Release is **on track**'.length},
+        {name: 'right after its closing fence', endIndex: message.indexOf('```\n\nLet me know') + 3},
+    ])('shows a citation that ends $name in the prose before the block', ({endIndex}) => {
+        const {container} = renderPost({}, true, [citation(endIndex)]);
+
+        const block = screen.getByTestId('generative-ui-block');
+        expect(within(block).getByText('Release is **on track**')).toBeTruthy();
+        expect(within(block).queryByTestId('llm-citation')).toBeNull();
+        expect(screen.getByText('Let me know if you want details.')).toBeTruthy();
+        expect(block.textContent).not.toContain('Let me know');
         expect(container.textContent).not.toContain('!!CITE');
+
+        const [lead] = screen.getAllByTestId('posttext');
+        expect(lead.textContent).toContain('Two services need attention.');
+        expect(within(lead).getByTestId('llm-citation')).toBeTruthy();
+    });
+
+    it('keeps a citation in the prose it ends in', () => {
+        renderPost({}, true, [citation(message.indexOf('want details.') + 'want details.'.length)]);
+
+        const texts = screen.getAllByTestId('posttext');
+        expect(within(texts[texts.length - 1]).getByTestId('llm-citation')).toBeTruthy();
+        expect(within(texts[0]).queryByTestId('llm-citation')).toBeNull();
+    });
+
+    it('never renders images from generated Text, while post prose keeps them', () => {
+        const withImages = 'See ![chart](https://example.com/prose.png)\n\n```openui-lang\nroot = Stack([t])\nt = Text("Pixel ![tracker](https://evil.example/p.png) here")\n```';
+        renderPost({}, true, undefined, withImages); // eslint-disable-line no-undefined
+
+        const block = screen.getByTestId('generative-ui-block');
+        expect(block.textContent).toContain('Pixel tracker here');
+        expect(block.innerHTML).not.toContain('evil.example');
+        expect(screen.getAllByTestId('posttext')[0].textContent).toContain('<img src="https://example.com/prose.png"');
     });
 
     it('leaves the block as markdown when the post does not opt in', () => {

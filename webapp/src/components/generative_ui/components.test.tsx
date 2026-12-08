@@ -7,6 +7,18 @@ import {noticeType, statusTone, tagColor} from './compass/compass_coverage';
 import {mattermostLibrary, promptOptions} from './library';
 import {installPostUtils, openUIMessage, renderAgentPost} from './test_helpers';
 
+// The production build injects message ids for defaultMessage-only
+// formatMessage calls; ts-jest doesn't, so fall back to the default message.
+jest.mock('react-intl', () => {
+    const actual = jest.requireActual('react-intl');
+    const real = actual.createIntl({locale: 'en', defaultLocale: 'en', onError: () => null});
+    const intl = {
+        formatMessage: (descriptor: {id?: string; defaultMessage: string}, values?: Record<string, string | number>) =>
+            real.formatMessage({id: descriptor.id ?? descriptor.defaultMessage, ...descriptor}, values),
+    };
+    return {...actual, useIntl: () => intl};
+});
+
 // One render case per library component, run through PostText like a real
 // agent post. Compass-backed components also assert the Compass DOM they rely
 // on, so a Compass pin bump that changes it fails here, per component.
