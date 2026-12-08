@@ -4,13 +4,14 @@
 package streaming
 
 import (
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-const RespondingToProp = "responding_to"
+const RespondingToProp = conversation.RespondingToProp
 const NoRegen = "no_regen"
 const UnsafeLinksPostProp = "unsafe_links"
-const ConversationIDProp = "conversation_id"
+const ConversationIDProp = conversation.ConversationIDProp
 
 // InterruptedProp marks a bot post whose generation was cut short by the
 // plugin or server going away rather than finishing or being stopped by the

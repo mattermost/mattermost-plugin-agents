@@ -39,16 +39,35 @@ type UserMCPServerInfo struct {
 
 // UserMCPToolInfo describes a single tool within a server response.
 type UserMCPToolInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Enabled     bool   `json:"enabled"`
-	Policy      string `json:"policy"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Enabled      bool   `json:"enabled"`
+	Policy       string `json:"policy"`
+	InputSchema  any    `json:"inputSchema,omitempty"`
+	ReadOnlyHint bool   `json:"readOnlyHint,omitempty"`
 }
 
 const (
 	mcpToolsCatalogServiceAccount = "service_account"
 	mcpToolsPurposeAgentConfig    = "agent_config"
 )
+
+// resolveMCPToolsRequest parses the query parameters shared by GET /mcp/tools
+// and POST /mcp/tools/refresh and returns the resulting CatalogRequest.
+func (a *API) resolveMCPToolsRequest(c *gin.Context, userID string) (mcp.CatalogRequest, bool) {
+	purpose := c.Query("purpose")
+	if purpose != "" && purpose != mcpToolsPurposeAgentConfig {
+		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("purpose must be empty or %s", mcpToolsPurposeAgentConfig))
+		return mcp.CatalogRequest{}, false
+	}
+	req, ok := a.resolveMCPToolsCatalog(c, userID)
+	if !ok {
+		return mcp.CatalogRequest{}, false
+	}
+	req.IgnoreAccessPolicy = purpose == mcpToolsPurposeAgentConfig && a.canBypassServicePolicies(userID)
+	req.IncludeDisabledTools = purpose == mcpToolsPurposeAgentConfig
+	return req, true
+}
 
 // handleGetUserMCPTools returns MCP tools grouped by server.
 //
@@ -58,19 +77,14 @@ const (
 // actually uses at runtime. agent_id is required unless the caller is a system
 // admin creating an agent that does not exist yet. Pass purpose=agent_config
 // from the agent editor: system admins then also see servers whose access
-// policy denies them, as GET /services shows them every service.
+// policy denies them, as GET /services shows them every service, and disabled
+// tools are kept (with enabled=false) so authors can see why a tool is off.
 func (a *API) handleGetUserMCPTools(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	purpose := c.Query("purpose")
-	if purpose != "" && purpose != mcpToolsPurposeAgentConfig {
-		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("purpose must be empty or %s", mcpToolsPurposeAgentConfig))
-		return
-	}
-	req, ok := a.resolveMCPToolsCatalog(c, userID)
+	req, ok := a.resolveMCPToolsRequest(c, userID)
 	if !ok {
 		return
 	}
-	req.IgnoreAccessPolicy = purpose == mcpToolsPurposeAgentConfig && a.canBypassServicePolicies(userID)
 
 	access := a.mcpClientManager.GetCatalogAccess(c.Request.Context(), req)
 	if !abortIfCatalogUnavailable(c, access) {
@@ -146,7 +160,10 @@ func (a *API) handleRefreshUserMCPTools(c *gin.Context) {
 	}
 
 	userID := c.GetHeader("Mattermost-User-Id")
-	req := mcp.UserCatalogRequest(userID)
+	req, ok := a.resolveMCPToolsRequest(c, userID)
+	if !ok {
+		return
+	}
 	access, err := a.mcpClientManager.RefreshCatalogAccess(c.Request.Context(), req)
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to refresh MCP tools: %w", err))
@@ -192,6 +209,7 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 			userID,
 			oauthManager,
 			serverConfig,
+			nil,
 			toolsByOrigin[serverConfig.BaseURL],
 			authErrorsByOrigin,
 			serviceAccount,
@@ -215,6 +233,7 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 			userID,
 			oauthManager,
 			embeddedConfig,
+			nil,
 			toolsByOrigin[mcp.EmbeddedClientKey],
 			authErrorsByOrigin,
 			serviceAccount,
@@ -223,7 +242,8 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 
 	// Reuse the request-scoped plugin snapshot used by policy evaluation,
 	// connection planning, and tool filtering.
-	for _, cfg := range access.PluginServers {
+	for i := range access.PluginServers {
+		cfg := access.PluginServers[i]
 		if !cfg.Enabled {
 			continue
 		}
@@ -244,6 +264,7 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 			userID,
 			oauthManager,
 			pluginConfig,
+			&cfg,
 			toolsByOrigin[origin],
 			authErrorsByOrigin,
 			serviceAccount,
@@ -257,6 +278,7 @@ func (a *API) buildUserMCPServerInfo(
 	userID string,
 	oauthManager *mcp.OAuthManager,
 	serverConfig *mcp.ServerConfig,
+	pluginServerConfig *mcp.PluginServerConfig,
 	originTools []llm.Tool,
 	authErrorsByOrigin map[string]llm.ToolAuthError,
 	serviceAccount bool,
@@ -265,13 +287,24 @@ func (a *API) buildUserMCPServerInfo(
 	toolInfos := make([]UserMCPToolInfo, 0, len(originTools))
 	for _, t := range originTools {
 		lookupName := mcp.ToolPolicyLookupName(serverConfig, t.Name)
-		policy, enabled := serverConfig.GetToolPolicyOrDefault(lookupName, mcp.EffectiveDefaultToolPolicy(serverConfig.BaseURL, lookupName, policiesLicensed))
 		bareName := llm.BareMCPToolName(t.Name)
+		var defaultPolicy string
+		if pluginServerConfig != nil {
+			defaultPolicy = mcp.EffectivePluginDefaultToolPolicy(pluginServerConfig, bareName, policiesLicensed)
+		} else {
+			defaultPolicy = mcp.EffectiveDefaultToolPolicy(serverConfig.BaseURL, lookupName, policiesLicensed)
+		}
+		policy, enabled := serverConfig.GetToolPolicyOrDefault(lookupName, defaultPolicy)
+		if !policiesLicensed && config.ToolPolicyReach(policy) > config.ToolPolicyReach(defaultPolicy) {
+			policy = defaultPolicy
+		}
 		toolInfos = append(toolInfos, UserMCPToolInfo{
-			Name:        bareName,
-			Description: t.Description,
-			Enabled:     enabled,
-			Policy:      policy,
+			Name:         bareName,
+			Description:  t.Description,
+			Enabled:      enabled,
+			Policy:       policy,
+			InputSchema:  t.Schema,
+			ReadOnlyHint: t.ReadOnlyHint,
 		})
 	}
 

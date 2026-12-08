@@ -14,11 +14,17 @@ import (
 )
 
 // NewFromServiceConfig creates an agent's LLM that owns its Bifrost client, so
-// the caller shuts it down.
+// the caller shuts it down. Lazy provider model-list fetching is disabled here
+// because existing unit tests pass offline fake keys or POST-only test servers;
+// lazy limit resolution is tested directly through NewServiceClient.
 func NewFromServiceConfig(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig) (*LLM, error) {
 	service, err := NewServiceClient(serviceConfig, fallbackServices)
 	if err != nil {
 		return nil, err
+	}
+	if service.model.limitResolver != nil {
+		service.model.limitResolver.shutdown()
+		service.model.limitResolver = nil
 	}
 	agent, err := service.ForAgent(botConfig)
 	if err != nil {

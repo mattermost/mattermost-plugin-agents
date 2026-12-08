@@ -45,6 +45,10 @@ type Tool struct {
 	// Empty for built-in (non-MCP) tools. Used for auto-approval decisions.
 	ServerOrigin string
 
+	// ReadOnlyHint is the MCP server's annotations.readOnlyHint metadata.
+	// Used only for UI grouping/hints; never for approval or authorization.
+	ReadOnlyHint bool
+
 	// UserInteraction marks a tool whose pending call is answered by the
 	// requesting user in the Mattermost UI instead of executed by the server;
 	// the Resolver is only an error backstop. Empty for normal tools.
@@ -716,6 +720,50 @@ func NormalizeMCPServerOrigins(origins []string) []string {
 	}
 
 	return normalized
+}
+
+// RemapEnabledMCPTools rewrites any EnabledMCPTool whose normalized ServerOrigin
+// appears in remaps (keyed by NormalizeMCPServerOrigin(oldURL) -> newURL) and
+// deduplicates resulting (normalized origin, tool name) pairs. It returns the
+// original slice and false when no entry matched remaps.
+func RemapEnabledMCPTools(tools []EnabledMCPTool, remaps map[string]string) ([]EnabledMCPTool, bool) {
+	if len(tools) == 0 || len(remaps) == 0 {
+		return tools, false
+	}
+
+	matched := false
+	for _, t := range tools {
+		if nextOrigin, ok := remaps[NormalizeMCPServerOrigin(t.ServerOrigin)]; ok && t.ServerOrigin != nextOrigin {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return tools, false
+	}
+
+	remapped := make([]EnabledMCPTool, 0, len(tools))
+	type toolKey struct {
+		origin string
+		name   string
+	}
+	seen := make(map[toolKey]struct{}, len(tools))
+	for _, t := range tools {
+		origin := t.ServerOrigin
+		if nextOrigin, ok := remaps[NormalizeMCPServerOrigin(origin)]; ok && origin != nextOrigin {
+			origin = nextOrigin
+		}
+		k := toolKey{origin: NormalizeMCPServerOrigin(origin), name: t.ToolName}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		remapped = append(remapped, EnabledMCPTool{
+			ServerOrigin: origin,
+			ToolName:     t.ToolName,
+		})
+	}
+	return remapped, true
 }
 
 // RemoveToolsByServerOrigin removes all tools whose ServerOrigin matches

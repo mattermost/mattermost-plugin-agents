@@ -209,6 +209,44 @@ describe('MCPToolsViewer — plugin branch', () => {
         expect(update).not.toHaveProperty('tool_configs');
     });
 
+    test('marking plugin tools as reviewed saves via updatePluginServer immediately and refreshes', async () => {
+        const response: MCPToolsResponse = {
+            servers: [{
+                name: 'Demo Plugin',
+                url: 'plugin://com.example.demo/mcp',
+                serverType: 'plugin',
+                enabled: true,
+                tools: [
+                    {name: 'com_example_demo__echo', description: 'Echo', inputSchema: null, defaultPolicy: 'ask', suggestedPolicy: 'ask'},
+                    {name: 'com_example_demo__list', description: 'List', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+                ],
+                needsOAuth: false,
+                error: null,
+                toolConfigs: [
+                    {name: 'com_example_demo__echo', policy: 'ask', enabled: true},
+                ],
+            }],
+        };
+
+        renderViewer(response);
+        fireEvent.click(screen.getByText('Demo Plugin'));
+        fireEvent.click(screen.getByRole('button', {name: 'Mark tools on Demo Plugin as reviewed'}));
+
+        await waitFor(() => {
+            expect(mockUpdatePluginServer).toHaveBeenCalledTimes(1);
+        });
+
+        expect(mockUpdatePluginServer).toHaveBeenCalledWith('com.example.demo', {
+            tool_configs: [
+                {name: 'com_example_demo__echo', policy: 'ask', enabled: true},
+                {name: 'com_example_demo__list', policy: 'auto_run_in_dm', enabled: true},
+            ],
+        });
+        await waitFor(() => {
+            expect(mockGetMCPTools).toHaveBeenCalled();
+        });
+    });
+
     test('plugin branch ignores rows without serverType==="plugin"', async () => {
         const remoteResponse: MCPToolsResponse = {
             servers: [{
@@ -541,4 +579,163 @@ test('maps servers to their configuration by ID when names were swapped by renam
         {id: 'id-a', name: 'B', enabled: true, baseURL: 'https://a.example.com', headers: {}},
         {id: 'id-x', name: 'A', enabled: true, baseURL: 'https://x.example.com', headers: {}},
     ]);
+});
+
+test('resetting embedded server to defaults clears embeddedServer.tool_configs', () => {
+    const toolsData: MCPToolsResponse = {
+        servers: [
+            {
+                name: 'Mattermost',
+                url: 'embedded://mattermost',
+                serverType: 'embedded',
+                enabled: true,
+                tools: [
+                    {name: 'read_post', description: 'Read post', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+                ],
+                needsOAuth: false,
+                error: null,
+            },
+        ],
+    };
+    const mcpConfig = makeMCPConfig({
+        embeddedServer: {
+            enabled: true,
+            tool_configs: [{name: 'read_post', policy: 'ask', enabled: false}],
+        },
+    });
+    const {onConfigChange} = renderViewer(toolsData, mcpConfig);
+
+    fireEvent.click(screen.getByText('Mattermost'));
+    fireEvent.click(screen.getByRole('button', {name: 'Reset tools on Mattermost to defaults'}));
+
+    const [updated] = onConfigChange.mock.calls[0];
+    expect(updated.embeddedServer.tool_configs).toEqual([]);
+});
+
+test('resetting plugin server to defaults persists empty tool_configs and disables controls while saving', async () => {
+    let resolveUpdate!: () => void;
+    mockUpdatePluginServer.mockImplementation(() => new Promise<Record<string, never>>((resolve) => {
+        resolveUpdate = () => resolve({});
+    }));
+    mockGetMCPTools.mockResolvedValue({
+        servers: [
+            {
+                ...makePluginToolsResponse().servers[0],
+                toolConfigs: [],
+            },
+        ],
+    });
+
+    const toolsData: MCPToolsResponse = {
+        servers: [
+            {
+                ...makePluginToolsResponse().servers[0],
+                tools: [
+                    {name: 'com_example_demo__echo', description: 'Echo', inputSchema: null, readOnlyHint: true, defaultPolicy: 'auto_run_in_dm', suggestedPolicy: 'auto_run_in_dm'},
+                ],
+                toolConfigs: [
+                    {name: 'com_example_demo__echo', policy: 'ask', enabled: true},
+                ],
+            },
+        ],
+    };
+
+    renderViewer(toolsData, makeMCPConfig());
+    fireEvent.click(screen.getByText('Demo Plugin'));
+
+    const resetBtn = screen.getByRole('button', {name: 'Reset tools on Demo Plugin to defaults'}) as HTMLButtonElement;
+    fireEvent.click(resetBtn);
+
+    expect(mockUpdatePluginServer).toHaveBeenCalledWith('com.example.demo', {tool_configs: []});
+    expect(resetBtn.disabled).toBe(true);
+
+    await act(async () => {
+        resolveUpdate();
+    });
+
+    await waitFor(() => {
+        expect(mockGetMCPTools).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('MCPToolsViewer — search', () => {
+    const toolsResponse: MCPToolsResponse = {
+        servers: [
+            {
+                id: 'srv-1',
+                name: 'Tracker',
+                url: 'https://tracker.example.com',
+                serverType: 'remote',
+                enabled: true,
+                needsOAuth: false,
+                error: null,
+                tools: [
+                    {name: 'list_issues', description: 'List open tickets', inputSchema: null, readOnlyHint: true},
+                    {name: 'delete_issue', description: 'Remove an issue permanently', inputSchema: null},
+                ],
+            },
+            {
+                id: 'srv-2',
+                name: 'Wiki',
+                url: 'https://wiki.example.com',
+                serverType: 'remote',
+                enabled: true,
+                needsOAuth: false,
+                error: null,
+                tools: [
+                    {name: 'get_page', description: 'Read a wiki page', inputSchema: null, readOnlyHint: true},
+                ],
+            },
+        ],
+    };
+
+    const mcpConfig = makeMCPConfig({
+        servers: [
+            {
+                id: 'srv-1',
+                name: 'Tracker',
+                enabled: true,
+                baseURL: 'https://tracker.example.com',
+                headers: {},
+                tool_configs: [
+                    {name: 'list_issues', policy: 'auto_run_in_dm', enabled: true, retrieval_description_override: 'Find incident escalations'},
+                ],
+            },
+            {
+                id: 'srv-2',
+                name: 'Wiki',
+                enabled: true,
+                baseURL: 'https://wiki.example.com',
+                headers: {},
+            },
+        ],
+    });
+
+    test('filters servers and auto-expands matching tools, including retrieval description overrides', () => {
+        renderViewer(toolsResponse, mcpConfig);
+
+        const search = screen.getByPlaceholderText('Search servers and tools...');
+        fireEvent.change(search, {target: {value: 'escalations'}});
+
+        expect(screen.getByText('Tracker')).not.toBeNull();
+        expect(screen.queryByText('Wiki')).toBeNull();
+
+        // Auto-expanded and narrowed to only the matching tool.
+        expect(screen.getByText('list_issues')).not.toBeNull();
+        expect(screen.queryByText('delete_issue')).toBeNull();
+        expect(screen.getByText('Showing 1 of 2 tools matching your search')).not.toBeNull();
+    });
+
+    test('shows empty state with clear button when search matches nothing', () => {
+        renderViewer(toolsResponse, mcpConfig);
+
+        const search = screen.getByPlaceholderText('Search servers and tools...');
+        fireEvent.change(search, {target: {value: 'nonexistent'}});
+
+        expect(screen.getByText('No matching MCP servers or tools')).not.toBeNull();
+        fireEvent.click(screen.getByText('Clear search'));
+
+        expect(screen.getByText('Tracker')).not.toBeNull();
+        expect(screen.getByText('Wiki')).not.toBeNull();
+    });
 });
