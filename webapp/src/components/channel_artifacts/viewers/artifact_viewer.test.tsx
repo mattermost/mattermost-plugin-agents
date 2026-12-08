@@ -154,6 +154,23 @@ describe('ArtifactViewer', () => {
         expect(screen.getByTestId(`channel-artifact-format-${entry.id}`).textContent).toBe('HTML');
     });
 
+    test('an inline download saves the file without leaving the page', () => {
+        const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+        const clicked: string[] = [];
+        const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function click(this: HTMLAnchorElement) {
+            clicked.push(this.getAttribute('href') ?? '');
+        });
+        try {
+            renderViewer({presentation: 'inline'});
+            fireEvent.click(screen.getByTestId('artifact-inline-download'));
+            expect(open).not.toHaveBeenCalled();
+            expect(clicked).toEqual([`/download/${entry.id}?version=2`]);
+        } finally {
+            open.mockRestore();
+            click.mockRestore();
+        }
+    });
+
     test('an inline viewer offers no pop out unless the host handles it', () => {
         renderViewer({presentation: 'inline'});
         expect(screen.queryByTestId('artifact-inline-pop-out')).toBeNull();

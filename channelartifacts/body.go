@@ -5,6 +5,7 @@ package channelartifacts
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -81,8 +82,10 @@ func (s *Service) SaveBody(actor Actor, req WriteRequest, lim Limits) (*Entry, e
 	saved.PostID, saved.FileID = post.Id, info.Id
 	entry, err := s.saveUploaded(actor, saved, title, format, body, lim)
 	if err != nil {
-		if delErr := s.mm.DeletePost(post.Id); delErr != nil {
-			s.mm.LogError("Failed to remove the message of a channel artifact that was not saved", "error", delErr, "post_id", post.Id)
+		if _, committed := errors.AsType[*committedError](err); !committed {
+			if delErr := s.mm.DeletePost(post.Id); delErr != nil {
+				s.mm.LogError("Failed to remove the message of a channel artifact that was not saved", "error", delErr, "post_id", post.Id)
+			}
 		}
 		return nil, err
 	}

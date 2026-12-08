@@ -9,7 +9,7 @@ import {Icon} from '@mattermost/compass-ui/components/icon';
 import {IconButton} from '@mattermost/compass-ui/components/icon-button';
 import {ArrowExpandIcon, ArrowLeftIcon, DownloadOutlineIcon} from '@mattermost/compass-icons/components';
 
-import {getChannelLibraryClient} from '../library_client';
+import {downloadArtifact} from '../../html_artifacts/download';
 
 import FormatBadge from '../format_badge';
 
@@ -45,7 +45,7 @@ const InlineViewerShell = ({entry, onClose, onPopOut, children}: Props) => {
                     icon={<Icon glyph={<DownloadOutlineIcon/>}/>}
                     aria-label={downloadLabel}
                     title={downloadLabel}
-                    onClick={() => window.open(getChannelLibraryClient().downloadURL(entry.id, entry.version), '_self')}
+                    onClick={() => downloadArtifact(entry.id, 'library', entry.version)}
                     data-testid='artifact-inline-download'
                 />
                 {onPopOut && (

@@ -426,8 +426,18 @@ func (s *Service) persist(userID string, req SaveRequest, title string, src *sou
 	if err != nil {
 		return nil, err
 	}
-	return s.GetReadable(userID, id)
+	entry, err := s.GetReadable(userID, id)
+	if err != nil {
+		return nil, &committedError{err}
+	}
+	return entry, nil
 }
+
+// committedError reports that a write was recorded but reading it back failed,
+// so callers must not clean up what the stored artifact still references.
+type committedError struct{ error }
+
+func (e *committedError) Unwrap() error { return e.error }
 
 // Save registers the file as a new artifact in req.ChannelID, or as a new
 // current version of req.ArtifactID. req.PostID may be left empty to use the

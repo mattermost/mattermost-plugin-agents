@@ -50,6 +50,10 @@ type postFixture struct {
 	uploads  int
 	created  int
 	filePass bool
+
+	// denyReadOnceSaved takes the writer's read access away once an artifact exists
+	// in the channel, so reading a committed write back fails.
+	denyReadOnceSaved bool
 }
 
 func newPostFixture(t *testing.T) *postFixture {
@@ -72,6 +76,12 @@ func newPostFixture(t *testing.T) *postFixture {
 		func(user, _ string, p *model.Permission) bool {
 			switch user {
 			case f.writerID, f.botID:
+				if f.denyReadOnceSaved && p == model.PermissionReadChannel {
+					var saved int
+					if err := f.db.Get(&saved, `SELECT COUNT(*) FROM Agents_ChannelArtifacts`); err == nil && saved > 0 {
+						return false
+					}
+				}
 				return true
 			case f.readerID:
 				return p == model.PermissionReadChannel
@@ -290,6 +300,23 @@ func TestPostBackedLibraryRemovesTheMessageOfARefusedWrite(t *testing.T) {
 	require.ErrorIs(t, err, channelartifacts.ErrDuplicate)
 	assert.Len(t, f.deleted, 1, "the message posted for the refused write is removed")
 	assert.Len(t, f.events, 1, "a refused write publishes nothing")
+}
+
+func TestPostBackedLibraryKeepsTheMessageOfAWriteItCommitted(t *testing.T) {
+	f := newPostFixture(t)
+	f.denyReadOnceSaved = true
+	_, unattended, _, _ := f.actors()
+
+	_, err := f.lib.Write(t.Context(), unattended, channelartifacts.WriteRequest{
+		ChannelID: f.channel, Title: "One",
+		Body: []byte("<html>kept</html>"),
+	})
+	require.Error(t, err, "the write cannot be read back")
+	assert.Empty(t, f.deleted, "the message the stored artifact references is not removed")
+
+	var saved int
+	require.NoError(t, f.db.Get(&saved, `SELECT COUNT(*) FROM Agents_ChannelArtifacts WHERE ChannelID = $1`, f.channel))
+	assert.Equal(t, 1, saved)
 }
 
 func TestPostBackedLibraryRefusesAHeadChangeToContentAnotherArtifactHas(t *testing.T) {

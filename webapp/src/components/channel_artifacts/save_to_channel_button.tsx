@@ -21,7 +21,7 @@ import {AnimatedModalShell} from '../animated_modal_shell';
 
 import {canAddChannelBookmarks, pinLibraryArtifactBookmark, syncLibraryArtifactBookmarkTitle} from './bookmark';
 import {useChannelLibrary} from './library';
-import {getChannelLibraryClient} from './library_client';
+import {entryFormat, getChannelLibraryClient} from './library_client';
 
 interface Props {
     fileId: string;
@@ -62,7 +62,9 @@ const SaveToChannelButton = ({fileId, fileName, postId, channelId}: Props) => {
     // only the pin instead of saving the same content as another version.
     const [pendingPin, setPendingPin] = useState<{id: string; title: string} | null>(null);
 
-    const existing = library.entries;
+    // Only HTML files are saved from a card, and an entry keeps its format, so a
+    // Markdown entry is never a replace target.
+    const existing = library.entries.filter((entry) => entryFormat(entry) === 'html');
     const savedId = pickReplaceTarget(existing, fileId)?.id ?? null;
 
     // The server decides who may save. Show the control once it says someone
@@ -105,7 +107,7 @@ const SaveToChannelButton = ({fileId, fileName, postId, channelId}: Props) => {
             library.reload().then(() => {
                 const loaded = getChannelLibrary(store.getState() as never, channelId);
                 if (loaded?.status === 'ready' && (loaded.canAdd || loaded.canEdit)) {
-                    showModal(loaded.entries, loaded.canEdit);
+                    showModal(loaded.entries.filter((entry) => entryFormat(entry) === 'html'), loaded.canEdit);
                 }
             });
             return;
