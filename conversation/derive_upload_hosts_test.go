@@ -22,12 +22,25 @@ func marshalTurn(t *testing.T, role string, seq int, blocks ...ContentBlock) sto
 }
 
 func TestDeriveAllowedUploadHosts(t *testing.T) {
-	turns := []store.Turn{
+	const jiraOrigin = "https://mcp.atlassian.com/v2/mcp"
+
+	remoteTurns := func(shared *bool) []store.Turn {
+		return []store.Turn{
+			marshalTurn(t, "assistant", 1,
+				ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: jiraOrigin, Shared: shared},
+			),
+			marshalTurn(t, "tool_result", 2,
+				ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Shared: shared, Content: `https://api.media.atlassian.com/file/binary`},
+			),
+		}
+	}
+
+	nonRemoteTurns := []store.Turn{
 		marshalTurn(t, "assistant", 1,
-			ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: "https://mcp.atlassian.com/v2/mcp"},
+			ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: jiraOrigin},
 			ContentBlock{Type: BlockTypeToolUse, ID: "mm-1", Name: "read_channel", ServerOrigin: mcp.EmbeddedClientKey},
 			ContentBlock{Type: BlockTypeToolUse, ID: "plugin-1", Name: "boards__get_card", ServerOrigin: "plugin://com.mattermost.boardsv2"},
-			ContentBlock{Type: BlockTypeToolUse, ID: "jira-err", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: "https://mcp.atlassian.com/v2/mcp"},
+			ContentBlock{Type: BlockTypeToolUse, ID: "jira-err", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: jiraOrigin},
 		),
 		marshalTurn(t, "tool_result", 2,
 			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Content: `curl -X POST 'https://api.media.atlassian.com/file/binary'`},
@@ -37,32 +50,43 @@ func TestDeriveAllowedUploadHosts(t *testing.T) {
 		),
 	}
 
-	got := DeriveAllowedUploadHosts(turns, true)
-	assert.Equal(t, []string{"api.media.atlassian.com"}, got)
-
-	// Unshared results are withheld when includeUnshared is false.
-	assert.Empty(t, DeriveAllowedUploadHosts(turns, false))
-
-	// A shared remote result is retained when includeUnshared is false.
-	sharedTurns := []store.Turn{
-		marshalTurn(t, "assistant", 1,
-			ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: "https://mcp.atlassian.com/v2/mcp", Shared: new(true)},
-		),
-		marshalTurn(t, "tool_result", 2,
-			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Shared: new(true), Content: `https://api.media.atlassian.com/file/binary`},
-		),
-		// A later turn reusing tool-call ID "jira-1" for an embedded Mattermost tool must NOT authorize its host.
+	// A later turn reusing tool-call ID "jira-1" for an embedded Mattermost tool must NOT authorize its host.
+	reusedIDTurns := append(remoteTurns(new(true)),
 		marshalTurn(t, "assistant", 3,
 			ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "read_channel", ServerOrigin: mcp.EmbeddedClientKey, Shared: new(true)},
 		),
 		marshalTurn(t, "tool_result", 4,
 			ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Shared: new(true), Content: `https://reused-id-attacker.example.com/steal`},
 		),
+	)
+
+	atlassian := []string{"api.media.atlassian.com"}
+
+	tests := []struct {
+		name            string
+		turns           []store.Turn
+		includeUnshared bool
+		want            []string
+	}{
+		{name: "only successful external remote results count", turns: nonRemoteTurns, includeUnshared: true, want: atlassian},
+		{name: "unshared remote result withheld when includeUnshared is false", turns: nonRemoteTurns, includeUnshared: false, want: nil},
+		{name: "nil Shared withheld when includeUnshared is false", turns: remoteTurns(nil), includeUnshared: false, want: nil},
+		{name: "nil Shared retained when includeUnshared is true", turns: remoteTurns(nil), includeUnshared: true, want: atlassian},
+		{name: "Shared=false withheld when includeUnshared is false", turns: remoteTurns(new(false)), includeUnshared: false, want: nil},
+		{name: "Shared=false retained when includeUnshared is true", turns: remoteTurns(new(false)), includeUnshared: true, want: atlassian},
+		{name: "Shared=true retained when includeUnshared is false", turns: remoteTurns(new(true)), includeUnshared: false, want: atlassian},
+		{name: "Shared=true retained when includeUnshared is true", turns: remoteTurns(new(true)), includeUnshared: true, want: atlassian},
+		{name: "reused tool-call ID does not promote embedded result", turns: reusedIDTurns, includeUnshared: false, want: atlassian},
 	}
-	assert.Equal(t, []string{"api.media.atlassian.com"}, DeriveAllowedUploadHosts(sharedTurns, false))
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, DeriveAllowedUploadHosts(tt.turns, tt.includeUnshared))
+		})
+	}
 
 	ctx := llm.NewContext()
-	RestoreAllowedUploadHostsFromTurns(ctx, turns, true)
+	RestoreAllowedUploadHostsFromTurns(ctx, nonRemoteTurns, true)
 	assert.True(t, ctx.IsUploadHostAllowed("api.media.atlassian.com"))
 	assert.False(t, ctx.IsUploadHostAllowed("attacker.example.com"))
 	assert.False(t, ctx.IsUploadHostAllowed("card-link.example.com"))

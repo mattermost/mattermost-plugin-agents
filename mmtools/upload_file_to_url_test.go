@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -37,147 +38,146 @@ func TestUploadFileToURL(t *testing.T) {
 	sessionID := "sess-upload-1"
 	allowRemoteMCP := func() bool { return true }
 
-	t.Run("multipart POST uploads file bytes and returns remote response JSON", func(t *testing.T) {
-		var gotMethod, gotAuth, gotToken, gotFilename, gotExtra string
-		var gotContentLength int64
-		var gotTransferEncoding []string
-		var gotBytes []byte
+	type capturedUpload struct {
+		method           string
+		auth             string
+		atlassianToken   string
+		contentType      string
+		contentLength    int64
+		transferEncoding []string
+		filename         string
+		extraField       string
+		body             []byte
+	}
 
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotMethod = r.Method
-			gotAuth = r.Header.Get("Authorization")
-			gotToken = r.Header.Get("X-Atlassian-Token")
-			gotContentLength = r.ContentLength
-			gotTransferEncoding = r.TransferEncoding
-			if !assert.NoError(t, r.ParseMultipartForm(1<<20)) {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			gotExtra = r.FormValue("collection")
-			f, hdr, err := r.FormFile("media")
-			if !assert.NoError(t, err) {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			defer f.Close()
-			gotFilename = hdr.Filename
-			gotBytes, _ = io.ReadAll(f)
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"fileId":"media-999"}`))
-		}))
-		defer srv.Close()
-
-		parsed, err := url.Parse(srv.URL)
-		require.NoError(t, err)
-
-		fileID := model.NewId()
-		mm := mmapimocks.NewMockClient(t)
-		mm.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Times(2)
-		mm.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
-			Id:        fileID,
-			ChannelId: channelID,
-			Name:      "bug-shot.png",
-			MimeType:  "image/png",
-			Size:      int64(len(pngBytes)),
-		}, nil).Once()
-		mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
-		mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
-
-		llmCtx := llm.NewContext()
-		llmCtx.RequestingUser = &model.User{Id: userID}
-		llmCtx.AddAllowedUploadHosts(parsed.Hostname())
-
-		tool := NewUploadFileToURLTool(mm, srv.Client(), allowRemoteMCP)
-		assert.False(t, tool.AutoExecute, "UploadFileToURL must never auto-execute")
-
-		ctx := auth.WithSessionID(t.Context(), sessionID)
-		resText, err := tool.Resolver(ctx, llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
-			FileID:     fileID,
-			URL:        srv.URL + "/upload",
-			Mode:       "multipart",
-			FormField:  "media",
-			FormFields: map[string]string{"collection": "jira-123"},
-			Headers: map[string]string{
-				"Authorization":     "Bearer secret-media-token",
-				"X-Atlassian-Token": "no-check",
+	successTests := []struct {
+		name         string
+		fileName     string
+		respStatus   int
+		respBody     string
+		args         func(srvURL, fileID string) UploadFileToURLArgs
+		wantMethod   string
+		wantFilename string
+		check        func(t *testing.T, got capturedUpload)
+	}{
+		{
+			name:       "multipart POST uploads file bytes and returns remote response JSON",
+			fileName:   "bug-shot.png",
+			respStatus: http.StatusCreated,
+			respBody:   `{"fileId":"media-999"}`,
+			args: func(srvURL, fileID string) UploadFileToURLArgs {
+				return UploadFileToURLArgs{
+					FileID:     fileID,
+					URL:        srvURL + "/upload",
+					Mode:       "multipart",
+					FormField:  "media",
+					FormFields: map[string]string{"collection": "jira-123"},
+					Headers: map[string]string{
+						"Authorization":     "Bearer secret-media-token",
+						"X-Atlassian-Token": "no-check",
+					},
+				}
 			},
-		}))
-		require.NoError(t, err)
+			wantMethod:   http.MethodPost,
+			wantFilename: "bug-shot.png",
+			check: func(t *testing.T, got capturedUpload) {
+				assert.Equal(t, "Bearer secret-media-token", got.auth)
+				assert.Equal(t, "no-check", got.atlassianToken)
+				assert.Equal(t, "bug-shot.png", got.filename)
+				assert.Equal(t, "jira-123", got.extraField)
+				assert.Equal(t, pngBytes, got.body)
+				assert.Positive(t, got.contentLength, "multipart upload must send an explicit Content-Length")
+			},
+		},
+		{
+			name:       "binary PUT uploads raw bytes with file MIME type",
+			fileName:   "shot.png",
+			respStatus: http.StatusOK,
+			respBody:   `{"id":"bin-42"}`,
+			args: func(srvURL, fileID string) UploadFileToURLArgs {
+				return UploadFileToURLArgs{FileID: fileID, URL: srvURL + "/file/binary", Method: "PUT", Mode: "binary"}
+			},
+			wantMethod:   http.MethodPut,
+			wantFilename: "shot.png",
+			check: func(t *testing.T, got capturedUpload) {
+				assert.Equal(t, "image/png", got.contentType)
+				assert.Equal(t, pngBytes, got.body)
+				assert.Equal(t, int64(len(pngBytes)), got.contentLength, "binary upload must send exact Content-Length")
+			},
+		},
+	}
 
-		var out UploadFileToURLResult
-		require.NoError(t, json.Unmarshal([]byte(resText), &out))
-		assert.Equal(t, http.StatusCreated, out.Status)
-		assert.Equal(t, parsed.Hostname(), out.Host)
-		assert.Equal(t, "bug-shot.png", out.FileName)
-		assert.Equal(t, int64(len(pngBytes)), out.BytesUploaded)
-		assert.Equal(t, `{"fileId":"media-999"}`, out.ResponseBody)
+	for _, tt := range successTests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got capturedUpload
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got.method = r.Method
+				got.auth = r.Header.Get("Authorization")
+				got.atlassianToken = r.Header.Get("X-Atlassian-Token")
+				got.contentType = r.Header.Get("Content-Type")
+				got.contentLength = r.ContentLength
+				got.transferEncoding = r.TransferEncoding
+				if strings.HasPrefix(got.contentType, "multipart/") {
+					if !assert.NoError(t, r.ParseMultipartForm(1<<20)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					got.extraField = r.FormValue("collection")
+					f, hdr, err := r.FormFile("media")
+					if !assert.NoError(t, err) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					defer f.Close()
+					got.filename = hdr.Filename
+					got.body, _ = io.ReadAll(f)
+				} else {
+					got.body, _ = io.ReadAll(r.Body)
+				}
+				w.WriteHeader(tt.respStatus)
+				_, _ = w.Write([]byte(tt.respBody))
+			}))
+			defer srv.Close()
 
-		assert.Equal(t, http.MethodPost, gotMethod)
-		assert.Equal(t, "Bearer secret-media-token", gotAuth)
-		assert.Equal(t, "no-check", gotToken)
-		assert.Equal(t, "bug-shot.png", gotFilename)
-		assert.Equal(t, "jira-123", gotExtra)
-		assert.Equal(t, pngBytes, gotBytes)
-		assert.Positive(t, gotContentLength, "multipart upload must send an explicit Content-Length")
-		assert.Empty(t, gotTransferEncoding, "multipart upload must not use chunked transfer encoding")
-	})
+			parsed, err := url.Parse(srv.URL)
+			require.NoError(t, err)
 
-	t.Run("binary PUT uploads raw bytes with file MIME type", func(t *testing.T) {
-		var gotMethod, gotCT string
-		var gotContentLength int64
-		var gotTransferEncoding []string
-		var gotBody []byte
+			fileID := model.NewId()
+			mm := mmapimocks.NewMockClient(t)
+			mm.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Times(2)
+			mm.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
+				Id:        fileID,
+				ChannelId: channelID,
+				Name:      tt.fileName,
+				MimeType:  "image/png",
+				Size:      int64(len(pngBytes)),
+			}, nil).Once()
+			mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
+			mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
 
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotMethod = r.Method
-			gotCT = r.Header.Get("Content-Type")
-			gotContentLength = r.ContentLength
-			gotTransferEncoding = r.TransferEncoding
-			gotBody, _ = io.ReadAll(r.Body)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id":"bin-42"}`))
-		}))
-		defer srv.Close()
+			llmCtx := llm.NewContext()
+			llmCtx.RequestingUser = &model.User{Id: userID}
+			llmCtx.AddAllowedUploadHosts(parsed.Hostname())
 
-		parsed, err := url.Parse(srv.URL)
-		require.NoError(t, err)
+			tool := NewUploadFileToURLTool(mm, srv.Client(), allowRemoteMCP)
+			assert.False(t, tool.AutoExecute, "UploadFileToURL must never auto-execute")
 
-		fileID := model.NewId()
-		mm := mmapimocks.NewMockClient(t)
-		mm.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Times(2)
-		mm.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
-			Id:        fileID,
-			ChannelId: channelID,
-			Name:      "shot.png",
-			MimeType:  "image/png",
-			Size:      int64(len(pngBytes)),
-		}, nil).Once()
-		mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
-		mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
+			resText, err := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, tt.args(srv.URL, fileID)))
+			require.NoError(t, err)
 
-		llmCtx := llm.NewContext()
-		llmCtx.RequestingUser = &model.User{Id: userID}
-		llmCtx.AddAllowedUploadHosts(parsed.Hostname())
+			var out UploadFileToURLResult
+			require.NoError(t, json.Unmarshal([]byte(resText), &out))
+			assert.Equal(t, tt.respStatus, out.Status)
+			assert.Equal(t, parsed.Hostname(), out.Host)
+			assert.Equal(t, tt.wantFilename, out.FileName)
+			assert.Equal(t, int64(len(pngBytes)), out.BytesUploaded)
+			assert.Equal(t, tt.respBody, out.ResponseBody)
 
-		tool := NewUploadFileToURLTool(mm, srv.Client(), allowRemoteMCP)
-		resText, err := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
-			FileID: fileID,
-			URL:    srv.URL + "/file/binary",
-			Method: "PUT",
-			Mode:   "binary",
-		}))
-		require.NoError(t, err)
-
-		var out UploadFileToURLResult
-		require.NoError(t, json.Unmarshal([]byte(resText), &out))
-		assert.Equal(t, http.StatusOK, out.Status)
-		assert.Equal(t, `{"id":"bin-42"}`, out.ResponseBody)
-		assert.Equal(t, http.MethodPut, gotMethod)
-		assert.Equal(t, "image/png", gotCT)
-		assert.Equal(t, pngBytes, gotBody)
-		assert.Equal(t, int64(len(pngBytes)), gotContentLength, "binary upload must send exact Content-Length")
-		assert.Empty(t, gotTransferEncoding, "binary upload must not use chunked transfer encoding")
-	})
+			assert.Equal(t, tt.wantMethod, got.method)
+			assert.Empty(t, got.transferEncoding, "upload must not use chunked transfer encoding")
+			tt.check(t, got)
+		})
+	}
 
 	t.Run("rejects disallowed hosts, schemes, headers, redirects, and missing permissions", func(t *testing.T) {
 		var remoteHits int
