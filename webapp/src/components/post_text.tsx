@@ -12,7 +12,7 @@ import {Team} from '@mattermost/types/teams';
 import {getLinkPolicy} from '@/selectors';
 import {LinkRendering, linkRendering} from '@/utils/link_allowlist';
 
-import {insertAnnotationMarkers, replaceCitationMarkers} from './citations/citation_processor';
+import {insertAnnotationMarkers, replaceCitationMarkers, stripCitationMarkers} from './citations/citation_processor';
 import {Annotation} from './citations/types';
 import GenerativeUIBlock from './generative_ui/generative_ui_block';
 import {GenerativeUIPostContext} from './generative_ui/post_context';
@@ -228,7 +228,11 @@ const PostText = (props: Props) => {
 
     // Generative UI blocks take precedence over the streaming reveal, which
     // would otherwise show the raw OpenUI Lang fence while it streams.
-    const segments = generativeUIEnabled ? splitGenerativeUI(processedMessage) : [];
+    // Citation markers only render in markdown segments, so drop any that land
+    // inside a UI block.
+    const segments = generativeUIEnabled ? splitGenerativeUI(processedMessage).map((segment) => (
+        segment.type === 'ui' ? {...segment, source: stripCitationMarkers(segment.source)} : segment
+    )) : [];
     if (segments.some((segment) => segment.type === 'ui')) {
         const lastIndex = segments.length - 1;
         let uiIndex = props.uiBlockOffset ?? 0;

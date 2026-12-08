@@ -202,7 +202,7 @@ const stepColor: Record<StepStatus, string> = {
 
 const StepIconWrapper = styled.span<{$status: StepStatus}>`
     display: flex;
-    padding-top: 2px;
+    padding-top: var(--spacing-xxxxs);
     color: ${({$status}) => stepColor[$status]};
 `;
 

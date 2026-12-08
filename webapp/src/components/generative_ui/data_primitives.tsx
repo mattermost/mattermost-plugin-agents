@@ -171,9 +171,11 @@ const BarLabel = styled.span`
     text-overflow: ellipsis;
 `;
 
+// The host sets --radius-full to 50%, which gives a wide bar lens-shaped ends;
+// --radius-s is half the bar height.
 const BarTrack = styled.div`
     height: 8px;
-    border-radius: var(--radius-full);
+    border-radius: var(--radius-s);
     background: rgba(var(--center-channel-color-rgb), 0.08);
     overflow: hidden;
 `;
@@ -182,7 +184,7 @@ const BarFill = styled.div.attrs<{$percent: number}>(({$percent}) => ({
     style: {width: `${$percent}%`},
 }))<{$percent: number}>`
     height: 100%;
-    border-radius: var(--radius-full);
+    border-radius: var(--radius-s);
     background: var(--button-bg);
     transition: width 300ms ease-out;
 `;
