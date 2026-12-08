@@ -13,7 +13,7 @@ To add a service, go to **Agents > Settings > AI services** and select **Add an 
 | Credentials and endpoint | Differ by type. See [Provider configuration](providers.md). |
 | **Default model** | The model agents on this service use unless the agent sets its own. For most types the field offers a live list from the provider, and you can type a custom name. |
 | **Input token limit** | Maximum tokens sent to the model per request. |
-| **Output token limit** | Maximum tokens the model may generate per response. When unset, Mattermost requests 8192. |
+| **Output token limit** | Maximum tokens the model may generate per response. At `0`, Mattermost imposes no explicit cap and uses the provider's model limit. |
 | **Streaming Timeout Seconds** | Timeout for streaming responses. Shown for OpenAI, OpenAI Compatible, Azure, Cohere, Cohere North, and Mistral. When unset, Mattermost uses 5 minutes. |
 | **Use Responses API** | OpenAI Compatible and Azure only. See [Responses API](#responses-api). |
 | **Fallback Service** | Another service to use when this one fails. Default is **No fallback**. Needs Enterprise Advanced. |
@@ -23,9 +23,14 @@ A service is valid only when its required provider fields are filled in (see [Pr
 
 ## Token limits
 
-**Input token limit** is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost does no client-side trimming and the provider rejects oversized requests.
+**Input token limit** (`tokenLimit`) is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost does no client-side trimming and the provider rejects oversized requests.
 
-For models whose limits the provider reports, Mattermost fills in the input and output limits, disables the fields, and shows **Auto-detected from provider**. The two limits are detected separately, so one can be automatic while the other stays editable. For an unknown or custom model, the fields are editable, and Mattermost uses the values you save. If you switch back from an auto-detected model to a custom one, Mattermost restores your earlier manual values.
+**Output token limit** (`outputTokenLimit`) caps generated tokens per response. At `0`, Mattermost imposes no explicit cap: most providers omit the output limit parameter so the provider's default applies, while Anthropic (and Bedrock Claude models), which require `max_tokens`, use the model's ceiling. When a fallback service is set to `0` behind a primary service with a positive limit, the fallback inherits the primary's request cap, clamped to the fallback model's ceiling when Bifrost knows it; set an explicit fallback limit when targeting a model whose ceiling is unknown.
+
+For models whose limits the provider reports (including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`), Mattermost detects and fills in the input and output limits automatically:
+
+- In the UI, detected fields are filled in, disabled, and marked **Auto-detected from provider**. The two limits are detected separately, so one can be automatic while the other stays editable. For an unknown or custom model, the fields are editable, and Mattermost uses the values you save. If you switch back from an auto-detected model to a custom one, Mattermost restores your earlier manual values.
+- At runtime, when a service is configured with `tokenLimit` or `outputTokenLimit` left at `0` (for example through the admin API or Terraform), or when an agent overrides the service's default model with a different model, the server lazily queries the provider's model list once per service client and applies any reported limits for that model. If the provider does not report a limit or is unreachable, Mattermost falls back to the service's configured limit (`0` when unset).
 
 ## Responses API
 

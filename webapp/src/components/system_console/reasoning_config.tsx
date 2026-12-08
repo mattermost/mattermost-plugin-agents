@@ -171,7 +171,7 @@ const ReasoningConfigItem = (props: ReasoningConfigItemProps) => {
                                     <FieldInput
                                         type='number'
                                         min='0'
-                                        max={props.maxTokens}
+                                        {...(props.maxTokens > 0 ? {max: props.maxTokens} : {})}
                                         value={thinkingBudgetValue}
                                         onChange={handleThinkingBudgetChange}
                                         placeholder={intl.formatMessage({defaultMessage: 'Use effort level'})}
