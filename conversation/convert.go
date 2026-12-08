@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/format"
@@ -33,10 +34,20 @@ const UnsharedToolResultRedaction = "[arguments and result not shared by user]"
 // decision the requester has not made yet.
 const PendingShareToolResultRedaction = "[result pending the user's decision to share it]"
 
+// AwaitingDecisionToolResult is replayed as the result of a pending tool call
+// whose approval card is still actionable, so the model knows the call has not
+// run yet and may still be approved later.
+const AwaitingDecisionToolResult = "Not run yet: this tool call is waiting for the user to approve or reject it. They can still approve it later, and it will run then."
+
 // NotExecutedToolResult is replayed as the result of a tool call that was
-// still pending or accepted when the turn ended, so the model does not read
-// it as a call that ran and returned nothing.
+// still pending when the turn ended and can no longer be approved, so the model
+// does not read it as a call that ran and returned nothing.
 const NotExecutedToolResult = "Not executed: the user stopped the response or moved on without approving this tool call."
+
+// InterruptedToolResult is replayed for an approved or auto-run tool call
+// whose response ended while it was executing, so it may already have taken
+// effect.
+const InterruptedToolResult = "Interrupted: the response ended while this tool call was running, so its outcome is unknown."
 
 // unsharedToolUseArgumentsRedaction replaces tool_use arguments the requester
 // has not shared. Empty JSON keeps the call well-formed for providers that
@@ -53,6 +64,9 @@ type PostConversionOptions struct {
 	EnableVision bool
 	MaxFileSize  int64
 	ToolStore    *llm.ToolStore
+	// AwaitingDecisionToolUseIDs names pending tool_use calls whose approval
+	// card is still actionable (stage "call" per ComputePostApprovalState).
+	AwaitingDecisionToolUseIDs map[string]bool
 }
 
 // canReadFileChannel reports whether opts.UserID may read the channel the file
@@ -88,6 +102,7 @@ func BlocksToPost(
 	var descriptors []string
 	var notices []string
 	resultIDs := make(map[string]bool)
+	autoRunIDs := make(map[string]bool)
 
 	for _, block := range blocks {
 		switch block.Type {
@@ -140,6 +155,9 @@ func BlocksToPost(
 				enrichToolCallFromStore(&toolCall, opts.ToolStore)
 			}
 			post.ToolUse = append(post.ToolUse, toolCall)
+			if block.WouldAutoExecute {
+				autoRunIDs[block.ID] = true
+			}
 
 		case BlockTypeToolResult:
 			content := block.Content
@@ -275,15 +293,33 @@ func BlocksToPost(
 		}
 	}
 
+	// An accepted call was approved and claimed to run, so without a result it
+	// may have taken effect. A pending call was never decided, except that one
+	// in a batch where every unresolved call passed the auto-run policy was
+	// executing when the response ended.
+	unresolved := func(tc llm.ToolCall) bool {
+		return !resultIDs[tc.ID] && (tc.Status == llm.ToolCallStatusPending || tc.Status == llm.ToolCallStatusAccepted)
+	}
+	wasExecuting := slices.ContainsFunc(post.ToolUse, unresolved) && !slices.ContainsFunc(post.ToolUse, func(tc llm.ToolCall) bool {
+		return unresolved(tc) && tc.Status == llm.ToolCallStatusPending && !autoRunIDs[tc.ID]
+	})
 	for i := range post.ToolUse {
 		tc := &post.ToolUse[i]
-		if resultIDs[tc.ID] {
+		if !unresolved(*tc) {
 			continue
 		}
-		if tc.Status == llm.ToolCallStatusPending || tc.Status == llm.ToolCallStatusAccepted {
-			tc.Result = NotExecutedToolResult
-			tc.Status = llm.ToolCallStatusRejected
+		if tc.Status == llm.ToolCallStatusAccepted || wasExecuting {
+			tc.Result = InterruptedToolResult
+			tc.Status = llm.ToolCallStatusError
+			continue
 		}
+		if opts.AwaitingDecisionToolUseIDs[tc.ID] {
+			tc.Result = AwaitingDecisionToolResult
+			tc.Status = llm.ToolCallStatusPending
+			continue
+		}
+		tc.Result = NotExecutedToolResult
+		tc.Status = llm.ToolCallStatusRejected
 	}
 
 	if len(textParts) > 0 {
@@ -349,7 +385,7 @@ func StatusFromString(s string) llm.ToolCallStatus {
 	switch s {
 	case StatusPending:
 		return llm.ToolCallStatusPending
-	case StatusAccepted:
+	case StatusAccepted, StatusInterrupted:
 		return llm.ToolCallStatusAccepted
 	case StatusRejected:
 		return llm.ToolCallStatusRejected

@@ -11,6 +11,10 @@ export interface AgentChatSurface {
     // offer Copy. Anywhere else (the Channels DM, channel threads in the host
     // RHS) posts keep the plain host behavior.
     isAgentChat: boolean;
+
+    // True when the host composer supports host-owned onStop in agent mode. Posts then drop their
+    // own Stop; on an older host it stays false and the post's Stop is the only one.
+    composerStop?: boolean;
 }
 
 // Provided by the agent chat views around the host ThreadViewer, whose posts

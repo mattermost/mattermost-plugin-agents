@@ -34,6 +34,7 @@ jest.mock('@/client', () => ({
     getServices: (...args: unknown[]) => mockGetServices(...args),
     getConversation: jest.fn(() => new Promise(() => null)),
     renameConversation: jest.fn(),
+    archiveConversation: jest.fn(),
     getAIBots: jest.fn(),
     getAIThreads: jest.fn(() => Promise.resolve([])),
     getUserMCPTools: jest.fn(() => Promise.resolve({servers: []})),
@@ -122,7 +123,9 @@ interface StateOptions {
 // Minimal reducer covering only the slices and host action types the page touches.
 const makeStore = ({bots, systemPermissions = [], loadedChannels = [], currentTeamId = 'team1', teamMembers = [], posts = {}}: StateOptions) => {
     const initial = {
-        [pluginKey]: {bots},
+
+        // The prompts and pins are loaded (none), so the new chat does not fetch them; this store has no thunk middleware.
+        [pluginKey]: {bots, customPrompts: [], pinnedPromptIds: []},
         entities: {
             users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
             teams: {currentTeamId, myMembers: Object.fromEntries(teamMembers.map((t) => [t, {team_id: t}]))},
@@ -284,6 +287,17 @@ describe('AgentChatPage', () => {
         fireEvent.dragEnter(screen.getByTestId('agent-chat-file-drop-zone'), {dataTransfer});
         expect(screen.queryByTestId('agent-chat-drop-overlay')).toBeNull();
         expect(fakeAdvancedTextEditorUploads).toEqual([]);
+    });
+
+    test('an open DM channel the bots list does not have yet is used as is, not created again', async () => {
+        mockGetBotDirectChannel.mockRejectedValue(new Error('nope'));
+        mockGetChannel.mockResolvedValue({id: 'dm1'});
+        mockGetChannelMember.mockResolvedValue({channel_id: 'dm1', roles: 'channel_user'});
+        renderPage(makeStore({bots: [makeBot('bot1', '')]}), {dmChannelId: 'dm1'});
+
+        await screen.findByTestId('host-advanced-text-editor');
+        expect(mockGetBotDirectChannel).not.toHaveBeenCalled();
+        expect(lastAdvancedTextEditorProps()).toEqual(expect.objectContaining({channelId: 'dm1'}));
     });
 
     test('shows an error and no composer when the DM channel cannot be created', async () => {

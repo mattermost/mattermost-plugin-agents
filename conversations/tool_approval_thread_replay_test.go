@@ -43,6 +43,14 @@ var PostgresTestConnStr string
 
 func newPostgresTestStore(t *testing.T) *store.Store {
 	t.Helper()
+	s, _ := newPostgresTestStoreWithDB(t)
+	return s
+}
+
+// newPostgresTestStoreWithDB also returns the store's database, for tests
+// that must set state the store API cannot, such as an old heartbeat.
+func newPostgresTestStoreWithDB(t *testing.T) (*store.Store, *sqlx.DB) {
+	t.Helper()
 	if PostgresTestConnStr == "" {
 		t.Skip("postgres testcontainer not available")
 	}
@@ -65,7 +73,7 @@ func newPostgresTestStore(t *testing.T) *store.Store {
 
 	s := store.New(db)
 	require.NoError(t, s.RunMigrations())
-	return s
+	return s, db
 }
 
 // fakeAnthropic is an Anthropic Messages endpoint that answers 400
@@ -217,6 +225,7 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 	}
 
 	mmClient := mocks.NewMockClient(t)
+	allowPostRunReservation(mmClient)
 	for _, method := range []string{"LogDebug", "LogWarn", "LogError"} {
 		mmClient.On(method, mock.Anything).Maybe().Return()
 		mmClient.On(method, mock.Anything, mock.Anything).Maybe().Return()
@@ -286,7 +295,7 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 		&channelFollowUpTestConfig{},
 	)
 
-	convService := conversation.NewService(s, nil, nil, nil)
+	convService := conversation.NewService(s, nil, mmClient, nil)
 	c := &Conversations{
 		mmClient:          mmClient,
 		contextBuilder:    contextBuilder,
@@ -344,6 +353,7 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 	}
 
 	channel := &model.Channel{Id: channelID, TeamId: "team-id", Type: model.ChannelTypeOpen}
+	approvals := 0
 	approveAndShare := func(post *model.Post, toolIDs ...string) {
 		anchor, anchorErr := s.GetTurnByPostID(post.Id)
 		require.NoError(t, anchorErr)
@@ -353,6 +363,13 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 			current, lookupErr := s.GetTurnByPostID(post.Id)
 			return lookupErr == nil && current != nil && current.ID != anchor.ID
 		}, 10*time.Second, 20*time.Millisecond, "follow-up stream for %s must finalize", post.Id)
+
+		// The follow-up turn exists before its request reaches the server, so
+		// wait for the request too or the next approval's request can overtake it.
+		approvals++
+		require.Eventually(t, func() bool {
+			return len(anthropic.requests()) >= approvals
+		}, 10*time.Second, 20*time.Millisecond, "follow-up request for %s must reach Anthropic", post.Id)
 	}
 
 	conv := userMessage(rootID, "@matty what is the status of MM-1?")
@@ -378,12 +395,12 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 	assert.Contains(t, string(requests[0]), `"web_fetch`, "requests must take the Responses path, which carries native tools")
 
 	executed := map[string]string{"a1": "mcp:jira__get_issue", "a2": "(no output)", "b1": "mcp:jira__get_issue", "b2": "(no output)"}
-	notExecutedA := map[string]string{"a1": conversation.NotExecutedToolResult, "a2": conversation.NotExecutedToolResult, "b1": executed["b1"], "b2": executed["b2"]}
+	awaitingA := map[string]string{"a1": conversation.AwaitingDecisionToolResult, "a2": conversation.AwaitingDecisionToolResult, "b1": executed["b1"], "b2": executed["b2"]}
 	want := []struct {
 		name    string
 		results map[string]string
 	}{
-		{"follow-up for the newer post, older post still pending", notExecutedA},
+		{"follow-up for the newer post, older post still pending", awaitingA},
 		{"follow-up for the older post", executed},
 		{"new message after both approvals", executed},
 	}

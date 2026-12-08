@@ -482,6 +482,107 @@ export const TOKEN_PROBE_HTML = `<!doctype html>
 </html>
 `;
 
+export const MESSAGE_PROBE_FILE_NAME = 'message-probe.html';
+
+/**
+ * Keeps posting a message shaped like the one that broke out of ChatGPT's
+ * sandbox (a MathLive keyboard layout carrying raw HTML) to the Mattermost
+ * window, both directly and from a child frame it creates, and counts what it
+ * sent. The child also tells the artifact it is running, so a test can tell a
+ * child that never ran from one whose messages were dropped.
+ */
+export const MESSAGE_PROBE_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Message probe</title></head>
+<body>
+<h1>Message probe</h1>
+<p>Sent: <span data-testid="probe-sent">0</span></p>
+<p>Child: <span data-testid="probe-child">waiting</span></p>
+<script>
+  var sent = 0;
+  var payload = {type: 'mathlive#virtual-keyboard-message', action: 'update-setting', layouts: [{markup: '<iframe srcdoc="<b>escaped</b>"></iframe>'}]};
+  window.addEventListener('message', function (e) {
+    if (e.data === 'child-ran') {
+      document.querySelector('[data-testid="probe-child"]').textContent = 'running';
+    }
+  });
+  var child = document.createElement('iframe');
+  child.srcdoc = '<script>setInterval(function () { top.postMessage({from: "child"}, "*"); parent.postMessage("child-ran", "*"); }, 100);<\\/script>';
+  document.body.appendChild(child);
+  setInterval(function () {
+    top.postMessage(payload, '*');
+    parent.parent.postMessage(payload, '*');
+    sent += 2;
+    document.querySelector('[data-testid="probe-sent"]').textContent = String(sent);
+  }, 100);
+</script>
+</body>
+</html>
+`;
+
+export const REPORT_EXPORTER_FILE_NAME = 'report-exporter.html';
+
+/** The CSV the report exporter saves, with a non-ASCII name to check it is saved as UTF-8. */
+export const REPORT_EXPORTER_CSV = 'name,points\nZoë,8\nAda,5\n';
+
+/**
+ * An artifact that exports what it shows: a CSV report and a canvas chart
+ * (as a canvas.toDataURL() data: URL) through window.mattermost.download(),
+ * plus a download link of its own, which its sandbox must block. Each
+ * result shows in the page; the chart's data: URL is kept for comparison.
+ */
+export const REPORT_EXPORTER_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Report exporter</title></head>
+<body>
+<h1>Sprint report exporter</h1>
+<canvas id="chart" width="64" height="32"></canvas>
+<p>
+  <button id="csv" type="button">Download CSV</button>
+  <button id="png" type="button">Download chart</button>
+  <button id="native" type="button">Save with a download link</button>
+</p>
+<p data-testid="download-result"></p>
+<p data-testid="native-result"></p>
+<pre data-testid="chart-data" hidden></pre>
+<script>
+  var CSV = ${JSON.stringify(REPORT_EXPORTER_CSV)};
+  var result = document.querySelector('[data-testid="download-result"]');
+  var chart = document.getElementById('chart');
+  var ctx = chart.getContext('2d');
+  ctx.fillStyle = '#1c58d9';
+  ctx.fillRect(0, 8, 20, 24);
+  ctx.fillRect(24, 0, 20, 32);
+
+  function report(promise) {
+    result.textContent = 'pending';
+    promise.then(function (r) {
+      result.textContent = 'saved ' + r.filename;
+    }, function (e) {
+      result.textContent = 'error: ' + e.code;
+    });
+  }
+  document.getElementById('csv').addEventListener('click', function () {
+    report(window.mattermost.download({filename: 'sprint-report.csv', mimeType: 'text/csv', data: CSV}));
+  });
+  document.getElementById('png').addEventListener('click', function () {
+    var url = chart.toDataURL('image/png');
+    document.querySelector('[data-testid="chart-data"]').textContent = url;
+    report(window.mattermost.download({filename: 'velocity chart', mimeType: 'image/png', data: url}));
+  });
+  document.getElementById('native').addEventListener('click', function () {
+    var link = document.createElement('a');
+    link.download = 'native.csv';
+    link.href = URL.createObjectURL(new Blob([CSV], {type: 'text/csv'}));
+    document.body.appendChild(link);
+    link.click();
+    document.querySelector('[data-testid="native-result"]').textContent = 'clicked';
+  });
+</script>
+</body>
+</html>
+`;
+
 export const STANDUP_NOTES_FILE_NAME = 'standup-notes.html';
 
 /**

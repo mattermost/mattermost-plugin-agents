@@ -57,6 +57,7 @@ describe('statusStringToEnum', () => {
     test.each([
         ['pending', ToolCallStatus.Pending],
         ['accepted', ToolCallStatus.Accepted],
+        ['interrupted', ToolCallStatus.Error],
         ['rejected', ToolCallStatus.Rejected],
         ['error', ToolCallStatus.Error],
         ['success', ToolCallStatus.Success],
@@ -72,6 +73,25 @@ describe('statusStringToEnum', () => {
     });
 });
 describe('extractToolCallsForPost', () => {
+    test('shows the interrupted calls a regenerate kept as finished, not running', () => {
+        const conv = makeConversation([
+            makeTurn({id: 'u1', post_id: null, role: 'user', sequence: 1, content: [{type: 'text', text: 'do it'}]}),
+            makeTurn({
+                id: 'kept',
+                post_id: null,
+                sequence: 2,
+                content: [{type: 'tool_use', id: 'tc_lost', name: 'send', status: 'interrupted'}],
+            }),
+            makeTurn({id: 'anchor', post_id: 'post_1', sequence: 3, content: [{type: 'text', text: 'New answer'}]}),
+        ]);
+
+        const calls = extractToolCallsForPost(conv, 'post_1');
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].status).toBe(ToolCallStatus.Error);
+        expect(calls[0].interrupted).toBe(true);
+    });
+
     test('returns empty array when the anchor turn has no tool_use blocks and no follow-ups', () => {
         const turn = makeTurn({post_id: 'post_1', content: [{type: 'text', text: 'hello'}]});
         const conv = makeConversation([turn]);
@@ -353,6 +373,41 @@ describe('extractToolCallsForPost', () => {
         expect(result[2]).toMatchObject({id: 'tc_c', result: 'result C'});
     });
 
+    // The anchor is inserted when the stream starts, so on a refresh mid-run
+    // it sits BEFORE the tool rounds already written for its run.
+    test('includes completed rounds written after a still-streaming anchor', () => {
+        const userTurn = makeTurn({id: 'u1', post_id: null, sequence: 1, role: 'user', content: [{type: 'text', text: 'go'}]});
+        const anchor = makeTurn({id: 'anchor', post_id: 'post-live', sequence: 2, status: 'streaming', content: []});
+        const roundAssistant = makeTurn({
+            id: 'r1a',
+            post_id: null,
+            run_post_id: 'post-live',
+            sequence: 3,
+            content: [{type: 'tool_use', id: 'tc_a', name: 'read_channel', input: {}, status: 'success', shared: true}],
+        });
+        const roundResult = makeTurn({
+            id: 'r1r',
+            post_id: null,
+            run_post_id: 'post-live',
+            sequence: 4,
+            role: 'tool_result',
+            content: [{type: 'tool_result', tool_use_id: 'tc_a', content: 'result A', status: 'success', shared: true}],
+        });
+        const otherRun = makeTurn({
+            id: 'other',
+            post_id: null,
+            run_post_id: 'post-other',
+            sequence: 5,
+            content: [{type: 'tool_use', id: 'tc_x', name: 'other', input: {}, status: 'success', shared: true}],
+        });
+        const conv = makeConversation([userTurn, anchor, roundAssistant, roundResult, otherRun]);
+
+        expect(extractToolCallsForPost(conv, 'post-live')).toEqual([
+            expect.objectContaining({id: 'tc_a', result: 'result A'}),
+        ]);
+        expect(buildRoundsFromTurns(conv, 'post-live').flatMap((r) => r.toolCalls.map((c) => c.id))).toEqual(['tc_a']);
+    });
+
     test('stops aggregation at the preceding user turn', () => {
         // An earlier response's tool_use should not leak into this post's
         // display. The walk backwards from the anchor must stop at the user
@@ -623,6 +678,35 @@ describe('computeRenderedRounds', () => {
         expect(result).toEqual([persisted, liveRound]);
     });
 
+    test('does not repeat live text the persisted rounds already hold while a refetch is pending', () => {
+        const persisted = makeRound('turn_1', liveRound.text);
+        const result = computeRenderedRounds({
+            regenerating: false,
+            hasConversation: true,
+            persistedRounds: [persisted],
+            liveRounds: [],
+            generating: false,
+            pendingRefetch: true,
+            currentRound: liveRound,
+        });
+        expect(result).toEqual([persisted]);
+    });
+
+    test('shows only the persisted rounds once they hold the live answer, even with earlier live rounds', () => {
+        const persistedTool = makeRound('turn_1', 'Let me look that up.');
+        const persistedAnswer = makeRound('turn_2', liveRound.text);
+        const result = computeRenderedRounds({
+            regenerating: false,
+            hasConversation: true,
+            persistedRounds: [persistedTool, persistedAnswer],
+            liveRounds: [makeRound('live_1', 'Let me look that up.')],
+            generating: false,
+            pendingRefetch: true,
+            currentRound: liveRound,
+        });
+        expect(result).toEqual([persistedTool, persistedAnswer]);
+    });
+
     test('keeps the live round for a conversation post while a refetch is pending', () => {
         const persisted = makeRound('turn_1', 'persisted answer');
         const result = computeRenderedRounds({
@@ -694,6 +778,20 @@ describe('computeRenderedRounds', () => {
 });
 
 describe('buildRoundsFromTurns', () => {
+    test.each([
+        ['streaming', 0],
+        ['interrupted', 1],
+        ['complete', 1],
+    ] as const)('a %s turn yields %d persisted rounds', (status, expected) => {
+        const turn = makeTurn({id: 'r1', post_id: 'post_1', sequence: 1, status, content: [{type: 'text', text: 'Partial'}]});
+        expect(buildRoundsFromTurns(makeConversation([turn]), 'post_1')).toHaveLength(expected);
+    });
+
+    test('includes a streaming turn when no live stream renders it', () => {
+        const turn = makeTurn({id: 'r1', post_id: 'post_1', sequence: 1, status: 'streaming', content: [{type: 'text', text: 'Partial'}]});
+        expect(buildRoundsFromTurns(makeConversation([turn]), 'post_1', {includeStreaming: true})).toHaveLength(1);
+    });
+
     test('extracts server_tool_use blocks into the round serverTools', () => {
         const turn = makeTurn({
             id: 'r1',

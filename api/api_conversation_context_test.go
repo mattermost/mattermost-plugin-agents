@@ -16,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	mmapimocks "github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -251,6 +252,129 @@ func TestHandleGetConversationContext(t *testing.T) {
 			},
 		},
 		{
+			name:           "owner sees composition of an archived conversation",
+			userID:         testUserID,
+			conversationID: "conv-archived-ok",
+			setup: func(e *TestEnvironment) {
+				e.conversationStore.conversations["conv-archived-ok"] = &store.Conversation{
+					ID:        "conv-archived-ok",
+					UserID:    testUserID,
+					BotID:     testBotUserID,
+					ChannelID: &channelID,
+					Operation: "conversation",
+					DeleteAt:  1700000000000,
+				}
+				e.conversationStore.turns["conv-archived-ok"] = []store.Turn{
+					{ID: "turn-1", ConversationID: "conv-archived-ok", Role: "user", Content: textBlocks, Sequence: 1},
+				}
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+			},
+			expectedStatus: http.StatusOK,
+			validate: func(t *testing.T, resp *http.Response) {
+				var c llm.Composition
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&c))
+				assert.NotEmpty(t, c.Components)
+			},
+		},
+		{
+			name:           "archived conversation rejected for non-channel-member",
+			userID:         testOtherUserID,
+			conversationID: "conv-archived-blocked",
+			setup: func(e *TestEnvironment) {
+				e.conversationStore.conversations["conv-archived-blocked"] = &store.Conversation{
+					ID:        "conv-archived-blocked",
+					UserID:    testUserID,
+					BotID:     testBotUserID,
+					ChannelID: &channelID,
+					Operation: "conversation",
+					DeleteAt:  1700000000000,
+				}
+				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannel).Return(false)
+			},
+			expectedStatus: http.StatusForbidden,
+		},
+		{
+			name:           "archived threadless conversation rejected for non-owner",
+			userID:         testOtherUserID,
+			conversationID: "conv-archived-threadless",
+			setup: func(e *TestEnvironment) {
+				e.conversationStore.conversations["conv-archived-threadless"] = &store.Conversation{
+					ID:        "conv-archived-threadless",
+					UserID:    testUserID,
+					BotID:     testBotUserID,
+					Operation: "conversation",
+					DeleteAt:  1700000000000,
+				}
+			},
+			expectedStatus: http.StatusForbidden,
+		},
+		{
+			name:           "owner cannot read the context of a conversation whose root post was deleted",
+			userID:         testUserID,
+			conversationID: "conv-deleted-root",
+			setup: func(e *TestEnvironment) {
+				rootPostID := "rootdeleted123456789012345"
+				e.conversationStore.conversations["conv-deleted-root"] = &store.Conversation{
+					ID:         "conv-deleted-root",
+					UserID:     testUserID,
+					BotID:      testBotUserID,
+					ChannelID:  &channelID,
+					RootPostID: &rootPostID,
+					DeleteAt:   0,
+				}
+				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
+					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textBlocks, Sequence: 1},
+				}
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockRootPost(rootPostID, rootPostDeleted)
+			},
+			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name:           "channel member cannot read the context of an archived conversation whose root post was deleted",
+			userID:         testOtherUserID,
+			conversationID: "conv-deleted-root",
+			setup: func(e *TestEnvironment) {
+				rootPostID := "rootdeleted123456789012345"
+				e.conversationStore.conversations["conv-deleted-root"] = &store.Conversation{
+					ID:         "conv-deleted-root",
+					UserID:     testUserID,
+					BotID:      testBotUserID,
+					ChannelID:  &channelID,
+					RootPostID: &rootPostID,
+					DeleteAt:   1700000000000,
+				}
+				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
+					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textBlocks, Sequence: 1},
+				}
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockRootPost(rootPostID, rootPostDeleted)
+			},
+			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name:           "root post lookup failure is a 500 for the context route",
+			userID:         testUserID,
+			conversationID: "conv-deleted-root",
+			setup: func(e *TestEnvironment) {
+				rootPostID := "rootdeleted123456789012345"
+				e.conversationStore.conversations["conv-deleted-root"] = &store.Conversation{
+					ID:         "conv-deleted-root",
+					UserID:     testUserID,
+					BotID:      testBotUserID,
+					ChannelID:  &channelID,
+					RootPostID: &rootPostID,
+					DeleteAt:   0,
+				}
+				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
+					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textBlocks, Sequence: 1},
+				}
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockRootPost(rootPostID, rootPostLookupFails)
+			},
+			expectedStatus: http.StatusInternalServerError,
+		},
+		{
 			name:           "nonexistent conversation returns 404",
 			userID:         testUserID,
 			conversationID: "no-such-conv",
@@ -478,4 +602,66 @@ func TestHandleGetConversationContextCountsDMOnlyToolsOnlyInDM(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleGetConversationContextReconcilesAnchoredPosts(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e := SetupTestEnvironment(t)
+	defer e.Cleanup(t)
+	e.api.mmClient = mmapi.NewClient(e.client)
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+	fake := &FakeLLM{TokenCount: 100, TokenLimit: 200000}
+	mmBot := &model.Bot{UserId: testBotUserID, Username: "ai", DisplayName: "AI"}
+	e.setBots(bots.NewBot(llm.BotConfig{Name: "ai", DisplayName: "AI"}, llm.ServiceConfig{}, mmBot, fake))
+
+	channelID := testChannelID
+	u1PostID := anchoredUserPostID
+	b1PostID := anchoredAssistantPostID
+	e.conversationStore.conversations["conv-context-reconcile"] = &store.Conversation{
+		ID:           "conv-context-reconcile",
+		UserID:       testUserID,
+		BotID:        testBotUserID,
+		ChannelID:    &channelID,
+		SystemPrompt: "Be helpful.",
+		Operation:    "conversation",
+	}
+	e.conversationStore.turns["conv-context-reconcile"] = []store.Turn{
+		{
+			ID:             "turn-1",
+			ConversationID: "conv-context-reconcile",
+			PostID:         &u1PostID,
+			Role:           "user",
+			Sequence:       1,
+			Content:        mustMarshalBlocks(t, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: "SECRET_OLD_USER_TEXT"}}),
+		},
+		{
+			ID:             "turn-2",
+			ConversationID: "conv-context-reconcile",
+			PostID:         &b1PostID,
+			Role:           "assistant",
+			Sequence:       2,
+			Content:        mustMarshalBlocks(t, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: "SECRET_DELETED_ASSISTANT_TEXT"}}),
+		},
+	}
+
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("GetPost", u1PostID).Return(&model.Post{Id: u1PostID, UserId: testUserID, ChannelId: channelID, Message: "edited user message", EditAt: 100}, nil).Maybe()
+	e.mockAPI.On("GetPost", b1PostID).Return(&model.Post{Id: b1PostID, UserId: testBotUserID, ChannelId: channelID, Message: "SECRET_DELETED_ASSISTANT_TEXT", DeleteAt: 200}, nil).Maybe()
+	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID}, nil).Maybe()
+	e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil).Maybe()
+	e.mockAPI.On("GetTeam", mock.AnythingOfType("string")).Return(&model.Team{}, nil).Maybe()
+
+	request := httptest.NewRequest(http.MethodGet, "/conversations/conv-context-reconcile/context", nil)
+	request.Header.Add("Mattermost-User-ID", testUserID)
+	recorder := httptest.NewRecorder()
+	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
+
+	counted := fake.LastRequest()
+	require.Len(t, counted.Posts, 3)
+	assert.Equal(t, "edited user message", counted.Posts[1].Message)
+	assert.Equal(t, conversation.DeletedPostPlaceholder, counted.Posts[2].Message)
 }

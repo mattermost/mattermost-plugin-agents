@@ -99,9 +99,7 @@ func TestChannelSummarizationEval(t *testing.T) {
 			assert.NotEmpty(t, summary, "Expected a non-empty channel summary")
 
 			// Evaluate the summary against rubrics
-			for _, rubric := range config.expectedRubrics {
-				evals.LLMRubricT(t, rubric, summary)
-			}
+			evals.LLMRubricsT(t, config.expectedRubrics, summary)
 		})
 	}
 }
@@ -140,6 +138,18 @@ func (s *evalInMemoryStore) GetConversation(id string) (*store.Conversation, err
 		return nil, store.ErrConversationNotFound
 	}
 	return &c.Conversation, nil
+}
+
+func (s *evalInMemoryStore) GetConversationIncludingArchived(id string) (*store.Conversation, error) {
+	return s.GetConversation(id)
+}
+
+func (s *evalInMemoryStore) GetLatestConversationByThreadBotUser(rootPostID, botID, userID string) (*store.Conversation, error) {
+	return s.GetConversationByThreadBotUser(rootPostID, botID, userID)
+}
+
+func (*evalInMemoryStore) RestoreConversation(_ string, _ int64) (*store.Conversation, error) {
+	return nil, store.ErrConversationNotFound
 }
 
 func (s *evalInMemoryStore) GetConversationByThreadBotUser(_, _, _ string) (*store.Conversation, error) {
@@ -207,6 +217,30 @@ func (s *evalInMemoryStore) CompareAndSwapTurnContent(id string, expected, conte
 		return false, nil
 	}
 	t.Content = content
+	return true, nil
+}
+
+func (s *evalInMemoryStore) CompareAndSwapTurnContentAndStatus(id string, expectedContent json.RawMessage, expectedStatus string, content json.RawMessage, status string) (bool, error) {
+	t, ok := s.turns[id]
+	if !ok || t.Status != expectedStatus || !bytes.Equal(t.Content, expectedContent) {
+		return false, nil
+	}
+	t.Content = content
+	t.Status = status
+	return true, nil
+}
+
+func (s *evalInMemoryStore) TouchStreamingTurn(id string) (bool, error) {
+	t, ok := s.turns[id]
+	return ok && t.Status == store.TurnStatusStreaming, nil
+}
+
+func (s *evalInMemoryStore) TransitionTurnStatus(id, from, to string) (bool, error) {
+	t, ok := s.turns[id]
+	if !ok || t.Status != from {
+		return false, nil
+	}
+	t.Status = to
 	return true, nil
 }
 
@@ -280,4 +314,16 @@ func setupChannelMocksFromThreadData(mmClient *mocks.MockClient, threadData *eva
 	for id, file := range threadData.Files {
 		mmClient.On("GetFile", id).Return(io.NopCloser(bytes.NewReader(file)), nil).Maybe()
 	}
+}
+
+func (s *evalInMemoryStore) HasLiveStreamingTurn(string, int64) (bool, error) {
+	return false, nil
+}
+
+func (*evalInMemoryStore) ClaimStaleStreamingTurn(string, int64) (bool, error) {
+	return false, nil
+}
+
+func (*evalInMemoryStore) ReleaseStreamingTurnClaim(string) error {
+	return nil
 }

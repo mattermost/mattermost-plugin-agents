@@ -7,6 +7,8 @@ import (
 	stdcontext "context"
 	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
@@ -59,6 +61,11 @@ type Conversations struct {
 	autoReplySettings AutoReplySettings
 	meetingSummaries  MeetingSummaryRegenerator
 	ambientLimiter    *ambientLimiter
+
+	// rootCtx overrides lifecycle.Context() for approved tool runs. Tests only.
+	rootCtx                  stdcontext.Context
+	toolRunHeartbeatInterval time.Duration
+	activeToolRuns           atomic.Int64
 
 	// resumeWake runs a check-now resume. Production leaves it nil and uses
 	// runWake on a goroutine (a full turn must not block the request); tests
@@ -204,6 +211,8 @@ type DMStreamResult struct {
 	// the tool loop. Call it once the consumer stops reading, including when
 	// it never starts.
 	release func()
+	// runnerDone is closed once the tool runner has exited.
+	runnerDone <-chan struct{}
 }
 
 // processDMRequest builds a completion request from the DM conversation and
@@ -240,14 +249,20 @@ func (c *Conversations) processDMRequest(
 		llmCtx = &llm.Context{}
 	}
 
-	conv, err := c.convService.GetConversation(convID)
+	// The turn was accepted, and its conversation activated, before this
+	// runs. If the owner archives it in the meantime the reply still
+	// completes on the archived row; it is not restored.
+	conv, err := c.convService.GetConversationIncludingArchived(convID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get conversation: %w", err)
 	}
 	completionReq, err := c.convService.BuildCompletionRequest(
 		conv,
 		llmCtx,
-		conversation.BuildOptions{SessionID: auth.SessionIDFromContext(ctx)},
+		conversation.BuildOptions{
+			SessionID:      auth.SessionIDFromContext(ctx),
+			ResponsePostID: llmCtx.ResponsePostID,
+		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build completion request: %w", err)
@@ -272,7 +287,7 @@ func (c *Conversations) processDMRequest(
 		releaseSpan()
 		cancelLoop()
 	}
-	return &DMStreamResult{Stream: wrapped, release: release}, nil
+	return &DMStreamResult{Stream: wrapped, release: release, runnerDone: runResult.Done}, nil
 }
 
 // endSpanOnStreamClose forwards every event of stream and ends span when the

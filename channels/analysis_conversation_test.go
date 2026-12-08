@@ -52,6 +52,18 @@ func (s *inMemoryStore) GetConversation(id string) (*store.Conversation, error) 
 	return conv, nil
 }
 
+func (s *inMemoryStore) GetConversationIncludingArchived(id string) (*store.Conversation, error) {
+	return s.GetConversation(id)
+}
+
+func (s *inMemoryStore) GetLatestConversationByThreadBotUser(rootPostID, botID, userID string) (*store.Conversation, error) {
+	return s.GetConversationByThreadBotUser(rootPostID, botID, userID)
+}
+
+func (*inMemoryStore) RestoreConversation(_ string, _ int64) (*store.Conversation, error) {
+	return nil, store.ErrConversationNotFound
+}
+
 func (s *inMemoryStore) GetConversationByThreadBotUser(_, _, _ string) (*store.Conversation, error) {
 	return nil, store.ErrConversationNotFound
 }
@@ -121,6 +133,30 @@ func (s *inMemoryStore) CompareAndSwapTurnContent(id string, expected, content j
 		return false, nil
 	}
 	turn.Content = content
+	return true, nil
+}
+
+func (s *inMemoryStore) CompareAndSwapTurnContentAndStatus(id string, expectedContent json.RawMessage, expectedStatus string, content json.RawMessage, status string) (bool, error) {
+	t, ok := s.turns[id]
+	if !ok || t.Status != expectedStatus || !bytes.Equal(t.Content, expectedContent) {
+		return false, nil
+	}
+	t.Content = content
+	t.Status = status
+	return true, nil
+}
+
+func (s *inMemoryStore) TouchStreamingTurn(id string) (bool, error) {
+	t, ok := s.turns[id]
+	return ok && t.Status == store.TurnStatusStreaming, nil
+}
+
+func (s *inMemoryStore) TransitionTurnStatus(id, from, to string) (bool, error) {
+	t, ok := s.turns[id]
+	if !ok || t.Status != from {
+		return false, nil
+	}
+	t.Status = to
 	return true, nil
 }
 
@@ -883,7 +919,7 @@ func TestRegenerateAnalysisReusesConversation(t *testing.T) {
 	require.NoError(t, err)
 
 	readChannelID = ""
-	stream, err := ch.RegenerateAnalysis(context.Background(), newContext(), conv, "chanBound", postID, "")
+	stream, _, err := ch.RegenerateAnalysis(context.Background(), newContext(), conv, "chanBound", postID, "")
 	require.NoError(t, err)
 	text, err := stream.ReadAll()
 	require.NoError(t, err)
@@ -906,4 +942,16 @@ func TestRegenerateAnalysisReusesConversation(t *testing.T) {
 	// User turn plus the regenerated tool round (assistant tool_use + tool_result).
 	require.Len(t, turns, 3)
 	require.Equal(t, "user", turns[0].Role)
+}
+
+func (s *inMemoryStore) HasLiveStreamingTurn(string, int64) (bool, error) {
+	return false, nil
+}
+
+func (*inMemoryStore) ClaimStaleStreamingTurn(string, int64) (bool, error) {
+	return false, nil
+}
+
+func (*inMemoryStore) ReleaseStreamingTurnClaim(string) error {
+	return nil
 }
