@@ -307,6 +307,7 @@ func TestRestoreAgentVersionKeepsScopedChannelMode(t *testing.T) {
 	mockLicensed(e.mockAPI)
 	enableScopedSessions(t, e)
 	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Maybe()
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true).Maybe()
 	e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil).Maybe()
 
 	original := versionTestAgent()
