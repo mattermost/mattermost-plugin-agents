@@ -251,6 +251,7 @@ func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 func providerSettingsFromService(provider schemas.ModelProvider, svc llm.ServiceConfig) ProviderSettings {
 	return ProviderSettings{
 		Provider:              provider,
+		ServiceType:           svc.Type,
 		APIKey:                svc.APIKey,
 		APIURL:                normalizeServiceBaseURL(provider, svc),
 		OrgID:                 svc.OrgID,
