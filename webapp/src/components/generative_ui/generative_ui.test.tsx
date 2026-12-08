@@ -1,15 +1,11 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React from 'react';
-import {render, screen, within} from '@testing-library/react';
-import {Provider} from 'react-redux';
-import {IntlProvider} from 'react-intl';
+import {screen, within} from '@testing-library/react';
 
-import manifest from '@/manifest';
+import type {Annotation} from '../citations/types';
 
-import {Annotation} from '../citations/types';
-import PostText from '../post_text';
+import {installPostUtils, renderAgentPost} from './test_helpers';
 
 jest.mock('react-intl', () => {
     const actual = jest.requireActual('react-intl');
@@ -36,37 +32,11 @@ const program = [
 
 const message = `Two services need attention.\n\n\`\`\`openui-lang\n${program}\n\`\`\`\n\nLet me know if you want details.`;
 
-const makeStore = (pluginState: Record<string, unknown>) => {
-    const state = {
-        entities: {
-            general: {config: {SiteURL: 'http://localhost:8065'}},
-            teams: {teams: {}},
-            channels: {channels: {chan1: {id: 'chan1', team_id: 'team1', type: 'D'}}},
-        },
-        [`plugins-${manifest.id}`]: pluginState,
-    };
-    return {getState: () => state, subscribe: () => jest.fn(), dispatch: jest.fn()} as any;
-};
-
-const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true, annotations?: Annotation[], postMessage = message) => render(
-    <Provider store={makeStore(pluginState)}>
-        <IntlProvider locale='en'>
-            <PostText
-                message={postMessage}
-                channelID='chan1'
-                postID='post1'
-                allowGenerativeUI={allowGenerativeUI}
-                annotations={annotations}
-            />
-        </IntlProvider>
-    </Provider>,
-);
+const renderPost = (pluginState: Record<string, unknown>, allowGenerativeUI = true, annotations?: Annotation[], postMessage = message) => renderAgentPost(postMessage, {pluginState, allowGenerativeUI, annotations});
 
 beforeAll(() => {
-    (window as any).PostUtils = {
-        formatText: (text: string) => text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1">'),
-        messageHtmlToComponent: (html: string) => <span>{html}</span>,
-    };
+    installPostUtils();
+    (window as any).PostUtils.formatText = (text: string) => text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1">');
 });
 
 describe('generative UI in agent posts', () => {
