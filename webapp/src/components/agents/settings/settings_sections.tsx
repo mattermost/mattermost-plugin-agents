@@ -79,6 +79,7 @@ export const defaultConfig: PluginConfig = {
     enableHTMLArtifacts: false,
     enableChannelMentionToolCalling: false,
     enableAmbientAutoReply: false,
+    enableAgentAutoSetup: false,
     allowNativeWebSearchInChannels: false,
     embeddingSearchConfig: {
         type: '',
@@ -287,6 +288,22 @@ const SettingsSectionContent = ({section, value, savedConfig, runtimeBots, runti
                             updateConfig({enableAmbientAutoReply: to});
                         }}
                         helpText={intl.formatMessage({defaultMessage: 'Lets channel managers enable ambient auto-reply; each evaluated message costs an LLM call. Disabling stops ambient replies immediately while @mentions keep working.'})}
+                    />
+                    <BooleanItem
+                        label={
+                            <Horizontal>
+                                <FormattedMessage defaultMessage='Enable agent auto-setup'/>
+                                <Tag
+                                    type='info'
+                                    label={<FormattedMessage defaultMessage='EXPERIMENTAL'/>}
+                                />
+                            </Horizontal>
+                        }
+                        value={Boolean(value.enableAgentAutoSetup)}
+                        onChange={(to) => {
+                            updateConfig({enableAgentAutoSetup: to});
+                        }}
+                        helpText={intl.formatMessage({defaultMessage: 'Adds “Set up with agent” to the actions of agents people manage. It opens a direct message in which the agent asks about its purpose and then sets its own display name and instructions. It can also change its tools, model, and service, but anything that gives it more access waits for the person’s approval. Each change is saved as a version in the agent’s history that can be restored.'})}
                     />
                     <BooleanItem
                         label={<FormattedMessage defaultMessage='Allow native web search in channels'/>}
