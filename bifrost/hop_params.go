@@ -132,7 +132,9 @@ func (b *LLM) serviceTierFor(name schemas.ModelProvider, cfg llm.LanguageModelCo
 func (b *LLM) configForHop(cfg llm.LanguageModelConfig, name schemas.ModelProvider, model string) llm.LanguageModelConfig {
 	cfg.Model = model
 	if entry := b.registration(name); entry != nil && entry.outputTokenLimit > 0 {
-		cfg.MaxGeneratedTokens = min(cfg.MaxGeneratedTokens, entry.outputTokenLimit)
+		if cfg.MaxGeneratedTokens <= 0 || entry.outputTokenLimit < cfg.MaxGeneratedTokens {
+			cfg.MaxGeneratedTokens = entry.outputTokenLimit
+		}
 	}
 	cfg.MaxGeneratedTokens = clampToModelOutputLimit(b.baseProvider(name), model, cfg.MaxGeneratedTokens)
 	return cfg
@@ -140,8 +142,12 @@ func (b *LLM) configForHop(cfg llm.LanguageModelConfig, name schemas.ModelProvid
 
 // clampToModelOutputLimit lowers requested to model's max output tokens.
 // Bifrost sends max tokens as given and the provider rejects a value above the
-// model's limit. Models without a known limit keep requested.
+// model's limit. Non-positive values stay 0 (unlimited) and models without a
+// known limit keep requested.
 func clampToModelOutputLimit(provider schemas.ModelProvider, model string, requested int) int {
+	if requested <= 0 {
+		return 0
+	}
 	return min(requested, providerutils.GetMaxOutputTokensOrDefault(provider, model, requested))
 }
 

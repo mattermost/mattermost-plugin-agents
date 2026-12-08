@@ -18,6 +18,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -1741,6 +1743,103 @@ func TestUserMCPToolsRoutesFailWhenAccessUnavailable(t *testing.T) {
 				assert.Equal(t, tt.expectedNames, names)
 			})
 		}
+	}
+}
+
+func TestHandleGetUserMCPToolsPluginDeclaredDefaults(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	const pluginID = "com.example.demo"
+	pluginOrigin := config.PluginServerOrigin(pluginID)
+	const remoteURL = "https://remote.example.com/mcp"
+
+	tests := []struct {
+		name                 string
+		level                enterprise.Level
+		wantPluginDM         string
+		wantPluginEverywhere string
+		wantPluginUndeclared string
+		wantPluginExplicit   string
+		wantRemote           string
+	}{
+		{
+			name:                 "licensed applies plugin declared defaults and admin overrides",
+			level:                enterprise.LevelEnterprise,
+			wantPluginDM:         mcp.ToolPolicyAutoRunInDM,
+			wantPluginEverywhere: mcp.ToolPolicyAutoRunEverywhere,
+			wantPluginUndeclared: mcp.ToolPolicyAsk,
+			wantPluginExplicit:   mcp.ToolPolicyAsk,
+			wantRemote:           mcp.ToolPolicyAsk,
+		},
+		{
+			name:                 "unlicensed caps plugin declared defaults to ask",
+			level:                enterprise.LevelUnlicensed,
+			wantPluginDM:         mcp.ToolPolicyAsk,
+			wantPluginEverywhere: mcp.ToolPolicyAsk,
+			wantPluginUndeclared: mcp.ToolPolicyAsk,
+			wantPluginExplicit:   mcp.ToolPolicyAsk,
+			wantRemote:           mcp.ToolPolicyAsk,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := SetupTestEnvironment(t)
+			defer e.Cleanup(t)
+
+			e.api.licenseChecker = enterprisetest.CheckerAt(tt.level)
+			e.config.mcpConfig = mcp.Config{
+				Enabled: true,
+				Servers: []mcp.ServerConfig{
+					{Name: "Remote", Enabled: true, BaseURL: remoteURL},
+				},
+			}
+			pluginCfg := mcp.PluginServerConfig{
+				PluginID: pluginID,
+				Name:     "Demo Plugin",
+				Path:     "/mcp",
+				Enabled:  true,
+				DefaultToolPolicies: map[string]string{
+					"com_example_demo__read_item":     mcp.ToolPolicyAutoRunInDM,
+					"com_example_demo__public_status": mcp.ToolPolicyAutoRunEverywhere,
+					"com_example_demo__explicit_ask":  mcp.ToolPolicyAutoRunEverywhere,
+				},
+				ToolConfigs: []mcp.ToolConfig{
+					{Name: "com_example_demo__explicit_ask", Policy: mcp.ToolPolicyAsk, Enabled: true},
+				},
+			}
+			e.api.mcpClientManager = &mockMCPClientManager{
+				pluginServers: []mcp.PluginServerConfig{pluginCfg},
+				tools: []llm.Tool{
+					{Name: "demo_plugin__com_example_demo__read_item", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__public_status", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__write_item", ServerOrigin: pluginOrigin},
+					{Name: "demo_plugin__com_example_demo__explicit_ask", ServerOrigin: pluginOrigin},
+					{Name: "remote__list_items", ServerOrigin: remoteURL},
+				},
+			}
+
+			response := getUserMCPToolsResponse(t, e.api)
+
+			policiesByOrigin := make(map[string]map[string]string)
+			for _, srv := range response.Servers {
+				policiesByOrigin[srv.ServerOrigin] = make(map[string]string)
+				for _, tool := range srv.Tools {
+					policiesByOrigin[srv.ServerOrigin][tool.Name] = tool.Policy
+				}
+			}
+
+			require.Equal(t, map[string]string{
+				"com_example_demo__read_item":     tt.wantPluginDM,
+				"com_example_demo__public_status": tt.wantPluginEverywhere,
+				"com_example_demo__write_item":    tt.wantPluginUndeclared,
+				"com_example_demo__explicit_ask":  tt.wantPluginExplicit,
+			}, policiesByOrigin[pluginOrigin])
+			require.Equal(t, map[string]string{
+				"list_items": tt.wantRemote,
+			}, policiesByOrigin[remoteURL])
+		})
 	}
 }
 

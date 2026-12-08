@@ -210,6 +210,7 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 			userID,
 			oauthManager,
 			serverConfig,
+			nil,
 			toolsByOrigin[serverConfig.BaseURL],
 			authErrorsByOrigin,
 			serviceAccount,
@@ -233,6 +234,7 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 			userID,
 			oauthManager,
 			embeddedConfig,
+			nil,
 			toolsByOrigin[mcp.EmbeddedClientKey],
 			authErrorsByOrigin,
 			serviceAccount,
@@ -241,7 +243,8 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 
 	// Reuse the request-scoped plugin snapshot used by policy evaluation,
 	// connection planning, and tool filtering.
-	for _, cfg := range access.PluginServers {
+	for i := range access.PluginServers {
+		cfg := access.PluginServers[i]
 		if !cfg.Enabled {
 			continue
 		}
@@ -262,6 +265,7 @@ func (a *API) buildUserMCPToolsResponse(userID string, access mcp.CatalogAccess,
 			userID,
 			oauthManager,
 			pluginConfig,
+			&cfg,
 			toolsByOrigin[origin],
 			authErrorsByOrigin,
 			serviceAccount,
@@ -305,6 +309,7 @@ func (a *API) buildUserMCPServerInfo(
 	userID string,
 	oauthManager *mcp.OAuthManager,
 	serverConfig *mcp.ServerConfig,
+	pluginServerConfig *mcp.PluginServerConfig,
 	originTools []llm.Tool,
 	authErrorsByOrigin map[string]llm.ToolAuthError,
 	serviceAccount bool,
@@ -313,8 +318,17 @@ func (a *API) buildUserMCPServerInfo(
 	toolInfos := make([]UserMCPToolInfo, 0, len(originTools))
 	for _, t := range originTools {
 		lookupName := mcp.ToolPolicyLookupName(serverConfig, t.Name)
-		policy, enabled := serverConfig.GetToolPolicyOrDefault(lookupName, mcp.EffectiveDefaultToolPolicy(serverConfig.BaseURL, lookupName, policiesLicensed))
 		bareName := llm.BareMCPToolName(t.Name)
+		var defaultPolicy string
+		if pluginServerConfig != nil {
+			defaultPolicy = mcp.EffectivePluginDefaultToolPolicy(pluginServerConfig, bareName, policiesLicensed)
+		} else {
+			defaultPolicy = mcp.EffectiveDefaultToolPolicy(serverConfig.BaseURL, lookupName, policiesLicensed)
+		}
+		policy, enabled := serverConfig.GetToolPolicyOrDefault(lookupName, defaultPolicy)
+		if !policiesLicensed && config.ToolPolicyReach(policy) > config.ToolPolicyReach(defaultPolicy) {
+			policy = defaultPolicy
+		}
 		toolInfos = append(toolInfos, UserMCPToolInfo{
 			Name:         bareName,
 			Description:  t.Description,

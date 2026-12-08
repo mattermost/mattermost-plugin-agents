@@ -176,7 +176,7 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 
 	// Held through the approved tools and the follow-up stream, so a
 	// regenerate on another node can't scrub and rerun the response meanwhile.
-	ctx, release, err := c.reservePostRun(ctx, post.Id)
+	ctx, release, err := c.reservePostRunAfterRunEnds(ctx, post.Id, convID)
 	if errors.Is(err, streaming.ErrAlreadyStreamingToPost) {
 		// A duplicate click, or a regenerate replacing this response.
 		return fail(fmt.Errorf("post already has a run in progress: %w", ErrStaleToolClick))
@@ -927,14 +927,21 @@ func (c *Conversations) streamToolFollowUp(
 // since no one vetted them before tools may auto-run.
 func (c *Conversations) buildToolFollowUpRequest(conv *store.Conversation, llmContext *llm.Context, isDM bool, buildOpts conversation.BuildOptions) (*llm.CompletionRequest, error) {
 	if !isDM && conv.RootPostID != nil {
-		// Best-effort: if the live thread can't be fetched (deleted root,
-		// permissions, API blip), degrade to turns-only context rather than
-		// failing the resume. BuildChannelMentionRequest does the same on
-		// empty thread data.
 		threadData, err := mmapi.GetThreadData(c.mmClient, *conv.RootPostID)
 		if err != nil {
+			if mmapi.IsNotFound(err) {
+				return nil, fmt.Errorf("%w: %w", conversation.ErrRootPostDeleted, err)
+			}
+			if rootErr := conversation.CheckRootPost(c.mmClient, conv); rootErr != nil {
+				return nil, rootErr
+			}
 			c.mmClient.LogWarn("Failed to get thread data for tool follow-up, falling back to turns-only context", "error", err)
 			return c.convService.BuildCompletionRequest(conv, llmContext, buildOpts)
+		}
+		for _, p := range threadData.Posts {
+			if p.Id == *conv.RootPostID && p.DeleteAt != 0 {
+				return nil, conversation.ErrRootPostDeleted
+			}
 		}
 		return c.convService.BuildChannelMentionRequest(conv, llmContext, threadData, buildOpts)
 	}
@@ -1001,6 +1008,37 @@ func awaitSettledPostTurns(ctx context.Context, load func() ([]store.Turn, error
 		case <-ctx.Done():
 			return turns, nil
 		case <-time.After(interval):
+		}
+	}
+}
+
+// reservePostRunAfterRunEnds reserves postID for a tool decision. The client
+// shows the approval card as soon as the run that produced it has settled its
+// turn, but that run keeps the post reserved until its tool runner exits, so a
+// prompt click can land while the run is still releasing. It waits for that
+// release instead of failing the click. A turn still streaming means a real
+// run owns the post (a duplicate click, regenerate, or an approval already
+// running), which is refused at once.
+func (c *Conversations) reservePostRunAfterRunEnds(ctx context.Context, postID, convID string) (context.Context, func(), error) {
+	deadline := time.Now().Add(settleStreamingTurnTimeout)
+	for {
+		runCtx, release, err := c.reservePostRun(ctx, postID)
+		if !errors.Is(err, streaming.ErrAlreadyStreamingToPost) || !time.Now().Before(deadline) {
+			return runCtx, release, err
+		}
+		turns, turnsErr := c.convService.GetTurns(convID)
+		if turnsErr != nil {
+			return nil, nil, fmt.Errorf("failed to get turns: %w", turnsErr)
+		}
+		if slices.ContainsFunc(turns, func(t store.Turn) bool {
+			return t.Role == "assistant" && t.PostID != nil && *t.PostID == postID && t.Status == store.TurnStatusStreaming
+		}) {
+			return runCtx, release, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(settleStreamingTurnPollInterval):
 		}
 	}
 }

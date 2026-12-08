@@ -35,7 +35,7 @@ A bot account or a plugin can start an agent turn by creating a post with the `a
 
 ## Register an MCP server
 
-A plugin can expose its own tools to Agents by calling `POST /bridge/v1/mcp/register` with `name`, `path`, `enabled`, `expose_external`, and optional `tool_configs`. The plugin ID comes from the trusted header, not the body. Registering needs an Enterprise license.
+A plugin can expose its own tools to Agents by calling `POST /bridge/v1/mcp/register` with `name`, `path`, `enabled`, `expose_external`, and optional `default_tool_policies` (a map of tool name to `ask`, `auto_run_in_dm`, or `auto_run_everywhere`). The plugin ID comes from the trusted header, not the body. Registering needs an Enterprise license. Avoid declaring `auto_run_everywhere` without good reason: it skips both call approval and channel result-sharing checks and lets unattended bot runs invoke the tool.
 
 For Go plugins, use the [`external/pluginmcp`](https://github.com/mattermost/mattermost-plugin-agents/blob/master/external/pluginmcp/README.md) helper package (`github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp`). It wraps the Go MCP SDK with tool-name sanitization, inter-plugin authentication, user ID propagation, and automatic registration retries.
 
