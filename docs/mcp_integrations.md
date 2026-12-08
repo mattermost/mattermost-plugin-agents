@@ -155,7 +155,7 @@ By default, tool calls use the requesting user's credentials: per-user OAuth on 
 Set it up:
 
 1. Open the remote server on the **Configuration** tab. In **Service Account Authentication**, add the headers the server should receive. Put the header name and value in separate fields, for example `Authorization` and `Bearer <token>`, or `X-API-KEY` and the key. Don't repeat the name in the value. Rows with a blank name or value are ignored, and two names that differ only by case are both dropped. Save.
-2. In the agent's **MCPs** tab, turn on **Use service accounts for authentication**. Only System Admins can.
+2. In the agent's **MCPs** tab, turn on **Use service accounts for authentication**. System Admins and people with read and write [settings access](admin_guide.md#delegate-settings-access) can.
 
 ### Behavior
 
@@ -168,7 +168,7 @@ Service account mode flattens permissions on external servers. Every user who ca
 
 ## Scoped channel mode
 
-An agent using service account authentication can also run its tools in channels **without asking for approval**, by reading through a short-lived session that the Mattermost server limits to a fixed scope. Turn on **Run tools in channels without asking** in the service account section of the agent's **MCPs** tab. Only system administrators can change it.
+An agent using service account authentication can also run its tools in channels **without asking for approval**, by reading through a short-lived session that the Mattermost server limits to a fixed scope. Turn on **Run tools in channels without asking** in the service account section of the agent's **MCPs** tab. Only system administrators and people with read and write [settings access](admin_guide.md#delegate-settings-access) can change it.
 
 In a channel turn, the agent's Mattermost tools run as the **agent's bot account** on a session that:
 
@@ -195,7 +195,7 @@ Requirements, checked when the setting is saved and again on every turn:
 
 When a requirement stops holding, channel turns fall back to the requesting user's permissions with the usual approval flow, and live scoped sessions for that agent are revoked on every node. The same happens when you remove an additional channel or a tool from the agent, so a removed tool stops running at once. If the server cannot create a session, the turn runs without MCP tools rather than with anyone else's credentials.
 
-> **Warning:** Content from the additional channels can appear in any channel where the agent is used, including to people who are not members of them. Pick them deliberately. You can only add a channel you can read yourself.
+> **Warning:** Content from the additional channels can appear in any channel where the agent is used, including to people who are not members of them. Pick them deliberately. You can only add a channel you can read yourself, including when you have delegated settings access. Saving is refused for a channel you can't read.
 
 For LLM Bridge calls to an agent in scoped channel mode, `channel_id` is required (requests without it return `400`). Allowlisted tools then run on a scoped session for that channel, which `user_id` must be able to read (otherwise the request returns `403`). Unlike channel turns, Bridge requests with `allowed_tools` do not fall back to the requesting user's permissions when a requirement above does not hold: they return `403`. Requests in a DM channel run as `user_id`, as before.
 
