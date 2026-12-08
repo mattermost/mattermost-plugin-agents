@@ -375,15 +375,34 @@ func TestHandleGetMCPToolsKeepsPartialPluginFailuresPerServer(t *testing.T) {
 
 // Admin discovery reports each tool's readOnlyHint, the policy the System
 // Console suggests for it, and the default it runs with until an admin saves
-// a policy, which stays ask whatever the server reports.
+// a policy: remote tools stay ask whatever the server reports, while plugin
+// tools use the defaults declared by the plugin (ignoring readOnlyHint) when
+// policies are licensed.
 func TestHandleGetMCPToolsReportsSuggestedPolicy(t *testing.T) {
 	tests := []struct {
-		name                  string
-		level                 enterprise.Level
-		wantReadToolSuggested string
+		name                         string
+		level                        enterprise.Level
+		wantReadToolSuggested        string
+		wantPluginDMToolPolicy       string
+		wantPluginEverywherePolicy   string
+		wantPluginUndeclaredReadOnly string
 	}{
-		{"licensed policies suggest auto-run for read-only tools", enterprise.LevelEnterprise, mcp.ToolPolicyAutoRunInDM},
-		{"unlicensed policies suggest ask", enterprise.LevelUnlicensed, mcp.ToolPolicyAsk},
+		{
+			name:                         "licensed policies suggest auto-run for remote reads and apply plugin declared defaults",
+			level:                        enterprise.LevelEnterprise,
+			wantReadToolSuggested:        mcp.ToolPolicyAutoRunInDM,
+			wantPluginDMToolPolicy:       mcp.ToolPolicyAutoRunInDM,
+			wantPluginEverywherePolicy:   mcp.ToolPolicyAutoRunEverywhere,
+			wantPluginUndeclaredReadOnly: mcp.ToolPolicyAsk,
+		},
+		{
+			name:                         "unlicensed policies suggest and default to ask",
+			level:                        enterprise.LevelUnlicensed,
+			wantReadToolSuggested:        mcp.ToolPolicyAsk,
+			wantPluginDMToolPolicy:       mcp.ToolPolicyAsk,
+			wantPluginEverywherePolicy:   mcp.ToolPolicyAsk,
+			wantPluginUndeclaredReadOnly: mcp.ToolPolicyAsk,
+		},
 	}
 
 	for _, tt := range tests {
@@ -413,20 +432,56 @@ func TestHandleGetMCPToolsReportsSuggestedPolicy(t *testing.T) {
 				Enabled: true,
 				Servers: []mcp.ServerConfig{{Name: "Annotated", BaseURL: httpServer.URL, Enabled: true}},
 			}
-			api.mcpClientManager.(*mockMCPClientManager).httpClient = &http.Client{}
-
-			row := serverRowByName(t, getAdminMCPTools(t, api), "Annotated")
-			require.Nil(t, row.Error)
-			got := map[string]MCPToolInfo{}
-			for _, tool := range row.Tools {
-				tool.InputSchema = nil
-				got[tool.Name] = tool
+			mgr := api.mcpClientManager.(*mockMCPClientManager)
+			mgr.httpClient = &http.Client{}
+			mgr.pluginServers = []mcp.PluginServerConfig{
+				{
+					PluginID: "com.example.annotated",
+					Name:     "Annotated Plugin",
+					Path:     "/mcp",
+					Enabled:  true,
+					DefaultToolPolicies: map[string]string{
+						"com_example_annotated__read_tool":       mcp.ToolPolicyAutoRunInDM,
+						"com_example_annotated__everywhere_tool": mcp.ToolPolicyAutoRunEverywhere,
+					},
+				},
+			}
+			mgr.discoverPluginToolsFunc = func(mcp.PluginServerConfig) ([]mcp.ToolInfo, error) {
+				return []mcp.ToolInfo{
+					{Name: "com_example_annotated__read_tool", ReadOnlyHint: true},
+					{Name: "com_example_annotated__everywhere_tool", ReadOnlyHint: true},
+					{Name: "com_example_annotated__sensitive_read", ReadOnlyHint: true},
+					{Name: "com_example_annotated__write_tool", ReadOnlyHint: false},
+				}, nil
 			}
 
+			resp := getAdminMCPTools(t, api)
+
+			remoteRow := serverRowByName(t, resp, "Annotated")
+			require.Nil(t, remoteRow.Error)
+			gotRemote := map[string]MCPToolInfo{}
+			for _, tool := range remoteRow.Tools {
+				tool.InputSchema = nil
+				gotRemote[tool.Name] = tool
+			}
 			require.Equal(t, map[string]MCPToolInfo{
 				"read_tool":  {Name: "read_tool", ReadOnlyHint: true, DefaultPolicy: mcp.ToolPolicyAsk, SuggestedPolicy: tt.wantReadToolSuggested},
 				"write_tool": {Name: "write_tool", DefaultPolicy: mcp.ToolPolicyAsk, SuggestedPolicy: mcp.ToolPolicyAsk},
-			}, got)
+			}, gotRemote)
+
+			pluginRow := serverRowByName(t, resp, "Annotated Plugin")
+			require.Nil(t, pluginRow.Error)
+			gotPlugin := map[string]MCPToolInfo{}
+			for _, tool := range pluginRow.Tools {
+				tool.InputSchema = nil
+				gotPlugin[tool.Name] = tool
+			}
+			require.Equal(t, map[string]MCPToolInfo{
+				"com_example_annotated__read_tool":       {Name: "com_example_annotated__read_tool", ReadOnlyHint: true, DefaultPolicy: tt.wantPluginDMToolPolicy, SuggestedPolicy: tt.wantPluginDMToolPolicy},
+				"com_example_annotated__everywhere_tool": {Name: "com_example_annotated__everywhere_tool", ReadOnlyHint: true, DefaultPolicy: tt.wantPluginEverywherePolicy, SuggestedPolicy: tt.wantPluginEverywherePolicy},
+				"com_example_annotated__sensitive_read":  {Name: "com_example_annotated__sensitive_read", ReadOnlyHint: true, DefaultPolicy: tt.wantPluginUndeclaredReadOnly, SuggestedPolicy: tt.wantPluginUndeclaredReadOnly},
+				"com_example_annotated__write_tool":      {Name: "com_example_annotated__write_tool", DefaultPolicy: mcp.ToolPolicyAsk, SuggestedPolicy: mcp.ToolPolicyAsk},
+			}, gotPlugin)
 		})
 	}
 }

@@ -32,12 +32,12 @@ import (
 	// Register the WebP decoder for image.DecodeConfig.
 	_ "golang.org/x/image/webp"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 )
 
 const (
-	DefaultMaxTokens        = 8192
 	MaxToolResolutionDepth  = 10
 	DefaultStreamingTimeout = 5 * time.Minute
 	// CountTokensTimeout caps the count-tokens preflight so a wedged provider
@@ -62,8 +62,10 @@ type LLM struct {
 	apiKey           string   // used only to redact configured secrets from provider error surfaces
 	fallbackAPIKeys  []string // fallback provider keys, redacted from error surfaces alongside apiKey
 	defaultModel     string
+	isModelOverride  bool
 	inputTokenLimit  int
 	outputTokenLimit int
+	limitResolver    *modelLimitResolver
 	streamingTimeout time.Duration
 
 	// Native tools and reasoning configuration
@@ -96,7 +98,11 @@ type fallbackHop struct {
 // one provider. It is shared by the primary Config and every FallbackEntry in
 // the chain.
 type ProviderSettings struct {
-	Provider           schemas.ModelProvider
+	Provider schemas.ModelProvider
+	// ServiceType is the plugin service type (llm.ServiceType*) this hop came
+	// from, distinguishing service types that share a Bifrost base provider
+	// (e.g. openai, openaicompatible, north).
+	ServiceType        string
 	APIKey             string
 	APIURL             string // Custom base URL (for Azure, OpenAI Compatible, etc.)
 	OrgID              string
@@ -291,6 +297,9 @@ func New(cfg Config) (*LLM, error) {
 
 // Shutdown gracefully shuts down the Bifrost client.
 func (b *LLM) Shutdown() {
+	if b.limitResolver != nil {
+		b.limitResolver.shutdown()
+	}
 	if b.client != nil {
 		b.client.Shutdown()
 	}
@@ -307,24 +316,26 @@ func (b *LLM) redactionKeys() []string {
 }
 
 // GetDefaultConfig returns the default language model configuration.
-// MaxGeneratedTokens substitutes DefaultMaxTokens when unset because some
-// providers (Anthropic) require it.
+// MaxGeneratedTokens resolves from the provider when unset (or when the agent
+// overrides the service's default model) and stays 0 (unlimited) when unknown,
+// letting non-Anthropic providers omit max_tokens and letting Bifrost apply
+// the model's ceiling on providers that require it (Anthropic/Bedrock Claude).
 func (b *LLM) GetDefaultConfig() llm.LanguageModelConfig {
-	maxGenerated := b.outputTokenLimit
-	if maxGenerated == 0 {
-		maxGenerated = DefaultMaxTokens
-	}
+	return b.defaultConfig(lifecycle.Context())
+}
+
+func (b *LLM) defaultConfig(ctx context.Context) llm.LanguageModelConfig {
 	return llm.LanguageModelConfig{
 		Model:              b.defaultModel,
-		MaxGeneratedTokens: maxGenerated,
+		MaxGeneratedTokens: b.resolveOutputTokenLimit(ctx),
 	}
 }
 
 // createConfig applies opts to the default config. MaxGeneratedTokens stays
 // the requested value; each request builder and fallback hop clamps it to its
 // own model's limit.
-func (b *LLM) createConfig(opts []llm.LanguageModelOption) llm.LanguageModelConfig {
-	cfg := b.GetDefaultConfig()
+func (b *LLM) createConfig(ctx context.Context, opts []llm.LanguageModelOption) llm.LanguageModelConfig {
+	cfg := b.defaultConfig(ctx)
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -333,7 +344,7 @@ func (b *LLM) createConfig(opts []llm.LanguageModelOption) llm.LanguageModelConf
 
 // ChatCompletion performs a streaming chat completion request.
 func (b *LLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
-	cfg := b.createConfig(opts)
+	cfg := b.createConfig(ctx, opts)
 
 	ctx, span := telemetry.Tracer().Start(ctx, "llm chat completion",
 		telemetry.WithLLMAttributes(string(b.provider), cfg.Model, request.Operation, true),
@@ -390,16 +401,44 @@ func (b *LLM) ChatCompletionNoStream(ctx context.Context, request llm.Completion
 	return result.ReadAll()
 }
 
-// InputTokenLimit returns the configured maximum number of input tokens.
-// Zero means "no client-side truncation" — the provider's own limit applies.
-func (b *LLM) InputTokenLimit() int {
+func (b *LLM) resolveInputTokenLimit(ctx context.Context) int {
+	if !b.isModelOverride && b.inputTokenLimit > 0 {
+		return b.inputTokenLimit
+	}
+	if b.limitResolver != nil {
+		if limits := b.limitResolver.resolve(ctx, b.defaultModel); limits.InputTokenLimit > 0 {
+			return limits.InputTokenLimit
+		}
+	}
 	return b.inputTokenLimit
 }
 
-// OutputTokenLimit returns the configured maximum number of output tokens.
-// Zero means the request-building layer falls back to DefaultMaxTokens.
-func (b *LLM) OutputTokenLimit() int {
+func (b *LLM) resolveOutputTokenLimit(ctx context.Context) int {
+	if !b.isModelOverride && b.outputTokenLimit > 0 {
+		return b.outputTokenLimit
+	}
+	if b.limitResolver != nil {
+		if limits := b.limitResolver.resolve(ctx, b.defaultModel); limits.OutputTokenLimit > 0 {
+			return limits.OutputTokenLimit
+		}
+	}
 	return b.outputTokenLimit
+}
+
+// InputTokenLimit returns the effective maximum number of input tokens,
+// auto-detecting from the provider when unset or when an agent overrides the
+// service's default model. Zero means "no client-side truncation" — the
+// provider's own limit applies.
+func (b *LLM) InputTokenLimit() int {
+	return b.resolveInputTokenLimit(lifecycle.Context())
+}
+
+// OutputTokenLimit returns the effective maximum number of output tokens,
+// auto-detecting from the provider when unset or when an agent overrides the
+// service's default model. Zero means unlimited (no explicit cap is sent;
+// Bifrost applies the model's ceiling on providers that require max_tokens).
+func (b *LLM) OutputTokenLimit() int {
+	return b.resolveOutputTokenLimit(lifecycle.Context())
 }
 
 // bifrostUnsupportedOperationCode is the error Code Bifrost returns when a
@@ -411,7 +450,7 @@ const bifrostUnsupportedOperationCode = "unsupported_operation"
 // CountTokens returns llm.ErrUnsupportedTokenCount when the provider lacks a
 // count-tokens endpoint, signaling callers to fall back to llm.EstimateTokens.
 func (b *LLM) CountTokens(ctx context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (int, error) {
-	cfg := b.createConfig(opts)
+	cfg := b.createConfig(ctx, opts)
 	request = bufferFiles(request)
 	bifrostReq, err := b.convertToBifrostResponsesRequest(request, cfg)
 	if err != nil {

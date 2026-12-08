@@ -295,7 +295,7 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 		&channelFollowUpTestConfig{},
 	)
 
-	convService := conversation.NewService(s, nil, nil, nil)
+	convService := conversation.NewService(s, nil, mmClient, nil)
 	c := &Conversations{
 		mmClient:          mmClient,
 		contextBuilder:    contextBuilder,
@@ -395,12 +395,12 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 	assert.Contains(t, string(requests[0]), `"web_fetch`, "requests must take the Responses path, which carries native tools")
 
 	executed := map[string]string{"a1": "mcp:jira__get_issue", "a2": "(no output)", "b1": "mcp:jira__get_issue", "b2": "(no output)"}
-	notExecutedA := map[string]string{"a1": conversation.NotExecutedToolResult, "a2": conversation.NotExecutedToolResult, "b1": executed["b1"], "b2": executed["b2"]}
+	awaitingA := map[string]string{"a1": conversation.AwaitingDecisionToolResult, "a2": conversation.AwaitingDecisionToolResult, "b1": executed["b1"], "b2": executed["b2"]}
 	want := []struct {
 		name    string
 		results map[string]string
 	}{
-		{"follow-up for the newer post, older post still pending", notExecutedA},
+		{"follow-up for the newer post, older post still pending", awaitingA},
 		{"follow-up for the older post", executed},
 		{"new message after both approvals", executed},
 	}

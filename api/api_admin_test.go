@@ -30,6 +30,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -959,6 +960,38 @@ func TestHandleUpdatePluginServer_PersistsToConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "resetting tool_configs to empty preserves plugin DefaultToolPolicies",
+			preRegistered: []mcp.PluginServerConfig{
+				{
+					PluginID: "com.mattermost.demo", Name: "Demo", Path: "/mcp",
+					Enabled: true, ExposeExternal: false,
+					DefaultToolPolicies: map[string]string{"com_mattermost_demo__echo": config.MCPToolPolicyAutoRunInDM},
+					ToolConfigs:         []mcp.ToolConfig{{Name: "com_mattermost_demo__echo", Policy: config.MCPToolPolicyAsk, Enabled: false}},
+				},
+			},
+			seededPersisted: []config.PluginServerConfig{
+				{
+					PluginID: "com.mattermost.demo", Name: "Demo", Path: "/mcp",
+					Enabled: true, ExposeExternal: false,
+					DefaultToolPolicies: map[string]string{"com_mattermost_demo__echo": config.MCPToolPolicyAutoRunInDM},
+					ToolConfigs:         []config.MCPToolConfig{{Name: "com_mattermost_demo__echo", Policy: config.MCPToolPolicyAsk, Enabled: false}},
+				},
+			},
+			body:                  `{"tool_configs": []}`,
+			expectStatus:          http.StatusOK,
+			expectSaveCalls:       1,
+			expectUpdateCalls:     1,
+			expectPublishCalls:    1,
+			expectPatchCalls:      1,
+			expectUnregisterCalls: 0,
+			assertPersistedState: func(t *testing.T, savedCfg *config.Config) {
+				require.Len(t, savedCfg.MCP.PluginServers, 1)
+				updated := savedCfg.MCP.PluginServers[0]
+				require.Empty(t, updated.ToolConfigs)
+				require.Equal(t, map[string]string{"com_mattermost_demo__echo": config.MCPToolPolicyAutoRunInDM}, updated.DefaultToolPolicies)
+			},
+		},
+		{
 			// Regression for MM-68980: admin updates one plugin while another
 			// plugin (with admin-customized config) is currently inactive in
 			// memory. The persisted entry for the inactive plugin must
@@ -1271,6 +1304,11 @@ func (s *failingConfigStore) UpdateConfig(transform func(prev *config.Config) (c
 		return next, err
 	}
 	return next, nil
+}
+
+func (s *failingConfigStore) UpdateConfigWithOutcome(transform func(prev *config.Config) (config.Config, error)) (store.ConfigUpdateOutcome, error) {
+	cfg, err := s.UpdateConfig(transform)
+	return store.ConfigUpdateOutcome{Config: cfg}, err
 }
 
 // setupAdminAuditTest wires the full-router environment with audit capture so
