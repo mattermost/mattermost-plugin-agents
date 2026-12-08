@@ -369,6 +369,51 @@ func TestHandleUIActionRollsBackWhenTheTurnCannotStart(t *testing.T) {
 	waitForStreams(t, env, 1)
 }
 
+// An accepted submission keeps its idempotency key well past the pending
+// lease, so a late retry is still answered as already done.
+func TestHandleUIActionKeepsAcceptedKeys(t *testing.T) {
+	env := setupDMTestEnv(t, dmMakeTextStream("Deploying."))
+	env.streamService.finished = make(chan string, 4)
+	_, reply := setupGenUIReply(t, env, env.channel, genUIReplyOptions{})
+
+	_, err := env.conversations.HandleUIAction(context.Background(), env.userID, reply, env.channel, conversations.UIActionRequest{
+		Submission: deploySubmission(), IdempotencyKey: "key-00000001",
+	})
+	require.NoError(t, err)
+	waitForStreams(t, env, 1)
+
+	claims := 0
+	for key, ttl := range env.mmClient.kvExpiries {
+		if strings.HasPrefix(key, "genui_submit_") {
+			claims++
+			assert.GreaterOrEqual(t, ttl, 24*time.Hour)
+		}
+	}
+	assert.Equal(t, 1, claims)
+}
+
+// Spans must not carry request content, and a mismatch error quotes the label.
+func TestHandleUIActionKeepsSubmittedTextOutOfSpans(t *testing.T) {
+	exporter := installTurnTracer(t)
+	env := setupDMTestEnv(t, dmMakeTextStream("unused"))
+	_, reply := setupGenUIReply(t, env, env.channel, genUIReplyOptions{})
+	const sentinel = "SENTINEL-LABEL-CONTENT"
+	submission := deploySubmission()
+	submission.Label = sentinel
+
+	_, err := env.conversations.HandleUIAction(context.Background(), env.userID, reply, env.channel, conversations.UIActionRequest{
+		Submission: submission, IdempotencyKey: "key-00000001",
+	})
+	require.ErrorIs(t, err, genui.ErrInvalidSubmission)
+	require.Contains(t, err.Error(), sentinel, "the caller still gets the detailed error")
+
+	span := spanNamed(t, exporter.GetSpans(), "handle ui action")
+	encoded, marshalErr := json.Marshal(span)
+	require.NoError(t, marshalErr)
+	assert.NotContains(t, string(encoded), sentinel)
+	assert.Contains(t, string(encoded), "invalid submission")
+}
+
 // A retry with the same idempotency key while the first request is still
 // running must not report success: that request may yet roll back.
 func TestHandleUIActionRetryDuringASubmission(t *testing.T) {

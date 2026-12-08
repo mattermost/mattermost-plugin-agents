@@ -4,7 +4,6 @@
 package genui
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,8 +155,9 @@ func (s Submission) MatchProgram(source string) error {
 			required = append(required, f.Label)
 		}
 	}
+	literals := stringLiterals(source)
 	for _, value := range required {
-		if !strings.Contains(source, stringLiteral(value)) {
+		if !literals[value] {
 			return invalid("%q does not appear in the generated block", value)
 		}
 	}
@@ -200,17 +200,17 @@ func choiceOptions(source, name string) ([]string, bool) {
 	return nil, false
 }
 
+// maxReferenceDepth bounds how many references are followed to reach a
+// value, so a reference cycle fails instead of looping.
+const maxReferenceDepth = 8
+
 // decodeArgument decodes the next call argument in rest into target and
 // returns what follows it. A reference resolves to the value its statement
-// in source assigns.
+// in source assigns, following chained references.
 func decodeArgument(source, rest string, target any) (string, bool) {
 	rest = strings.TrimLeft(rest, " \t\r\n,")
-	if ref := reference.FindString(rest); ref != "" && ref != "true" && ref != "false" && ref != "null" {
-		statement := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(ref) + `[ \t]*=[ \t]*`).FindStringIndex(source)
-		if statement == nil || json.NewDecoder(strings.NewReader(source[statement[1]:])).Decode(target) != nil {
-			return rest, false
-		}
-		return rest[len(ref):], true
+	if ref := referenceAt(rest); ref != "" {
+		return rest[len(ref):], resolveReference(source, ref, target, maxReferenceDepth)
 	}
 	dec := json.NewDecoder(strings.NewReader(rest))
 	if err := dec.Decode(target); err != nil {
@@ -219,11 +219,41 @@ func decodeArgument(source, rest string, target any) (string, bool) {
 	return rest[dec.InputOffset():], true
 }
 
-// stringLiteral renders value the way OpenUI Lang writes a string argument.
-func stringLiteral(value string) string {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(value)
-	return strings.TrimSuffix(buf.String(), "\n")
+func referenceAt(s string) string {
+	ref := reference.FindString(s)
+	switch ref {
+	case "true", "false", "null":
+		return ""
+	}
+	return ref
+}
+
+func resolveReference(source, ref string, target any, depth int) bool {
+	if depth == 0 {
+		return false
+	}
+	statement := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(ref) + `[ \t]*=[ \t]*`).FindStringIndex(source)
+	if statement == nil {
+		return false
+	}
+	value := source[statement[1]:]
+	if next := referenceAt(value); next != "" {
+		return resolveReference(source, next, target, depth-1)
+	}
+	return json.NewDecoder(strings.NewReader(value)).Decode(target) == nil
+}
+
+var stringLiteralPattern = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+
+// stringLiterals returns the decoded value of every string literal in source,
+// so a label written with escapes matches the text the user saw.
+func stringLiterals(source string) map[string]bool {
+	literals := map[string]bool{}
+	for _, raw := range stringLiteralPattern.FindAllString(source, -1) {
+		var value string
+		if json.Unmarshal([]byte(raw), &value) == nil {
+			literals[value] = true
+		}
+	}
+	return literals
 }

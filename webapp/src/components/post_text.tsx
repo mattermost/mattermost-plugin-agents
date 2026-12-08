@@ -246,7 +246,7 @@ const PostText = (props: Props) => {
                                 key={key}
                                 source={segment.source}
                                 isStreaming={Boolean(props.showCursor) && !segment.closed}
-                                blockIndex={uiIndex++}
+                                blockIndex={segment.closed ? uiIndex++ : -1}
                             />
                         );
                     }

@@ -4,7 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import {splitGenerativeUI} from './split_message';
+import {closedBlockOffsets, splitGenerativeUI} from './split_message';
 
 // Shared with the server's genui.ClosedBlocks, which checks submissions
 // against the block index this splitter assigns.
@@ -67,5 +67,16 @@ describe('splitGenerativeUI agrees with the server on closed blocks', () => {
             filter((segment) => segment.type === 'ui' && segment.closed).
             map((segment) => (segment.type === 'ui' ? segment.source : ''));
         expect(closed).toEqual(blocks);
+    });
+});
+
+describe('closedBlockOffsets', () => {
+    it('skips an unterminated block so later blocks keep the server\'s index', () => {
+        const offsets = closedBlockOffsets([
+            {id: 'a', text: '```openui-lang\nroot = Stack([x])\n```'},
+            {id: 'b', text: 'Draft:\n```openui-lang\nroot = Stack([y'},
+            {id: 'c', text: '```openui-lang\nroot = Stack([z])\n```'},
+        ]);
+        expect([...offsets.entries()]).toEqual([['a', 0], ['b', 1], ['c', 1]]);
     });
 });

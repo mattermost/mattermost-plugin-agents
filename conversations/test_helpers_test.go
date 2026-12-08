@@ -83,6 +83,8 @@ type fakeMMClient struct {
 	postErrors map[string]error
 	// postThreadErrors are returned by GetPostThread for their post IDs.
 	postThreadErrors map[string]error
+	// kvExpiries records the TTL of each key's latest expiring write.
+	kvExpiries map[string]time.Duration
 	// onKVReserve runs when KVCompareAndSetWithExpiry claims a new key (oldValue == nil).
 	onKVReserve func(key string)
 	// unreadableChannels are channels HasPermissionToChannel denies.
@@ -227,8 +229,14 @@ func (c *fakeMMClient) KVCompareAndSet(key string, oldValue, newValue any) (bool
 	return true, nil
 }
 
-func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
+func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, ttl time.Duration) (bool, error) {
 	ok, err := c.KVCompareAndSet(key, oldValue, newValue)
+	if ok && err == nil {
+		if c.kvExpiries == nil {
+			c.kvExpiries = make(map[string]time.Duration)
+		}
+		c.kvExpiries[key] = ttl
+	}
 	if ok && err == nil && oldValue == nil && c.onKVReserve != nil {
 		c.onKVReserve(key)
 	}

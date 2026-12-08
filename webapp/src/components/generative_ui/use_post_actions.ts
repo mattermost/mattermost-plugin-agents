@@ -112,16 +112,19 @@ export const useGenerativeUIPostActions = ({post, conversation, currentUserId, g
     }, [submission, conversation, generating, currentUserId, requesterUsername, post.id]);
 
     const conversationId = conversation?.id;
-    const pendingKey = useRef<{payload: string; key: string} | null>(null);
+    const pendingKeys = useRef(new Map<string, string>());
     const submit = useCallback(async (next: Submission) => {
         // A retry of the same payload reuses its key, so a click the server
-        // accepted before the response was lost is answered as already done.
+        // accepted before the response was lost is answered as already done,
+        // even after another payload was tried in between.
         const payload = JSON.stringify(next);
-        if (pendingKey.current?.payload !== payload) {
-            pendingKey.current = {payload, key: newIdempotencyKey()};
+        let key = pendingKeys.current.get(payload);
+        if (!key) {
+            key = newIdempotencyKey();
+            pendingKeys.current.set(payload, key);
         }
-        await doUIAction(post.id, {...next, idempotency_key: pendingKey.current.key});
-        pendingKey.current = null;
+        await doUIAction(post.id, {...next, idempotency_key: key});
+        pendingKeys.current.clear();
         setLocalSubmission({...next, source_post_id: post.id});
         if (conversationId && isValidId(conversationId)) {
             invalidateConversation(conversationId);

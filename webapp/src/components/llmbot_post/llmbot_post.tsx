@@ -29,7 +29,7 @@ import {displayNameFor, selectTeammateNameDisplay} from '@/utils/teammate_name';
 import {ServerToolUse} from '@/types/conversation';
 
 import {GenerativeUIActionsContext} from '../generative_ui/actions';
-import {splitGenerativeUI} from '../generative_ui/split_message';
+import {closedBlockOffsets} from '../generative_ui/split_message';
 import {useGenerativeUIPostActions} from '../generative_ui/use_post_actions';
 import HTMLArtifacts from '../html_artifacts/html_artifacts';
 import {needsViewerDecision, selectDecisionToolCalls} from '../tool_decisions';
@@ -928,18 +928,10 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     });
 
     // Block indexes run across the reply's rounds, the way the server counts them.
-    const uiBlockOffsets = useMemo(() => {
-        const offsets = new Map<string, number>();
-        if (!allowGenerativeUI) {
-            return offsets;
-        }
-        let count = 0;
-        for (const round of renderedRounds) {
-            offsets.set(round.id, count);
-            count += splitGenerativeUI(round.text).filter((segment) => segment.type === 'ui').length;
-        }
-        return offsets;
-    }, [allowGenerativeUI, renderedRounds]);
+    const uiBlockOffsets = useMemo(
+        () => (allowGenerativeUI ? closedBlockOffsets(renderedRounds) : new Map<string, number>()),
+        [allowGenerativeUI, renderedRounds],
+    );
 
     const renderRound = useCallback((round: Round) => {
         const isLiveRound = round.id === LIVE_ROUND_ID;

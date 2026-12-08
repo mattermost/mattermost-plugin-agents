@@ -61,6 +61,11 @@ var ErrUIActionInProgress = errors.New("this submission is still being processed
 // rejects any further submission permanently.
 const uiActionClaimTTL = 10 * time.Minute
 
+// uiActionAcceptedTTL keeps an accepted submission's idempotency key long
+// after any client would retry with it, so a late retry is still answered as
+// already done instead of as a stale form.
+const uiActionAcceptedTTL = 7 * 24 * time.Hour
+
 // UIActionRequest is a validated request to submit a generated form.
 type UIActionRequest struct {
 	Submission     genui.Submission
@@ -95,10 +100,28 @@ func (c *Conversations) HandleUIAction(ctx context.Context, userID string, post 
 
 	result, err := c.handleUIAction(ctx, userID, post, channel, req)
 	if err != nil {
-		span.RecordError(err)
+		// Errors can quote the submitted labels, which spans must not carry.
+		span.RecordError(errors.New(uiActionErrorClass(err)))
 		span.SetStatus(codes.Error, "ui action failed")
 	}
 	return result, err
+}
+
+func uiActionErrorClass(err error) string {
+	switch {
+	case errors.Is(err, genui.ErrInvalidSubmission):
+		return "invalid submission"
+	case errors.Is(err, ErrStaleUIAction):
+		return "stale form"
+	case errors.Is(err, ErrUIActionInProgress):
+		return "submission in progress"
+	case errors.Is(err, ErrNotRequester):
+		return "not the requester"
+	case errors.Is(err, ErrGenerativeUIDisabled):
+		return "generative UI disabled"
+	default:
+		return "ui action failed"
+	}
 }
 
 func (c *Conversations) handleUIAction(ctx context.Context, userID string, post *model.Post, channel *model.Channel, req UIActionRequest) (*UIActionResult, error) {
@@ -358,7 +381,7 @@ func (c *Conversations) isAcceptedUIAction(key, idempotencyKey string) (bool, er
 }
 
 func (c *Conversations) acceptUIAction(key, idempotencyKey string) {
-	if _, err := c.mmClient.KVCompareAndSetWithExpiry(key, pendingClaim(idempotencyKey), acceptedClaim(idempotencyKey), uiActionClaimTTL); err != nil {
+	if _, err := c.mmClient.KVCompareAndSetWithExpiry(key, pendingClaim(idempotencyKey), acceptedClaim(idempotencyKey), uiActionAcceptedTTL); err != nil {
 		c.mmClient.LogError("Failed to mark generative UI submission accepted", "error", err.Error())
 	}
 }

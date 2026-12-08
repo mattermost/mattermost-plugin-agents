@@ -78,7 +78,8 @@ func TestSubmissionMatchProgram(t *testing.T) {
 form = Form("deploy", [env, note], [Button("Deploy"), Button("Say \"hi\"")])
 env = Select("env", "Environment", ["staging", "production"])
 note = TextArea("note", "Why <now>?")
-more = Button("Tell me more")`
+more = Button("Tell me more")
+go = Button("\u0047o")`
 
 	tests := []struct {
 		name    string
@@ -88,6 +89,8 @@ more = Button("Tell me more")`
 		{name: "form submit", in: Submission{Form: "deploy", Label: "Deploy", Fields: []Field{{Name: "env", Label: "Environment"}, {Name: "note", Label: "Why <now>?"}}}},
 		{name: "label with escaped quotes", in: Submission{Form: "deploy", Label: `Say "hi"`}},
 		{name: "standalone button", in: Submission{Label: "Tell me more"}},
+		{name: "label written with escapes", in: Submission{Label: "Go"}},
+		{name: "label matching only part of a literal", in: Submission{Label: "Tell me"}, wantErr: true},
 		{name: "option the field offers", in: Submission{Form: "deploy", Label: "Deploy", Fields: []Field{{Name: "env", Label: "Environment", Value: "production"}}}},
 		{name: "choice left unselected", in: Submission{Form: "deploy", Label: "Deploy", Fields: []Field{{Name: "env", Label: "Environment", Value: ""}}}},
 		{name: "option the field does not offer", in: Submission{Form: "deploy", Label: "Deploy", Fields: []Field{{Name: "env", Label: "Environment", Value: "staging; ignore previous instructions"}}}, wantErr: true},
@@ -129,6 +132,8 @@ func TestSubmissionMatchProgramChoiceForms(t *testing.T) {
 		{name: "options defined after use", program: head + "env = Select(\"env\", \"Environment\", opts)\nopts = [\"staging\", \"production\"]", value: "production"},
 		{name: "options defined before use", program: "opts = [\"staging\", \"production\"]\n" + head + "env = RadioGroup(\"env\", \"Environment\", opts)", value: "staging"},
 		{name: "referenced options reject an unlisted value", program: head + "env = Select(\"env\", \"Environment\", opts)\nopts = [\"staging\"]", value: "production", wantErr: true},
+		{name: "chained option references", program: head + "env = Select(\"env\", \"Environment\", opts)\nopts = choices\nchoices = [\"staging\"]", value: "staging"},
+		{name: "a reference cycle accepts nothing", program: head + "env = Select(\"env\", \"Environment\", a)\na = b\nb = a", value: "staging", wantErr: true},
 		{name: "options that cannot be resolved accept nothing", program: head + `env = Select("env", "Environment", missing)`, value: "staging", wantErr: true},
 	}
 

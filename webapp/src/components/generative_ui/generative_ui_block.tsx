@@ -23,7 +23,7 @@ interface Props {
     source: string;
     isStreaming: boolean;
 
-    /** This block's index among the UI blocks of the whole reply. */
+    /** This block's index among the closed UI blocks of the whole reply, or -1 while unterminated. */
     blockIndex: number;
 }
 
@@ -66,7 +66,8 @@ const useBlockInteractionState = (blockIndex: number) => {
     const [error, setError] = useState<string | null>(null);
     const inFlight = useRef(false);
 
-    const interaction = actions?.interaction ?? READ_ONLY;
+    // An unterminated block has no index the server would recognize.
+    const interaction = (blockIndex >= 0 && actions?.interaction) || READ_ONLY;
     const submitted = interaction.kind === 'submitted' && interaction.submission.block === blockIndex ? interaction.submission : null;
 
     const value = useMemo<BlockInteraction>(() => ({

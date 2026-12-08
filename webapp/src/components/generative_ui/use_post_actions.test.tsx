@@ -111,4 +111,24 @@ describe('useGenerativeUIPostActions', () => {
         const [first, second] = (doUIAction as jest.Mock).mock.calls.map((call) => call[1].idempotency_key);
         expect(second).toBe(first);
     });
+
+    it('keeps a failed payload\'s key while another payload is tried', async () => {
+        (doUIAction as jest.Mock).mockReset();
+        (doUIAction as jest.Mock).mockRejectedValueOnce(new Error('lost')).mockRejectedValueOnce(new Error('stale')).mockResolvedValue({post_id: 'sub'});
+        const {result} = renderActions({conversation: latestReply});
+        const first = {block: 0, form: '', label: 'Show details', fields: []};
+        const other = {block: 0, form: '', label: 'Skip', fields: []};
+        await act(async () => {
+            await expect(result.current.submit(first)).rejects.toThrow('lost');
+        });
+        await act(async () => {
+            await expect(result.current.submit(other)).rejects.toThrow('stale');
+        });
+        await act(async () => {
+            await result.current.submit(first);
+        });
+        const keys = (doUIAction as jest.Mock).mock.calls.map((call) => call[1].idempotency_key);
+        expect(keys[2]).toBe(keys[0]);
+        expect(keys[1]).not.toBe(keys[0]);
+    });
 });

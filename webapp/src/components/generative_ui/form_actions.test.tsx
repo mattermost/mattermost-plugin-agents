@@ -68,6 +68,15 @@ beforeAll(() => {
 });
 
 describe('generative UI forms', () => {
+    it('keeps an unterminated block read-only in a finished reply', () => {
+        const {submit} = renderForm({kind: 'editable'}, jest.fn(), {message: message.slice(0, -4)});
+        const showDetails = screen.queryByRole('button', {name: 'Show details'});
+        expect(showDetails).not.toBeNull();
+        expect((showDetails as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.click(showDetails as HTMLButtonElement);
+        expect(submit).not.toHaveBeenCalled();
+    });
+
     it('submits the clicked button with the form values, in field order', async () => {
         const {submit} = renderForm({kind: 'editable'}, jest.fn().mockResolvedValue(null), {offset: 2});
         const form = screen.getByTestId('generative-ui-form');
