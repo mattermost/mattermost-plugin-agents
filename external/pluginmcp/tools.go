@@ -9,12 +9,41 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// ToolOption configures optional Agents-specific metadata when registering a
+// tool via AddTool.
+type ToolOption func(*toolOptions)
+
+type toolOptions struct {
+	defaultPolicy string
+}
+
+// WithDefaultPolicy declares the default approval policy for the tool inside
+// Mattermost Agents (ToolPolicyAsk, ToolPolicyAutoRunInDM, or
+// ToolPolicyAutoRunEverywhere). Admin-saved policies always take precedence.
+// Avoid ToolPolicyAutoRunEverywhere without good reason: it skips call
+// approval, skips the channel Share/Keep-private prompt, and allows unattended
+// bot runs to invoke the tool.
+func WithDefaultPolicy(policy string) ToolOption {
+	return func(o *toolOptions) {
+		o.defaultPolicy = policy
+	}
+}
+
 // AddTool registers a typed tool, prepending the sanitized plugin-ID namespace
 // to tool.Name when not already present.
-func AddTool[In, Out any](s *Server, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) {
+func AddTool[In, Out any](s *Server, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out], opts ...ToolOption) {
 	prefix := sanitizeForToolName(s.config.PluginID) + "__"
 	if !strings.HasPrefix(tool.Name, prefix) {
 		tool.Name = prefix + tool.Name
+	}
+	var cfg toolOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.defaultPolicy != "" {
+		s.setDefaultToolPolicy(tool.Name, cfg.defaultPolicy)
 	}
 	mcp.AddTool[In, Out](s.server, tool, handler)
 }
