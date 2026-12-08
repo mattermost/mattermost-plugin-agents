@@ -511,6 +511,7 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	agentPostRouter.POST("/regenerate", a.handleRegenerate)
 	agentPostRouter.POST("/tool_call", a.handleToolCall)
 	agentPostRouter.POST("/tool_result", a.handleToolResult)
+	agentPostRouter.POST("/ui_action", a.handleUIAction)
 	agentPostRouter.POST("/wait/check_now", a.handleWaitCheckNow)
 	agentPostRouter.POST("/wait/cancel", a.handleWaitCancel)
 

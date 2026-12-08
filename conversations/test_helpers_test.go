@@ -17,6 +17,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -46,9 +47,17 @@ type fakeMMClient struct {
 	kv              map[string]any
 	createdPosts    []*model.Post
 	allowCreatePost bool
-	updatedPosts    []*model.Post
-	kvDeletes       []string
-	posts           map[string]*model.Post
+	// assignPostIDs and markPluginPosts make CreatePost behave like the
+	// plugin API: it assigns IDs and marks every post from_plugin.
+	assignPostIDs   bool
+	markPluginPosts bool
+	// createPostErr, when set, sees each post as created and can fail it
+	// before it is recorded.
+	createPostErr  func(*model.Post) error
+	updatedPosts   []*model.Post
+	deletedPostIDs []string
+	kvDeletes      []string
+	posts          map[string]*model.Post
 	// gonePosts are never found by GetPost, even if present in postThreads or
 	// with liveRoots enabled.
 	gonePosts map[string]bool
@@ -74,10 +83,15 @@ type fakeMMClient struct {
 	postErrors map[string]error
 	// postThreadErrors are returned by GetPostThread for their post IDs.
 	postThreadErrors map[string]error
+	// kvExpiries records the TTL of each key's latest expiring write.
+	kvExpiries map[string]time.Duration
 	// onKVReserve runs when KVCompareAndSetWithExpiry claims a new key (oldValue == nil).
 	onKVReserve func(key string)
 	// unreadableChannels are channels HasPermissionToChannel denies.
 	unreadableChannels map[string]bool
+	// unpostableChannels are channels where HasPermissionToChannel denies
+	// PermissionCreatePost only.
+	unpostableChannels map[string]bool
 
 	// logMu guards logErrors and logWarns: background goroutines (e.g. title generation)
 	// may log while the test goroutine reads.
@@ -109,7 +123,22 @@ func (c *fakeMMClient) CreatePost(post *model.Post) error {
 	if !c.allowCreatePost {
 		return errors.New("not implemented")
 	}
-	c.createdPosts = append(c.createdPosts, post.Clone())
+	if c.assignPostIDs && post.Id == "" {
+		post.Id = model.NewId()
+	}
+	if c.markPluginPosts {
+		post.AddProp("from_plugin", "true")
+	}
+	if c.createPostErr != nil {
+		if err := c.createPostErr(post); err != nil {
+			return err
+		}
+	}
+	cloned := post.Clone()
+	c.createdPosts = append(c.createdPosts, cloned)
+	if post.Id != "" && c.posts != nil {
+		c.posts[post.Id] = cloned
+	}
 	return nil
 }
 
@@ -121,12 +150,18 @@ func (c *fakeMMClient) UpdatePost(post *model.Post) error {
 	return nil
 }
 
+func (c *fakeMMClient) DeletePost(postID string) error {
+	c.deletedPostIDs = append(c.deletedPostIDs, postID)
+	delete(c.posts, postID)
+	return nil
+}
+
 func (c *fakeMMClient) KVGet(key string, value any) error {
 	c.kvMu.Lock()
 	stored, ok := c.kv[key]
 	c.kvMu.Unlock()
 	if !ok {
-		return errors.New("not found")
+		return mmapi.ErrKVNotFound
 	}
 	data, err := json.Marshal(stored)
 	if err != nil {
@@ -194,8 +229,14 @@ func (c *fakeMMClient) KVCompareAndSet(key string, oldValue, newValue any) (bool
 	return true, nil
 }
 
-func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
+func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, ttl time.Duration) (bool, error) {
 	ok, err := c.KVCompareAndSet(key, oldValue, newValue)
+	if ok && err == nil {
+		if c.kvExpiries == nil {
+			c.kvExpiries = make(map[string]time.Duration)
+		}
+		c.kvExpiries[key] = ttl
+	}
 	if ok && err == nil && oldValue == nil && c.onKVReserve != nil {
 		c.onKVReserve(key)
 	}
@@ -348,7 +389,10 @@ func (c *fakeMMClient) GetChannelByName(string, string, bool) (*model.Channel, e
 	return nil, errors.New("not implemented")
 }
 
-func (c *fakeMMClient) HasPermissionToChannel(_, channelID string, _ *model.Permission) bool {
+func (c *fakeMMClient) HasPermissionToChannel(_, channelID string, permission *model.Permission) bool {
+	if permission == model.PermissionCreatePost && c.unpostableChannels[channelID] {
+		return false
+	}
 	return !c.unreadableChannels[channelID]
 }
 
@@ -464,6 +508,7 @@ func (p *testToolProvider) GetTools(_ *bots.Bot, _ *llm.Context) []llm.Tool {
 type testToolCallingConfig struct {
 	enableChannelMentionToolCalling bool
 	enableAmbientAutoReply          bool
+	enableGenerativeUI              bool
 }
 
 func (c *testToolCallingConfig) EnableChannelMentionToolCalling() bool {
@@ -472,6 +517,10 @@ func (c *testToolCallingConfig) EnableChannelMentionToolCalling() bool {
 
 func (c *testToolCallingConfig) EnableAmbientAutoReply() bool {
 	return c.enableAmbientAutoReply
+}
+
+func (c *testToolCallingConfig) GenerativeUIEnabledForAgent(bot llm.BotConfig) bool {
+	return config.GenerativeUIEnabledForAgent(c.enableGenerativeUI, bot)
 }
 
 func (c *testToolCallingConfig) AllowNativeWebSearchInChannels() bool {

@@ -682,11 +682,15 @@ func TestPostResumeRoutesUseThePostsAgent(t *testing.T) {
 		event    string
 		// runsAgent is set for routes that run the post's agent again.
 		runsAgent bool
+		// allowedStatus, when set, is the status a permitted request gets, so a
+		// handler crash cannot pass for an allowed one.
+		allowedStatus int
 	}{
 		{endpoint: "regenerate", runsAgent: true},
 		{endpoint: "stop"},
 		{endpoint: "tool_call", body: `{"accepted_tool_ids":["tool-use-1"],"tool_answers":{"tool-use-1":{"text":"` + sentinel + `"}}}`, event: AuditEventToolCallApproval, runsAgent: true},
 		{endpoint: "tool_result", body: `{"accepted_tool_ids":["tool-use-1"]}`, event: AuditEventToolResultApproval, runsAgent: true},
+		{endpoint: "ui_action", body: `{"block":0,"form":"f","label":"Go","fields":[{"name":"a","label":"A","value":"` + sentinel + `"}],"idempotency_key":"key-00000001"}`, event: AuditEventGenerativeUISubmit, runsAgent: true, allowedStatus: http.StatusConflict},
 	}
 
 	unrestricted := func(cfg *llm.BotConfig) {}
@@ -725,10 +729,11 @@ func TestPostResumeRoutesUseThePostsAgent(t *testing.T) {
 				records := e.CaptureAuditRecords()
 				e.api.streamingService = &recordingStreamingService{}
 				convStore := e.useConversations()
+				e.config.enableGenerativeUI = true
 
 				defaultCfg := llm.BotConfig{ID: testBotUserID, Name: "defaultbot", UserAccessLevel: llm.UserAccessLevelAll, ChannelAccessLevel: llm.ChannelAccessLevelAll}
 				test.defaultAgent(&defaultCfg)
-				postCfg := llm.BotConfig{ID: postBotUserID, Name: "postbot", UserAccessLevel: llm.UserAccessLevelAll, ChannelAccessLevel: llm.ChannelAccessLevelAll}
+				postCfg := llm.BotConfig{ID: postBotUserID, Name: "postbot", UserAccessLevel: llm.UserAccessLevelAll, ChannelAccessLevel: llm.ChannelAccessLevelAll, Skills: llm.SkillsConfig{GenerativeUI: true}}
 				test.postAgent(&postCfg)
 				e.setBots(
 					bots.NewBot(defaultCfg, llm.ServiceConfig{}, &model.Bot{UserId: testBotUserID, Username: "defaultbot"}, nil),
@@ -749,7 +754,9 @@ func TestPostResumeRoutesUseThePostsAgent(t *testing.T) {
 					Type: model.ChannelTypeDirect,
 				}, nil)
 				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionCreatePost).Return(true).Maybe()
 				e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
+				e.mockAPI.On("KVGet", mock.Anything).Return([]byte(nil), (*model.AppError)(nil)).Maybe()
 
 				var body io.Reader
 				if route.body != "" {
@@ -768,9 +775,12 @@ func TestPostResumeRoutesUseThePostsAgent(t *testing.T) {
 				case test.notOwner, test.wantForbidden && route.runsAgent:
 					wantFailStatus = http.StatusForbidden
 				}
-				if wantFailStatus != 0 {
+				switch {
+				case wantFailStatus != 0:
 					require.Equal(t, wantFailStatus, status)
-				} else {
+				case route.allowedStatus != 0:
+					require.Equal(t, route.allowedStatus, status, recorder.Body.String())
+				default:
 					require.NotEqual(t, http.StatusForbidden, status)
 				}
 

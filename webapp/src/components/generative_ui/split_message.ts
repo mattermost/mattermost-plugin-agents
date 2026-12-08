@@ -9,7 +9,7 @@ export type MessageSegment =
     | {type: 'markdown'; text: string; start: number; end: number}
     | {type: 'ui'; source: string; closed: boolean; start: number; end: number};
 
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)\s*$/;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[\t\f\r ]*([^\t\f\r `]*)[\t\f\r ]*$/;
 const UI_LANGUAGES = new Set(['openui-lang', 'openui']);
 
 const isFenceClose = (line: string, fence: string) => {
@@ -90,6 +90,21 @@ export function splitGenerativeUI(message: string): MessageSegment[] {
     }
 
     return segments;
+}
+
+/**
+ * The index of each round's first UI block among the closed UI blocks of
+ * the whole reply, matching the server's genui.ClosedBlocks per round. An
+ * unterminated block takes no index.
+ */
+export function closedBlockOffsets(rounds: Array<{id: string; text: string}>): Map<string, number> {
+    const offsets = new Map<string, number>();
+    let count = 0;
+    for (const round of rounds) {
+        offsets.set(round.id, count);
+        count += splitGenerativeUI(round.text).filter((segment) => segment.type === 'ui' && segment.closed).length;
+    }
+    return offsets;
 }
 
 /**
