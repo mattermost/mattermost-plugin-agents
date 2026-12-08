@@ -363,7 +363,10 @@ func (c *Conversations) handleMentionViaConversation(
 		convResult.Conversation,
 		llmContext,
 		threadData,
-		conversation.BuildOptions{SessionID: auth.SessionIDFromContext(ctx)},
+		conversation.BuildOptions{
+			SessionID:      auth.SessionIDFromContext(ctx),
+			ResponsePostID: responsePost.Id,
+		},
 	)
 	if reqErr != nil {
 		return fmt.Errorf("failed to build completion request: %w", reqErr)

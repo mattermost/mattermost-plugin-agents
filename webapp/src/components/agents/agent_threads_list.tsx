@@ -46,6 +46,15 @@ interface AgentThreadsListProps {
 
     // The chat rows' actions; the owner renders their dialogs.
     chatActions: ChatActions;
+
+    // Persisted expand state by bot id (unset defaults to collapsed). Omit for local state.
+    expandedBots?: Readonly<Record<string, boolean>>;
+    onSetExpanded?: (botId: string, expanded: boolean) => void;
+
+    // The host renders the agent row above this list (e.g. a DM item in the Channels sidebar):
+    // omit the section heading and agent row, overlay the chevron and new-chat controls onto the
+    // host row, and keep status messages hidden while collapsed.
+    hostAgentRow?: boolean;
 }
 
 // Threads shown per agent before "Show more", which reveals the rest at once ("Show less" folds back).
@@ -70,7 +79,7 @@ const rowMotion = (index: number, rootId: string | null | undefined, limit: numb
 };
 
 // The dimmed strength of the sidebar's quiet affordances (icons, the row chevron).
-const QUIET_OPACITY = 0.64;
+export const QUIET_OPACITY = 0.64;
 
 const AgentThreadsList = ({
     bots,
@@ -85,9 +94,20 @@ const AgentThreadsList = ({
     onNewChat,
     onRetry,
     chatActions,
+    expandedBots,
+    onSetExpanded,
+    hostAgentRow = false,
 }: AgentThreadsListProps) => {
     const intl = useIntl();
-    const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+    const [localExpanded, setLocalExpanded] = useState<Record<string, boolean>>({});
+    const expanded = expandedBots ?? localExpanded;
+    const setExpanded = (botId: string, next: boolean) => {
+        if (onSetExpanded) {
+            onSetExpanded(botId, next);
+            return;
+        }
+        setLocalExpanded((prev) => ({...prev, [botId]: next}));
+    };
     const [limits, setLimits] = useState<Record<string, number>>({});
 
     // Agents whose revealed rows are folding away after "Show less"; the limit resets when that ends.
@@ -136,20 +156,27 @@ const AgentThreadsList = ({
 
     const toggle = (botId: string) => {
         cancelFold(botId);
-        setCollapsed((prev) => ({...prev, [botId]: !prev[botId]}));
+        const nextExpanded = !expanded[botId];
+        setExpanded(botId, nextExpanded);
 
         // Collapsing starts the agent over at one page.
-        setLimits((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== botId)));
+        if (!nextExpanded) {
+            resetLimit(botId);
+        }
     };
 
     const sectionTitle = intl.formatMessage({defaultMessage: 'Your agents'});
+    const anyBotExpanded = bots.some((bot) => Boolean(expanded[bot.id]));
+    const showStatus = !hostAgentRow || anyBotExpanded;
 
-    return (
-        <Section aria-label={sectionTitle}>
-            <SectionHeader>
-                <SectionLabel>{sectionTitle}</SectionLabel>
-            </SectionHeader>
-            {error && (
+    const content = (
+        <>
+            {!hostAgentRow && (
+                <SectionHeader>
+                    <SectionLabel>{sectionTitle}</SectionLabel>
+                </SectionHeader>
+            )}
+            {showStatus && error && (
                 <StatusMessage role='alert'>
                     <span>{intl.formatMessage({defaultMessage: 'Couldn\'t load your chats.'})}</span>
                     <Button
@@ -162,7 +189,7 @@ const AgentThreadsList = ({
                     </Button>
                 </StatusMessage>
             )}
-            {loading && !error && (
+            {showStatus && loading && !error && (
                 <StatusMessage
                     role='status'
                     aria-live='polite'
@@ -182,13 +209,14 @@ const AgentThreadsList = ({
                 // Once every chat is revealed the button stays at the end of the list as "Show less", which
                 // folds the list back to one page. It is only offered where the user expanded a longer list.
                 const canShowLess = hiddenCount === 0 && limit > THREADS_PAGE_SIZE && threads.length > THREADS_PAGE_SIZE;
-                const isCollapsed = Boolean(collapsed[bot.id]) && threads.length > 0;
+                const isExpanded = Boolean(expanded[bot.id]);
+                const isCollapsed = !isExpanded && threads.length > 0;
                 const listId = `agent-threads-${bot.id}`;
 
                 const openAgent = () => {
                     // Never land in a chat that is hidden in a collapsed list.
-                    if (collapsed[bot.id]) {
-                        setCollapsed((prev) => ({...prev, [bot.id]: false}));
+                    if (isCollapsed) {
+                        setExpanded(bot.id, true);
                     }
                     if (threads.length > 0) {
                         onSelectThread(bot.id, threads[0].root_post_id as string);
@@ -200,48 +228,62 @@ const AgentThreadsList = ({
                 const toggleLabel = isCollapsed ? intl.formatMessage({defaultMessage: 'Expand {agent} chats'}, {agent: bot.displayName}) : intl.formatMessage({defaultMessage: 'Collapse {agent} chats'}, {agent: bot.displayName});
                 const newChatLabel = intl.formatMessage({defaultMessage: 'New chat with {agent}'}, {agent: bot.displayName});
 
+                const rowControls = (
+                    <>
+                        {threads.length > 0 && (
+                            <ChevronSlot
+                                data-agent-dm-row-control={true}
+                                data-agent-dm-chevron={true}
+                            >
+                                <ChevronToggle
+                                    type='button'
+                                    aria-label={toggleLabel}
+                                    aria-expanded={!isCollapsed}
+                                    aria-controls={listId}
+                                    onClick={() => toggle(bot.id)}
+                                >
+                                    <Icon
+                                        glyph={isCollapsed ? <ChevronRightIcon/> : <ChevronDownIcon/>}
+                                        size='12'
+                                    />
+                                </ChevronToggle>
+                            </ChevronSlot>
+                        )}
+                        <NewChatSlot
+                            data-agent-dm-row-control={true}
+                            data-agent-dm-new-chat={true}
+                        >
+                            <WithTooltip title={newChatLabel}>
+                                <TooltipTrigger>
+                                    <IconButton
+                                        size='x-small'
+                                        // eslint-disable-next-line react/style-prop-object -- compass IconButton `style` is a variant prop, not CSS
+                                        style='inverted'
+                                        icon={<Icon glyph={<PlusIcon/>}/>}
+                                        aria-label={newChatLabel}
+                                        onClick={() => onNewChat(bot.id)}
+                                    />
+                                </TooltipTrigger>
+                            </WithTooltip>
+                        </NewChatSlot>
+                    </>
+                );
+
                 return (
                     <AgentBlock key={bot.id}>
-                        <AgentRow>
-                            <ChannelSidebarItem
-                                name={bot.displayName}
-                                leadingVisual='direct-message'
-                                avatarSrc={getProfilePictureUrl(bot.id, bot.lastIconUpdate)}
-                                avatarAlt=''
-                                active={isActiveAgent && (!activeRootId || isCollapsed)}
-                                onClick={openAgent}
-                            />
-                            {threads.length > 0 && (
-                                <ChevronSlot>
-                                    <ChevronToggle
-                                        type='button'
-                                        aria-label={toggleLabel}
-                                        aria-expanded={!isCollapsed}
-                                        aria-controls={listId}
-                                        onClick={() => toggle(bot.id)}
-                                    >
-                                        <Icon
-                                            glyph={isCollapsed ? <ChevronRightIcon/> : <ChevronDownIcon/>}
-                                            size='12'
-                                        />
-                                    </ChevronToggle>
-                                </ChevronSlot>
-                            )}
-                            <NewChatSlot>
-                                <WithTooltip title={newChatLabel}>
-                                    <TooltipTrigger>
-                                        <IconButton
-                                            size='x-small'
-                                            // eslint-disable-next-line react/style-prop-object -- compass IconButton `style` is a variant prop, not CSS
-                                            style='inverted'
-                                            icon={<Icon glyph={<PlusIcon/>}/>}
-                                            aria-label={newChatLabel}
-                                            onClick={() => onNewChat(bot.id)}
-                                        />
-                                    </TooltipTrigger>
-                                </WithTooltip>
-                            </NewChatSlot>
-                        </AgentRow>
+                        {hostAgentRow ? rowControls : (
+                            <AgentRow>
+                                <ChannelSidebarItem
+                                    name={bot.displayName}
+                                    leadingVisual='direct-message'
+                                    avatarSrc={getProfilePictureUrl(bot.id, bot.lastIconUpdate)}
+                                    avatarAlt=''
+                                    active={isActiveAgent && (!activeRootId || isCollapsed)}
+                                    onClick={openAgent}
+                                />
+                                {rowControls}
+                            </AgentRow>
+                        )}
                         {threads.length > 0 && (
                             <ThreadCollapse $collapsed={isCollapsed}>
                                 <ThreadCollapseInner>
@@ -293,6 +335,20 @@ const AgentThreadsList = ({
                     </AgentBlock>
                 );
             })}
+        </>
+    );
+
+    if (hostAgentRow) {
+        return (
+            <HostAgentContainer data-agent-dm-sidebar={true}>
+                {content}
+            </HostAgentContainer>
+        );
+    }
+
+    return (
+        <Section aria-label={sectionTitle}>
+            {content}
         </Section>
     );
 };
@@ -391,6 +447,11 @@ const Section = styled.section`
     padding-bottom: var(--spacing-s);
 `;
 
+const HostAgentContainer = styled.div`
+    display: flex;
+    flex-direction: column;
+`;
+
 // The channel sidebar category header from compass-design (compass-proto ChannelsSidebar
 // `channels-sidebar__category`): 32px tall, 12px semibold uppercase body font (Open Sans) with
 // 0.02em tracking, sidebar text at 75%. compass-ui does not ship it yet, so it is composed here.
@@ -438,15 +499,16 @@ const AgentBlock = styled.div`
 `;
 
 // Sits in the gutter left of the avatar (the avatar keeps the same leading position as the
-// nav items above) and only shows on row hover or keyboard focus.
+// nav items above) and only shows on row hover or keyboard focus. Anchored to the 32px agent row
+// height so it works both inside AgentRow and overlaid on a host sidebar channel item.
 const ChevronSlot = styled.span`
     position: absolute;
     top: 0;
-    bottom: 0;
     left: 0;
     z-index: 2;
     display: flex;
     align-items: center;
+    height: var(--spacing-xxxl);
     opacity: 0;
     transition: opacity var(--duration-quick) var(--ease-transition);
 
@@ -485,10 +547,10 @@ const NewChatSlot = styled.span`
     position: absolute;
     top: 0;
     right: 0;
-    bottom: 0;
     z-index: 2;
     display: flex;
     align-items: center;
+    height: var(--spacing-xxxl);
     padding-right: var(--spacing-l);
 
     /* Visible at rest (dimmed) so it can be found without hovering the row. */

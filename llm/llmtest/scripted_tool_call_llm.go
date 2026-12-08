@@ -64,3 +64,61 @@ func streamOf(events ...llm.TextStreamEvent) *llm.TextStreamResult {
 	close(stream)
 	return &llm.TextStreamResult{Stream: stream}
 }
+
+// ScriptedEventLLM replays a pre-configured sequence of TextStreamEvent slices
+// across successive ChatCompletion calls while recording each CompletionRequest.
+type ScriptedEventLLM struct {
+	mu       sync.Mutex
+	requests []llm.CompletionRequest
+	replies  [][]llm.TextStreamEvent
+}
+
+// NewScriptedEventLLM returns a ScriptedEventLLM configured with replies.
+func NewScriptedEventLLM(replies [][]llm.TextStreamEvent) *ScriptedEventLLM {
+	return &ScriptedEventLLM{replies: replies}
+}
+
+func (m *ScriptedEventLLM) ChatCompletion(_ context.Context, request llm.CompletionRequest, _ ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+	m.mu.Lock()
+	idx := len(m.requests)
+	reqCopy := request
+	reqCopy.Posts = append([]llm.Post(nil), request.Posts...)
+	m.requests = append(m.requests, reqCopy)
+	var events []llm.TextStreamEvent
+	if idx < len(m.replies) {
+		events = m.replies[idx]
+	} else {
+		events = []llm.TextStreamEvent{{Type: llm.EventTypeEnd}}
+	}
+	m.mu.Unlock()
+
+	ch := make(chan llm.TextStreamEvent, len(events)+1)
+	for _, ev := range events {
+		ch <- ev
+	}
+	close(ch)
+	return &llm.TextStreamResult{Stream: ch}, nil
+}
+
+func (m *ScriptedEventLLM) ChatCompletionNoStream(_ context.Context, request llm.CompletionRequest, _ ...llm.LanguageModelOption) (string, error) {
+	if request.Operation == llm.OperationTitleGeneration {
+		return "Test conversation", nil
+	}
+	return "", nil
+}
+
+func (m *ScriptedEventLLM) CountTokens(_ context.Context, _ llm.CompletionRequest, _ ...llm.LanguageModelOption) (int, error) {
+	return 0, llm.ErrUnsupportedTokenCount
+}
+
+func (m *ScriptedEventLLM) InputTokenLimit() int  { return 100000 }
+func (m *ScriptedEventLLM) OutputTokenLimit() int { return 8192 }
+
+// Recorded returns a snapshot of the CompletionRequests received so far.
+func (m *ScriptedEventLLM) Recorded() []llm.CompletionRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]llm.CompletionRequest, len(m.requests))
+	copy(out, m.requests)
+	return out
+}
