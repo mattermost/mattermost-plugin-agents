@@ -81,6 +81,16 @@ declare global {
                 isPopoutWindow?: () => boolean;
             };
 
+            // Published host components; absent on older hosts.
+            components?: {
+                FileDropZone?: React.ComponentType<{
+                    children: React.ReactNode;
+                    overlayType?: 'center' | 'right';
+                    className?: string;
+                    id?: string;
+                }>;
+            };
+
             // Published host editor utilities; supportsAgentComposerStop is absent on older hosts.
             editor?: {
                 supportsAgentComposerStop?: boolean;
