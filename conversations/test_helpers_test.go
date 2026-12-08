@@ -40,8 +40,10 @@ type fakeWebSocketEvent struct {
 }
 
 type fakeMMClient struct {
-	users           map[string]*model.User
-	postThreads     map[string]*model.PostList
+	users       map[string]*model.User
+	postThreads map[string]*model.PostList
+	// kvMu guards kv: run reservations are released from stream goroutines.
+	kvMu            sync.Mutex
 	kv              map[string]any
 	createdPosts    []*model.Post
 	allowCreatePost bool
@@ -51,11 +53,16 @@ type fakeMMClient struct {
 	markPluginPosts bool
 	// createPostErr, when set, sees each post as created and can fail it
 	// before it is recorded.
-	createPostErr        func(*model.Post) error
-	updatedPosts         []*model.Post
-	deletedPostIDs       []string
-	kvDeletes            []string
-	posts                map[string]*model.Post
+	createPostErr  func(*model.Post) error
+	updatedPosts   []*model.Post
+	deletedPostIDs []string
+	kvDeletes      []string
+	posts          map[string]*model.Post
+	// gonePosts are never found by GetPost, even if present in postThreads or
+	// with liveRoots enabled.
+	gonePosts map[string]bool
+	// liveRoots makes GetPost return a live post for IDs not in posts/gonePosts.
+	liveRoots            bool
 	channels             map[string]*model.Channel
 	ephemeralPosts       []*model.Post
 	ephemeralPostUserIDs []string
@@ -74,6 +81,10 @@ type fakeMMClient struct {
 	directChannelRequests int
 	// postErrors are returned by GetPost for their post IDs.
 	postErrors map[string]error
+	// postThreadErrors are returned by GetPostThread for their post IDs.
+	postThreadErrors map[string]error
+	// onKVReserve runs when KVCompareAndSetWithExpiry claims a new key (oldValue == nil).
+	onKVReserve func(key string)
 	// unreadableChannels are channels HasPermissionToChannel denies.
 	unreadableChannels map[string]bool
 	// unpostableChannels are channels where HasPermissionToChannel denies
@@ -96,6 +107,9 @@ func (c *fakeMMClient) GetUser(userID string) (*model.User, error) {
 }
 
 func (c *fakeMMClient) GetPostThread(postID string) (*model.PostList, error) {
+	if err := c.postThreadErrors[postID]; err != nil {
+		return nil, err
+	}
 	postList, ok := c.postThreads[postID]
 	if !ok {
 		return nil, errors.New("thread not found")
@@ -118,7 +132,11 @@ func (c *fakeMMClient) CreatePost(post *model.Post) error {
 			return err
 		}
 	}
-	c.createdPosts = append(c.createdPosts, post.Clone())
+	cloned := post.Clone()
+	c.createdPosts = append(c.createdPosts, cloned)
+	if post.Id != "" && c.posts != nil {
+		c.posts[post.Id] = cloned
+	}
 	return nil
 }
 
@@ -132,11 +150,14 @@ func (c *fakeMMClient) UpdatePost(post *model.Post) error {
 
 func (c *fakeMMClient) DeletePost(postID string) error {
 	c.deletedPostIDs = append(c.deletedPostIDs, postID)
+	delete(c.posts, postID)
 	return nil
 }
 
 func (c *fakeMMClient) KVGet(key string, value any) error {
+	c.kvMu.Lock()
 	stored, ok := c.kv[key]
+	c.kvMu.Unlock()
 	if !ok {
 		return mmapi.ErrKVNotFound
 	}
@@ -148,6 +169,8 @@ func (c *fakeMMClient) KVGet(key string, value any) error {
 }
 
 func (c *fakeMMClient) KVSet(key string, value any) error {
+	c.kvMu.Lock()
+	defer c.kvMu.Unlock()
 	if c.kv == nil {
 		c.kv = make(map[string]any)
 	}
@@ -159,7 +182,18 @@ func (c *fakeMMClient) KVSetWithExpiry(key string, value any, _ time.Duration) e
 	return c.KVSet(key, value)
 }
 
+// kvValue reads a KV entry under the lock.
+func (c *fakeMMClient) kvValue(key string) (any, bool) {
+	c.kvMu.Lock()
+	defer c.kvMu.Unlock()
+	v, ok := c.kv[key]
+	return v, ok
+}
+
+// KVCompareAndSet mirrors the plugin KV: a nil newValue deletes the key.
 func (c *fakeMMClient) KVCompareAndSet(key string, oldValue, newValue any) (bool, error) {
+	c.kvMu.Lock()
+	defer c.kvMu.Unlock()
 	if c.kv == nil {
 		c.kv = make(map[string]any)
 	}
@@ -194,10 +228,16 @@ func (c *fakeMMClient) KVCompareAndSet(key string, oldValue, newValue any) (bool
 }
 
 func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
-	return c.KVCompareAndSet(key, oldValue, newValue)
+	ok, err := c.KVCompareAndSet(key, oldValue, newValue)
+	if ok && err == nil && oldValue == nil && c.onKVReserve != nil {
+		c.onKVReserve(key)
+	}
+	return ok, err
 }
 
 func (c *fakeMMClient) KVDelete(key string) error {
+	c.kvMu.Lock()
+	defer c.kvMu.Unlock()
 	delete(c.kv, key)
 	c.kvDeletes = append(c.kvDeletes, key)
 	return nil
@@ -211,10 +251,16 @@ func (c *fakeMMClient) GetPost(postID string) (*model.Post, error) {
 	if err := c.postErrors[postID]; err != nil {
 		return nil, err
 	}
+	if c.gonePosts[postID] {
+		return nil, pluginapi.ErrNotFound
+	}
 	if c.posts != nil {
 		if post, ok := c.posts[postID]; ok {
 			return post, nil
 		}
+	}
+	if c.liveRoots {
+		return &model.Post{Id: postID}, nil
 	}
 	return nil, pluginapi.ErrNotFound
 }
@@ -375,6 +421,12 @@ type fakeStreamingService struct {
 	streamedPosts []*model.Post
 	// finished, when set, receives the ID of each post whose stream ends.
 	finished chan string
+	// stopAtExecuting ends a stream once a tool batch starts executing, as a
+	// Stop or a lost turn lease does, without reading the rest.
+	stopAtExecuting bool
+
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
 }
 
 func (s *fakeStreamingService) StreamToNewPost(_ context.Context, _ string, _ string, _ *llm.TextStreamResult, post *model.Post, _ string) error {
@@ -386,25 +438,51 @@ func (s *fakeStreamingService) StreamToNewDM(context.Context, string, *llm.TextS
 	return nil
 }
 
-func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
-	if stream != nil {
+func (s *fakeStreamingService) consume(stream *llm.TextStreamResult) {
+	if stream == nil {
+		return
+	}
+	if !s.stopAtExecuting {
 		_, _ = stream.ReadAll()
+		return
+	}
+	for event := range stream.Stream {
+		if batch, ok := event.Value.(llm.ToolCallBatch); ok && batch.Phase == llm.ToolCallPhaseExecuting {
+			return
+		}
 	}
 }
 
+func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
+	s.consume(stream)
+}
+
 func (s *fakeStreamingService) StreamContinuationToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
-	if stream != nil {
-		_, _ = stream.ReadAll()
-	}
+	s.consume(stream)
 }
 
 func (s *fakeStreamingService) StopStreaming(string) {}
 
-func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, _ string) (context.Context, error) {
-	return inCtx, nil
+// GetStreamingContext and FinishStreaming mirror the real service: finishing
+// a post's stream cancels its context.
+func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, postID string) (context.Context, error) {
+	ctx, cancel := context.WithCancel(inCtx)
+	s.mu.Lock()
+	if s.cancels == nil {
+		s.cancels = map[string]context.CancelFunc{}
+	}
+	s.cancels[postID] = cancel
+	s.mu.Unlock()
+	return ctx, nil
 }
 
 func (s *fakeStreamingService) FinishStreaming(postID string) {
+	s.mu.Lock()
+	if cancel, ok := s.cancels[postID]; ok {
+		cancel()
+		delete(s.cancels, postID)
+	}
+	s.mu.Unlock()
 	if s.finished != nil {
 		s.finished <- postID
 	}
@@ -456,4 +534,12 @@ func overrideMockLicense(mockAPI *plugintest.API, license *model.License) {
 	}
 	mockAPI.ExpectedCalls = filtered
 	mockAPI.On("GetLicense").Return(license).Maybe()
+}
+
+type livePostClient struct {
+	mmapi.Client
+}
+
+func (livePostClient) GetPost(postID string) (*model.Post, error) {
+	return &model.Post{Id: postID}, nil
 }

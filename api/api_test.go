@@ -24,6 +24,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
+	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -78,6 +79,12 @@ type testConfigImpl struct {
 	services                        []llm.ServiceConfig
 	defaultBotUserID                string
 	defaultBotName                  string
+	settingsAccess                  config.SettingsAccess
+	dictation                       config.DictationConfig
+}
+
+func (tc *testConfigImpl) Config() *config.Config {
+	return &config.Config{Services: slices.Clone(tc.services), Dictation: tc.dictation}
 }
 
 func (tc *testConfigImpl) GetDefaultBotUserID() string {
@@ -126,6 +133,10 @@ func (tc *testConfigImpl) EnableAmbientAutoReply() bool {
 
 func (tc *testConfigImpl) AllowNativeWebSearchInChannels() bool {
 	return false
+}
+
+func (tc *testConfigImpl) SettingsAccess() config.SettingsAccess {
+	return tc.settingsAccess
 }
 
 func (tc *testConfigImpl) GetServices() []llm.ServiceConfig {
@@ -182,6 +193,7 @@ type mockMCPClientManager struct {
 	oauthNeededCalls              []mcpDisconnectCall
 	refreshErr                    error
 	refreshCalls                  []string
+	lastCatalogRequest            mcp.CatalogRequest
 	getContexts                   []context.Context
 	getServiceAccountCalls        []string
 	getServiceAccountInvokerCalls []string
@@ -274,6 +286,7 @@ func (m *mockMCPClientManager) GetToolsWithSelection(ctx context.Context, _ mcp.
 }
 
 func (m *mockMCPClientManager) catalogAccess(req mcp.CatalogRequest) mcp.CatalogAccess {
+	m.lastCatalogRequest = req
 	pluginSnapshot := m.accessPluginServers
 	if pluginSnapshot == nil {
 		pluginSnapshot = m.ListPluginServers()
@@ -287,6 +300,9 @@ func (m *mockMCPClientManager) catalogAccess(req mcp.CatalogRequest) mcp.Catalog
 	if req.ServiceAccount {
 		access.Tools = m.serviceAccountTools
 		access.Errors = m.serviceAccountErrors
+	}
+	if req.IgnoreAccessPolicy {
+		access.DeniedOrigins = nil
 	}
 	return access
 }
@@ -462,6 +478,8 @@ type mockConversationStore struct {
 	turnsByPost   map[string]*store.Turn  // keyed by post ID
 	err           error                   // if set, all methods return this error
 	renameErr     error                   // if set, RenameConversation returns this error
+	archiveWrites int                     // ArchiveConversation calls that changed a row
+	chattedBotIDs []string                // returned by GetBotDMBotIDsForUser
 }
 
 func newMockConversationStore() *mockConversationStore {
@@ -483,6 +501,17 @@ func (m *mockConversationStore) GetConversation(id string) (*store.Conversation,
 	return conv, nil
 }
 
+func (m *mockConversationStore) GetConversationIncludingArchived(id string) (*store.Conversation, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	conv, ok := m.conversations[id]
+	if !ok {
+		return nil, store.ErrConversationNotFound
+	}
+	return conv, nil
+}
+
 func (m *mockConversationStore) RenameConversation(id, title string) (bool, error) {
 	if m.err != nil {
 		return false, m.err
@@ -496,6 +525,19 @@ func (m *mockConversationStore) RenameConversation(id, title string) (bool, erro
 	}
 	conv.Title = title
 	return true, nil
+}
+
+func (m *mockConversationStore) ArchiveConversation(id string, archivedAt int64) error {
+	if m.err != nil {
+		return m.err
+	}
+	conv, ok := m.conversations[id]
+	if !ok || conv.DeleteAt != 0 {
+		return nil
+	}
+	conv.DeleteAt = archivedAt
+	m.archiveWrites++
+	return nil
 }
 
 func (m *mockConversationStore) GetTurnsForConversation(conversationID string) ([]store.Turn, error) {
@@ -538,6 +580,50 @@ func (m *mockConversationStore) CompareAndSwapTurnContent(id string, expected, c
 	return false, nil
 }
 
+func (m *mockConversationStore) CompareAndSwapTurnContentAndStatus(id string, expectedContent json.RawMessage, expectedStatus string, content json.RawMessage, status string) (bool, error) {
+	if m.err != nil {
+		return false, m.err
+	}
+	return m.updateTurn(id, func(turn *store.Turn) bool {
+		if turn.Status != expectedStatus || !bytes.Equal(turn.Content, expectedContent) {
+			return false
+		}
+		turn.Content = content
+		turn.Status = status
+		return true
+	}), nil
+}
+
+func (m *mockConversationStore) TouchStreamingTurn(id string) (bool, error) {
+	return m.TransitionTurnStatus(id, store.TurnStatusStreaming, store.TurnStatusStreaming)
+}
+
+func (m *mockConversationStore) TransitionTurnStatus(id, from, to string) (bool, error) {
+	if m.err != nil {
+		return false, m.err
+	}
+	return m.updateTurn(id, func(turn *store.Turn) bool {
+		if turn.Status != from {
+			return false
+		}
+		turn.Status = to
+		return true
+	}), nil
+}
+
+// updateTurn applies a conditional update to turn id and reports whether it
+// applied.
+func (m *mockConversationStore) updateTurn(id string, update func(*store.Turn) bool) bool {
+	for convID, turns := range m.turns {
+		for i := range turns {
+			if turns[i].ID == id {
+				return update(&m.turns[convID][i])
+			}
+		}
+	}
+	return false
+}
+
 func (m *mockConversationStore) UpdateTurnContent(id string, content json.RawMessage) error {
 	if m.err != nil {
 		return m.err
@@ -558,6 +644,13 @@ func (m *mockConversationStore) GetBotDMConversationSummariesForUser(_ string, _
 		return nil, m.err
 	}
 	return []store.ConversationSummary{}, nil
+}
+
+func (m *mockConversationStore) GetBotDMBotIDsForUser(_ string) ([]string, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.chattedBotIDs, nil
 }
 
 // mockAgentStore is a minimal in-memory implementation of AgentStore for testing.
@@ -809,6 +902,32 @@ func (m *mockAgentStore) DeleteAgent(id string) error {
 	return nil
 }
 
+func (m *mockAgentStore) RemapAgentMCPServerOrigins(remaps map[string]string) ([]string, error) {
+	if len(remaps) == 0 {
+		return nil, nil
+	}
+	if m.updateErr != nil {
+		return nil, m.updateErr
+	}
+	var updatedIDs []string
+	for id, agent := range m.agents {
+		if agent.DeleteAt != 0 {
+			continue
+		}
+		remapped, changed := llm.RemapEnabledMCPTools(agent.EnabledMCPTools, remaps)
+		if !changed {
+			continue
+		}
+		prev := cloneBotConfig(agent)
+		agent.EnabledMCPTools = remapped
+		agent.UpdateAt = time.Now().UnixMilli()
+		m.recordVersion(agent, prev, store.SystemAgentVersionMeta())
+		updatedIDs = append(updatedIDs, id)
+	}
+	slices.Sort(updatedIDs)
+	return updatedIDs, nil
+}
+
 func (e *TestEnvironment) Cleanup(t *testing.T) {
 	if e.mockAPI != nil {
 		e.mockAPI.AssertExpectations(t)
@@ -1022,6 +1141,7 @@ func SetupTestEnvironment(t *testing.T) *TestEnvironment {
 		autoReplyStore,
 		newPassthroughAccessChecker(),
 	)
+	api.SetDictationService(dictation.New(cfg, enterprise.NewLicenseChecker(client), api.accessChecker, pluginUserGetter{client}, newMemoryLeaseStore(), &client.Log))
 
 	return &TestEnvironment{
 		api:               api,
@@ -1932,6 +2052,98 @@ func TestHandleGetAIBotsIsDefaultFlag(t *testing.T) {
 	}
 	require.True(t, byUsername["ai"].IsDefault, "configured default bot should have isDefault=true")
 	require.False(t, byUsername["other"].IsDefault, "non-default bot should have isDefault=false")
+}
+
+func TestHandleGetAIBotsUserRelationFlags(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e := SetupTestEnvironment(t)
+	defer e.Cleanup(t)
+
+	const (
+		mineID    = "minebotuserid1234567890123"
+		theirsID  = "theirsbotuserid12345678901"
+		configID  = "configbotuserid12345678901"
+		chattedID = "chattedbotuserid1234567890"
+	)
+	newBot := func(username, creatorID, botUserID string) *bots.Bot {
+		return bots.NewBot(
+			llm.BotConfig{Name: username, DisplayName: username, CreatorID: creatorID},
+			llm.ServiceConfig{},
+			&model.Bot{UserId: botUserID, Username: username, DisplayName: username},
+			nil,
+		)
+	}
+	e.setBots(
+		newBot("mine", testUserID, mineID),
+		newBot("theirs", "otheruserid123456789012345", theirsID),
+		newBot("config", "", configID),
+		newBot("chatted", "otheruserid123456789012345", chattedID),
+	)
+	e.conversationStore.chattedBotIDs = []string{chattedID}
+
+	e.mockAPI.On("GetChannelByName", "", mock.AnythingOfType("string"), false).Return(nil, &model.AppError{})
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+	request := httptest.NewRequest(http.MethodGet, "/ai_bots", nil)
+	request.Header.Add("Mattermost-User-ID", testUserID)
+	recorder := httptest.NewRecorder()
+	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var raw struct {
+		Bots []map[string]any `json:"bots"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &raw))
+	byUsername := make(map[string]map[string]any, len(raw.Bots))
+	for _, b := range raw.Bots {
+		byUsername[b["username"].(string)] = b
+	}
+
+	tests := []struct {
+		username     string
+		wantIsCreate bool
+		wantHasChats bool
+	}{
+		{username: "mine", wantIsCreate: true},
+		{username: "theirs"},
+		{username: "config"},
+		{username: "chatted", wantHasChats: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.username, func(t *testing.T) {
+			bot := byUsername[tt.username]
+			require.NotNil(t, bot)
+			require.Equal(t, tt.wantIsCreate, bot["isCreator"])
+			require.Equal(t, tt.wantHasChats, bot["hasChats"])
+		})
+	}
+}
+
+func TestHandleGetAIBotsFailsWhenChatLookupFails(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e := SetupTestEnvironment(t)
+	defer e.Cleanup(t)
+
+	e.setBots(bots.NewBot(
+		llm.BotConfig{Name: "mine", DisplayName: "mine", CreatorID: testUserID},
+		llm.ServiceConfig{},
+		&model.Bot{UserId: "minebotuserid1234567890123", Username: "mine", DisplayName: "mine"},
+		nil,
+	))
+	e.conversationStore.err = fmt.Errorf("db down")
+	e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+	request := httptest.NewRequest(http.MethodGet, "/ai_bots", nil)
+	request.Header.Add("Mattermost-User-ID", testUserID)
+	recorder := httptest.NewRecorder()
+	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
+
+	require.Equal(t, http.StatusInternalServerError, recorder.Code)
 }
 
 func TestToolCallDMAllowedWhenChannelToolCallingDisabled(t *testing.T) {

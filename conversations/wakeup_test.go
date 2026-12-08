@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,6 +96,8 @@ func TestWakeJobFromProps(t *testing.T) {
 // kvFake is an in-memory plugin KV behind a MockClient, with the JSON encoding
 // and create-if-absent / compare-and-delete semantics of the real client.
 type kvFake struct {
+	// mu guards data: run reservations are released from stream goroutines.
+	mu      sync.Mutex
 	data    map[string][]byte
 	setFail error
 	// afterGet runs once after the next successful read, to interleave a
@@ -102,9 +105,17 @@ type kvFake struct {
 	afterGet func()
 }
 
+func (kv *kvFake) len() int {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	return len(kv.data)
+}
+
 func newKVFake(mmClient *mocks.MockClient) *kvFake {
 	kv := &kvFake{data: map[string][]byte{}}
 	mmClient.EXPECT().KVGet(mock.Anything, mock.Anything).RunAndReturn(func(key string, value any) error {
+		kv.mu.Lock()
+		defer kv.mu.Unlock()
 		raw, ok := kv.data[key]
 		if !ok {
 			return mmapi.ErrKVNotFound
@@ -117,6 +128,8 @@ func newKVFake(mmClient *mocks.MockClient) *kvFake {
 		return err
 	}).Maybe()
 	mmClient.EXPECT().KVCompareAndSetWithExpiry(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
+		kv.mu.Lock()
+		defer kv.mu.Unlock()
 		if kv.setFail != nil {
 			return false, kv.setFail
 		}
@@ -131,6 +144,8 @@ func newKVFake(mmClient *mocks.MockClient) *kvFake {
 		return err == nil, err
 	}).Maybe()
 	mmClient.EXPECT().KVCompareAndSet(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(key string, oldValue, newValue any) (bool, error) {
+		kv.mu.Lock()
+		defer kv.mu.Unlock()
 		oldRaw, err := json.Marshal(oldValue)
 		if err != nil || !bytes.Equal(kv.data[key], oldRaw) {
 			return false, err
@@ -205,7 +220,7 @@ func newWakeEnv(t *testing.T, bot *bots.Bot) *wakeEnv {
 		mmClient:         env.mmClient,
 		contextBuilder:   loadedStateBuilder(t),
 		bots:             botsService,
-		convService:      conversation.NewService(env.convStore, nil, nil, nil),
+		convService:      conversation.NewService(env.convStore, nil, internalLivePostClient{}, nil),
 		streamingService: env.streaming,
 	}
 	return env
@@ -236,6 +251,8 @@ func (e *wakeEnv) expectLiveWake(post *model.Post, channel *model.Channel, userI
 		e.wakePost = args.Get(0).(*model.Post)
 		e.wakePost.Id = "wake-post-id"
 	}).Return(nil).Once()
+	// Links the reserved wake post to its conversation.
+	e.mmClient.On("UpdatePost", mock.Anything).Return(nil).Maybe()
 }
 
 // resume fires the wake of post that userID scheduled, with its marker intact,
@@ -246,7 +263,8 @@ func (e *wakeEnv) resume(t *testing.T, post *model.Post, userID string) {
 	e.setMarker(t, post, job)
 	require.NoError(t, e.c.ResumeConversation(context.Background(), job))
 	e.streaming.waitForStreaming()
-	require.Empty(t, e.kv.data, "a resuming wake must consume its marker")
+	require.Eventually(t, func() bool { return e.kv.len() == 0 }, 2*time.Second, 5*time.Millisecond,
+		"a resuming wake must consume its marker and release its run reservation")
 }
 
 func TestResumeConversationWritesWakeTurnAndFollowsUp(t *testing.T) {
@@ -367,6 +385,11 @@ func TestResumeConversationDrops(t *testing.T) {
 		channel    *model.Channel
 		botCfg     func(*llm.BotConfig)
 		priorWakes int
+		// archivedAt archives the conversation at that time before the wake
+		// fires; the dropped wake must leave it archived.
+		archivedAt int64
+		// rootDeleted gives the conversation a root post that was deleted.
+		rootDeleted bool
 	}{
 		{name: "post missing", postMissing: true},
 		{name: "conversation missing", jobConvID: "missing-conv"},
@@ -400,6 +423,11 @@ func TestResumeConversationDrops(t *testing.T) {
 			canRead:    true,
 			priorWakes: maxConsecutiveWakes,
 		},
+		// An archived conversation drops the wake before any other lookup,
+		// so these cases register no user or channel expectations.
+		{name: "conversation root post deleted", rootDeleted: true},
+		{name: "conversation archived after the wait was scheduled", archivedAt: wakeScheduledAt + 1},
+		{name: "conversation archived before the wait was scheduled", archivedAt: wakeScheduledAt - 1},
 	}
 
 	for _, tt := range tests {
@@ -417,6 +445,14 @@ func TestResumeConversationDrops(t *testing.T) {
 			channel := dmChannel
 			if tt.channel != nil {
 				channel = tt.channel
+			}
+			if tt.archivedAt != 0 {
+				env.convStore.conversations[env.conv.ID].DeleteAt = tt.archivedAt
+			}
+
+			if tt.rootDeleted {
+				env.convStore.conversations[env.conv.ID].RootPostID = new("root-post-id")
+				env.mmClient.On("GetPost", "root-post-id").Return(&model.Post{Id: "root-post-id", DeleteAt: 1}, nil).Once()
 			}
 
 			convID := env.conv.ID
@@ -447,6 +483,12 @@ func TestResumeConversationDrops(t *testing.T) {
 			turns, err := env.convStore.GetTurnsForConversation(env.conv.ID)
 			require.NoError(t, err)
 			require.Len(t, turns, tt.priorWakes)
+			require.Empty(t, env.lm.requests, "a dropped wake must not run")
+			if tt.archivedAt != 0 {
+				require.Equal(t, tt.archivedAt, env.convStore.conversations[env.conv.ID].DeleteAt,
+					"a wake must not un-archive the conversation")
+				require.Empty(t, env.lm.requests, "a wake on an archived conversation must not run")
+			}
 		})
 	}
 }
@@ -671,7 +713,7 @@ func TestRejectedConcurrentWaitDoesNotDropTheFirstWake(t *testing.T) {
 	env.streaming.waitForStreaming()
 
 	require.NotNil(t, env.wakePost, "the first wake must still resume the conversation")
-	require.Empty(t, env.kv.data)
+	require.Eventually(t, func() bool { return env.kv.len() == 0 }, 2*time.Second, 5*time.Millisecond)
 }
 
 func TestResumeConversationRunsAsSchedulingUser(t *testing.T) {
@@ -817,7 +859,7 @@ func TestRegenerationCancelsThreadWakeWithoutNote(t *testing.T) {
 		post:    post,
 	})
 	require.NoError(t, err)
-	streamResult, err := c.regenerateViaConversation(context.Background(), policy, post)
+	streamResult, _, err := c.regenerateViaConversation(context.Background(), policy, post)
 	require.NoError(t, err)
 	_, err = streamResult.ReadAll()
 	require.NoError(t, err)

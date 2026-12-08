@@ -66,7 +66,8 @@ func (p *Plugin) OnActivate() error {
 	pluginmcp.AddTool(p.mcpServer, &mcp.Tool{
 		Name:        "whoami",
 		Description: "Return the calling user's username.",
-	}, p.whoami)
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, p.whoami, pluginmcp.WithDefaultPolicy(pluginmcp.ToolPolicyAutoRunInDM))
 
 	return p.mcpServer.Register()
 }
@@ -116,7 +117,10 @@ type Config struct {
 	// ExposeExternal: if true, your tools may be included on the Agents plugin's
 	// external MCP aggregate when the server is also Enabled in admin (see below).
 	ExposeExternal bool
-	Version        string // optional; defaults to "0.0.1"
+	// DefaultToolPolicies: optional map of tool name to default internal Agents
+	// approval policy ("ask", "auto_run_in_dm", or "auto_run_everywhere").
+	DefaultToolPolicies map[string]string
+	Version             string // optional; defaults to "0.0.1"
 }
 
 type PluginAPI interface {
@@ -126,15 +130,17 @@ type PluginAPI interface {
 
 - `NewServer(api PluginAPI, cfg Config) *Server`: construct a
   server. `p.API` satisfies `PluginAPI`.
-- `AddTool[In, Out any](s *Server, tool *mcp.Tool, handler ...)`: register
+- `AddTool[In, Out any](s *Server, tool *mcp.Tool, handler ..., opts ...ToolOption)`: register
   a typed tool. `In`/`Out` are introspected by the go-sdk to build the
   tool schema. Free function (not a method) because Go doesn't allow
-  type parameters on methods.
+  type parameters on methods. Pass `WithDefaultPolicy(...)` to declare
+  the tool's default approval policy for internal Agents use.
 - `(*Server).ServeHTTP(w, r)`: `http.Handler` for the MCP endpoint. Wire
-  it from your plugin's `ServeHTTP` for requests under `cfg.Path`.
+  it from your plugin's `ServeHTTP` for requests under `cfg.Path`. It also
+  answers the Agents plugin's requests to register again.
 - `(*Server).Register() error`: start async registration with the
   Agents plugin. Returns `nil` immediately; retries happen in a
-  goroutine.
+  goroutine until the Agents plugin accepts the registration.
 - `(*Server).Unregister() error`: synchronously cancel pending retries
   and POST one unregister request. Call from `OnDeactivate`.
 - `GetUserID(ctx context.Context) string`: read the user ID extracted
@@ -162,8 +168,10 @@ type EchoArgs struct {
 ## How it works
 
 `Register` POSTs `cfg` to the Agents plugin's
-`/bridge/v1/mcp/register` with backoff (1s -> 2s -> 4s -> 8s, max 15
-attempts) until the Agents plugin responds 200. The Agents plugin then
+`/bridge/v1/mcp/register` with backoff (1s, doubling up to 30s) until the
+Agents plugin responds 200. There is no attempt limit, because the server
+activates plugins in no particular order and the Agents plugin may start
+long after yours; `Unregister` stops the retries. The Agents plugin then
 issues MCP `tools/list` and `tools/call` requests back through
 `PluginHTTP` to your plugin's `ServeHTTP`, which delegates to the go-sdk
 streamable HTTP handler in stateless / JSON-response mode (PluginHTTP
@@ -213,31 +221,73 @@ External callers can't inject one. Don't add a second auth gate in
 your outer `ServeHTTP`, and don't read `X-Mattermost-UserID` directly
 from headers in handlers; always go through `GetUserID`.
 
-**Registration retries are bounded.** The retry goroutine exits on
-success or after 15 attempts. After a successful registration, the
-Agents plugin persists it and restores it across its own restarts while
-your plugin remains enabled. Permanent non-retriable errors (4xx other
-than 404/429) log
-`registration with Agents plugin failed permanently` and stop.
+**Registration retries until it succeeds.** The retry goroutine exits on
+success, on a permanent error, or when `Unregister` is called. After 15
+failed attempts it logs `still unable to register with Agents plugin` once
+and keeps going. Permanent non-retriable errors (4xx other than 404/429)
+log `registration with Agents plugin failed permanently` and stop.
+
+**The Agents plugin can ask you to register again.** The Agents plugin
+remembers every plugin that has registered. When it restarts, or when the
+license starts allowing plugin MCP servers, it POSTs to your `Path` with
+the `X-Mattermost-Mcp-Reregister` header, and `ServeHTTP` starts another
+registration. Plugins built with an older `pluginmcp` don't recognize the
+request; the Agents plugin then probes the MCP endpoint and restores the
+registration it saved earlier if the endpoint answers.
+
+**Activation order.** The Agents plugin only calls your MCP endpoint once
+the server reports your plugin as running, and retries until then. It
+checks every 30 seconds for plugins that stopped without `Unregister` (for
+example after a crash) and drops their tools until they register again. On
+servers older than 12.2, a plugin is reported as running while its
+`OnActivate` is still in progress, so the first calls may fail and be
+retried.
 
 **Tool-count budget.** Each tool costs ~20-200 schema tokens in every
 LLM request. Aim for ~10 tools per plugin, with union-typed args, over
 many narrow tools.
 
-**Per-tool admin policy.** Admins configure per-tool policy
-(enabled, auto-run-in-DM, require-confirmation) for plugin-registered
-tools from the system console Tools tab, alongside the server-level
-enable/disable toggle. Policy applies in both the user-facing tool flow
-and (when `ExposeExternal` is true) the external aggregated MCP
-endpoint.
+**Per-tool default policies and admin overrides.** Admins configure
+per-tool enablement and approval policy (`ask`, `auto_run_in_dm`,
+`auto_run_everywhere`) for plugin-registered tools from the system
+console Tools tab, alongside the server-level enable/disable toggle.
+
+Plugins can declare per-tool default approval policies for internal
+Agents use with `pluginmcp.WithDefaultPolicy(...)` on `AddTool` (or via
+`Config.DefaultToolPolicies`):
+
+- `ToolPolicyAsk` (`"ask"`, the default when omitted): always asks the
+  initiator before running. Use for write tools and sensitive reads.
+- `ToolPolicyAutoRunInDM` (`"auto_run_in_dm"`): runs without a prompt in
+  a DM with an agent, and asks in channels. Use for caller-scoped read
+  tools whose results only return data the requesting user can already
+  access.
+- `ToolPolicyAutoRunEverywhere` (`"auto_run_everywhere"`): runs without
+  a prompt in DMs and channels, skips the channel Share / Keep private
+  step, and lets unattended bot runs call the tool. Do not declare
+  `ToolPolicyAutoRunEverywhere` without good reason; reserve it for
+  tools whose output is safe for every channel member and that enforce
+  per-user permissions themselves.
+
+Declared defaults apply when tool-approval policies are licensed
+(Enterprise and above) and only until an admin saves an explicit policy
+(or after an admin resets the server to defaults). Unlicensed servers
+fall back to `ask`. `Annotations.ReadOnlyHint` does not drive runtime
+approval policy; still set `ReadOnlyHint: true` on read-only tools for
+external MCP clients and System Console read/write grouping.
+
+Approval policies apply only to the user-facing Agents conversation
+flow. On the external aggregated MCP endpoint (when `ExposeExternal` is
+true), tool availability depends on the server and tool being enabled;
+external callers are not gated by `ask` or `auto_run_in_dm`.
 
 ## Troubleshooting
 
 - *Tool doesn't appear in the admin Tools tab.* Look for `Connected to
   plugin MCP server <pluginID>` in the Agents plugin log; absence
   indicates `Register()` was never called or kept failing. The retry
-  loop logs `registration with Agents plugin gave up after N attempts`
-  on terminal failure and `failed permanently` on a 4xx.
+  loop logs `still unable to register with Agents plugin` while it keeps
+  failing and `failed permanently` on a 4xx.
 - *`GetUserID` returns `""`.* Either the request didn't go through
   `pluginmcp.Server.ServeHTTP` (typical in unit tests, inject a
   context yourself) or your outer `ServeHTTP` isn't routing to it.

@@ -2,115 +2,19 @@
 
 A Model Context Protocol (MCP) server that provides AI agents and automation tools with secure access to Mattermost channels, users, and content.
 
-**Standalone binary:** The `mattermost-mcp-server` process (for example, stdio transport for local clients) is intended for **development and local tooling only** and is **not** supported for production deployments. For production, use the Agents plugin’s embedded MCP and the in-server integration described in the [admin guide](../docs/admin_guide.md#mattermost-mcp-server).
+**Standalone binary:** The `mattermost-mcp-server` process (for example, stdio transport for local clients) is intended for **development and local tooling only** and is **not** supported for production deployments. For production, use the Agents plugin’s embedded MCP and the in-server integration described in the [admin guide](../docs/mcp_integrations.md#external-client-endpoint).
 
 ## Features
 
 - **MCP Protocol Support**: Implements the Model Context Protocol for standardized AI agent communication
 - **Authentication**: Personal Access Token (PAT) authentication
-- **Transport** (development use): Configurable transport layer (stdio JSON-RPC for desktop clients, HTTP with SSE for web applications). The standalone binary note at the top of this file also applies. For production, use the Agents plugin’s embedded MCP and the [admin guide](../docs/admin_guide.md#mattermost-mcp-server).
+- **Transport** (development use): Configurable transport layer (stdio JSON-RPC for desktop clients, HTTP with SSE for web applications). The standalone binary note at the top of this file also applies. For production, use the Agents plugin’s embedded MCP and the [admin guide](../docs/mcp_integrations.md#external-client-endpoint).
 - **Comprehensive Mattermost Integration**: Read posts, channels, search, create content
 - **Dual Mode Operation**: Runs standalone or embedded in the AI plugin
 
 ## Tools Available
 
-The MCP server exposes the following tools to AI agents:
-
-### `read_post`
-Read a specific post and its thread from Mattermost.
-
-**Parameters:**
-- `post_id` (required): The ID of the post to read
-- `include_thread` (optional): Whether to include the entire thread (default: true)
-
-### `read_channel`
-Read recent posts from a Mattermost channel.
-
-**Parameters:**
-- `channel_id` (required): The ID of the channel to read from
-- `limit` (optional): Number of posts to retrieve (default: 20, max: 100)
-- `since` (optional): Only get posts since this timestamp (ISO 8601 format)
-
-### `search_posts`
-Search for posts in Mattermost.
-
-**Parameters:**
-- `query` (required): The search query
-- `team_id` (optional): Team ID to limit search scope
-- `channel_id` (optional): Channel ID to limit search to a specific channel
-- `limit` (optional): Number of results to return (default: 20, max: 100)
-
-### `create_post`
-Create a new post in Mattermost.
-
-**Parameters:**
-- `channel_id` (required): The ID of the channel to post in
-- `message` (required): The message content
-- `root_id` (optional): Root post ID for replies
-- `props` (optional): Post properties
-- `attachments` (optional): Array of file paths or URLs to attach to the post
-  - **Note**: File paths only work with Claude Code; Claude Desktop cannot access local files
-  - **File Path Format**: Use relative paths like `document.pdf` or `folder/image.png` (files are accessed from the `mcpserver/data/` directory)
-
-### `create_channel`
-Create a new channel in Mattermost.
-
-**Parameters:**
-- `name` (required): The channel name (URL-friendly)
-- `display_name` (required): The channel display name
-- `type` (required): Channel type - 'O' for public, 'P' for private
-- `team_id` (required): The team ID where the channel will be created
-- `purpose` (optional): Channel purpose
-- `header` (optional): Channel header
-
-### `get_channel_info`
-Get information about a channel. If you have a channel ID, use that for fastest lookup. If the user provides a human-readable name, try channel_display_name first (what users see in the UI), then channel_name (URL name) as fallback.
-
-**Parameters:**
-- `channel_id`: The exact channel ID (fastest, most reliable method)
-- `channel_display_name` + `team_id`: The human-readable display name users see (e.g. 'General Discussion')  
-- `channel_name` + `team_id`: The URL-friendly channel name (e.g. 'general-discussion')
-
-### `get_team_info`
-Get information about a team. If you have a team ID, use that for fastest lookup. If the user provides a human-readable name, try team_display_name first (what users see in the UI), then team_name (URL name) as fallback.
-
-**Parameters:**
-- `team_id`: The exact team ID (fastest, most reliable method)
-- `team_display_name`: The human-readable display name users see (e.g. 'Engineering Team')
-- `team_name`: The URL-friendly team name (e.g. 'engineering-team')
-
-### `search_users`
-Search for existing users by username, email, or name.
-
-**Parameters:**
-- `term` (required): Search term (username, email, first name, or last name)
-- `limit` (optional): Maximum number of results to return (default: 20, max: 100)
-
-### `get_channel_members`
-Get all members of a specific channel with their details.
-
-**Parameters:**
-- `channel_id` (required): ID of the channel to get members for
-
-### `get_team_members`
-Get all members of a specific team with their details.
-
-**Parameters:**
-- `team_id` (required): ID of the team to get members for
-
-### `add_channel_member`
-Add a user to a channel.
-
-**Parameters:**
-- `user_id` (required), `channel_id` (required)
-
-### `add_team_member`
-Add a user to a team.
-
-**Parameters:**
-- `user_id` (required), `team_id` (required)
-
-> **Additional tools:** The Agents plugin registers a large catalog of additional read and write tools spanning posts, reactions, threads, channels, members, bookmarks, users, status, teams, files, integrations, groups, and roles. Agents discover them on demand via the `search_tools` and `load_tool` meta-tools rather than carrying every schema in context.
+See the canonical [Mattermost MCP tool reference](../docs/mcp_tools.md) for the full catalog of built-in read and write tools. On the standalone stdio server, file-path tools such as `upload_file` read from `mcpserver/data/` (see [File Operations](#file-operations)).
 
 ### Development Tools (Dev Mode Only)
 
@@ -216,7 +120,7 @@ To use with Claude Desktop, add the server to your MCP configuration:
 
 #### HTTP Transport Integration (development and local use)
 
-For HTTP-based MCP clients and web applications, the server supports HTTP transport with OAuth authentication. The standalone binary is for development; for production, use the Agents plugin’s embedded MCP and the [admin guide](../docs/admin_guide.md#mattermost-mcp-server) integration.
+For HTTP-based MCP clients and web applications, the server supports HTTP transport with OAuth authentication. The standalone binary is for development; for production, use the Agents plugin’s embedded MCP and the [admin guide](../docs/mcp_integrations.md#external-client-endpoint) integration.
 
 **Basic HTTP server setup:**
 ```bash

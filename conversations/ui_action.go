@@ -111,12 +111,15 @@ func (c *Conversations) handleUIAction(ctx context.Context, userID string, post 
 	if convID == "" {
 		return nil, ErrPostMissingConversationID
 	}
-	conv, err := c.convService.GetConversation(convID)
+	conv, err := c.convService.GetConversationIncludingArchived(convID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get conversation: %w", err)
 	}
 	if conv.UserID != userID {
 		return nil, ErrNotRequester
+	}
+	if err = conversation.CheckRootPost(c.mmClient, conv); err != nil {
+		return nil, err
 	}
 	if post.UserId != conv.BotID {
 		return nil, errors.New("post was not authored by the conversation's bot")
@@ -232,6 +235,9 @@ func latestReplyText(turns []store.Turn, postID string) (string, error) {
 	}
 	if anchor != len(sorted)-1 {
 		return "", fmt.Errorf("%w: the conversation has moved on", ErrStaleUIAction)
+	}
+	if sorted[anchor].Status != "" && sorted[anchor].Status != store.TurnStatusComplete {
+		return "", fmt.Errorf("%w: the reply is not finished", ErrStaleUIAction)
 	}
 
 	start := anchor

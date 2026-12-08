@@ -105,6 +105,20 @@ func TestBedrockChatRequestsAreValidConverse(t *testing.T) {
 			name:  "tool round answered before the next user post",
 			posts: []llm.Post{toolRound, {Role: llm.PostRoleBot, Message: "Here is what I found."}},
 		},
+		{
+			name: "mid-conversation system note after user before tool round",
+			posts: []llm.Post{
+				{Role: llm.PostRoleSystem, Message: "<thread_activity>\nPending reply.\n</thread_activity>"},
+				toolRound,
+			},
+		},
+		{
+			name: "mid-conversation system note after tool round before next user",
+			posts: []llm.Post{
+				toolRound,
+				{Role: llm.PostRoleSystem, Message: "<thread_activity>\nPending reply.\n</thread_activity>"},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -118,6 +132,48 @@ func TestBedrockChatRequestsAreValidConverse(t *testing.T) {
 			for chain, body := range bedrockWireRequests(t, posts) {
 				assert.Empty(t, llmtest.BedrockConverseViolations(body),
 					"%s would be rejected by Bedrock Converse: %s", chain, body)
+			}
+		})
+	}
+}
+
+func TestBedrockChatRequestWithTrailingMidConversationSystem(t *testing.T) {
+	const note = "<thread_activity>\nPending reply.\n</thread_activity>"
+	toolRound := llm.Post{Role: llm.PostRoleBot, Message: "checking", ToolUse: []llm.ToolCall{
+		{ID: "call1", Name: "search", Arguments: json.RawMessage(`{"q":"x"}`), Result: "found"},
+	}}
+
+	tests := []struct {
+		name  string
+		posts []llm.Post
+	}{
+		{
+			name: "after trailing user message",
+			posts: []llm.Post{
+				{Role: llm.PostRoleSystem, Message: "You are helpful."},
+				{Role: llm.PostRoleUser, Message: "first question"},
+				{Role: llm.PostRoleSystem, Message: note},
+			},
+		},
+		{
+			name: "after tool round at end of conversation",
+			posts: []llm.Post{
+				{Role: llm.PostRoleSystem, Message: "You are helpful."},
+				{Role: llm.PostRoleUser, Message: "first question"},
+				toolRound,
+				{Role: llm.PostRoleSystem, Message: note},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for chain, body := range bedrockWireRequests(t, tt.posts) {
+				assert.Empty(t, llmtest.BedrockConverseViolations(body),
+					"%s would be rejected by Bedrock Converse: %s", chain, body)
+				var parsed any
+				require.NoError(t, json.Unmarshal(body, &parsed))
+				assert.Contains(t, unescapedJSON(t, parsed), "<thread_activity>", chain)
 			}
 		})
 	}

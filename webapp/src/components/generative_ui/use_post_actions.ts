@@ -53,6 +53,9 @@ const isLatestFinishedReply = (conversation: ConversationResponse, postId: strin
     if (!last || last.role !== 'assistant' || last.post_id !== postId) {
         return false;
     }
+    if (last.status && last.status !== 'complete') {
+        return false;
+    }
     return !last.content.some((block) => block.type === BlockTypeToolUse && block.status === StatusPending);
 };
 

@@ -47,8 +47,10 @@ func deploySubmission() genui.Submission {
 type genUIReplyOptions struct {
 	agentOptedOut bool
 	replyBlocks   []conversation.ContentBlock
+	replyStatus   string
 	laterTurn     bool
 	noReplyTurn   bool
+	rootDeleted   bool
 }
 
 // setupGenUIReply seeds a conversation whose latest turn is the agent reply
@@ -94,7 +96,7 @@ func setupGenUIReply(t *testing.T, env *dmTestEnv, channel *model.Channel, opts 
 		replyID := genUIReplyID
 		require.NoError(t, env.convStore.CreateTurn(&store.Turn{
 			ID: model.NewId(), ConversationID: created.ConversationID, PostID: &replyID,
-			Role: "assistant", Content: content, Sequence: sequence,
+			Role: "assistant", Content: content, Sequence: sequence, Status: opts.replyStatus,
 		}))
 		sequence++
 	}
@@ -108,8 +110,12 @@ func setupGenUIReply(t *testing.T, env *dmTestEnv, channel *model.Channel, opts 
 
 	reply := &model.Post{Id: genUIReplyID, UserId: env.botID, ChannelId: channel.Id, RootId: genUIRootID, Message: genUIDeployReply}
 	reply.AddProp(streaming.ConversationIDProp, created.ConversationID)
+	rootPost := &model.Post{Id: genUIRootID, UserId: env.userID, ChannelId: channel.Id, Message: "Help me deploy"}
+	if opts.rootDeleted {
+		rootPost.DeleteAt = 1
+	}
 	env.mmClient.posts = map[string]*model.Post{
-		genUIRootID:  {Id: genUIRootID, UserId: env.userID, ChannelId: channel.Id, Message: "Help me deploy"},
+		genUIRootID:  rootPost,
 		genUIReplyID: reply,
 	}
 	return created.ConversationID, reply
@@ -235,6 +241,8 @@ func TestHandleUIActionRefusals(t *testing.T) {
 		{name: "generative UI turned off server-wide", disabled: true, wantErr: conversations.ErrGenerativeUIDisabled},
 		{name: "agent has not opted in to generative UI", opts: genUIReplyOptions{agentOptedOut: true}, wantErr: conversations.ErrGenerativeUIDisabled},
 		{name: "reply still streaming", opts: genUIReplyOptions{noReplyTurn: true}, wantErr: conversations.ErrStaleUIAction},
+		{name: "reply turn still streaming", opts: genUIReplyOptions{replyStatus: store.TurnStatusStreaming}, wantErr: conversations.ErrStaleUIAction},
+		{name: "root post deleted", opts: genUIReplyOptions{rootDeleted: true}, wantErr: conversation.ErrRootPostDeleted},
 		{name: "conversation moved on", opts: genUIReplyOptions{laterTurn: true}, wantErr: conversations.ErrStaleUIAction},
 		{name: "reply waiting on a tool decision", opts: genUIReplyOptions{replyBlocks: pendingTool}, wantErr: conversations.ErrStaleUIAction},
 		{name: "button the reply does not offer", submission: func() genui.Submission {

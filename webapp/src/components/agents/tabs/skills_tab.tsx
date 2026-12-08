@@ -314,7 +314,7 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed, generative
                             </ToggleHint>
                             {skills.generativeUI && !generativeUIServerEnabled && (
                                 <ToggleHint data-testid='generative-ui-server-off'>
-                                    <FormattedMessage defaultMessage='Has no effect until a system admin turns on Enable generative UI in the System Console.'/>
+                                    <FormattedMessage defaultMessage='Has no effect until Enable generative UI is turned on in the Agents settings.'/>
                                 </ToggleHint>
                             )}
                         </ToggleText>

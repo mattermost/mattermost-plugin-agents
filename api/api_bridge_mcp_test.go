@@ -35,7 +35,7 @@ type spyRebuilder struct {
 	callCount int
 }
 
-func (s *spyRebuilder) RebuildExternalServer() { s.callCount++ }
+func (s *spyRebuilder) RequestRebuild() { s.callCount++ }
 
 func mcpRegisterRequest(t *testing.T, body any) *http.Request {
 	t.Helper()
@@ -986,9 +986,9 @@ func TestAuditMCPRegister(t *testing.T) {
 		validateRecord  func(t *testing.T, rec *model.AuditRecord)
 	}{
 		{
-			name: "successful registration records identifiers but never tool configs",
+			name: "successful registration records identifiers but never default tool policies",
 			body: `{"name":"Playbooks MCP","path":"/mcp","expose_external":true,` +
-				`"tool_configs":[{"name":"` + plantedToolName + `","policy":"ask","enabled":false}]}`,
+				`"default_tool_policies":{"` + plantedToolName + `":"auto_run_in_dm"}}`,
 			expectedStatus: http.StatusOK,
 			validateRecord: func(t *testing.T, rec *model.AuditRecord) {
 				assert.Equal(t, model.AuditStatusSuccess, rec.Status)
@@ -997,11 +997,11 @@ func TestAuditMCPRegister(t *testing.T) {
 				assert.Equal(t, true, rec.EventData.Parameters["expose_external"])
 				// Omitted enabled defaults to true on first registration.
 				assert.Equal(t, true, rec.EventData.Parameters["enabled"])
-				assert.Equal(t, true, rec.EventData.Parameters["tool_configs_provided"])
+				assert.Equal(t, true, rec.EventData.Parameters["default_tool_policies_provided"])
 
 				raw, err := json.Marshal(rec)
 				require.NoError(t, err)
-				assert.NotContains(t, string(raw), plantedToolName, "audit record must never carry tool config content")
+				assert.NotContains(t, string(raw), plantedToolName, "audit record must never carry default tool policy content")
 			},
 		},
 		{
@@ -1158,6 +1158,173 @@ func TestAuditMCPUnregister(t *testing.T) {
 			assert.Equal(t, tt.expectedRecord, rec.Status)
 			assert.Empty(t, rec.Actor.UserId, "bridge calls have no acting user")
 			assert.Equal(t, testCallerPluginID, rec.EventData.Parameters[audit.KeyCallerPluginID])
+		})
+	}
+}
+
+func TestHandleMCPRegister_DefaultToolPolicies(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	existingID := model.NewId()
+	adminConfigs := []config.MCPToolConfig{
+		{Name: "com_mattermost_plugin-playbooks__echo", Policy: config.MCPToolPolicyAsk, Enabled: false},
+	}
+
+	tests := []struct {
+		name              string
+		persisted         []config.PluginServerConfig
+		body              map[string]any
+		wantStatus        int
+		wantErrSub        string
+		wantDefaults      map[string]string
+		wantToolConfigs   []config.MCPToolConfig
+		wantEnabled       bool
+		wantStorePersists bool
+	}{
+		{
+			name: "first registration persists valid default tool policies and ignores legacy tool_configs",
+			body: map[string]any{
+				"name": "Playbooks MCP",
+				"path": "/mcp",
+				"default_tool_policies": map[string]string{
+					"com_mattermost_plugin-playbooks__list":   config.MCPToolPolicyAutoRunInDM,
+					"com_mattermost_plugin-playbooks__status": config.MCPToolPolicyAutoRunEverywhere,
+					"com_mattermost_plugin-playbooks__delete": config.MCPToolPolicyAsk,
+				},
+				"tool_configs": []map[string]any{
+					{"name": "com_mattermost_plugin-playbooks__list", "policy": "auto_run_everywhere", "enabled": true},
+				},
+			},
+			wantStatus: http.StatusOK,
+			wantDefaults: map[string]string{
+				"com_mattermost_plugin-playbooks__list":   config.MCPToolPolicyAutoRunInDM,
+				"com_mattermost_plugin-playbooks__status": config.MCPToolPolicyAutoRunEverywhere,
+				"com_mattermost_plugin-playbooks__delete": config.MCPToolPolicyAsk,
+			},
+			wantToolConfigs:   nil,
+			wantEnabled:       true,
+			wantStorePersists: true,
+		},
+		{
+			name: "re-register updates default tool policies while preserving admin ToolConfigs and Enabled",
+			persisted: []config.PluginServerConfig{{
+				ID:       existingID,
+				PluginID: testCallerPluginID,
+				Name:     "Playbooks MCP",
+				Path:     "/mcp",
+				Enabled:  false,
+				DefaultToolPolicies: map[string]string{
+					"com_mattermost_plugin-playbooks__old": config.MCPToolPolicyAutoRunInDM,
+				},
+				ToolConfigs: adminConfigs,
+			}},
+			body: map[string]any{
+				"name":    "Playbooks MCP",
+				"path":    "/mcp",
+				"enabled": true,
+				"default_tool_policies": map[string]string{
+					"com_mattermost_plugin-playbooks__new": config.MCPToolPolicyAutoRunEverywhere,
+				},
+			},
+			wantStatus: http.StatusOK,
+			wantDefaults: map[string]string{
+				"com_mattermost_plugin-playbooks__new": config.MCPToolPolicyAutoRunEverywhere,
+			},
+			wantToolConfigs:   adminConfigs,
+			wantEnabled:       false,
+			wantStorePersists: true,
+		},
+		{
+			name: "re-register clearing default tool policies clears persisted defaults while keeping admin ToolConfigs",
+			persisted: []config.PluginServerConfig{{
+				ID:       existingID,
+				PluginID: testCallerPluginID,
+				Name:     "Playbooks MCP",
+				Path:     "/mcp",
+				Enabled:  true,
+				DefaultToolPolicies: map[string]string{
+					"com_mattermost_plugin-playbooks__old": config.MCPToolPolicyAutoRunInDM,
+				},
+				ToolConfigs: adminConfigs,
+			}},
+			body: map[string]any{
+				"name": "Playbooks MCP",
+				"path": "/mcp",
+			},
+			wantStatus:        http.StatusOK,
+			wantDefaults:      nil,
+			wantToolConfigs:   adminConfigs,
+			wantEnabled:       true,
+			wantStorePersists: true,
+		},
+		{
+			name: "invalid policy value rejected with 400",
+			body: map[string]any{
+				"name": "Playbooks MCP",
+				"path": "/mcp",
+				"default_tool_policies": map[string]string{
+					"com_mattermost_plugin-playbooks__list": "auto_run",
+				},
+			},
+			wantStatus: http.StatusBadRequest,
+			wantErrSub: "invalid policy",
+		},
+		{
+			name: "empty tool name rejected with 400",
+			body: map[string]any{
+				"name": "Playbooks MCP",
+				"path": "/mcp",
+				"default_tool_policies": map[string]string{
+					"   ": config.MCPToolPolicyAutoRunInDM,
+				},
+			},
+			wantStatus: http.StatusBadRequest,
+			wantErrSub: "empty tool name",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := SetupTestEnvironment(t)
+			defer e.Cleanup(t)
+
+			e.mockAPI.On("LogError", mock.Anything).Maybe()
+			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
+
+			store := &testConfigStore{
+				cfg: &config.Config{
+					MCP: config.MCPConfig{
+						PluginServers: tt.persisted,
+					},
+				},
+			}
+			e.api.configStore = store
+
+			req := mcpRegisterRequest(t, tt.body)
+			req.Header.Set("Mattermost-Plugin-ID", testCallerPluginID)
+			resp := serveAndReturn(e, req)
+			require.Equal(t, tt.wantStatus, resp.StatusCode)
+
+			if tt.wantErrSub != "" {
+				require.Contains(t, readJSONError(t, resp), tt.wantErrSub)
+				require.Empty(t, e.mcp.registerCalls)
+				return
+			}
+
+			require.Len(t, e.mcp.registerCalls, 1)
+			live := e.mcp.registerCalls[0]
+			require.Equal(t, tt.wantDefaults, live.DefaultToolPolicies)
+			require.Equal(t, tt.wantToolConfigs, live.ToolConfigs)
+			require.Equal(t, tt.wantEnabled, live.Enabled)
+
+			if tt.wantStorePersists {
+				require.Len(t, store.cfg.MCP.PluginServers, 1)
+				persisted := store.cfg.MCP.PluginServers[0]
+				require.Equal(t, tt.wantDefaults, persisted.DefaultToolPolicies)
+				require.Equal(t, tt.wantToolConfigs, persisted.ToolConfigs)
+				require.Equal(t, tt.wantEnabled, persisted.Enabled)
+			}
 		})
 	}
 }

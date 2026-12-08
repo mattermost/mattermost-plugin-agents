@@ -544,6 +544,12 @@ func TestUpdateTurnPostID(t *testing.T) {
 				gone, err := s.GetTurnByPostID("post-anchor")
 				require.NoError(t, err)
 				assert.Nil(t, gone)
+
+				// Demoting preserves the originating post in RunPostID.
+				var runPostID *string
+				require.NoError(t, s.DB().Get(&runPostID, `SELECT RunPostID FROM LLM_Turns WHERE ID = $1`, turnID))
+				require.NotNil(t, runPostID)
+				assert.Equal(t, "post-anchor", *runPostID)
 			},
 		},
 		{
@@ -752,57 +758,6 @@ func TestDeleteResponseTurns(t *testing.T) {
 
 			convID, postID := tt.setup(t, s)
 			tt.validate(t, s, convID, postID)
-		})
-	}
-}
-
-func TestTurnCleanupWithConversation(t *testing.T) {
-	tests := []struct {
-		name     string
-		setup    func(t *testing.T, s *Store)
-		validate func(t *testing.T, s *Store)
-	}{
-		{
-			name:  "CleanupDeletedConversations removes associated turns",
-			setup: func(t *testing.T, s *Store) {},
-			validate: func(t *testing.T, s *Store) {
-				conv := makeConversation()
-				err := s.CreateConversation(conv)
-				require.NoError(t, err)
-
-				for i := 1; i <= 3; i++ {
-					turn := makeTurn(conv.ID, i)
-					err = s.CreateTurn(turn)
-					require.NoError(t, err)
-				}
-
-				err = s.SoftDeleteConversation(conv.ID, model.GetMillis())
-				require.NoError(t, err)
-
-				err = s.CleanupDeletedConversations()
-				require.NoError(t, err)
-
-				turns, err := s.GetTurnsForConversation(conv.ID)
-				require.NoError(t, err)
-				assert.Equal(t, []Turn{}, turns)
-
-				var count int
-				err = s.db.Get(&count, "SELECT COUNT(*) FROM LLM_Turns WHERE ConversationID = $1", conv.ID)
-				require.NoError(t, err)
-				assert.Equal(t, 0, count)
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := setupTestStore(t)
-
-			err := s.RunMigrations()
-			require.NoError(t, err)
-
-			tt.setup(t, s)
-			tt.validate(t, s)
 		})
 	}
 }
