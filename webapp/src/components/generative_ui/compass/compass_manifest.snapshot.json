@@ -1,6 +1,6 @@
 {
     "package": "@mattermost/compass-ui",
-    "version": "0.1.0-alpha.23",
+    "version": "0.1.0-alpha.36",
     "components": {
         "AdminConsoleFooter": {
             "subpath": "components/admin-console-footer",
@@ -168,25 +168,36 @@
         "ChannelSidebarItem": {
             "subpath": "components/channel-sidebar-item",
             "props": {
+                "actions": {"kind":"node","optional":true},
+                "actionsOpen": {"kind":"data","optional":true},
+                "actionsReveal": {"kind":"data","optional":true,"values":["always","hover"]},
                 "active": {"kind":"data","optional":true},
                 "avatarAlt": {"kind":"data","optional":true},
                 "avatarSrc": {"kind":"data","optional":true},
                 "callActive": {"kind":"data","optional":true},
                 "className": {"kind":"data","optional":true},
-                "customStatusEmoji": {"kind":"data","optional":true},
+                "controlsId": {"kind":"data","optional":true},
+                "customStatusEmoji": {"kind":"node","optional":true},
+                "customStatusLabel": {"kind":"node","optional":true},
+                "expanded": {"kind":"data","optional":true},
                 "formatMentionLabel": {"kind":"callback","optional":true},
                 "hideLeadingVisual": {"kind":"data","optional":true},
-                "leadingVisual": {"kind":"data","optional":true,"values":["dial-pad","direct-message","drafts","group-message","insights","private","public","threads"]},
+                "hideMenu": {"kind":"data","optional":true},
+                "leadingVisual": {"kind":"node","optional":true},
                 "memberCount": {"kind":"data","optional":true},
                 "mentionCount": {"kind":"data","optional":true},
                 "menuLabel": {"kind":"data","optional":true},
                 "muted": {"kind":"data","optional":true},
                 "name": {"kind":"node","optional":false},
                 "onClick": {"kind":"callback","optional":true},
+                "onExpandedChange": {"kind":"callback","optional":true},
                 "onMenuClick": {"kind":"callback","optional":true},
                 "sharedChannel": {"kind":"data","optional":true},
                 "showAvatarStatus": {"kind":"data","optional":true},
                 "status": {"kind":"data","optional":true,"values":["mention","read","unread"]},
+                "toggleButtonProps": {"kind":"data","optional":true},
+                "toggleLabel": {"kind":"data","optional":true},
+                "trailingVisual": {"kind":"node","optional":true},
                 "unreadLabel": {"kind":"node","optional":true}
             }
         },
@@ -245,6 +256,8 @@
                 "loading": {"kind":"data","optional":true},
                 "loadingMessage": {"kind":"node","optional":true},
                 "menuItemProps": {"kind":"data","optional":true},
+                "message": {"kind":"node","optional":true},
+                "messageTone": {"kind":"data","optional":true,"values":["error","info","success","warning"]},
                 "multiple": {"kind":"data","optional":true},
                 "onBlur": {"kind":"callback","optional":true},
                 "onChange": {"kind":"callback","optional":true},
@@ -252,6 +265,7 @@
                 "onFocus": {"kind":"callback","optional":true},
                 "onInputChange": {"kind":"callback","optional":true},
                 "onKeyDown": {"kind":"callback","optional":true},
+                "openOnFocus": {"kind":"data","optional":true},
                 "options": {"kind":"data","optional":false},
                 "placeholder": {"kind":"data","optional":true},
                 "portalContainer": {"kind":"data","optional":true},
@@ -259,6 +273,7 @@
                 "selectedOptions": {"kind":"data","optional":true},
                 "selectionsLabel": {"kind":"data","optional":true},
                 "size": {"kind":"data","optional":true,"values":["large","medium","small"]},
+                "submitOnEnter": {"kind":"data","optional":true},
                 "value": {"kind":"data","optional":true},
                 "zIndex": {"kind":"data","optional":true}
             }
@@ -270,6 +285,7 @@
                 "dialogLabel": {"kind":"data","optional":true},
                 "endDate": {"kind":"data","optional":true},
                 "formatDate": {"kind":"callback","optional":true},
+                "label": {"kind":"node","optional":true},
                 "mode": {"kind":"data","optional":true,"values":["date","range"]},
                 "monthNames": {"kind":"data","optional":true},
                 "nextMonthLabel": {"kind":"data","optional":true},
@@ -278,6 +294,7 @@
                 "placeholder": {"kind":"data","optional":true},
                 "portalContainer": {"kind":"data","optional":true},
                 "previousMonthLabel": {"kind":"data","optional":true},
+                "shortMonthNames": {"kind":"data","optional":true},
                 "startDate": {"kind":"data","optional":true},
                 "todayLabel": {"kind":"node","optional":true},
                 "value": {"kind":"data","optional":true},
@@ -294,7 +311,7 @@
                 "className": {"kind":"data","optional":true},
                 "isOpen": {"kind":"data","optional":true},
                 "leadingIcon": {"kind":"node","optional":true},
-                "padding": {"kind":"data","optional":true,"values":["compact","tight"]},
+                "padding": {"kind":"data","optional":true,"values":["compact","default","tight"]},
                 "size": {"kind":"data","optional":true,"values":["large","medium","small","x-large","x-small"]}
             }
         },
@@ -345,10 +362,13 @@
             "subpath": "components/empty-state",
             "props": {
                 "action": {"kind":"data","optional":true},
+                "actionSlot": {"kind":"node","optional":true},
                 "className": {"kind":"data","optional":true},
                 "description": {"kind":"node","optional":true},
+                "descriptionAs": {"kind":"data","optional":true,"values":["div","p"]},
                 "illustration": {"kind":"data","optional":true},
-                "title": {"kind":"node","optional":false}
+                "title": {"kind":"node","optional":false},
+                "titleLevel": {"kind":"data","optional":true}
             }
         },
         "ErrorMessage": {
@@ -510,6 +530,7 @@
                 "className": {"kind":"data","optional":true},
                 "collapsedReplyThreads": {"kind":"data","optional":true},
                 "jumpAriaLabel": {"kind":"data","optional":true},
+                "jumpButtonProps": {"kind":"data","optional":true},
                 "jumpLabel": {"kind":"node","optional":true},
                 "moreActionsLabel": {"kind":"data","optional":true},
                 "pluginActionsLabel": {"kind":"data","optional":true},
@@ -562,6 +583,7 @@
                 "footerType": {"kind":"data","optional":true,"values":["1-action","2-actions","2-actions-separated","pagination","spacer-large","spacer-small","stepped-progress"]},
                 "headerAction": {"kind":"node","optional":true},
                 "headerDivider": {"kind":"data","optional":true},
+                "headerLeading": {"kind":"node","optional":true},
                 "headerSlot": {"kind":"node","optional":true},
                 "hideTitle": {"kind":"data","optional":true},
                 "initialFocusRef": {"kind":"data","optional":true},
@@ -601,6 +623,7 @@
                 "headerAction": {"kind":"node","optional":true},
                 "headerSlot": {"kind":"node","optional":true},
                 "hideTitle": {"kind":"data","optional":true},
+                "leading": {"kind":"node","optional":true},
                 "onBack": {"kind":"callback","optional":true},
                 "onClose": {"kind":"callback","optional":true},
                 "showBackButton": {"kind":"data","optional":true},
@@ -670,6 +693,7 @@
                 "message": {"kind":"node","optional":true},
                 "messageTone": {"kind":"data","optional":true,"values":["error","info","success","warning"]},
                 "onRevealedChange": {"kind":"callback","optional":true},
+                "revealable": {"kind":"data","optional":true},
                 "revealButtonProps": {"kind":"data","optional":true},
                 "revealed": {"kind":"data","optional":true},
                 "showPasswordLabel": {"kind":"data","optional":true},
@@ -851,6 +875,7 @@
             "props": {
                 "actionActive": {"kind":"data","optional":true},
                 "actionLabel": {"kind":"node","optional":true},
+                "actions": {"kind":"node","optional":true},
                 "backLabel": {"kind":"data","optional":true},
                 "className": {"kind":"data","optional":true},
                 "closeLabel": {"kind":"data","optional":true},
@@ -863,8 +888,10 @@
                 "onClose": {"kind":"callback","optional":true},
                 "onExpand": {"kind":"callback","optional":true},
                 "onPopout": {"kind":"callback","optional":true},
+                "onSecondaryTitleClick": {"kind":"callback","optional":true},
                 "popoutLabel": {"kind":"data","optional":true},
                 "secondaryTitle": {"kind":"node","optional":true},
+                "secondaryTitleButtonProps": {"kind":"data","optional":true},
                 "tag": {"kind":"node","optional":true},
                 "tagType": {"kind":"data","optional":true,"values":["danger","default","info","info-dim","success","warning"]},
                 "title": {"kind":"node","optional":false}
@@ -929,9 +956,21 @@
                 "type": {"kind":"data","optional":true,"values":["danger","hint","info","success","warning"]}
             }
         },
+        "SegmentedControl": {
+            "subpath": "components/segmented-control",
+            "props": {
+                "className": {"kind":"data","optional":true},
+                "onChange": {"kind":"callback","optional":false},
+                "options": {"kind":"data","optional":false},
+                "role": {"kind":"data","optional":true,"values":["radiogroup","tablist"]},
+                "size": {"kind":"data","optional":true,"values":["medium","small"]},
+                "value": {"kind":"data","optional":false}
+            }
+        },
         "Select": {
             "subpath": "components/select",
             "props": {
+                "aria-describedby": {"kind":"data","optional":true},
                 "aria-label": {"kind":"data","optional":true},
                 "className": {"kind":"data","optional":true},
                 "defaultValue": {"kind":"data","optional":true},
@@ -942,11 +981,14 @@
                 "leadingIcon": {"kind":"node","optional":true},
                 "listboxLabel": {"kind":"data","optional":true},
                 "menuItemProps": {"kind":"data","optional":true},
+                "message": {"kind":"node","optional":true},
+                "messageTone": {"kind":"data","optional":true,"values":["error","info","success","warning"]},
                 "name": {"kind":"data","optional":true},
                 "onChange": {"kind":"callback","optional":true},
                 "options": {"kind":"data","optional":false},
                 "placeholder": {"kind":"data","optional":true},
                 "portalContainer": {"kind":"data","optional":true},
+                "required": {"kind":"data","optional":true},
                 "size": {"kind":"data","optional":true,"values":["large","medium","small"]},
                 "value": {"kind":"data","optional":true},
                 "zIndex": {"kind":"data","optional":true}
@@ -982,7 +1024,8 @@
             "subpath": "components/status-badge",
             "props": {
                 "className": {"kind":"data","optional":true},
-                "size": {"kind":"data","optional":true,"values":["large","medium","small","x-small","xx-small"]},
+                "label": {"kind":"data","optional":true},
+                "size": {"kind":"data","optional":true,"values":["large","medium","small","x-large","x-small","xx-small"]},
                 "status": {"kind":"data","optional":true,"values":["away","do-not-disturb","offline","online"]}
             }
         },
@@ -1141,6 +1184,8 @@
             "props": {
                 "arrow": {"kind":"data","optional":true,"values":["bottom","left","right","top"]},
                 "className": {"kind":"data","optional":true},
+                "emoji": {"kind":"data","optional":true},
+                "emojiSize": {"kind":"data","optional":true,"values":["inline","large"]},
                 "hint": {"kind":"node","optional":true},
                 "icon": {"kind":"node","optional":true},
                 "label": {"kind":"node","optional":false},
@@ -1154,11 +1199,17 @@
                 "className": {"kind":"data","optional":true},
                 "closeButtonProps": {"kind":"data","optional":true},
                 "closeLabel": {"kind":"data","optional":true},
+                "defaultOpen": {"kind":"data","optional":true},
                 "media": {"kind":"node","optional":true},
                 "onClose": {"kind":"callback","optional":true},
+                "onOpenChange": {"kind":"callback","optional":true},
+                "open": {"kind":"data","optional":true},
+                "openButtonProps": {"kind":"data","optional":true},
+                "openLabel": {"kind":"data","optional":true},
                 "pointerPosition": {"kind":"data","optional":true,"values":["bottom-center","bottom-left","bottom-right","left-center","none","right-center","top-center","top-left","top-right"]},
                 "primaryAction": {"kind":"data","optional":true},
                 "progress": {"kind":"data","optional":true},
+                "secondaryAction": {"kind":"data","optional":true},
                 "showPulsingDot": {"kind":"data","optional":true},
                 "title": {"kind":"node","optional":false}
             }
@@ -1177,11 +1228,12 @@
             "props": {
                 "alt": {"kind":"data","optional":false},
                 "className": {"kind":"data","optional":true},
-                "fallbackColor": {"kind":"data","optional":true,"values":["blue","cyan","green","neutral","orange","purple","red","yellow"]},
+                "fallbackColor": {"kind":"data","optional":true,"values":["blue","charcoal","cyan","green","indigo","neutral","orange","purple","red","teal","yellow"]},
                 "name": {"kind":"data","optional":true},
-                "size": {"kind":"data","optional":true,"values":["12","120","16","20","24","28","32","40","48","56","64","72","80","96"]},
+                "size": {"kind":"data","optional":true,"values":["12","120","128","16","20","24","28","32","36","40","48","50","56","64","72","80","96"]},
                 "src": {"kind":"data","optional":true},
-                "status": {"kind":"data","optional":true}
+                "status": {"kind":"data","optional":true,"values":["away","do-not-disturb","offline","online"]},
+                "statusLabel": {"kind":"data","optional":true}
             }
         },
         "UserAvatarGroup": {

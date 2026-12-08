@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
@@ -116,6 +117,25 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 	return p, nil
 }
 
+// activateTurnConversation restores the turn's conversation when it is
+// archived (ActivateConversation leaves an active one unchanged). Every entry
+// point that starts or resumes a turn on an existing conversation at the
+// user's request calls it at its commit point, once nothing can refuse the
+// turn any more, so a refused turn never un-archives, and the run continues on
+// the restored row.
+// Wakes never call it: they drop for an archived conversation instead.
+func (c *Conversations) activateTurnConversation(p *turnPolicy) error {
+	if p.conv == nil {
+		return nil
+	}
+	conv, err := c.convService.ActivateConversation(p.conv)
+	if err != nil {
+		return fmt.Errorf("failed to restore archived conversation: %w", err)
+	}
+	p.conv = conv
+	return nil
+}
+
 // setChannelRunTools derives tool availability for a channel run started by
 // initiator, posted by initiatingUser. An unknown initiator is treated as
 // unattended.
@@ -219,9 +239,9 @@ func (c *Conversations) turnAnalysisPost(req turnRequest) (*model.Post, error) {
 		if post != nil && post.Id == *conv.RootPostID {
 			return post, nil
 		}
-		analysisPost, err := c.getSourcePost(*conv.RootPostID)
+		analysisPost, err := c.getThreadRootPost(*conv.RootPostID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get analysis post: %w", err)
+			return nil, err
 		}
 		return analysisPost, nil
 	}
@@ -233,9 +253,9 @@ func (c *Conversations) turnAnalysisPost(req turnRequest) (*model.Post, error) {
 	if rootID == "" || req.channel.Type != model.ChannelTypeDirect {
 		return nil, nil
 	}
-	root, err := c.getSourcePost(rootID)
+	root, err := c.getThreadRootPost(rootID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get thread root: %w", err)
+		return nil, err
 	}
 	if !isAnalysisPost(root) {
 		return nil, nil
@@ -257,8 +277,25 @@ func turnThreadRootID(req turnRequest) string {
 	return ""
 }
 
+// getThreadRootPost loads a conversation's thread root post. A missing or
+// soft-deleted root returns conversation.ErrRootPostDeleted so callers treat
+// the deleted thread as gone rather than an analysis-source denial.
+func (c *Conversations) getThreadRootPost(rootID string) (*model.Post, error) {
+	root, err := c.mmClient.GetPost(rootID)
+	if mmapi.IsNotFound(err) {
+		return nil, fmt.Errorf("%w: %w", conversation.ErrRootPostDeleted, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get thread root: %w", err)
+	}
+	if root.DeleteAt != 0 {
+		return nil, conversation.ErrRootPostDeleted
+	}
+	return root, nil
+}
+
 // getSourcePost gets a post an analysis depends on. A post that no longer
-// exists is reported as ErrAnalysisSourceUnavailable.
+// exists or was deleted is reported as ErrAnalysisSourceUnavailable.
 func (c *Conversations) getSourcePost(postID string) (*model.Post, error) {
 	post, err := c.mmClient.GetPost(postID)
 	if mmapi.IsNotFound(err) {
@@ -266,6 +303,9 @@ func (c *Conversations) getSourcePost(postID string) (*model.Post, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if post.DeleteAt != 0 {
+		return nil, ErrAnalysisSourceUnavailable
 	}
 	return post, nil
 }

@@ -54,6 +54,7 @@ jest.mock('@/client', () => ({
     restoreAgentVersion: jest.fn(),
     deleteAgentVersions: jest.fn(),
     getProfilesByIds: jest.fn(),
+    getMySettingsAccess: jest.fn(),
 }));
 
 jest.mock('@/utils/agent_export', () => ({
@@ -352,7 +353,7 @@ function renderView(onBack = jest.fn()) {
     };
 }
 
-const serviceAccountFieldsBanner = /Access and MCP tool grants require a system administrator/;
+const serviceAccountFieldsBanner = /Access and MCP tool grants require a system administrator or read and write access to the Agents settings/;
 
 describe('AgentConfigView', () => {
     beforeEach(() => {
@@ -1233,6 +1234,33 @@ describe('AgentConfigView', () => {
         expect(screen.queryByText(serviceAccountFieldsBanner)).toBeNull();
         expect((screen.getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(false);
     });
+
+    // Read/write Agents settings delegates set the MCP servers' service account credentials, so the
+    // server lets them turn service account auth on and change grants while it is on, as admins do.
+    test.each([
+        {level: 'write', locked: false},
+        {level: 'none', locked: true},
+    ])('a non-admin with $level settings access has the service account grants locked=$locked', async ({level, locked}) => {
+        mockedUseCurrentUserHasSystemPermission.mockReturnValue(false);
+        const {getMySettingsAccess} = jest.requireMock('@/client') as {getMySettingsAccess: jest.Mock};
+        getMySettingsAccess.mockResolvedValue({level, manageOthersAgents: false});
+
+        render(
+            <IntlProvider locale='en'>
+                <AgentConfigView
+                    mode='edit'
+                    agent={{...savedAgent, id: 'agent_sa', name: 'saagent', displayName: 'SA Agent', useServiceAccountAuth: true}}
+                    services={services}
+                    onBack={jest.fn()}
+                    onSaved={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+
+        await waitFor(() => expect(getMySettingsAccess).toHaveBeenCalled());
+        await act(async () => {/* let the level arrive */});
+        expect(screen.queryByText(serviceAccountFieldsBanner) === null).toBe(!locked);
+    });
 });
 
 describe('AgentConfigView history and export', () => {
@@ -1909,7 +1937,7 @@ describe('AgentConfigView import from file', () => {
         expect((screen.getByLabelText('Username') as HTMLInputElement).value).toBe('releasehelper');
         expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Release Helper');
         expect((screen.getByLabelText('Custom instructions') as HTMLTextAreaElement).value).toBe('Imported instructions');
-        expect(mockGetUserMCPTools).toHaveBeenCalledWith({serviceAccount: false});
+        expect(mockGetUserMCPTools).toHaveBeenCalledWith({serviceAccount: false, agentConfig: true});
 
         fireEvent.click(screen.getByRole('button', {name: 'Save'}));
 
@@ -1936,7 +1964,7 @@ describe('AgentConfigView import from file', () => {
         await waitFor(() => expect((screen.getByLabelText('Custom instructions') as HTMLTextAreaElement).value).toBe('Imported instructions'));
         expect((screen.getByLabelText('Username') as HTMLInputElement).value).toBe('existingagent');
         expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Existing Agent');
-        expect(mockGetUserMCPTools).toHaveBeenCalledWith({agentId: 'agent_1', serviceAccount: false});
+        expect(mockGetUserMCPTools).toHaveBeenCalledWith({agentId: 'agent_1', serviceAccount: false, agentConfig: true});
         expect(mockUpdateAgent).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByRole('button', {name: 'Save'}));

@@ -278,6 +278,7 @@ const Bot = (props: Props) => {
                         vertexProjectID: selectedService.vertexProjectID || '',
                         vertexProjectNumber: selectedService.vertexProjectNumber || '',
                         vertexAuthCredentials: selectedService.vertexAuthCredentials || '',
+                        serviceID: selectedService.id,
                     },
                 );
                 setAvailableModels(data);
@@ -476,7 +477,7 @@ const Bot = (props: Props) => {
                                     <ReasoningConfigItem
                                         bot={props.bot}
                                         service={selectedService}
-                                        maxTokens={selectedService?.outputTokenLimit || 4096}
+                                        maxTokens={selectedService?.outputTokenLimit || 0}
                                         onChange={props.onChange}
                                     />
                                 </>

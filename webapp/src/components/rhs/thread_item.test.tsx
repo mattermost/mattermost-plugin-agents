@@ -19,11 +19,22 @@ jest.mock('react-intl', () => ({
 }));
 
 const renderItem = (props: Partial<React.ComponentProps<typeof ThreadItem>> = {}) => {
-    const handlers = {onClick: jest.fn(), startRename: jest.fn()};
+    const handlers = {onClick: jest.fn(), startRename: jest.fn(), startArchive: jest.fn()};
     render(
         <ThreadItem
             conversationId='c1'
-            chatActions={{startRename: handlers.startRename, renameTarget: null, submitRename: jest.fn(), closeRename: jest.fn()}}
+            chatActions={{
+                startRename: handlers.startRename,
+                renameTarget: null,
+                submitRename: jest.fn(),
+                closeRename: jest.fn(),
+                startArchive: handlers.startArchive,
+                archiveTarget: null,
+                archiving: false,
+                archiveFailed: false,
+                confirmArchive: jest.fn(),
+                closeArchive: jest.fn(),
+            }}
             onClick={handlers.onClick}
             title='Mattermost selling features overview'
             preview='Key selling points: self-hosted and air-gapped deployment'
@@ -38,6 +49,18 @@ const renderItem = (props: Partial<React.ComponentProps<typeof ThreadItem>> = {}
 };
 
 describe('ThreadItem', () => {
+    const formatText = jest.fn<string, [string]>();
+
+    beforeEach(() => {
+        formatText.mockReset();
+        formatText.mockImplementation((source) => `<p>${source}</p>`);
+        (window as any).PostUtils = {formatText};
+    });
+
+    afterEach(() => {
+        delete (window as any).PostUtils;
+    });
+
     test('shows the agent\'s avatar, the chat title and first message, and a meta line with the agent, time and replies', () => {
         renderItem();
 
@@ -78,6 +101,23 @@ describe('ThreadItem', () => {
         texts.forEach((text) => expect(screen.getAllByText(text)).toHaveLength(1));
     });
 
+    test('the list preview is the host-formatted text and the title stays as stored', () => {
+        formatText.mockReturnValue('<p><strong>Bold</strong> idea. See <a href="https://example.com/docs">the docs</a>.</p>');
+        renderItem({title: '**Keep title**', preview: '**Bold** idea. See [the docs](https://example.com/docs).'});
+
+        expect(screen.getByText('**Keep title**')).toBeTruthy();
+        expect(screen.getByText('Bold idea. See the docs.')).toBeTruthy();
+        expect(screen.queryByText(/https:\/\/example\.com/)).toBeNull();
+    });
+
+    test('an untitled chat is headed by the formatted preview once', () => {
+        formatText.mockReturnValue('<h2><strong>Status</strong></h2><p>All clear</p>');
+        renderItem({title: '  ', preview: '## **Status**\n\nAll clear'});
+
+        expect(screen.getAllByText('Status All clear')).toHaveLength(1);
+        expect(screen.getByRole('button', {name: 'Status All clear, Matty'})).toBeTruthy();
+    });
+
     test('opens the chat on click and from the keyboard', () => {
         const {onClick} = renderItem();
 
@@ -95,6 +135,17 @@ describe('ThreadItem', () => {
         fireEvent.click(await screen.findByRole('menuitem', {name: 'Rename chat'}));
 
         expect(startRename).toHaveBeenCalledWith({conversationId: 'c1', title: 'Mattermost selling features overview'});
+        expect(onClick).not.toHaveBeenCalled();
+    });
+
+    test('Archive chat in the actions menu starts archiving the chat', async () => {
+        const {onClick, startArchive} = renderItem();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Chat actions'}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: 'Archive chat'}));
+
+        expect(startArchive).toHaveBeenCalledTimes(1);
+        expect(startArchive.mock.calls[0][0]).toEqual({conversationId: 'c1', title: 'Mattermost selling features overview'});
         expect(onClick).not.toHaveBeenCalled();
     });
 });

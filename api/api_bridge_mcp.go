@@ -6,7 +6,9 @@ package api
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
@@ -17,9 +19,11 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-// externalServerRebuilder rebuilds the external MCP aggregate after plugin changes.
+// externalServerRebuilder rebuilds the external MCP aggregate after plugin
+// changes. The rebuild runs in the background: it calls back into the source
+// plugin, which may still be in OnActivate when it registers.
 type externalServerRebuilder interface {
-	RebuildExternalServer()
+	RequestRebuild()
 }
 
 func (a *API) resolveExternalServerRebuilder() externalServerRebuilder {
@@ -51,12 +55,12 @@ func (a *API) handleMCPRegister(c *gin.Context) {
 	}
 
 	var req struct {
-		PluginID       string           `json:"plugin_id"`
-		Name           string           `json:"name"`
-		Path           string           `json:"path"`
-		Enabled        *bool            `json:"enabled"`
-		ExposeExternal bool             `json:"expose_external"`
-		ToolConfigs    []mcp.ToolConfig `json:"tool_configs,omitempty"`
+		PluginID            string            `json:"plugin_id"`
+		Name                string            `json:"name"`
+		Path                string            `json:"path"`
+		Enabled             *bool             `json:"enabled"`
+		ExposeExternal      bool              `json:"expose_external"`
+		DefaultToolPolicies map[string]string `json:"default_tool_policies,omitempty"`
 	}
 	if err := c.BindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, bridgeclient.ErrorResponse{
@@ -65,19 +69,31 @@ func (a *API) handleMCPRegister(c *gin.Context) {
 		return
 	}
 
-	// Name and path are unvalidated caller text; clamp them. Whether tool
-	// configs were sent is recorded — never the configs themselves.
+	// Name and path are unvalidated caller text; clamp them. Whether default
+	// tool policies were sent is recorded — never the tool names or policies.
 	audit.AddParam(auditRec(c), "server_name", audit.TruncateID(req.Name))
 	audit.AddParam(auditRec(c), "path", audit.TruncateID(req.Path))
 	audit.AddParam(auditRec(c), "expose_external", req.ExposeExternal)
-	audit.AddParam(auditRec(c), "tool_configs_provided", req.ToolConfigs != nil)
+	audit.AddParam(auditRec(c), "default_tool_policies_provided", len(req.DefaultToolPolicies) > 0)
+
+	if err := validateDefaultToolPolicies(req.DefaultToolPolicies); err != nil {
+		c.JSON(http.StatusBadRequest, bridgeclient.ErrorResponse{
+			Error: err.Error(),
+		})
+		return
+	}
+
+	var defaultToolPolicies map[string]string
+	if len(req.DefaultToolPolicies) > 0 {
+		defaultToolPolicies = maps.Clone(req.DefaultToolPolicies)
+	}
 
 	cfg := mcp.PluginServerConfig{
-		PluginID:       trustedPluginID,
-		Name:           req.Name,
-		Path:           req.Path,
-		ExposeExternal: req.ExposeExternal,
-		ToolConfigs:    req.ToolConfigs,
+		PluginID:            trustedPluginID,
+		Name:                req.Name,
+		Path:                req.Path,
+		ExposeExternal:      req.ExposeExternal,
+		DefaultToolPolicies: defaultToolPolicies,
 	}
 	if req.Enabled != nil {
 		cfg.Enabled = *req.Enabled
@@ -119,14 +135,15 @@ func (a *API) handleMCPRegister(c *gin.Context) {
 	}
 
 	// Mint only when neither live nor persisted carried an ID. Persist when the
-	// config row is missing or ID-less so a live-only identity is written.
+	// config row is missing, ID-less, or the plugin's declared default tool
+	// policies changed so runtime policy checks across every HA node see them.
 	if cfg.ID == "" {
 		cfg.ID = model.NewId()
 	}
-	if !hasPersisted || persisted.ID == "" {
-		if err := a.persistPluginServerID(trustedPluginID, &cfg); err != nil {
+	if !hasPersisted || persisted.ID == "" || !maps.Equal(persisted.DefaultToolPolicies, cfg.DefaultToolPolicies) {
+		if err := a.persistPluginServerRegistration(trustedPluginID, &cfg); err != nil {
 			c.JSON(http.StatusInternalServerError, bridgeclient.ErrorResponse{
-				Error: fmt.Sprintf("failed to persist plugin server ID: %v", err),
+				Error: fmt.Sprintf("failed to persist plugin server registration: %v", err),
 			})
 			return
 		}
@@ -141,18 +158,31 @@ func (a *API) handleMCPRegister(c *gin.Context) {
 	newEffectiveExternal := cfg.Enabled && cfg.ExposeExternal
 	if prevEffectiveExternal || newEffectiveExternal {
 		if rb := a.resolveExternalServerRebuilder(); rb != nil {
-			rb.RebuildExternalServer()
+			rb.RequestRebuild()
 		}
 	}
 
 	c.Status(http.StatusOK)
 }
 
-// persistPluginServerID ensures cfg.MCP.PluginServers holds a stable ID for
-// pluginID. Only mints when the entry is missing or ID-less; concurrent
-// writers that already assigned an ID win (their ID is adopted onto
-// registration).
-func (a *API) persistPluginServerID(pluginID string, registration *mcp.PluginServerConfig) error {
+func validateDefaultToolPolicies(policies map[string]string) error {
+	for toolName, policy := range policies {
+		if strings.TrimSpace(toolName) == "" {
+			return errors.New("default_tool_policies contains an empty tool name")
+		}
+		if !config.IsValidMCPToolPolicy(policy) {
+			return fmt.Errorf("default_tool_policies has invalid policy %q for tool %q", policy, toolName)
+		}
+	}
+	return nil
+}
+
+// persistPluginServerRegistration ensures cfg.MCP.PluginServers holds a stable
+// ID and the plugin's latest DefaultToolPolicies for pluginID without
+// clobbering admin-owned fields (Enabled, ToolConfigs). Only mints when the
+// entry is missing or ID-less; concurrent writers that already assigned an ID
+// win (their ID is adopted onto registration).
+func (a *API) persistPluginServerRegistration(pluginID string, registration *mcp.PluginServerConfig) error {
 	if a.configStore == nil || registration == nil {
 		return nil
 	}
@@ -172,16 +202,18 @@ func (a *API) persistPluginServerID(pluginID string, registration *mcp.PluginSer
 			if cfg.MCP.PluginServers[i].ID == "" {
 				cfg.MCP.PluginServers[i].ID = id
 			}
+			cfg.MCP.PluginServers[i].DefaultToolPolicies = maps.Clone(registration.DefaultToolPolicies)
 			return *cfg, nil
 		}
 		cfg.MCP.PluginServers = append(cfg.MCP.PluginServers, config.PluginServerConfig{
-			ID:             id,
-			PluginID:       registration.PluginID,
-			Name:           registration.Name,
-			Path:           registration.Path,
-			Enabled:        registration.Enabled,
-			ExposeExternal: registration.ExposeExternal,
-			ToolConfigs:    registration.ToolConfigs,
+			ID:                  id,
+			PluginID:            registration.PluginID,
+			Name:                registration.Name,
+			Path:                registration.Path,
+			Enabled:             registration.Enabled,
+			ExposeExternal:      registration.ExposeExternal,
+			DefaultToolPolicies: maps.Clone(registration.DefaultToolPolicies),
+			ToolConfigs:         registration.ToolConfigs,
 		})
 		return *cfg, nil
 	})
@@ -198,11 +230,11 @@ func (a *API) persistPluginServerID(pluginID string, registration *mcp.PluginSer
 	if a.configUpdater != nil {
 		a.configUpdater.Update(&saved)
 	}
-	// Propagation is best-effort; the ID is already persisted, so a failed
-	// notification must not abort this registration.
+	// Propagation is best-effort; the registration is already persisted, so a
+	// failed notification must not abort this registration.
 	if a.clusterNotifier != nil {
 		if notifyErr := a.clusterNotifier.PublishConfigUpdate(); notifyErr != nil {
-			a.pluginAPI.Log.Warn("Failed to notify cluster of plugin-server ID", "error", notifyErr)
+			a.pluginAPI.Log.Warn("Failed to notify cluster of plugin-server registration", "error", notifyErr)
 		}
 	}
 	return nil
@@ -240,7 +272,7 @@ func (a *API) handleMCPUnregister(c *gin.Context) {
 
 	// Always rebuild on unregister so stale proxy tools disappear.
 	if rb := a.resolveExternalServerRebuilder(); rb != nil {
-		rb.RebuildExternalServer()
+		rb.RequestRebuild()
 	}
 
 	c.Status(http.StatusOK)

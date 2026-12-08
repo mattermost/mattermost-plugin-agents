@@ -22,6 +22,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
+	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/files"
@@ -63,6 +64,8 @@ type Plugin struct {
 	indexerService       *indexer.Indexer
 	conversationsService *conversations.Conversations
 	mcpClientManager     *mcp.ClientManager
+	mcpHandlers          *mcpserver.PluginMCPHandlers
+	mcpLifecycle         *pluginMCPLifecycle
 	streamingService     streaming.Service
 	streamService        *streaming.MMPostStreamService
 	recoveryMu           sync.Mutex
@@ -75,7 +78,8 @@ type Plugin struct {
 	autoreplyService     channelAutoReplyRefresher
 	configMigrated       bool
 
-	accessChecker *accesscontrol.Checker
+	accessChecker    *accesscontrol.Checker
+	dictationService *dictation.Service
 
 	// licenseChangeListeners re-apply license-dependent runtime state (active
 	// agents, embedding search, MCP connections) when the server license
@@ -547,6 +551,7 @@ func (p *Plugin) OnActivate() error {
 	)
 
 	convService := conversation.NewService(p.store, prompts, mmClient, bots)
+	convService.SetPostBatchGetter(dbClient)
 	conversationsService.SetConversationService(convService)
 	conversationsService.SetAutoReplySettings(autoreplyService)
 
@@ -599,7 +604,7 @@ func (p *Plugin) OnActivate() error {
 	} else {
 		mcpHandlers = handlers
 		pluginAPI.Log.Info("Embedded MCP server handlers initialized successfully")
-		p.licenseChangeListeners = append(p.licenseChangeListeners, handlers.RebuildExternalServer)
+		p.licenseChangeListeners = append(p.licenseChangeListeners, handlers.RequestRebuild)
 	}
 
 	customPromptsStore := customprompts.NewStore(dbClient)
@@ -644,6 +649,9 @@ func (p *Plugin) OnActivate() error {
 
 	apiService.SetConversationService(convService)
 
+	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)
+	apiService.SetDictationService(p.dictationService)
+
 	// Apply OpenTelemetry config now and re-apply on every config change so
 	// admins don't need to restart the plugin to switch modes.
 	p.applyTelemetryConfig()
@@ -655,10 +663,20 @@ func (p *Plugin) OnActivate() error {
 	p.indexerService = indexerService
 	p.conversationsService = conversationsService
 	p.mcpClientManager = mcpClientManager
+	p.mcpHandlers = mcpHandlers
 	p.streamingService = streamingService
 	p.streamService = streamingService
 
 	p.startStreamRecovery()
+
+	var rebuilder externalMCPRebuilder
+	if mcpHandlers != nil {
+		rebuilder = mcpHandlers
+	}
+	p.mcpLifecycle = newPluginMCPLifecycle(mcpClientManager, rebuilder, &pluginAPI.Log)
+	p.licenseChangeListeners = append(p.licenseChangeListeners, p.mcpLifecycle.reconcileKnown)
+	p.mcpLifecycle.reconcileKnown()
+	p.mcpLifecycle.watchStoppedPlugins(stoppedPluginCheckInterval)
 
 	return nil
 }
@@ -682,8 +700,14 @@ func (p *Plugin) OnDeactivate() error {
 	if p.bots != nil {
 		p.bots.ShutdownServiceLLMs()
 	}
+	if p.dictationService != nil {
+		p.dictationService.Shutdown()
+	}
 
-	// Clean up MCP client manager if it exists
+	p.mcpLifecycle.close()
+	if p.mcpHandlers != nil {
+		p.mcpHandlers.Close()
+	}
 	p.mcpClientManager.Close()
 
 	return nil
@@ -828,11 +852,12 @@ func (p *Plugin) MessageHasBeenDeleted(c *plugin.Context, post *model.Post) {
 			p.pluginAPI.Log.Error("Failed to delete post from vector database", "error", err)
 		}
 	}
-	if p.conversationsService != nil {
-		if err := p.conversationsService.DeleteConversationsForDeletedPost(post); err != nil {
-			p.pluginAPI.Log.Error("Failed to soft-delete conversations for deleted post", "error", err, "post_id", post.Id)
-		}
-	}
+	// Conversations of a deleted root post are left as they are: DeleteAt on
+	// LLM_Conversations means "archived by its owner", and every read, restore
+	// and list path hides a conversation whose root post is deleted
+	// (conversation.CheckRootPost). Keeping the rows mirrors Mattermost's own
+	// soft delete of posts, which keeps their content for compliance export
+	// and data retention to remove.
 }
 
 func (p *Plugin) RunDataRetention(nowTime, batchSize int64) (int64, error) {

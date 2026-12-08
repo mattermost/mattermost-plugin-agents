@@ -472,9 +472,25 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	// rather than waiting for the countdown to run out.
 	c.notifyConversationUpdated(job.ConversationID, post.ChannelId, job.RequesterUserID)
 
-	conv, err := c.convService.GetConversation(job.ConversationID)
+	conv, err := c.convService.GetConversationIncludingArchived(job.ConversationID)
 	if err != nil {
 		return c.dropIfMissing("conversation", err, "conversation_id", job.ConversationID)
+	}
+	// A wake never restores an archived conversation. Archiving is the
+	// owner's choice, and only the owner's own action (a reply, regenerate,
+	// or tool decision) brings a conversation back, so a wait that is still
+	// pending when the conversation is archived, whether it was scheduled
+	// before or after the archive, is dropped when it fires instead of
+	// reviving the chat unattended.
+	if conv.DeleteAt != 0 {
+		return c.dropWake("conversation archived", nil, "conversation_id", conv.ID)
+	}
+
+	if err = conversation.CheckRootPost(c.mmClient, conv); err != nil {
+		if errors.Is(err, conversation.ErrRootPostDeleted) {
+			return c.dropWake("root post deleted", nil, "conversation_id", conv.ID)
+		}
+		return err
 	}
 
 	turns, err := c.convService.GetTurns(conv.ID)
@@ -506,6 +522,8 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: user, channel: channel, conv: conv, post: post})
 	_, isLicenseErr := errors.AsType[*enterprise.LicenseError](err)
 	switch {
+	case errors.Is(err, conversation.ErrRootPostDeleted):
+		return c.dropWake("root post deleted", nil, "conversation_id", conv.ID)
 	case errors.Is(err, bots.ErrUsageRestriction), errors.Is(err, ErrAnalysisSourceUnavailable), isLicenseErr:
 		return c.dropWake("turn not allowed", err, "user_id", user.Id, "bot_id", bot.GetMMBot().UserId, "channel_id", channel.Id)
 	case err != nil:

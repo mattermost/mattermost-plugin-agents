@@ -92,7 +92,16 @@ export const compassCoverage: Record<string, CompassCoverage> = {
     EmptyState: {
         status: 'mapped',
         openui: ['Empty'],
-        props: {title: 'arg', description: 'arg', illustration: 'slot', action: 'interactive', className: 'styling'},
+        props: {
+            title: 'arg',
+            description: 'arg',
+            illustration: 'slot',
+            action: 'interactive',
+            actionSlot: 'slot',
+            descriptionAs: 'default',
+            titleLevel: 'default',
+            className: 'styling',
+        },
     },
     FieldMessage: {
         status: 'mapped',
@@ -204,6 +213,7 @@ export const compassCoverage: Record<string, CompassCoverage> = {
     PasswordInput: excluded('interactive'),
     Radio: excluded('interactive'),
     SearchInput: excluded('interactive'),
+    SegmentedControl: excluded('interactive'),
     Select: excluded('interactive'),
     Switch: excluded('interactive'),
     TextArea: excluded('interactive'),

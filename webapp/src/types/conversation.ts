@@ -28,6 +28,7 @@ export const StatusRejected = 'rejected' as const;
 export const StatusError = 'error' as const;
 export const StatusSuccess = 'success' as const;
 export const StatusAutoApproved = 'auto_approved' as const;
+export const StatusInterrupted = 'interrupted' as const;
 
 export type ToolCallStatus =
     | typeof StatusPending
@@ -35,7 +36,8 @@ export type ToolCallStatus =
     | typeof StatusRejected
     | typeof StatusError
     | typeof StatusSuccess
-    | typeof StatusAutoApproved;
+    | typeof StatusAutoApproved
+    | typeof StatusInterrupted;
 
 export interface Citation {
     type: string;
@@ -81,6 +83,9 @@ export interface ServerToolUse {
     command?: string;
     output?: string;
     error_code?: string;
+
+    // Reported after the text it informed (Gemini grounding); belongs above that text.
+    retroactive?: boolean;
 }
 
 export interface ContentBlock {
@@ -143,6 +148,10 @@ export interface Turn {
 
     // Lifecycle state; 'streaming' while the response is still being generated.
     status?: 'streaming' | 'complete' | 'interrupted';
+
+    // Post whose run wrote this tool-round turn. A streaming anchor sits
+    // before its run's tool rounds, so they are matched by this ID.
+    run_post_id?: string;
 }
 
 // ActiveWait describes a pending wait_for_async_work pause in the

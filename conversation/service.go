@@ -25,8 +25,19 @@ type Store interface {
 	CreateConversation(conv *store.Conversation) error
 	// GetConversation retrieves a conversation by ID. Returns an error if not found.
 	GetConversation(id string) (*store.Conversation, error)
+	// GetConversationIncludingArchived retrieves a conversation by ID whether
+	// or not it is archived.
+	GetConversationIncludingArchived(id string) (*store.Conversation, error)
 	GetConversationByThreadBotUser(rootPostID, botID, userID string) (*store.Conversation, error)
-	// RenameConversation sets the title of a non-deleted conversation,
+	// GetLatestConversationByThreadBotUser returns the tuple's active
+	// conversation, else its most recently archived one, without writing.
+	GetLatestConversationByThreadBotUser(rootPostID, botID, userID string) (*store.Conversation, error)
+	// RestoreConversation un-archives the conversation. Returns
+	// store.ErrConversationNotFound when it is not archived (or missing) and
+	// store.ErrConversationConflict when another active conversation owns its
+	// thread.
+	RestoreConversation(id string, archivedAt int64) (*store.Conversation, error)
+	// RenameConversation sets the title of an active conversation,
 	// reporting whether one was changed.
 	RenameConversation(id, title string) (bool, error)
 	// SetConversationTitleIfUnset sets a generated title only while the
@@ -47,6 +58,16 @@ type Store interface {
 	// CompareAndSwapTurnContent replaces a turn's content only while it still
 	// equals expected, and reports whether it did.
 	CompareAndSwapTurnContent(id string, expected, content json.RawMessage) (bool, error)
+	// CompareAndSwapTurnContentAndStatus replaces a turn's content and status
+	// only while both still equal the expected values, bumps UpdatedAt, and
+	// reports whether it did.
+	CompareAndSwapTurnContentAndStatus(id string, expectedContent json.RawMessage, expectedStatus string, content json.RawMessage, status string) (bool, error)
+	// TouchStreamingTurn bumps a streaming turn's UpdatedAt without changing
+	// its content, and reports whether the turn is still streaming.
+	TouchStreamingTurn(id string) (bool, error)
+	// TransitionTurnStatus moves a turn from one status to another and
+	// reports whether it did.
+	TransitionTurnStatus(id, from, to string) (bool, error)
 	UpdateTurnTokens(id string, tokensIn, tokensOut int64) error
 	// UpdateTurnPostID sets or clears the PostID on a turn.
 	UpdateTurnPostID(id string, postID *string) error
@@ -78,10 +99,11 @@ type BotLookup interface {
 // Service manages conversation entities: creation, continuation,
 // CompletionRequest building, turn writing, and title generation.
 type Service struct {
-	store    Store
-	prompts  *llm.Prompts
-	mmClient mmapi.Client
-	bots     BotLookup
+	store      Store
+	prompts    *llm.Prompts
+	mmClient   mmapi.Client
+	bots       BotLookup
+	batchPosts PostBatchGetter
 }
 
 // NewService creates a new conversation Service.
@@ -97,6 +119,13 @@ func NewService(
 		mmClient: mmClient,
 		bots:     bots,
 	}
+}
+
+// SetPostBatchGetter configures a batched SQL post fetcher (in production,
+// *mmapi.DBClient) so anchored-post reconciliation runs in one query per
+// request instead of one GetPost RPC per turn.
+func (s *Service) SetPostBatchGetter(b PostBatchGetter) {
+	s.batchPosts = b
 }
 
 // CreateConversationParams contains parameters for creating a new conversation.
@@ -168,19 +197,151 @@ func (s *Service) CreateConversation(params CreateConversationParams) (*CreateCo
 	}, nil
 }
 
-// GetConversation retrieves a conversation by ID. Returns an error if not found.
+// ErrConversationArchived is returned when an archived conversation cannot be
+// continued because another active conversation now owns its thread.
+var ErrConversationArchived = errors.New("conversation is archived")
+
+// ErrRootPostDeleted is returned for a conversation whose root post was
+// deleted or no longer exists.
+var ErrRootPostDeleted = errors.New("conversation root post was deleted")
+
+// PostGetter looks up a Mattermost post. mmapi.Client and pluginapi's
+// PostService both satisfy it.
+type PostGetter interface {
+	GetPost(postID string) (*model.Post, error)
+}
+
+// CheckRootPost returns ErrRootPostDeleted when conv's root post was deleted
+// (or permanently removed), nil when the post exists or conv has no root
+// post, and the lookup error for any other failure, so callers fail closed.
+//
+// Deleting a root post does not change its conversation row: DeleteAt on
+// LLM_Conversations means "archived by its owner", like DeleteAt on a
+// Mattermost channel. Every path that serves, restores, or replays a
+// conversation by ID calls this so that content of a deleted thread, for
+// example one a moderator removed because it leaked a secret, stays
+// unreachable whether or not the conversation was archived. Turn paths
+// (reply, regenerate, tool decisions, wakes) act on a post of the thread,
+// which Mattermost deletes together with its root, so their own post lookup
+// already refuses them; restoring an archived conversation checks here too.
+func CheckRootPost(posts PostGetter, conv *store.Conversation) error {
+	if conv.RootPostID == nil || *conv.RootPostID == "" {
+		return nil
+	}
+	if posts == nil {
+		return errors.New("failed to get conversation root post: post client is not configured")
+	}
+	post, err := posts.GetPost(*conv.RootPostID)
+	if mmapi.IsNotFound(err) {
+		return ErrRootPostDeleted
+	}
+	if err != nil {
+		return fmt.Errorf("failed to get conversation root post: %w", err)
+	}
+	if post.DeleteAt != 0 {
+		return ErrRootPostDeleted
+	}
+	return nil
+}
+
+// GetConversation retrieves an active conversation by ID. Returns
+// store.ErrConversationNotFound when it is missing or archived.
 func (s *Service) GetConversation(id string) (*store.Conversation, error) {
 	return s.store.GetConversation(id)
 }
 
+// GetConversationIncludingArchived retrieves a conversation by ID whether or
+// not it is archived. Archiving keeps the conversation's Mattermost posts, so
+// every path that serves or acts on one of those posts looks it up this way;
+// callers that start or resume a turn then call ActivateConversation.
+func (s *Service) GetConversationIncludingArchived(id string) (*store.Conversation, error) {
+	return s.store.GetConversationIncludingArchived(id)
+}
+
 // GetConversationByThread returns the conversation rooted at rootPostID for
-// the bot and user, or nil when the thread has none.
+// the bot and user, archived or not, or nil when the thread has none. It
+// never writes: a turn that passes its gates restores the conversation via
+// GetOrCreateConversation or ActivateConversation.
 func (s *Service) GetConversationByThread(rootPostID, botID, userID string) (*store.Conversation, error) {
-	conv, err := s.store.GetConversationByThreadBotUser(rootPostID, botID, userID)
+	conv, err := s.store.GetLatestConversationByThreadBotUser(rootPostID, botID, userID)
 	if errors.Is(err, store.ErrConversationNotFound) {
 		return nil, nil
 	}
 	return conv, err
+}
+
+// ActivateConversation returns conv restored to active when it is archived,
+// and conv unchanged otherwise. Every entry point that starts or resumes a
+// turn on an existing conversation calls it once the turn is accepted, so a
+// refused turn never un-archives. The restore is conditional on the row still
+// being archived, so concurrent callers write at most once. Returns
+// ErrConversationArchived when another active conversation owns the thread or
+// the conversation was archived again concurrently.
+//
+// A conversation whose root post was deleted is never restored: it returns
+// ErrRootPostDeleted (see CheckRootPost).
+func (s *Service) ActivateConversation(conv *store.Conversation) (*store.Conversation, error) {
+	if conv.DeleteAt == 0 {
+		return conv, nil
+	}
+	if err := CheckRootPost(s.mmClient, conv); err != nil {
+		return nil, err
+	}
+	restored, err := s.store.RestoreConversation(conv.ID, conv.DeleteAt)
+	switch {
+	case err == nil:
+		return restored, nil
+	case errors.Is(err, store.ErrConversationConflict):
+		return nil, fmt.Errorf("%w: another conversation is active in its thread", ErrConversationArchived)
+	case errors.Is(err, store.ErrConversationNotFound):
+		// A concurrent caller restored it first.
+		active, getErr := s.store.GetConversation(conv.ID)
+		if errors.Is(getErr, store.ErrConversationNotFound) {
+			return nil, ErrConversationArchived
+		}
+		return active, getErr
+	default:
+		return nil, fmt.Errorf("failed to restore conversation: %w", err)
+	}
+}
+
+// maxActivateAttempts bounds how often a reply re-reads a thread whose
+// conversation keeps being restored and archived underneath it.
+const maxActivateAttempts = 3
+
+// findThreadConversation returns the active conversation for the thread, bot,
+// and user. A user-archived conversation is restored rather than replaced, so
+// a reply in an archived thread continues it with its history instead of
+// silently starting a new conversation. Returns store.ErrConversationNotFound
+// when the thread has no conversation at all.
+func (s *Service) findThreadConversation(rootPostID, botID, userID string) (*store.Conversation, error) {
+	for range maxActivateAttempts {
+		conv, err := s.store.GetLatestConversationByThreadBotUser(rootPostID, botID, userID)
+		if err != nil {
+			return nil, err
+		}
+		active, err := s.ActivateConversation(conv)
+		if errors.Is(err, ErrConversationArchived) {
+			// Another conversation became active first, or this one was
+			// restored and archived again since it was read: re-read.
+			active, err = s.store.GetConversationByThreadBotUser(rootPostID, botID, userID)
+			if errors.Is(err, store.ErrConversationNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err = CheckRootPost(s.mmClient, active); err != nil {
+				return nil, err
+			}
+			return active, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return active, nil
+	}
+	return nil, ErrConversationArchived
 }
 
 // GetTurns returns all turns for a conversation, ordered by sequence.
@@ -300,6 +461,24 @@ func (s *Service) CompareAndSwapTurnContent(turnID string, expected, content jso
 	return s.store.CompareAndSwapTurnContent(turnID, expected, content)
 }
 
+// CompareAndSwapTurnContentAndStatus replaces a turn's content and status only
+// while both still equal the expected values, and reports whether it did.
+func (s *Service) CompareAndSwapTurnContentAndStatus(turnID string, expectedContent json.RawMessage, expectedStatus string, content json.RawMessage, status string) (bool, error) {
+	return s.store.CompareAndSwapTurnContentAndStatus(turnID, expectedContent, expectedStatus, content, status)
+}
+
+// TouchStreamingTurn bumps a streaming turn's heartbeat without changing its
+// content, and reports whether the turn is still streaming.
+func (s *Service) TouchStreamingTurn(turnID string) (bool, error) {
+	return s.store.TouchStreamingTurn(turnID)
+}
+
+// TransitionTurnStatus moves a turn from one status to another and reports
+// whether it did.
+func (s *Service) TransitionTurnStatus(turnID, from, to string) (bool, error) {
+	return s.store.TransitionTurnStatus(turnID, from, to)
+}
+
 // CreateTurnAutoSequence persists a new turn, atomically assigning the next sequence number.
 func (s *Service) CreateTurnAutoSequence(turn *store.Turn) error {
 	return s.store.CreateTurnAutoSequence(turn)
@@ -312,10 +491,41 @@ func (s *Service) DeleteResponseTurns(conversationID, postID string) error {
 	return s.store.DeleteResponseTurns(conversationID, postID)
 }
 
+// CheckInitiatingPostLive verifies that the real user turn preceding postID's
+// assistant anchor still has a live Mattermost post when it is post-anchored.
+// Returns ErrInitiatingPostDeleted if the post was deleted or is no longer in
+// the conversation's channel, or the lookup error on failure.
+func (s *Service) CheckInitiatingPostLive(conv *store.Conversation, postID string) error {
+	userTurn, err := s.GetInitiatingUserTurn(conv.ID, postID)
+	if err != nil {
+		return err
+	}
+	if userTurn == nil || userTurn.PostID == nil || *userTurn.PostID == "" {
+		return nil
+	}
+	anchored, err := resolveAnchoredPostIDs(conv, []string{*userTurn.PostID}, s.batchPosts, s.mmClient)
+	if err != nil {
+		return err
+	}
+	if anchor, known := anchored.Get(*userTurn.PostID); known && !anchor.Live {
+		return ErrInitiatingPostDeleted
+	}
+	return nil
+}
+
 // BuildRegenerateRequest builds the request that regenerates postID's
 // response from the turns before it, then scrubs that prior response so the
-// new stream runs like a first one.
+// new stream runs like a first one. If the user post that initiated the
+// response was deleted, it returns ErrInitiatingPostDeleted without scrubbing.
 func (s *Service) BuildRegenerateRequest(conv *store.Conversation, context *llm.Context, postID string, opts BuildOptions) (*llm.CompletionRequest, error) {
+	// Check root and initiating-post liveness before DeleteResponseTurns so a
+	// deleted post or failed lookup leaves the saved response turns intact.
+	if err := CheckRootPost(s.mmClient, conv); err != nil {
+		return nil, err
+	}
+	if err := s.CheckInitiatingPostLive(conv, postID); err != nil {
+		return nil, err
+	}
 	// Build before scrubbing: ExcludeAfterPostID needs the anchor.
 	opts.ExcludeAfterPostID = postID
 	req, err := s.BuildCompletionRequest(conv, context, opts)
@@ -376,7 +586,14 @@ type GetOrCreateResult struct {
 // GetOrCreateConversation looks up an existing conversation by (RootPostID, BotID),
 // or creates a new one if none exists.
 func (s *Service) GetOrCreateConversation(params GetOrCreateParams) (*GetOrCreateResult, error) {
-	existing, err := s.store.GetConversationByThreadBotUser(params.RootPostID, params.BotID, params.UserID)
+	if params.RootPostID != "" {
+		rootPostID := params.RootPostID
+		if err := CheckRootPost(s.mmClient, &store.Conversation{RootPostID: &rootPostID}); err != nil {
+			return nil, err
+		}
+	}
+
+	existing, err := s.findThreadConversation(params.RootPostID, params.BotID, params.UserID)
 	if err != nil && !errors.Is(err, store.ErrConversationNotFound) {
 		return nil, fmt.Errorf("failed to look up conversation: %w", err)
 	}
@@ -417,6 +634,9 @@ func (s *Service) GetOrCreateConversation(params GetOrCreateParams) (*GetOrCreat
 		}
 		if raceConv == nil {
 			return nil, fmt.Errorf("conversation vanished after conflict")
+		}
+		if err = CheckRootPost(s.mmClient, raceConv); err != nil {
+			return nil, err
 		}
 		turnID, appendErr := s.appendUserTurn(raceConv.ID, params.UserMessage, params.UserPostID, params.FileIDs, params.SessionID)
 		if appendErr != nil {
@@ -511,6 +731,10 @@ type BuildOptions struct {
 	// requests it is omitted from the rendered thread unless it is already a
 	// turn: a fresh placeholder is empty and not yet part of the conversation.
 	ResponsePostID string
+
+	// PostBatchGetter, when set, fetches all anchored posts in one SQL query
+	// instead of one GetPost RPC per turn.
+	PostBatchGetter PostBatchGetter
 }
 
 func firstBuildOptions(opts []BuildOptions) BuildOptions {
@@ -532,8 +756,12 @@ func (s *Service) BuildCompletionRequest(
 	if err != nil {
 		return nil, fmt.Errorf("failed to get turns: %w", err)
 	}
+	buildOpts := firstBuildOptions(opts)
+	if buildOpts.PostBatchGetter == nil {
+		buildOpts.PostBatchGetter = s.batchPosts
+	}
 	enableVision, maxFileSize := s.attachmentConfigForBot(conv.BotID)
-	return AssembleRequest(conv, turns, context, s.mmClient, enableVision, maxFileSize, opts...)
+	return AssembleRequest(conv, turns, context, s.mmClient, enableVision, maxFileSize, buildOpts)
 }
 
 // AssembleRequest builds the CompletionRequest from already-loaded turns and
@@ -574,19 +802,44 @@ func AssembleRequest(
 						break
 					}
 				}
-				turns = turns[:truncateAt]
+				// A scrub keeps calls whose outcome is unknown as history, so the
+				// request replays those, and the whole run when the anchor itself
+				// holds them (the scrub that follows this build keeps them too).
+				carryRun := hasInterruptedToolCall(turns[anchorIdx])
+				kept := turns[:truncateAt:truncateAt]
+				for _, turn := range turns[truncateAt : anchorIdx+1] {
+					isAnchor := turn.PostID != nil && *turn.PostID == excludeID
+					switch {
+					case carryRun && (turn.RunPostID == nil || *turn.RunPostID == excludeID):
+						kept = append(kept, turn)
+					case !isAnchor && turn.PostID == nil && hasInterruptedToolCall(turn):
+						kept = append(kept, turn)
+					}
+				}
+				turns = kept
 			}
 		}
 	}
+	turnsForActivity := turns
 	turns = ExcludeStreamingTurns(turns)
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
 	}
 
-	mmClient = mmapi.WithFilePolicy(mmClient, firstBuildOptions(opts).SessionID)
+	buildOpts := firstBuildOptions(opts)
+	mmClient = mmapi.WithFilePolicy(mmClient, buildOpts.SessionID)
 
-	posts := make([]llm.Post, 0, len(turns)+1)
+	// Resolve anchored posts against turnsForActivity (before ExcludeStreamingTurns)
+	// so deleted streaming replies are detected as dead and excluded from activity.
+	anchored, err := ResolveAnchoredPosts(conv, turnsForActivity, buildOpts.PostBatchGetter, mmClient)
+	if err != nil {
+		return nil, err
+	}
+
+	approvalSnap := newApprovalSnapshot(turnsForActivity)
+
+	posts := make([]llm.Post, 0, len(turns)+2)
 
 	// System prompt is always first.
 	posts = append(posts, llm.Post{
@@ -595,26 +848,46 @@ func AssembleRequest(
 	})
 
 	conversionOpts := PostConversionOptions{
-		RedactUnshared: redactUnshared,
-		MMClient:       mmClient,
-		UserID:         conv.UserID,
-		EnableVision:   enableVision,
-		MaxFileSize:    maxFileSize,
+		RedactUnshared:             redactUnshared,
+		MMClient:                   mmClient,
+		UserID:                     conv.UserID,
+		EnableVision:               enableVision,
+		MaxFileSize:                maxFileSize,
+		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(approvalSnap, anchored),
 	}
 	if context != nil {
 		conversionOpts.ToolStore = context.Tools
 	}
-	turnPosts, err := turnsToLLMPosts(turns, conversionOpts)
+	agentUsername := botUsernameFromContext(context)
+	turnPosts, err := turnsToLLMPosts(turns, conversionOpts, agentUsername, anchored)
 	if err != nil {
 		return nil, err
 	}
 	posts = append(posts, turnPosts...)
+
+	ownActivity := collectOwnActivity(
+		conv,
+		approvalSnap,
+		anchored,
+		nil,
+		excludeActivityPostIDs(buildOpts),
+		agentUsername,
+		makeUsernameResolver(context, mmClient),
+	)
+	posts = insertActivityNote(posts, formatActivityEntries(ownActivity))
 
 	return &llm.CompletionRequest{
 		Posts:     posts,
 		Context:   context,
 		Operation: conv.Operation,
 	}, nil
+}
+
+func botUsernameFromContext(ctx *llm.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	return ctx.BotUsername
 }
 
 // attachmentConfigForBot returns the bot's EnableVision and MaxFileSize.
@@ -642,13 +915,17 @@ const MissingToolResultContent = "No result: this tool call was not executed."
 func turnsToLLMPosts(
 	turns []store.Turn,
 	conversionOpts PostConversionOptions,
+	agentUsername string,
+	anchored *AnchoredPosts,
 ) ([]llm.Post, error) {
 	blocksByTurn := make([][]ContentBlock, len(turns))
+	editedToBlank := make([]bool, len(turns))
 	for i, turn := range turns {
 		blocks, err := UnmarshalBlocks(turn.Content)
 		if err != nil {
 			return nil, fmt.Errorf("failed to unmarshal turn %s content: %w", turn.ID, err)
 		}
+		blocks, editedToBlank[i] = ReconcileTurnForLLM(turn, blocks, agentUsername, anchored)
 		blocksByTurn[i] = blocks
 	}
 	pairToolResults(turns, blocksByTurn)
@@ -659,6 +936,9 @@ func turnsToLLMPosts(
 			continue
 		}
 		post := BlocksToPost(blocksByTurn[i], turn.Role, conversionOpts)
+		if editedToBlank[i] && turn.Role == "user" && strings.TrimSpace(post.Message) == "" && len(post.Files) == 0 {
+			post.Message = EmptyEditedPostPlaceholder
+		}
 		if turn.Role == "assistant" {
 			// Anthropic signed thinking must be replayed byte-for-byte. Our stored
 			// content blocks intentionally normalize assistant output (merge text
@@ -719,7 +999,7 @@ func pairToolResults(turns []store.Turn, blocksByTurn [][]ContentBlock) {
 				continue
 			}
 			// BlocksToPost replays these as NotExecutedToolResult.
-			if b.Status == StatusPending || b.Status == StatusAccepted {
+			if b.Status == StatusPending || b.Status == StatusAccepted || b.Status == StatusInterrupted {
 				continue
 			}
 			content := MissingToolResultContent
@@ -890,7 +1170,8 @@ func (s *Service) writeToolRound(conversationID string, tt toolrunner.ToolTurn, 
 }
 
 // WebsocketEventConversationUpdated is published to a conversation's owner
-// when its title changes (webapp: custom_mattermost-ai_conversation_updated).
+// when its title changes or it is archived (webapp:
+// custom_mattermost-ai_conversation_updated).
 const WebsocketEventConversationUpdated = "conversation_updated"
 
 // PublishConversationTitleUpdated tells only the conversation's owner its new title.
@@ -900,6 +1181,19 @@ func PublishConversationTitleUpdated(client mmapi.Client, conv *store.Conversati
 		map[string]any{
 			"conversation_id": conv.ID,
 			"title":           title,
+		},
+		&model.WebsocketBroadcast{UserId: conv.UserID},
+	)
+}
+
+// PublishConversationArchived tells only the conversation's owner that it was
+// archived, so every open view drops it from its thread list.
+func PublishConversationArchived(client mmapi.Client, conv *store.Conversation) {
+	client.PublishWebSocketEvent(
+		WebsocketEventConversationUpdated,
+		map[string]any{
+			"conversation_id": conv.ID,
+			"archived":        true,
 		},
 		&model.WebsocketBroadcast{UserId: conv.UserID},
 	)
@@ -964,13 +1258,15 @@ func (s *Service) GenerateTitle(
 	return nil
 }
 
-// floatingRun is a post-less user turn and the post-less turns that follow it.
-// It has no thread position of its own, so it is rendered before the first
-// thread post created after it, and never after the post-linked turn that
-// follows it in the conversation (beforePostID).
+// floatingRun is a post-less user turn (or a post-linked turn whose post is
+// absent from the live thread) and the turns that follow it. It has no thread
+// position of its own, so it is rendered after afterPostID (when set) and
+// before the first thread post created after it, and never after the
+// post-linked turn that follows it in the conversation (beforePostID).
 type floatingRun struct {
 	turns        []store.Turn
 	createdAt    int64
+	afterPostID  string
 	beforePostID string
 }
 
@@ -1001,26 +1297,39 @@ func (s *Service) BuildChannelMentionRequest(
 		return s.BuildCompletionRequest(conv, context, opts...)
 	}
 
-	turns, err := s.store.GetTurnsForConversation(conv.ID)
+	allTurns, err := s.store.GetTurnsForConversation(conv.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get turns: %w", err)
 	}
 	// A reply still streaming in this thread is neither history nor user
 	// content: skip its turn and its thread post.
 	streamingPostIDs := map[string]bool{}
-	for _, t := range turns {
+	for _, t := range allTurns {
 		if isStreamingTurn(t) && t.PostID != nil {
 			streamingPostIDs[*t.PostID] = true
 		}
 	}
-	turns = ExcludeStreamingTurns(turns)
+	turns := ExcludeStreamingTurns(allTurns)
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
 	}
 
+	buildOpts := firstBuildOptions(opts)
 	enableVision, maxFileSize := s.attachmentConfigForBot(conv.BotID)
-	mmClient := mmapi.WithFilePolicy(s.mmClient, firstBuildOptions(opts).SessionID)
+	mmClient := mmapi.WithFilePolicy(s.mmClient, buildOpts.SessionID)
+
+	threadPostIDs := make(map[string]bool, len(threadData.Posts))
+	threadPostsByID := make(map[string]*model.Post, len(threadData.Posts))
+	for _, threadPost := range threadData.Posts {
+		threadPostIDs[threadPost.Id] = true
+		threadPostsByID[threadPost.Id] = threadPost
+	}
+	anchored, err := ResolveAnchoredPosts(conv, allTurns, s.batchPosts, mmClient, threadData.Posts...)
+	if err != nil {
+		return nil, err
+	}
+	approvalSnap := newApprovalSnapshot(allTurns)
 
 	// Post-linked turns are rendered where their post sits in the thread.
 	turnPostIDs := make(map[string]bool)
@@ -1029,6 +1338,7 @@ func (s *Service) BuildChannelMentionRequest(
 	latestPostLinkedPostID := ""
 	latestPostLinkedRole := ""
 	latestUserPostID := ""
+	lastLivePostID := ""
 	// Post-less turns (tool rounds, synthetic user turns) are grouped by
 	// walking turns in sequence order: tool rounds ride with the preceding
 	// post-linked turn so tool_use/tool_result stay contiguous, while a
@@ -1056,8 +1366,6 @@ func (s *Service) BuildChannelMentionRequest(
 		var slot runSlot
 		switch {
 		case turn.PostID != nil:
-			turnPostIDs[*turn.PostID] = true
-			turnByPostID[*turn.PostID] = turn
 			if turn.Sequence > latestPostLinkedSequence {
 				latestPostLinkedSequence = turn.Sequence
 				latestPostLinkedPostID = *turn.PostID
@@ -1066,15 +1374,44 @@ func (s *Service) BuildChannelMentionRequest(
 			if turn.Role == "user" {
 				latestUserPostID = *turn.PostID
 			}
-			for _, run := range unanchored {
-				run.beforePostID = *turn.PostID
+			anchor, known := anchored.Get(*turn.PostID)
+			if !threadPostIDs[*turn.PostID] && known && !anchor.Live {
+				// A deleted or ineligible post is omitted by GetPostThread.
+				// Float the turn in its sequence window so its placeholder
+				// preserves role alternation and any trailing tool rounds
+				// remain paired.
+				if turn.Role == "user" || openRun == nil {
+					openRun = &floatingRun{
+						turns:       []store.Turn{turn},
+						createdAt:   turn.CreatedAt,
+						afterPostID: lastLivePostID,
+					}
+					floatingRuns = append(floatingRuns, openRun)
+					unanchored = append(unanchored, openRun)
+				} else {
+					openRun.turns = append(openRun.turns, turn)
+				}
+				slot = runSlot{run: openRun}
+			} else {
+				turnPostIDs[*turn.PostID] = true
+				turnByPostID[*turn.PostID] = turn
+				for _, run := range unanchored {
+					run.beforePostID = *turn.PostID
+				}
+				unanchored = nil
+				openRun = nil
+				precedingSeq = turn.Sequence
+				if threadPostIDs[*turn.PostID] {
+					lastLivePostID = *turn.PostID
+				}
+				slot = runSlot{seq: turn.Sequence}
 			}
-			unanchored = nil
-			openRun = nil
-			precedingSeq = turn.Sequence
-			slot = runSlot{seq: turn.Sequence}
 		case turn.Role == "user":
-			openRun = &floatingRun{turns: []store.Turn{turn}, createdAt: turn.CreatedAt}
+			openRun = &floatingRun{
+				turns:       []store.Turn{turn},
+				createdAt:   turn.CreatedAt,
+				afterPostID: lastLivePostID,
+			}
 			floatingRuns = append(floatingRuns, openRun)
 			unanchored = append(unanchored, openRun)
 			slot = runSlot{run: openRun}
@@ -1121,27 +1458,32 @@ func (s *Service) BuildChannelMentionRequest(
 	// tool_result within the same tool round merge into a single llm.Post,
 	// matching BuildCompletionRequest's behavior.
 	conversionOpts := PostConversionOptions{
-		RedactUnshared: redactUnshared,
-		MMClient:       mmClient,
-		UserID:         conv.UserID,
-		EnableVision:   enableVision,
-		MaxFileSize:    maxFileSize,
+		RedactUnshared:             redactUnshared,
+		MMClient:                   mmClient,
+		UserID:                     conv.UserID,
+		EnableVision:               enableVision,
+		MaxFileSize:                maxFileSize,
+		AwaitingDecisionToolUseIDs: awaitingDecisionToolUseIDs(approvalSnap, anchored),
 	}
 	if context != nil {
 		conversionOpts.ToolStore = context.Tools
 	}
-	leadingPosts, err := turnsToLLMPosts(turnsByPrecedingPost[0], conversionOpts)
+	agentUsername := botUsernameFromContext(context)
+	otherLoader := newOtherConvLoader(conv, s.store, s.mmClient, context, threadData, threadPostsByID, agentUsername)
+	leadingPosts, err := turnsToLLMPosts(turnsByPrecedingPost[0], conversionOpts, agentUsername, anchored)
 	if err != nil {
 		return nil, err
 	}
 	posts = append(posts, leadingPosts...)
 
 	// Thread posts in order, each rendered from the bot's turn when one exists,
-	// otherwise as plain user text. Floating runs are emitted before the first
-	// post that is later than them or that their conversation position precedes.
+	// otherwise as plain user text. Floating runs are emitted after their
+	// preceding live post and before the first post that is later than them or
+	// that their conversation position precedes.
 	pendingRuns := floatingRuns
+	emittedPosts := make(map[string]bool, len(threadData.Posts))
 	emitRun := func(run *floatingRun) error {
-		runPosts, err := turnsToLLMPosts(run.turns, conversionOpts)
+		runPosts, err := turnsToLLMPosts(run.turns, conversionOpts, agentUsername, anchored)
 		if err != nil {
 			return err
 		}
@@ -1151,6 +1493,9 @@ func (s *Service) BuildChannelMentionRequest(
 	emitRunsBefore := func(threadPost *model.Post) error {
 		for len(pendingRuns) > 0 {
 			run := pendingRuns[0]
+			if run.afterPostID != "" && !emittedPosts[run.afterPostID] {
+				return nil
+			}
 			if run.beforePostID != threadPost.Id && run.createdAt >= threadPost.CreateAt {
 				return nil
 			}
@@ -1184,7 +1529,7 @@ func (s *Service) BuildChannelMentionRequest(
 			// preceding assistant turn's tool_use blocks.
 			turn := turnByPostID[threadPost.Id]
 			run := append([]store.Turn{turn}, turnsByPrecedingPost[turn.Sequence]...)
-			runPosts, err := turnsToLLMPosts(run, conversionOpts)
+			runPosts, err := turnsToLLMPosts(run, conversionOpts, agentUsername, anchored)
 			if err != nil {
 				return nil, err
 			}
@@ -1193,12 +1538,25 @@ func (s *Service) BuildChannelMentionRequest(
 			// Render as user content with @username prefix, preserving any
 			// uploaded files on thread posts that are not stored turns.
 			username := ""
-			if user, ok := threadData.UsersByID[threadPost.UserId]; ok {
+			if user, ok := threadData.UsersByID[threadPost.UserId]; ok && user != nil {
 				username = user.Username
 			}
-			blocks := userBlocksWithAttachments(format.AuthoredPost(threadPost, username), threadPost.FileIds, mmClient)
+			otherConvID, _ := threadPost.GetProp(ConversationIDProp).(string)
+			var rendered string
+			if threadPost.UserId == conv.BotID && otherConvID != "" && otherConvID != conv.ID {
+				botUsername := username
+				if botUsername == "" {
+					botUsername = agentUsername
+				}
+				requesterUsername := otherLoader.requesterUsernameForConv(otherConvID)
+				rendered = format.OtherConversationBotPost(threadPost, botUsername, requesterUsername)
+			} else {
+				rendered = format.AuthoredPost(threadPost, username)
+			}
+			blocks := userBlocksWithAttachments(rendered, threadPost.FileIds, mmClient)
 			posts = append(posts, BlocksToPost(blocks, "user", PostConversionOptions{RedactUnshared: redactUnshared, MMClient: mmClient, UserID: conv.UserID, EnableVision: enableVision, MaxFileSize: maxFileSize}))
 		}
+		emittedPosts[threadPost.Id] = true
 		if latestPostLinkedRole == "user" && threadPost.Id == latestPostLinkedPostID {
 			break
 		}
@@ -1208,6 +1566,32 @@ func (s *Service) BuildChannelMentionRequest(
 			return nil, err
 		}
 	}
+
+	activityEntries := collectOwnActivity(
+		conv,
+		approvalSnap,
+		anchored,
+		threadPostsByID,
+		excludeActivityPostIDs(buildOpts),
+		agentUsername,
+		otherLoader.resolveUsername,
+	)
+	for _, threadPost := range threadData.Posts {
+		if threadPost.DeleteAt != 0 || turnPostIDs[threadPost.Id] || streamingPostIDs[threadPost.Id] || threadPost.Id == responsePostID {
+			continue
+		}
+		if skipUnvettedPosts && (vettedCutoff == 0 || threadPost.CreateAt > vettedCutoff || threadPost.UpdateAt > vettedCutoff) {
+			continue
+		}
+		otherConvID, _ := threadPost.GetProp(ConversationIDProp).(string)
+		if threadPost.UserId != conv.BotID || otherConvID == "" || otherConvID == conv.ID {
+			continue
+		}
+		if entry, ok := otherLoader.activityForPost(threadPost, skipUnvettedPosts, vettedCutoff); ok {
+			activityEntries = append(activityEntries, entry)
+		}
+	}
+	posts = insertActivityNote(posts, formatActivityEntries(activityEntries))
 
 	return &llm.CompletionRequest{
 		Posts:     posts,
@@ -1235,4 +1619,16 @@ func ExcludeStreamingTurns(turns []store.Turn) []store.Turn {
 
 func isStreamingTurn(t store.Turn) bool {
 	return t.Status == store.TurnStatusStreaming
+}
+
+// hasInterruptedToolCall reports whether an anchor holds tool calls that were
+// approved to run but whose run ended without a result.
+func hasInterruptedToolCall(anchor store.Turn) bool {
+	blocks, err := UnmarshalBlocks(anchor.Content)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(blocks, func(b ContentBlock) bool {
+		return b.Type == BlockTypeToolUse && b.Status == StatusInterrupted
+	})
 }

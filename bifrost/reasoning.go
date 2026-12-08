@@ -9,6 +9,8 @@ import (
 	"strconv"
 
 	"github.com/maximhq/bifrost/core/providers/anthropic"
+	"github.com/maximhq/bifrost/core/providers/openai"
+	providerutils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -43,6 +45,11 @@ func (b *LLM) providerReasoning(provider schemas.ModelProvider, cfg llm.Language
 			return anthropicThinkingOff(cfg.Model)
 		}
 		return b.anthropicReasoning(cfg)
+	case schemas.OpenAI, schemas.Azure:
+		if b.thinkingOff(cfg) {
+			return openAIThinkingOff(cfg.Model)
+		}
+		return reasoningParams{}, false
 	case schemas.Gemini, schemas.Vertex:
 		if b.thinkingOff(cfg) {
 			return reasoningParams{}, false
@@ -88,7 +95,11 @@ func (b *LLM) anthropicReasoning(cfg llm.LanguageModelConfig) (reasoningParams, 
 		// A budget makes Bifrost send adaptive thinking without an effort, so
 		// the model applies its own default (medium on Opus 5.5, high elsewhere).
 	}
-	budget, ok := anthropicThinkingBudget(cmp.Or(level, "high"), cfg.MaxGeneratedTokens)
+	maxTokens := cfg.MaxGeneratedTokens
+	if maxTokens <= 0 {
+		maxTokens = providerutils.GetMaxOutputTokensOrDefault(schemas.Anthropic, cfg.Model, anthropic.AnthropicDefaultMaxTokens)
+	}
+	budget, ok := anthropicThinkingBudget(cmp.Or(level, "high"), maxTokens)
 	if !ok {
 		return reasoningParams{}, false
 	}
@@ -108,6 +119,17 @@ func anthropicThinkingOff(model string) (reasoningParams, bool) {
 	default:
 		return reasoningParams{}, false
 	}
+}
+
+// openAIThinkingOff turns reasoning off for an OpenAI reasoning model, which
+// otherwise reasons at its default effort. Bifrost lowers "none" to the lowest
+// effort of a model that cannot turn reasoning off. Models that do not reason
+// reject a reasoning parameter, so they get none.
+func openAIThinkingOff(model string) (reasoningParams, bool) {
+	if !openai.IsOpenAIReasoningModel(model) {
+		return reasoningParams{}, false
+	}
+	return reasoningParams{effort: new("none")}, true
 }
 
 var claudeVersionPattern = regexp.MustCompile(`(?i)(opus|sonnet)-(\d{1,2})(?:[-.](\d{1,2}))?(?:\D|$)`)

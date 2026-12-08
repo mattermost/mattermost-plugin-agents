@@ -58,6 +58,10 @@ type TurnResponse struct {
 	// Status is the turn lifecycle state: "streaming" while a response is
 	// being generated, then "complete" or "interrupted".
 	Status string `json:"status"`
+	// RunPostID is the response post whose run wrote a tool-round turn. While
+	// that response streams, its anchor sits before these turns, so the
+	// webapp matches them by this ID.
+	RunPostID *string `json:"run_post_id,omitempty"`
 }
 
 // handleGetConversation returns a conversation and its turns with privacy filtering applied.
@@ -65,8 +69,10 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
 
-	// 1. Load conversation
-	conv, err := a.conversationStore.GetConversation(conversationID)
+	// 1. Load conversation. Archiving keeps the Mattermost posts, which
+	// render from their conversation, so archived conversations are served
+	// under the same authorization as active ones.
+	conv, err := a.getReadableConversation(conversationID)
 	if err != nil {
 		if errors.Is(err, store.ErrConversationNotFound) {
 			c.AbortWithError(http.StatusNotFound, fmt.Errorf("conversation not found"))
@@ -97,11 +103,23 @@ func (a *API) handleGetConversation(c *gin.Context) {
 		return
 	}
 
-	// 4. Privacy filtering and display sanitization
-	turnResponses, err := turnsToResponse(turns, userID != conv.UserID)
+	// 4. Privacy filtering, live-post reconciliation, and display sanitization
+	anchored, err := conversation.ResolveAnchoredPosts(conv, turns, a.postBatchGetter(), &a.pluginAPI.Post)
+	if err != nil {
+		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to resolve anchored posts: %w", err))
+		return
+	}
+	turnResponses, openingTextChanged, err := turnsToResponse(turns, userID != conv.UserID, a.agentUsername(conv.BotID), anchored)
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to sanitize turns: %w", err))
 		return
+	}
+
+	// The title is generated from the opening turn's text, so it goes with
+	// that text when the post no longer reads as the turn stored it.
+	title := conv.Title
+	if openingTextChanged {
+		title = ""
 	}
 
 	// 5. Build response
@@ -111,7 +129,7 @@ func (a *API) handleGetConversation(c *gin.Context) {
 		BotID:      conv.BotID,
 		ChannelID:  conv.ChannelID,
 		RootPostID: conv.RootPostID,
-		Title:      conv.Title,
+		Title:      title,
 		Operation:  conv.Operation,
 		Turns:      turnResponses,
 	}
@@ -137,6 +155,32 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+// getReadableConversation loads a conversation by ID, archived or not, for a
+// route that serves or acts on it. A conversation whose root post was deleted
+// answers store.ErrConversationNotFound (see conversation.CheckRootPost); a
+// failed post lookup is returned as an error, never treated as readable.
+// Callers still authorize the requesting user.
+func (a *API) getReadableConversation(id string) (*store.Conversation, error) {
+	conv, err := a.conversationStore.GetConversationIncludingArchived(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.checkRootPost(conv); err != nil {
+		return nil, err
+	}
+	return conv, nil
+}
+
+// checkRootPost maps a deleted root post to store.ErrConversationNotFound so
+// routes answer it exactly like a missing conversation.
+func (a *API) checkRootPost(conv *store.Conversation) error {
+	err := conversation.CheckRootPost(&a.pluginAPI.Post, conv)
+	if errors.Is(err, conversation.ErrRootPostDeleted) {
+		return fmt.Errorf("%w: %w", store.ErrConversationNotFound, err)
+	}
+	return err
+}
+
 // approvalStateForTurn computes the approval-stage string for a post-anchor
 // assistant turn, or "" for any turn that is not a post anchor.
 func approvalStateForTurn(turn store.Turn, allTurns []store.Turn) string {
@@ -147,22 +191,35 @@ func approvalStateForTurn(turn store.Turn, allTurns []store.Turn) string {
 }
 
 // turnsToResponse converts store turns to response objects with display
-// sanitization, first applying privacy filtering when the requesting user is
-// not the conversation owner.
-func turnsToResponse(turns []store.Turn, filterForNonRequester bool) ([]TurnResponse, error) {
+// sanitization, applying privacy filtering when the requesting user is not the
+// conversation owner and reconciling post-anchored turns against their live
+// Mattermost posts for every viewer so owners, non-owners, and the model see
+// the same post text.
+func turnsToResponse(
+	turns []store.Turn,
+	filterForNonRequester bool,
+	agentUsername string,
+	anchored *conversation.AnchoredPosts,
+) ([]TurnResponse, bool, error) {
 	result := make([]TurnResponse, len(turns))
+	openingTextChanged := false
 	for i, turn := range turns {
 		var blocks []conversation.ContentBlock
 		if err := json.Unmarshal(turn.Content, &blocks); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal turn content: %w", err)
+			return nil, false, fmt.Errorf("failed to unmarshal turn content: %w", err)
 		}
 		if filterForNonRequester {
 			blocks = conversation.FilterForNonRequester(blocks)
 		}
+		reconciled, changed := conversation.ReconcileTurnForDisplay(turn, blocks, agentUsername, anchored)
+		blocks = reconciled
+		if i == 0 && changed {
+			openingTextChanged = true
+		}
 		sanitized := conversation.SanitizeForDisplay(blocks)
 		sanitizedJSON, err := json.Marshal(sanitized)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal sanitized content: %w", err)
+			return nil, false, fmt.Errorf("failed to marshal sanitized content: %w", err)
 		}
 		result[i] = TurnResponse{
 			ID:            turn.ID,
@@ -174,7 +231,27 @@ func turnsToResponse(turns []store.Turn, filterForNonRequester bool) ([]TurnResp
 			Sequence:      turn.Sequence,
 			ApprovalState: approvalStateForTurn(turn, turns),
 			Status:        turn.Status,
+			RunPostID:     turn.RunPostID,
 		}
 	}
-	return result, nil
+	return result, openingTextChanged, nil
+}
+
+// postBatchGetter returns a.dbClient as a PostBatchGetter, or a nil interface
+// when no DB client is wired (unit tests).
+func (a *API) postBatchGetter() conversation.PostBatchGetter {
+	if a.dbClient == nil {
+		return nil
+	}
+	return a.dbClient
+}
+
+// agentUsername returns the username of the agent botID names, or "" when
+// there is none, in which case no mention counts as the plugin's own.
+func (a *API) agentUsername(botID string) string {
+	bot := a.bots.GetBotByID(botID)
+	if bot == nil || bot.GetMMBot() == nil {
+		return ""
+	}
+	return bot.GetMMBot().Username
 }

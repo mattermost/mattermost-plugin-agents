@@ -8,6 +8,7 @@ import {AIMockContainer, RunAIMockSidecar} from 'helpers/aimock-container';
 import {buildTextResponse, buildTitleFixture, mergeFixtureFiles, stubAimockModelFetch} from 'helpers/aimock-fixtures';
 import MattermostContainer from 'helpers/mmcontainer';
 import {MattermostPage} from 'helpers/mm';
+import {showAgentDMAsMessages} from 'helpers/agent-dm-view';
 import {SystemConsoleHelper} from 'helpers/system-console';
 import {AgentPageHelper} from 'helpers/agent-page';
 import {chooseCompassOption} from 'helpers/compass-select';
@@ -199,7 +200,7 @@ test.describe.serial('System Console Aimock Live Service Full Flow', () => {
         const adminToken = adminClient.getToken();
 
         await mmPage.login(mattermost.url(), adminUsername, adminPassword);
-        await systemConsole.navigateToPluginConfig(mattermost.url());
+        await systemConsole.navigateToAgentsSettings(mattermost.url(), 'services');
 
         await systemConsole.clickAddService();
 
@@ -229,15 +230,11 @@ test.describe.serial('System Console Aimock Live Service Full Flow', () => {
         }
 
         await systemConsole.clickSave();
-        await page.reload();
-        await page.waitForLoadState('domcontentloaded');
-        await systemConsole.navigateToPluginConfig(mattermost.url());
+        await systemConsole.navigateToAgentsSettings(mattermost.url(), 'services');
 
         await expect(page.getByText(serviceName).first()).toBeVisible();
         const reloadedServiceCard = page.locator('[class*="ServiceContainer"]').filter({hasText: serviceName}).first();
         await expect(reloadedServiceCard).toContainText(selectedServiceModel);
-
-        await systemConsole.waitForBotsPanel();
 
         await page.goto(`${mattermost.url()}/plug/mattermost-ai/agents/all`);
         await page.waitForLoadState('domcontentloaded');
@@ -298,6 +295,7 @@ test.describe.serial('System Console Aimock Live Service Full Flow', () => {
         const dmChannel = await regularClient.createDirectChannel([regularUser.id, botUserID]);
 
         await page.goto(`${mattermost.url()}/test/messages/@${botUsername}`);
+        await showAgentDMAsMessages(page, dmChannel.id);
         await page.getByTestId('channel_view').waitFor({state: 'visible', timeout: 30000});
 
         const postTimeSkewMs = 5000;

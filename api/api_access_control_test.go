@@ -149,11 +149,12 @@ func TestAgentPolicyDelete(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
 }
 
-func TestAgentPolicyWriteRequiresAdminWhenServiceAccountOn(t *testing.T) {
+func TestAgentPolicyWriteRequiresSettingsWriteAccessWhenServiceAccountOn(t *testing.T) {
 	const plantedCEL = `user.attributes.department == "planted-sa-policy-secret"`
 
 	managerID := model.NewId()
 	sysadminID := model.NewId()
+	writeDelegateID := model.NewId()
 	agentID := model.NewId()
 
 	policyBody := map[string]any{
@@ -199,6 +200,16 @@ func TestAgentPolicyWriteRequiresAdminWhenServiceAccountOn(t *testing.T) {
 			wantStatus: http.StatusOK, wantEvent: AuditEventDeleteAgentPolicy, expectDelete: true,
 		},
 		{
+			name:   "SA on read/write settings delegate PUT succeeds",
+			userID: writeDelegateID, saOn: true, method: http.MethodPut, body: policyBody,
+			wantStatus: http.StatusOK, wantEvent: AuditEventPutAgentPolicy, expectSave: true,
+		},
+		{
+			name:   "SA on read/write settings delegate DELETE succeeds",
+			userID: writeDelegateID, saOn: true, method: http.MethodDelete,
+			wantStatus: http.StatusOK, wantEvent: AuditEventDeleteAgentPolicy, expectDelete: true,
+		},
+		{
 			name:   "SA off manager PUT still allowed",
 			userID: managerID, method: http.MethodPut, body: policyBody,
 			wantStatus: http.StatusOK, wantEvent: AuditEventPutAgentPolicy, expectSave: true,
@@ -217,8 +228,11 @@ func TestAgentPolicyWriteRequiresAdminWhenServiceAccountOn(t *testing.T) {
 
 			e.agentStore.agents[agentID] = &llm.BotConfig{
 				ID: agentID, Name: "policyagent", DisplayName: "Policy Agent",
-				ServiceID: "svc-1", CreatorID: managerID, AdminUserIDs: []string{sysadminID},
+				ServiceID: "svc-1", CreatorID: managerID, AdminUserIDs: []string{sysadminID, writeDelegateID},
 				UseServiceAccountAuth: tt.saOn,
+			}
+			e.config.settingsAccess = config.SettingsAccess{
+				ReadWriteUserIDs: []string{writeDelegateID},
 			}
 
 			e.mockAPI.On("HasPermissionTo", sysadminID, model.PermissionManageSystem).Return(true).Maybe()
@@ -1157,6 +1171,61 @@ func TestUpdateAgentUnchangedDeniedServiceSucceeds(t *testing.T) {
 	body := updateAgentBodyFromStored(stored, map[string]any{"displayName": "Renamed"})
 	recorder := doRequest(e.api, http.MethodPut, "/agents/"+agentID, body, userID)
 	require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
+}
+
+// System admins author MCP server policies, so they may assign a server whose
+// policy denies them; everyone else is still rejected.
+func TestUpdateAgentAssigningDeniedMCPServer(t *testing.T) {
+	const deniedOrigin = "https://mcp-denied.example.com"
+	mcpServerID := model.NewId()
+
+	tests := []struct {
+		name       string
+		isAdmin    bool
+		wantStatus int
+	}{
+		{name: "system admin may assign it", isAdmin: true, wantStatus: http.StatusOK},
+		{name: "non-admin creator is forbidden", wantStatus: http.StatusForbidden},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			serviceID := model.NewId()
+			userID := model.NewId()
+			agentID := model.NewId()
+
+			e := setupAccessControlTestEnvironment(t)
+			defer e.Cleanup(t)
+			seedServiceConfig(e, serviceID)
+			e.api.accessChecker = accesscontrol.New(
+				perIDDecisionClient{denied: map[string]bool{mcpServerID: true}},
+				e.mockAPI,
+				func() map[string]string { return map[string]string{deniedOrigin: mcpServerID} },
+				nil,
+			)
+
+			e.mockAPI.On("HasPermissionTo", userID, model.PermissionManageSystem).Return(tt.isAdmin).Maybe()
+			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+			stored := &llm.BotConfig{
+				ID: agentID, CreatorID: userID, BotUserID: "bot-1",
+				DisplayName: "Agent", Name: "agent", ServiceID: serviceID,
+			}
+			e.agentStore.agents[agentID] = stored
+
+			body := updateAgentBodyFromStored(stored, map[string]any{
+				"enabledMCPTools": []llm.EnabledMCPTool{{ServerOrigin: deniedOrigin, ToolName: "some_tool"}},
+			})
+			recorder := doRequest(e.api, http.MethodPut, "/agents/"+agentID, body, userID)
+			require.Equal(t, tt.wantStatus, recorder.Result().StatusCode)
+
+			wantTools := []llm.EnabledMCPTool(nil)
+			if tt.wantStatus == http.StatusOK {
+				wantTools = []llm.EnabledMCPTool{{ServerOrigin: deniedOrigin, ToolName: "some_tool"}}
+			}
+			assert.Equal(t, wantTools, e.agentStore.agents[agentID].EnabledMCPTools)
+		})
+	}
 }
 
 // GET /agents: non-sysadmins need agent access and CanUseService; sysadmins
