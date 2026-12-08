@@ -8,6 +8,7 @@ package pluginmcp
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -17,6 +18,15 @@ import (
 
 const agentsPluginID = "mattermost-ai"
 
+// Default approval policy values a plugin may declare for its tools inside
+// Mattermost Agents. Admin-saved policies always override these defaults,
+// and unlicensed installations fall back to ToolPolicyAsk.
+const (
+	ToolPolicyAsk               = "ask"
+	ToolPolicyAutoRunInDM       = "auto_run_in_dm"
+	ToolPolicyAutoRunEverywhere = "auto_run_everywhere"
+)
+
 // Config is the wire descriptor sent to the Agents plugin on register.
 // Version defaults to "0.0.1" when empty.
 type Config struct {
@@ -25,8 +35,15 @@ type Config struct {
 	Path     string `json:"path"`
 	// ExposeExternal, when true, allows the server's tools to appear on the
 	// Agents plugin's external MCP aggregate (subject to Enabled and admin tool policy).
-	ExposeExternal bool   `json:"expose_external"`
-	Version        string `json:"version,omitempty"`
+	ExposeExternal bool `json:"expose_external"`
+	// DefaultToolPolicies maps tool names to their default approval policy for
+	// internal Agents use (ToolPolicyAsk, ToolPolicyAutoRunInDM, or
+	// ToolPolicyAutoRunEverywhere). Policies set via AddTool(..., WithDefaultPolicy(...))
+	// are merged on top. Tools not listed default to ToolPolicyAsk. Avoid
+	// ToolPolicyAutoRunEverywhere without good reason: it skips both call
+	// approval and channel result-sharing checks.
+	DefaultToolPolicies map[string]string `json:"default_tool_policies,omitempty"`
+	Version             string            `json:"version,omitempty"`
 }
 
 // PluginAPI is the minimal Mattermost plugin API subset pluginmcp needs.
@@ -89,6 +106,9 @@ type Server struct {
 	// after the current one finishes, so a request that arrives just as a
 	// registration completes is not lost.
 	registerAgain bool
+	// defaultToolPolicies holds per-tool defaults from Config and AddTool options.
+	// Guarded by regMu.
+	defaultToolPolicies map[string]string
 
 	retry retryPolicy
 }
@@ -101,6 +121,8 @@ func NewServer(pluginAPI PluginAPI, config Config) *Server {
 	if version == "" {
 		version = "0.0.1"
 	}
+	defaults := maps.Clone(config.DefaultToolPolicies)
+	config.DefaultToolPolicies = nil
 	s := &Server{
 		server: mcp.NewServer(
 			&mcp.Implementation{
@@ -109,12 +131,34 @@ func NewServer(pluginAPI PluginAPI, config Config) *Server {
 			},
 			nil,
 		),
-		config:    config,
-		pluginAPI: pluginAPI,
-		regCtx:    regCtx,
-		regCancel: regCancel,
-		retry:     defaultRetryPolicy,
+		config:              config,
+		pluginAPI:           pluginAPI,
+		regCtx:              regCtx,
+		regCancel:           regCancel,
+		defaultToolPolicies: defaults,
+		retry:               defaultRetryPolicy,
 	}
 	s.streamableHandler = sync.OnceValue(s.buildStreamableHandler)
 	return s
+}
+
+func (s *Server) setDefaultToolPolicy(toolName, policy string) {
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
+	if s.defaultToolPolicies == nil {
+		s.defaultToolPolicies = make(map[string]string)
+	}
+	s.defaultToolPolicies[toolName] = policy
+}
+
+func (s *Server) registrationPayload() Config {
+	s.regMu.Lock()
+	defer s.regMu.Unlock()
+	payload := s.config
+	if len(s.defaultToolPolicies) > 0 {
+		payload.DefaultToolPolicies = maps.Clone(s.defaultToolPolicies)
+	} else {
+		payload.DefaultToolPolicies = nil
+	}
+	return payload
 }

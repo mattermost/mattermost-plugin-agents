@@ -477,7 +477,7 @@ const Bot = (props: Props) => {
                                     <ReasoningConfigItem
                                         bot={props.bot}
                                         service={selectedService}
-                                        maxTokens={selectedService?.outputTokenLimit || 4096}
+                                        maxTokens={selectedService?.outputTokenLimit || 0}
                                         onChange={props.onChange}
                                     />
                                 </>

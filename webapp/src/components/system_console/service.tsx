@@ -236,17 +236,6 @@ export const ServiceFields = (props: ServiceFieldsProps) => {
         };
     }, [type, props.service.id, props.service.apiKey, props.service.apiURL, props.service.orgId, props.service.region, props.service.vertexProjectID, props.service.vertexProjectNumber, props.service.vertexAuthCredentials, supportsModelFetching, intl]);
 
-    const getDefaultOutputTokenLimit = () => {
-        switch (type) {
-        case 'anthropic':
-            return '8192';
-        case 'bedrock':
-            return '8192';
-        default:
-            return '0';
-        }
-    };
-
     let loadModelsHelpText = '';
     if (supportsModelFetching) {
         if (loadingModels) {
@@ -465,7 +454,7 @@ export const ServiceFields = (props: ServiceFieldsProps) => {
             <TextItem
                 label={intl.formatMessage({defaultMessage: 'Output token limit'})}
                 type='number'
-                value={(outputAutoFromProvider ? effectiveOutputLimit : (effectiveOutputLimit || parseInt(getDefaultOutputTokenLimit(), 10))).toString()}
+                value={effectiveOutputLimit.toString()}
                 disabled={outputAutoFromProvider}
                 helptext={outputAutoFromProvider ? autoFromProviderHelpText : ''}
                 onChange={(e) => {
