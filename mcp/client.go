@@ -25,6 +25,7 @@ import (
 
 const (
 	MMUserIDHeader     = "X-Mattermost-UserID"
+	MMSessionIDHeader  = "X-Mattermost-Session-ID"
 	EmbeddedServerName = "Mattermost"
 	EmbeddedClientKey  = config.MCPEmbeddedServerOrigin
 

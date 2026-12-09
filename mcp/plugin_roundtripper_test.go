@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -196,4 +197,40 @@ func TestPluginHTTPRoundTripper_ReturnsWhenContextExpires(t *testing.T) {
 	case <-time.After(time.Second):
 		require.FailNow(t, "response body was not closed after cancellation")
 	}
+}
+
+func TestPluginHTTPRoundTripper_ForwardsSessionIDPerRequest(t *testing.T) {
+	mockAPI := mocks.NewMockClient(t)
+	var seen []string
+	mockAPI.On("PluginHTTP", mock.Anything).
+		Run(func(args mock.Arguments) {
+			req := args.Get(0).(*http.Request)
+			seen = append(seen, req.Header.Get(MMSessionIDHeader))
+		}).
+		Return(&http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(nil)), Header: http.Header{}}).
+		Times(3)
+
+	rt := NewPluginHTTPRoundTripper("com.example.boards", "/mcp", mockAPI)
+
+	req1, err := http.NewRequestWithContext(auth.WithSessionID(t.Context(), "sess-1"), http.MethodPost, "http://placeholder/mcp", nil)
+	require.NoError(t, err)
+	resp1, err := rt.RoundTrip(req1)
+	require.NoError(t, err)
+	require.NoError(t, resp1.Body.Close())
+
+	req2, err := http.NewRequestWithContext(auth.WithSessionID(t.Context(), "sess-2"), http.MethodPost, "http://placeholder/mcp", nil)
+	require.NoError(t, err)
+	resp2, err := rt.RoundTrip(req2)
+	require.NoError(t, err)
+	require.NoError(t, resp2.Body.Close())
+
+	// A request without a session in ctx must not carry any pre-existing header.
+	req3, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://placeholder/mcp", nil)
+	require.NoError(t, err)
+	req3.Header.Set(MMSessionIDHeader, "spoofed")
+	resp3, err := rt.RoundTrip(req3)
+	require.NoError(t, err)
+	require.NoError(t, resp3.Body.Close())
+
+	assert.Equal(t, []string{"sess-1", "sess-2", ""}, seen)
 }

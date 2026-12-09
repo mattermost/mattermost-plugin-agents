@@ -295,6 +295,44 @@ func TestServeHTTP_InjectsUserID(t *testing.T) {
 	assert.Equal(t, "uxyz", capturedUserID)
 }
 
+func TestServeHTTP_InjectsSessionID(t *testing.T) {
+	ctx := context.Background()
+
+	var capturedSessionID string
+	var mu sync.Mutex
+
+	s := NewServer(nil, Config{
+		PluginID: "com.example.demo",
+		Name:     "Demo",
+		Path:     "/mcp",
+	})
+	AddTool[echoIn, echoOut](s, &mcp.Tool{
+		Name:        "echo",
+		Description: "captures session id",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, echoOut, error) {
+		mu.Lock()
+		capturedSessionID = GetSessionID(ctx)
+		mu.Unlock()
+		return &mcp.CallToolResult{}, echoOut{Echoed: in.Message}, nil
+	})
+
+	headers := http.Header{}
+	headers.Set("X-Mattermost-UserID", "uxyz")
+	headers.Set("X-Mattermost-Session-ID", "sess-123")
+	ts := newTestServerWithAuthInjection(t, s, headers)
+	session := connectClient(ctx, t, ts.URL)
+
+	_, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "com_example_demo__echo",
+		Arguments: map[string]any{"message": "hi"},
+	})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "sess-123", capturedSessionID)
+}
+
 // TestServeHTTP_HandlerLazyInit exercises lazy handler init under -race.
 func TestServeHTTP_HandlerLazyInit(t *testing.T) {
 	s := NewServer(nil, Config{PluginID: "x", Name: "X", Path: "/mcp"})
