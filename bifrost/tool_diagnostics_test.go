@@ -370,3 +370,57 @@ func TestProviderToolRejectionDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestCountTokensToolRejectionDiagnostics(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"tools.1.custom.input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'"}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	recorder := &diagnosticLogRecorder{}
+	sc, err := NewServiceClient(llm.ServiceConfig{
+		ID:           "svc-anthropic",
+		Type:         llm.ServiceTypeAnthropic,
+		APIKey:       "test-key",
+		APIURL:       server.URL,
+		DefaultModel: "claude-sonnet-4-5",
+	}, nil, WithErrorLogger(recorder.log))
+	require.NoError(t, err)
+	t.Cleanup(sc.Shutdown)
+
+	agentLLM, err := sc.ForAgent(llm.BotConfig{
+		ID:                 "bot-1",
+		ServiceID:          "svc-anthropic",
+		EnabledNativeTools: []string{llm.NativeToolWebSearch},
+	})
+	require.NoError(t, err)
+
+	store := llm.NewToolStore()
+	store.AddTools([]llm.Tool{
+		{Name: "alpha_tool", Description: "Alpha", Schema: map[string]any{"type": "object"}},
+		{Name: "atlassian__listJiraAlignItems", Description: "List Jira Align items", Schema: map[string]any{"type": "object"}},
+	})
+
+	_, err = agentLLM.CountTokens(context.Background(), llm.CompletionRequest{
+		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "hello"}},
+		Context: &llm.Context{Tools: store},
+	})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "atlassian__listJiraAlignItems")
+
+	entries := recorder.snapshot()
+	var matched *diagnosticLogEntry
+	for i := range entries {
+		if entries[i].msg == "Provider rejected tool definition" {
+			matched = &entries[i]
+			break
+		}
+	}
+	require.NotNil(t, matched)
+	assert.Equal(t, "anthropic", matched.kv["provider"])
+	assert.Equal(t, 1, matched.kv["tool_index"])
+	assert.Equal(t, "atlassian__listJiraAlignItems", matched.kv["tool_name"])
+	assert.Equal(t, 2, matched.kv["tool_count"])
+}

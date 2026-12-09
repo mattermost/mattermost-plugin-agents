@@ -107,9 +107,13 @@ func sentToolNamesForRequest(req *schemas.BifrostRequest, baseProvider schemas.M
 		return allTools, functionTools
 	}
 
-	if req.ResponsesRequest != nil && req.ResponsesRequest.Params != nil {
-		tools := req.ResponsesRequest.Params.Tools
-		model := req.ResponsesRequest.Model
+	responsesReq := req.ResponsesRequest
+	if responsesReq == nil {
+		responsesReq = req.CountTokensRequest
+	}
+	if responsesReq != nil && responsesReq.Params != nil {
+		tools := responsesReq.Params.Tools
+		model := responsesReq.Model
 		hasWebSearchOrFetch := false
 		for _, tool := range tools {
 			if tool.Type == schemas.ResponsesToolTypeWebSearch ||

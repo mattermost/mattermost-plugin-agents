@@ -493,7 +493,14 @@ func TestClientManagerSkipsToolsWithInvalidSchemaProperties(t *testing.T) {
 		})
 	}
 
-	// Verify Warn logs recorded userID, serverID, tool name, and offending key.
+	// Verify Warn logs recorded userID, serverID, tool name, and offending key,
+	// and that repeated catalog builds for the same user do not duplicate Warn logs.
+	warnsBeforeRepeat := len(api.warnRecords())
+	toolsRepeat, mcpErrorsRepeat := manager.GetTools(context.Background(), UserCatalogRequest("user-1"))
+	require.Nil(t, mcpErrorsRepeat)
+	requireToolNames(t, toolsRepeat, "atlassian__get_issue", "atlassian__valid_nested_tool")
+	assert.Len(t, api.warnRecords(), warnsBeforeRepeat, "repeated catalog builds for the same connected client must not re-warn")
+
 	warns := api.warnRecords()
 	skippedByTool := make(map[string]warnRecord)
 	for _, w := range warns {
