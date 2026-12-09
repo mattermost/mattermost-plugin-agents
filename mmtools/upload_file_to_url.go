@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -232,7 +233,7 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 		// the full URL (including presigned query tokens).
 		span.RecordError(errors.New("upload request failed"))
 		span.SetStatus(otelcodes.Error, "upload request failed")
-		return "upload request to external server failed", fmt.Errorf("UploadFileToURL request to %s failed: %w", host, redactUploadTransportError(err))
+		return "upload request to external server failed", fmt.Errorf("UploadFileToURL request to %s failed: %w", host, uploadTransportFailure(err))
 	}
 	defer resp.Body.Close()
 
@@ -251,7 +252,7 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 	if err != nil {
 		span.RecordError(errors.New("read response failed"))
 		span.SetStatus(otelcodes.Error, "read response failed")
-		return "upload succeeded but failed to read response body", fmt.Errorf("UploadFileToURL read response: %w", redactUploadTransportError(err))
+		return "upload succeeded but failed to read response body", fmt.Errorf("UploadFileToURL read response: %w", uploadTransportFailure(err))
 	}
 	truncated := len(respBytes) > uploadFileToURLMaxRespBytes
 	if truncated {
@@ -456,22 +457,15 @@ func stageUploadBody(mode, formField string, formFields map[string]string, fileN
 	return staged, nil
 }
 
-// redactUploadTransportError strips query strings, fragments, and userinfo from
-// any *url.Error returned by http.Client.Do so presigned URL tokens never leak
-// into tool results or logs.
-func redactUploadTransportError(err error) error {
-	urlErr, ok := errors.AsType[*url.Error](err)
-	if !ok {
-		return err
+// uploadTransportFailure classifies a transport error without wrapping it:
+// *url.Error and redirect parse errors embed the request URL (presigned query
+// tokens) and the raw upstream Location header.
+func uploadTransportFailure(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("timed out")
 	}
-	redacted := *urlErr
-	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
-		u.User = nil
-		u.RawQuery = ""
-		u.Fragment = ""
-		redacted.URL = u.String()
-	} else {
-		redacted.URL = "[redacted]"
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return errors.New("timed out")
 	}
-	return &redacted
+	return errors.New("transport error")
 }

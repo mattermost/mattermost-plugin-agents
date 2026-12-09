@@ -353,37 +353,72 @@ func TestUploadFileToURL(t *testing.T) {
 		assert.Equal(t, 2, remoteHits, "only redirect and error cases should reach the remote server")
 	})
 
-	t.Run("transport errors redact presigned query tokens", func(t *testing.T) {
-		closedSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		}))
-		closedURL := closedSrv.URL
-		closedClient := closedSrv.Client()
-		closedSrv.Close()
+	transportTests := []struct {
+		name       string
+		newServer  func() *httptest.Server
+		closeFirst bool
+		path       string
+		secret     string
+	}{
+		{
+			name: "closed server redacts presigned query token",
+			newServer: func() *httptest.Server {
+				return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}))
+			},
+			closeFirst: true,
+			path:       "/upload?token=PRESIGNED_SECRET_TOKEN",
+			secret:     "PRESIGNED_SECRET_TOKEN",
+		},
+		{
+			name: "malformed redirect Location is not echoed",
+			newServer: func() *httptest.Server {
+				return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Location", "http://[::1/UPSTREAM_SECRET_LOCATION")
+					w.WriteHeader(http.StatusFound)
+				}))
+			},
+			path:   "/upload",
+			secret: "UPSTREAM_SECRET_LOCATION",
+		},
+	}
 
-		parsed, err := url.Parse(closedURL)
-		require.NoError(t, err)
+	for _, tt := range transportTests {
+		t.Run("transport error: "+tt.name, func(t *testing.T) {
+			srv := tt.newServer()
+			srvURL := srv.URL
+			client := srv.Client()
+			if tt.closeFirst {
+				srv.Close()
+			} else {
+				defer srv.Close()
+			}
 
-		fileID := model.NewId()
-		mm := mmapimocks.NewMockClient(t)
-		mm.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Times(2)
-		mm.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID, Name: "shot.png", Size: int64(len(pngBytes))}, nil).Once()
-		mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
-		mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
+			parsed, err := url.Parse(srvURL)
+			require.NoError(t, err)
 
-		llmCtx := llm.NewContext()
-		llmCtx.RequestingUser = &model.User{Id: userID}
-		llmCtx.AddAllowedUploadHosts(parsed.Hostname())
+			fileID := model.NewId()
+			mm := mmapimocks.NewMockClient(t)
+			mm.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Times(2)
+			mm.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID, Name: "shot.png", Size: int64(len(pngBytes))}, nil).Once()
+			mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
+			mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
 
-		tool := NewUploadFileToURLTool(mm, closedClient, allowRemoteMCP)
-		msg, callErr := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
-			FileID: fileID,
-			URL:    closedURL + "/upload?token=PRESIGNED_SECRET_TOKEN",
-		}))
-		require.Error(t, callErr)
-		assert.NotContains(t, msg, "PRESIGNED_SECRET_TOKEN")
-		assert.NotContains(t, callErr.Error(), "PRESIGNED_SECRET_TOKEN")
-	})
+			llmCtx := llm.NewContext()
+			llmCtx.RequestingUser = &model.User{Id: userID}
+			llmCtx.AddAllowedUploadHosts(parsed.Hostname())
+
+			tool := NewUploadFileToURLTool(mm, client, allowRemoteMCP)
+			msg, callErr := tool.Resolver(auth.WithSessionID(t.Context(), sessionID), llmCtx, uploadArgsGetter(t, UploadFileToURLArgs{
+				FileID: fileID,
+				URL:    srvURL + tt.path,
+			}))
+			require.Error(t, callErr)
+			assert.NotContains(t, msg, tt.secret)
+			assert.NotContains(t, callErr.Error(), tt.secret)
+		})
+	}
 
 	t.Run("rejects case-colliding or unknown JSON keys and unlicensed execution", func(t *testing.T) {
 		mm := mmapimocks.NewMockClient(t)
