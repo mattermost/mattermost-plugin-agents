@@ -20,17 +20,15 @@ const DROP_OVERLAY_BORDER = '1.5px dashed var(--button-bg)';
 interface AgentChatDropZoneProps {
     children: React.ReactNode;
     testId?: string;
+
+    // The channels' overlay over the center channel (the product view) or the right-hand sidebar.
+    overlayType?: 'center' | 'right';
 }
 
-// Makes a whole chat surface (the product view chat, the RHS pane) a drop
-// target for the host composer inside it: while files are dragged over it shows
-// the prototype's "Drop file to attach" overlay, and a drop hands the files to
-// the composer's own file input, so the host uploads and attaches them as if
-// they were picked with its attach button. The host binds its own drop target
-// with a page-level selector (components/file_upload/file_upload.tsx) that
-// does not exist in the plugin's views. Drags that carry no files (text,
-// links) are left alone, and so is everything while no composer is there.
-const AgentChatDropZone = ({children, testId}: AgentChatDropZoneProps) => {
+// Fallback for Mattermost servers prior to 12.3 (before window.WebappUtils.components.FileDropZone
+// shipped). Safe to drop — along with HOST_COMPOSER_FILE_INPUT_SELECTOR and the <12.3 E2E branch —
+// once plugin.json min_server_version moves past 12.3.
+const LegacyAgentChatDropZone = ({children, testId}: Pick<AgentChatDropZoneProps, 'children' | 'testId'>) => {
     const intl = useIntl();
     const zoneRef = useRef<HTMLDivElement>(null);
     const depth = useRef(0);
@@ -57,7 +55,7 @@ const AgentChatDropZone = ({children, testId}: AgentChatDropZoneProps) => {
     };
 
     const onDragLeave = (e: React.DragEvent) => {
-        if (!accepts(e)) {
+        if (!hasFiles(e.dataTransfer) || depth.current === 0) {
             return;
         }
         depth.current = Math.max(0, depth.current - 1);
@@ -85,7 +83,7 @@ const AgentChatDropZone = ({children, testId}: AgentChatDropZoneProps) => {
     };
 
     return (
-        <Zone
+        <LegacyZone
             ref={zoneRef}
             data-testid={testId}
             onDragEnter={onDragEnter}
@@ -102,11 +100,53 @@ const AgentChatDropZone = ({children, testId}: AgentChatDropZoneProps) => {
                     <OverlayLabel>{intl.formatMessage({defaultMessage: 'Drop file to attach'})}</OverlayLabel>
                 </Overlay>
             )}
-        </Zone>
+        </LegacyZone>
     );
 };
 
-const Zone = styled.div`
+// Makes a whole chat surface (the product view chat, the RHS pane) a drop target for the host
+// composer inside it. On Mattermost 12.3+ this delegates to the host's published FileDropZone
+// (which binds FileUpload directly, keeping the channels' overlay and upload-policy enforcement).
+// On older servers it falls back to LegacyAgentChatDropZone (droppable once min_server_version > 12.3).
+const AgentChatDropZone = ({children, testId, overlayType}: AgentChatDropZoneProps) => {
+    const HostFileDropZone = window.WebappUtils?.components?.FileDropZone;
+    if (!HostFileDropZone) {
+        return (
+            <LegacyAgentChatDropZone testId={testId}>
+                {children}
+            </LegacyAgentChatDropZone>
+        );
+    }
+
+    return (
+        <ZoneShell>
+            <HostFileDropZone
+                className={testId}
+                overlayType={overlayType}
+            >
+                {children}
+            </HostFileDropZone>
+        </ZoneShell>
+    );
+};
+
+const ZoneShell = styled.div`
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+
+    > * {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+    }
+`;
+
+const LegacyZone = styled.div`
     position: relative;
     display: flex;
     flex: 1 1 auto;

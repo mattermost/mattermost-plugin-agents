@@ -194,6 +194,15 @@ function channelArtifactsLoadFailed(state = false, action: any) {
     }
 }
 
+function scopedSessionsSupported(state: boolean | null = null, action: any) {
+    switch (action.type) {
+    case 'SET_SCOPED_SESSIONS_SUPPORTED':
+        return action.scopedSessionsSupported;
+    default:
+        return state;
+    }
+}
+
 // The RHS's list view when no thread is open: the new-chat tab or the chat history. It lives here,
 // not in the RHS body, because the header title (rendered by the host) shows the Back button and
 // the tools button according to it. Showing a list view (showRHSList) also closes the open thread.
@@ -346,6 +355,7 @@ export const pluginReducer = combineReducers({
     channelArtifactsLoaded,
     channelArtifactsLoadFailed,
     channelArtifactLibrary,
+    scopedSessionsSupported,
     customPrompts,
     pinnedPromptIds,
     showCustomPromptsModal,
