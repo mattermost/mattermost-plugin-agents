@@ -82,7 +82,9 @@ func (p *MMToolProvider) GetTools(bot *bots.Bot, llmContext *llm.Context) []llm.
 
 	if llmContext != nil && llmContext.ToolCatalog.InteractiveUserPresent {
 		builtInTools = append(builtInTools, NewAskUserQuestionTool())
-		if p.pluginAPI != nil && p.uploadHTTPClient != nil && p.allowRemoteUpload != nil && p.allowRemoteUpload() && llmContext.RequestingUser != nil {
+		// Scoped channel turns run built-in tools without asking, but every upload needs approval.
+		scoped := llmContext.ToolCatalog.ScopedTurn != nil || llmContext.ToolCatalog.ScopedPreview
+		if !scoped && p.pluginAPI != nil && p.uploadHTTPClient != nil && p.allowRemoteUpload != nil && p.allowRemoteUpload() && llmContext.RequestingUser != nil {
 			builtInTools = append(builtInTools, NewUploadFileToURLTool(p.pluginAPI, p.uploadHTTPClient, p.allowRemoteUpload))
 		}
 	}

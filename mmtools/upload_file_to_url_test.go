@@ -427,6 +427,19 @@ func TestUploadFileToURL(t *testing.T) {
 		provider.SetUploadHTTPClient(&http.Client{}, allowRemoteMCP)
 		assert.True(t, hasToolNamed(provider.GetTools(nil, interactiveCtx), UploadFileToURLToolName))
 
+		// Scoped channel turns auto-run built-ins, so the approval-only upload tool is omitted.
+		scopedCtx := llm.NewContext()
+		scopedCtx.RequestingUser = &model.User{Id: userID}
+		scopedCtx.ToolCatalog.InteractiveUserPresent = true
+		scopedCtx.ToolCatalog.ScopedTurn = &llm.ScopedTurn{}
+		assert.False(t, hasToolNamed(provider.GetTools(nil, scopedCtx), UploadFileToURLToolName))
+
+		previewCtx := llm.NewContext()
+		previewCtx.RequestingUser = &model.User{Id: userID}
+		previewCtx.ToolCatalog.InteractiveUserPresent = true
+		previewCtx.ToolCatalog.ScopedPreview = true
+		assert.False(t, hasToolNamed(provider.GetTools(nil, previewCtx), UploadFileToURLToolName))
+
 		// Unattended (non-interactive): omitted.
 		unattendedCtx := llm.NewContext()
 		unattendedCtx.RequestingUser = &model.User{Id: userID}
