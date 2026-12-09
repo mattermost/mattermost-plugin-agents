@@ -39,11 +39,17 @@ const (
 	CallSourceExternal = "external"
 )
 
-// userIDKeyType is an unexported context key type so external packages cannot
-// inject a fake user ID under the same key.
-type userIDKeyType struct{}
+// userIDKeyType and sessionIDKeyType are unexported context key types so
+// external packages cannot inject fake caller identity under the same keys.
+type (
+	userIDKeyType    struct{}
+	sessionIDKeyType struct{}
+)
 
-var userIDKey = userIDKeyType{}
+var (
+	userIDKey    = userIDKeyType{}
+	sessionIDKey = sessionIDKeyType{}
+)
 
 // callIdentityKeyType is the unexported context key for callIdentity, so
 // external packages cannot inject an agent identity.
@@ -159,4 +165,19 @@ func isMattermostID(s string) bool {
 		}
 	}
 	return true
+}
+
+// GetSessionID returns the Mattermost session ID extracted from
+// X-Mattermost-Session-ID by ServeHTTP, or "" if none was set. Tool handlers
+// should call this instead of reading headers directly when evaluating
+// session-scoped permissions (such as ABAC file-download policies).
+func GetSessionID(ctx context.Context) string {
+	if v, ok := ctx.Value(sessionIDKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func withSessionID(ctx context.Context, sessionID string) context.Context {
+	return context.WithValue(ctx, sessionIDKey, sessionID)
 }

@@ -132,9 +132,13 @@ func BuildProxyTools(
 			if !ok || callerUserID == "" {
 				return nil, fmt.Errorf("proxy tool %s: authenticated user ID not found in context", toolName)
 			}
+			callerSessionID := auth.SessionIDFromContext(hctx)
 
 			ctx, cancel := detachFromInboundMCPRequest(hctx)
 			defer cancel()
+			if callerSessionID != "" {
+				ctx = auth.WithSessionID(ctx, callerSessionID)
+			}
 
 			session, err := connectProxySession(ctx, cfg, sourcePluginAPI, callerUserID)
 			if err != nil {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -48,6 +49,14 @@ func (p *PluginHTTPRoundTripper) RoundTrip(req *http.Request) (*http.Response, e
 		basePath = "/" + basePath
 	}
 	r.URL.Path = "/" + p.pluginID + basePath
+	// Forward the live caller's Mattermost session ID per request so pooled
+	// per-user plugin clients evaluate session-scoped policies (e.g. ABAC)
+	// against the active session rather than a stale connect-time session.
+	if sessionID := auth.SessionIDFromContext(req.Context()); sessionID != "" {
+		r.Header.Set(MMSessionIDHeader, sessionID)
+	} else {
+		r.Header.Del(MMSessionIDHeader)
+	}
 
 	// The handoff is unbuffered so a response the caller has stopped waiting for
 	// is closed instead of being left unread in the channel.

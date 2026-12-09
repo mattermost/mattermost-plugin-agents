@@ -50,7 +50,7 @@ Who can author:
 
 | Policy | Who |
 |---|---|
-| Agent policy | The agent's creator, its agent admins, and users with `manage_others_agent`. While **Use service accounts for authentication** is on, only System Admins. |
+| Agent policy | The agent's creator, its agent admins, and users with `manage_others_agent`. While **Use service accounts for authentication** is on, only System Admins and people with read and write [settings access](admin_guide.md#delegate-settings-access). |
 | Service policy | System Admins |
 | MCP server policy | System Admins |
 
