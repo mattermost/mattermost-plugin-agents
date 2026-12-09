@@ -146,7 +146,10 @@ const AgentChatPage = ({botId, dmChannelId, rootId, toChat, toAll}: AgentChatPag
                     onViewAll={toAll}
                     {...(access.status === 'allowed' ? {onOpenSettings: () => setSettingsOpen(true)} : {})}
                 />
-                <AgentChatDropZone testId='agent-chat-file-drop-zone'>
+                <AgentChatDropZone
+                    testId='agent-chat-file-drop-zone'
+                    overlayType='center'
+                >
                     {body}
                 </AgentChatDropZone>
             </ChatPane>
