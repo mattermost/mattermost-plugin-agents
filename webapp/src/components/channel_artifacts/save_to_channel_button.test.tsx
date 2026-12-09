@@ -261,4 +261,17 @@ describe('SaveToChannelButton', () => {
         expect(screen.queryByTestId('channel-artifact-update-ack')).toBeNull();
         expect(screen.getByTestId('channel-artifact-save-confirm').textContent).toBe('Save artifact');
     });
+
+    test('Markdown entries are never offered as the entry to update', async () => {
+        jest.mocked(listChannelArtifacts).mockResolvedValue(permissions({entries: [
+            entry({id: 'htmlartifact0123456789012', title: 'Dashboard'}),
+            entry({id: 'mdartifact01234567890123', title: 'Charter', format: 'markdown', source_file_id: 'otherfile012345678901234'}),
+        ]}));
+        renderButton();
+
+        trustedClick(await screen.findByTestId('html-artifact-save-to-channel'));
+        const options = Array.from((await screen.findByTestId('channel-artifact-replace-select')).querySelectorAll('option')).map((o) => o.textContent);
+        expect(options.some((label) => label?.includes('Dashboard'))).toBe(true);
+        expect(options.some((label) => label?.includes('Charter'))).toBe(false);
+    });
 });
