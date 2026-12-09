@@ -404,3 +404,15 @@ func newLibraryFixtureIn(t *testing.T, base *libraryFixture) *libraryFixture {
 	other.channelID = model.NewId()
 	return &other
 }
+
+func TestChannelArtifactWriteToolsAreOptInForScopedTurns(t *testing.T) {
+	e := newArtifactToolEnv(t)
+	offered := llm.FilterScopedOptInTools(e.tools.Tools(e.llmCtx), nil)
+	assert.Empty(t, offered, "a scoped turn runs tools unasked, so the library write tools need the admin to name them")
+
+	named := []llm.EnabledMCPTool{
+		{ServerOrigin: llm.BuiltinToolsOrigin, ToolName: mmtools.SaveChannelArtifactToolName},
+		{ServerOrigin: llm.BuiltinToolsOrigin, ToolName: mmtools.RemoveChannelArtifactToolName},
+	}
+	assert.Len(t, llm.FilterScopedOptInTools(e.tools.Tools(e.llmCtx), named), 2)
+}

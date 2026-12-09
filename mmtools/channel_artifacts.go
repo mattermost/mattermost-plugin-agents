@@ -119,6 +119,7 @@ func (t *ChannelArtifactTools) Tools(llmCtx *llm.Context) []llm.Tool {
 			Description: saveChannelArtifactDescription,
 			Schema:      llm.NewJSONSchemaFromStruct[SaveChannelArtifactArgs](),
 			AutoExecute: t.autoExecute(llmCtx, SaveChannelArtifactToolName),
+			ScopedOptIn: true,
 			Resolver: func(ctx context.Context, llmCtx *llm.Context, argsGetter llm.ToolArgumentGetter) (string, error) {
 				return t.resolveSave(ctx, llmCtx, argsGetter)
 			},
@@ -128,6 +129,7 @@ func (t *ChannelArtifactTools) Tools(llmCtx *llm.Context) []llm.Tool {
 			Description: removeChannelArtifactDescription,
 			Schema:      llm.NewJSONSchemaFromStruct[RemoveChannelArtifactArgs](),
 			AutoExecute: t.autoExecute(llmCtx, RemoveChannelArtifactToolName),
+			ScopedOptIn: true,
 			Resolver: func(ctx context.Context, llmCtx *llm.Context, argsGetter llm.ToolArgumentGetter) (string, error) {
 				return t.resolveRemove(ctx, llmCtx, argsGetter)
 			},
