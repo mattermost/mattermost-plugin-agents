@@ -152,6 +152,31 @@ describe('WebSearchPanel TinyFish settings', () => {
         expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
             tinyfish: {apiKey: 'old', resultLimit: 8},
         }));
+
+        fireEvent.change(limitInput, {target: {value: '50'}});
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+            tinyfish: {apiKey: 'old', resultLimit: 10},
+        }));
+
+        fireEvent.change(limitInput, {target: {value: '0'}});
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+            tinyfish: {apiKey: 'old', resultLimit: 1},
+        }));
+    });
+
+    test('shows the default limit for the zero-valued config the server sends', () => {
+        const value = {...enabledConfig, provider: 'tinyfish', tinyfish: {apiKey: '', resultLimit: 0}};
+        const {container} = render(
+            <IntlProvider locale='en'>
+                <WebSearchPanel
+                    value={value}
+                    onChange={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+
+        const limitInput = container.querySelector('input[type="number"]') as HTMLInputElement;
+        expect(limitInput.value).toBe('5');
     });
 
     test('fills TinyFish defaults when a stored config predates the provider', () => {
