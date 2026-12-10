@@ -86,11 +86,17 @@ func (d DictationConfig) ChannelContextEnabled() bool {
 }
 
 type WebSearchConfig struct {
-	Enabled        bool                   `json:"enabled"`
-	Provider       string                 `json:"provider"`
-	Brave          WebSearchBraveConfig   `json:"brave"`
-	SearXNG        WebSearchSearXNGConfig `json:"searxng"`
-	DomainDenylist []string               `json:"domainDenylist"`
+	Enabled        bool                    `json:"enabled"`
+	Provider       string                  `json:"provider"`
+	Brave          WebSearchBraveConfig    `json:"brave"`
+	SearXNG        WebSearchSearXNGConfig  `json:"searxng"`
+	TinyFish       WebSearchTinyFishConfig `json:"tinyfish"`
+	DomainDenylist []string                `json:"domainDenylist"`
+}
+
+type WebSearchTinyFishConfig struct {
+	APIKey      string `json:"apiKey"`
+	ResultLimit int    `json:"resultLimit"`
 }
 
 type WebSearchSearXNGConfig struct {

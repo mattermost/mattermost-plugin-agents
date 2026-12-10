@@ -126,6 +126,10 @@ export const defaultConfig: PluginConfig = {
             baseURL: '',
             resultLimit: 5,
         },
+        tinyfish: {
+            apiKey: '',
+            resultLimit: 5,
+        },
     },
     dictation: defaultDictationConfig,
 };

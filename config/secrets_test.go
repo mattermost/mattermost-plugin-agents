@@ -59,7 +59,8 @@ func TestRedactSecrets(t *testing.T) {
 			},
 		}}},
 		WebSearch: WebSearchConfig{
-			Brave: WebSearchBraveConfig{APIKey: "brave-key", APIURL: "https://brave.example.com"},
+			Brave:    WebSearchBraveConfig{APIKey: "brave-key", APIURL: "https://brave.example.com"},
+			TinyFish: WebSearchTinyFishConfig{APIKey: "tinyfish-key", ResultLimit: 7},
 		},
 		EmbeddingSearchConfig: embeddings.EmbeddingSearchConfig{
 			EmbeddingProvider: embeddings.UpstreamConfig{
@@ -83,6 +84,7 @@ func TestRedactSecrets(t *testing.T) {
 		{name: "mcp header value", got: func(cfg Config) string { return cfg.MCP.Servers[0].Headers["Authorization"] }, want: SecretPlaceholder},
 		{name: "mcp service account header value", got: func(cfg Config) string { return cfg.MCP.Servers[0].ServiceAccountHeaders["Authorization"] }, want: SecretPlaceholder},
 		{name: "brave api key", got: func(cfg Config) string { return cfg.WebSearch.Brave.APIKey }, want: SecretPlaceholder},
+		{name: "tinyfish api key", got: func(cfg Config) string { return cfg.WebSearch.TinyFish.APIKey }, want: SecretPlaceholder},
 		{name: "unset opentelemetry headers stay empty", got: func(cfg Config) string { return cfg.OpenTelemetryHeaders }, want: ""},
 		{name: "service org id", got: func(cfg Config) string { return cfg.Services[0].OrgID }, want: "org-1"},
 		{name: "service aws access key id", got: func(cfg Config) string { return cfg.Services[0].AWSAccessKeyID }, want: "AKIAEXAMPLE"},
@@ -137,7 +139,8 @@ func TestRestoreSecrets(t *testing.T) {
 				},
 			}}},
 			WebSearch: WebSearchConfig{
-				Brave: WebSearchBraveConfig{APIKey: "brave-key"},
+				Brave:    WebSearchBraveConfig{APIKey: "brave-key"},
+				TinyFish: WebSearchTinyFishConfig{APIKey: "tinyfish-key"},
 			},
 			EmbeddingSearchConfig: embeddings.EmbeddingSearchConfig{
 				EmbeddingProvider: embeddings.UpstreamConfig{
@@ -146,6 +149,29 @@ func TestRestoreSecrets(t *testing.T) {
 			},
 		}
 	}
+
+	t.Run("tinyfish api key", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			incoming string
+			want     string
+		}{
+			{name: "placeholder keeps the stored key", incoming: SecretPlaceholder, want: "tinyfish-key"},
+			{name: "new value replaces the stored key", incoming: "tinyfish-new-key", want: "tinyfish-new-key"},
+			{name: "empty value clears the key", incoming: "", want: ""},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				stored := storedConfig()
+				incoming := *stored.Clone()
+				incoming.WebSearch.TinyFish.APIKey = tt.incoming
+
+				restored := RestoreSecrets(incoming, stored)
+
+				assert.Equal(t, tt.want, restored.WebSearch.TinyFish.APIKey)
+			})
+		}
+	})
 
 	t.Run("embedding provider placeholder resolves and keeps other parameters", func(t *testing.T) {
 		stored := storedConfig()
@@ -172,7 +198,10 @@ func TestRestoreSecrets(t *testing.T) {
 					"Authorization": SecretPlaceholder,
 				},
 			}}},
-			WebSearch: WebSearchConfig{Brave: WebSearchBraveConfig{APIKey: SecretPlaceholder}},
+			WebSearch: WebSearchConfig{
+				Brave:    WebSearchBraveConfig{APIKey: SecretPlaceholder},
+				TinyFish: WebSearchTinyFishConfig{APIKey: SecretPlaceholder},
+			},
 			EmbeddingSearchConfig: embeddings.EmbeddingSearchConfig{
 				EmbeddingProvider: embeddings.UpstreamConfig{
 					Parameters: json.RawMessage(`{"apiKey":"` + SecretPlaceholder + `"}`),
@@ -187,6 +216,7 @@ func TestRestoreSecrets(t *testing.T) {
 		assert.Equal(t, SecretPlaceholder, restored.MCP.Servers[0].Headers["Authorization"])
 		assert.Equal(t, SecretPlaceholder, restored.MCP.Servers[0].ServiceAccountHeaders["Authorization"])
 		assert.Equal(t, SecretPlaceholder, restored.WebSearch.Brave.APIKey)
+		assert.Equal(t, SecretPlaceholder, restored.WebSearch.TinyFish.APIKey)
 
 		params := map[string]string{}
 		require.NoError(t, json.Unmarshal(restored.EmbeddingSearchConfig.EmbeddingProvider.Parameters, &params))
@@ -198,6 +228,7 @@ func TestRestoreSecrets(t *testing.T) {
 			"mcp.servers[Confluence].headers[Authorization]",
 			"mcp.servers[Confluence].serviceAccountHeaders[Authorization]",
 			"webSearch.brave.apiKey",
+			"webSearch.tinyfish.apiKey",
 			"embeddingSearchConfig.embeddingProvider.parameters.apiKey",
 		}, MaskedCredentialFields(restored))
 	})

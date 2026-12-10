@@ -51,6 +51,7 @@ func credentialSentinels() []credentialSentinel {
 		{"config.mcp.servers[0].serviceAccountHeaders", "sentinel-mcp-service-account-header-value"},
 		{"config.mcp.servers[1].serviceAccountHeaders", "sentinel-second-mcp-service-account-header-value"},
 		{"config.webSearch.brave.apiKey", "sentinel-websearch-brave-api-key"},
+		{"config.webSearch.tinyfish.apiKey", "sentinel-websearch-tinyfish-api-key"},
 		{"config.embeddingSearchConfig.embeddingProvider.parameters.apiKey", "sentinel-embedding-provider-api-key"},
 	}
 }
@@ -142,6 +143,9 @@ func credentialSentinelConfig() *config.Config {
 			Provider: "brave",
 			Brave: config.WebSearchBraveConfig{
 				APIKey: "sentinel-websearch-brave-api-key",
+			},
+			TinyFish: config.WebSearchTinyFishConfig{
+				APIKey: "sentinel-websearch-tinyfish-api-key",
 			},
 		},
 		TelemetryOutput: "logs",
