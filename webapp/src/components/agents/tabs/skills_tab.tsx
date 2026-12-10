@@ -15,9 +15,9 @@ import {Tag} from '@mattermost/compass-ui/components/tag';
 import {TextInput} from '@mattermost/compass-ui/components/text-input';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 
-import {getCustomPrompts, updateCustomPrompt} from '@/client';
+import {getSkills, updateSkill} from '@/client';
 import {ToggleSwitch} from '@/components/toggle_switch';
-import {CustomPrompt} from '@/types';
+import {Skill} from '@/types';
 import {MaxSkillDescriptionRunes, SkillsConfig} from '@/types/agents';
 
 type Props = {
@@ -25,13 +25,13 @@ type Props = {
     onChange: (updates: Partial<SkillsConfig>) => void;
     currentUserId: string;
 
-    /** Whether the license allows sharing skills (shared custom prompts). */
+    /** Whether the license allows sharing skills. */
     sharingLicensed: boolean;
 }
 
 const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) => {
     const intl = useIntl();
-    const [prompts, setPrompts] = useState<CustomPrompt[]>([]);
+    const [allSkills, setAllSkills] = useState<Skill[]>([]);
     const [loading, setLoading] = useState(true);
     const [loadFailed, setLoadFailed] = useState(false);
     const [sharingId, setSharingId] = useState<string | null>(null);
@@ -45,9 +45,9 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
     useEffect(() => {
         mountedRef.current = true;
         let stale = false;
-        getCustomPrompts().then((list) => {
+        getSkills().then((list) => {
             if (!stale) {
-                setPrompts(list ?? []);
+                setAllSkills(list ?? []);
                 setLoadFailed(false);
             }
         }).catch(() => {
@@ -65,10 +65,10 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
         };
     }, []);
 
-    const sharedSkills = useMemo(() => prompts.filter((p) => p.is_shared), [prompts]);
+    const sharedSkills = useMemo(() => allSkills.filter((s) => s.is_shared), [allSkills]);
     const personalSkills = useMemo(
-        () => prompts.filter((p) => !p.is_shared && p.creator_id === currentUserId),
-        [prompts, currentUserId],
+        () => allSkills.filter((s) => !s.is_shared && s.creator_id === currentUserId),
+        [allSkills, currentUserId],
     );
 
     const enabledSharedIDs = skills.enabledSharedIDs ?? [];
@@ -89,16 +89,16 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
         onChange({descriptionOverrides: next});
     };
 
-    const share = async (prompt: CustomPrompt) => {
-        setSharingId(prompt.id);
+    const share = async (skill: Skill) => {
+        setSharingId(skill.id);
         setShareFailed(false);
         try {
             // Updates replace the whole skill: share the stored copy, and only if it is still unchanged when the update lands.
-            const latest = (await getCustomPrompts()).find((p) => p.id === prompt.id);
+            const latest = (await getSkills()).find((s) => s.id === skill.id);
             if (!latest) {
                 throw new Error('skill not found');
             }
-            await updateCustomPrompt(latest.id, {
+            await updateSkill(latest.id, {
                 name: latest.name,
                 description: latest.description,
                 template: latest.template,
@@ -108,10 +108,10 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
             if (!mountedRef.current) {
                 return;
             }
-            setPrompts((prev) => prev.map((p) => (p.id === latest.id ? {...latest, is_shared: true} : p)));
+            setAllSkills((prev) => prev.map((s) => (s.id === latest.id ? {...latest, is_shared: true} : s)));
             const current = skillsRef.current.enabledSharedIDs ?? [];
-            if (!current.includes(prompt.id)) {
-                onChange({enabledSharedIDs: [...current, prompt.id]});
+            if (!current.includes(skill.id)) {
+                onChange({enabledSharedIDs: [...current, skill.id]});
             }
         } catch {
             if (mountedRef.current) {
@@ -124,25 +124,25 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
         }
     };
 
-    const renderDetails = (prompt: CustomPrompt) => {
-        const override = overrides[prompt.id] ?? '';
+    const renderDetails = (skill: Skill) => {
+        const override = overrides[skill.id] ?? '';
         return (
             <>
-                {prompt.description && <SkillDescription>{prompt.description}</SkillDescription>}
-                {!prompt.description && !override.trim() && (
+                {skill.description && <SkillDescription>{skill.description}</SkillDescription>}
+                {!skill.description && !override.trim() && (
                     <SkillHint>
                         <FormattedMessage defaultMessage='Add a description so the agent can choose this skill'/>
                     </SkillHint>
                 )}
                 <OverrideInput
-                    id={`skill-description-override-${prompt.id}`}
+                    id={`skill-description-override-${skill.id}`}
                     size='small'
                     label={intl.formatMessage({defaultMessage: 'Description override'})}
                     placeholder={intl.formatMessage({defaultMessage: 'Optional: replaces the description for this agent'})}
                     value={override}
                     maxLength={MaxSkillDescriptionRunes}
-                    onChange={(e) => setOverride(prompt.id, e.target.value)}
-                    onBlur={(e) => setOverride(prompt.id, e.target.value.trim())}
+                    onChange={(e) => setOverride(skill.id, e.target.value)}
+                    onBlur={(e) => setOverride(skill.id, e.target.value.trim())}
                 />
             </>
         );
@@ -191,26 +191,26 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
                         </SectionEmpty>
                     ) : (
                         <SkillList>
-                            {sharedSkills.map((prompt) => {
-                                const enabled = enabledSharedIDs.includes(prompt.id);
+                            {sharedSkills.map((skill) => {
+                                const enabled = enabledSharedIDs.includes(skill.id);
                                 return (
-                                    <SkillRow key={prompt.id}>
+                                    <SkillRow key={skill.id}>
                                         <SkillHeader>
-                                            <SkillName>{prompt.name}</SkillName>
+                                            <SkillName>{skill.name}</SkillName>
                                             <ToggleSwitch
                                                 size='small'
                                                 ariaLabel={enabled ? intl.formatMessage(
                                                     {defaultMessage: 'Disable skill {name}'},
-                                                    {name: prompt.name},
+                                                    {name: skill.name},
                                                 ) : intl.formatMessage(
                                                     {defaultMessage: 'Enable skill {name}'},
-                                                    {name: prompt.name},
+                                                    {name: skill.name},
                                                 )}
                                                 checked={enabled}
-                                                onChange={(checked) => setSharedEnabled(prompt.id, checked)}
+                                                onChange={(checked) => setSharedEnabled(skill.id, checked)}
                                             />
                                         </SkillHeader>
-                                        {renderDetails(prompt)}
+                                        {renderDetails(skill)}
                                     </SkillRow>
                                 );
                             })}
@@ -227,10 +227,10 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
                         </SectionEmpty>
                     ) : (
                         <SkillList>
-                            {personalSkills.map((prompt) => (
-                                <SkillRow key={prompt.id}>
+                            {personalSkills.map((skill) => (
+                                <SkillRow key={skill.id}>
                                     <SkillHeader>
-                                        <SkillName>{prompt.name}</SkillName>
+                                        <SkillName>{skill.name}</SkillName>
                                         <WithTooltip title={<FormattedMessage defaultMessage='Only you can use this skill. Share it to make it available to other users.'/>}>
                                             <Tag
                                                 tabIndex={0}
@@ -242,16 +242,16 @@ const SkillsTab = ({skills, onChange, currentUserId, sharingLicensed}: Props) =>
                                             <ShareButton
                                                 emphasis='tertiary'
                                                 size='small'
-                                                loading={sharingId === prompt.id}
+                                                loading={sharingId === skill.id}
                                                 disabled={sharingId !== null}
-                                                aria-label={intl.formatMessage({defaultMessage: 'Share skill {name}'}, {name: prompt.name})}
-                                                onClick={() => share(prompt)}
+                                                aria-label={intl.formatMessage({defaultMessage: 'Share skill {name}'}, {name: skill.name})}
+                                                onClick={() => share(skill)}
                                             >
                                                 <FormattedMessage defaultMessage='Share'/>
                                             </ShareButton>
                                         )}
                                     </SkillHeader>
-                                    {renderDetails(prompt)}
+                                    {renderDetails(skill)}
                                 </SkillRow>
                             ))}
                         </SkillList>

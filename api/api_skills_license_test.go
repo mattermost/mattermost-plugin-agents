@@ -14,17 +14,17 @@ import (
 	"testing/fstest"
 
 	"github.com/gin-gonic/gin"
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-func TestCreateSharedCustomPromptByLevel(t *testing.T) {
+func TestCreateSharedSkillByLevel(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
@@ -39,21 +39,21 @@ func TestCreateSharedCustomPromptByLevel(t *testing.T) {
 				e.OverrideLicense(enterprisetest.LicenseFor(level))
 				e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-				req := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(sharedBody))
+				req := httptest.NewRequest(http.MethodPost, "/skills", strings.NewReader(sharedBody))
 				req.Header.Set("Mattermost-User-Id", testUserID)
 				recorder := httptest.NewRecorder()
 				e.api.ServeHTTP(&plugin.Context{}, recorder, req)
-				requireLicenseDenied(t, recorder.Result(), enterprise.CapSharedPrompts)
+				requireLicenseDenied(t, recorder.Result(), enterprise.CapSharedSkills)
 				return
 			}
 
-			e, _ := setupCustomPromptsTestEnvironment(t)
+			e, _ := setupSkillsTestEnvironment(t)
 			defer e.Cleanup(t)
 			e.api.licenseChecker = enterprise.NewLicenseChecker(e.client)
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
 			e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-			req := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(sharedBody))
+			req := httptest.NewRequest(http.MethodPost, "/skills", strings.NewReader(sharedBody))
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -67,37 +67,37 @@ func TestCreateSharedCustomPromptByLevel(t *testing.T) {
 		e.api.licenseChecker = nil
 		e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-		req := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(sharedBody))
+		req := httptest.NewRequest(http.MethodPost, "/skills", strings.NewReader(sharedBody))
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
-		requireLicenseDenied(t, recorder.Result(), enterprise.CapSharedPrompts)
+		requireLicenseDenied(t, recorder.Result(), enterprise.CapSharedSkills)
 	})
 }
 
-func TestUpdateCustomPromptShareTransitionByLevel(t *testing.T) {
+func TestUpdateSkillShareTransitionByLevel(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	e, cpStore := setupCustomPromptsTestEnvironment(t)
+	e, skillsStore := setupSkillsTestEnvironment(t)
 	defer e.Cleanup(t)
 	e.api.licenseChecker = enterprise.NewLicenseChecker(e.client)
 	e.mockAPI.On("LogError", mock.Anything).Maybe()
 
 	for _, level := range enterprisetest.AllLevels {
 		t.Run("false to true/"+level.String(), func(t *testing.T) {
-			prompt := createTestPrompt(t, cpStore, testUserID, false)
+			skill := createTestSkill(t, skillsStore, testUserID, false)
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
 
 			body := `{"name":"Updated","description":"d","template":"hello","is_shared":true}`
-			req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+prompt.ID, strings.NewReader(body))
+			req := httptest.NewRequest(http.MethodPut, "/skills/"+skill.ID, strings.NewReader(body))
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 			resp := recorder.Result()
 
 			if level < enterprise.LevelEnterprise {
-				requireLicenseDenied(t, resp, enterprise.CapSharedPrompts)
+				requireLicenseDenied(t, resp, enterprise.CapSharedSkills)
 				return
 			}
 			require.Equal(t, http.StatusNoContent, resp.StatusCode)
@@ -107,11 +107,11 @@ func TestUpdateCustomPromptShareTransitionByLevel(t *testing.T) {
 	t.Run("true to false is never gated", func(t *testing.T) {
 		for _, level := range enterprisetest.AllLevels {
 			t.Run(level.String(), func(t *testing.T) {
-				prompt := createTestPrompt(t, cpStore, testUserID, true)
+				skill := createTestSkill(t, skillsStore, testUserID, true)
 				e.OverrideLicense(enterprisetest.LicenseFor(level))
 
 				body := `{"name":"Updated","description":"d","template":"hello","is_shared":false}`
-				req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+prompt.ID, strings.NewReader(body))
+				req := httptest.NewRequest(http.MethodPut, "/skills/"+skill.ID, strings.NewReader(body))
 				req.Header.Set("Mattermost-User-Id", testUserID)
 				recorder := httptest.NewRecorder()
 				e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -121,68 +121,68 @@ func TestUpdateCustomPromptShareTransitionByLevel(t *testing.T) {
 	})
 }
 
-func TestListCustomPromptsRespectsSharedLicense(t *testing.T) {
+func TestListSkillsRespectsSharedLicense(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	e, cpStore := setupCustomPromptsTestEnvironment(t)
+	e, skillsStore := setupSkillsTestEnvironment(t)
 	defer e.Cleanup(t)
 	e.api.licenseChecker = enterprise.NewLicenseChecker(e.client)
 	e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-	own := createTestPrompt(t, cpStore, testUserID, false)
-	shared := createTestPrompt(t, cpStore, testOtherUserID, true)
+	own := createTestSkill(t, skillsStore, testUserID, false)
+	shared := createTestSkill(t, skillsStore, testOtherUserID, true)
 
 	for _, level := range enterprisetest.AllLevels {
 		t.Run(level.String(), func(t *testing.T) {
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
 
-			req := httptest.NewRequest(http.MethodGet, "/custom-prompts", nil)
+			req := httptest.NewRequest(http.MethodGet, "/skills", nil)
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 			require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
 
-			var prompts []customprompts.CustomPrompt
-			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&prompts))
-			ids := make(map[string]bool, len(prompts))
-			for _, p := range prompts {
-				ids[p.ID] = true
+			var list []skills.Skill
+			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&list))
+			ids := make(map[string]bool, len(list))
+			for _, sk := range list {
+				ids[sk.ID] = true
 			}
-			require.True(t, ids[own.ID], "own prompts are always listed")
+			require.True(t, ids[own.ID], "own skills are always listed")
 			if level >= enterprise.LevelEnterprise {
-				require.True(t, ids[shared.ID], "shared prompts are listed at Enterprise and above")
+				require.True(t, ids[shared.ID], "shared skills are listed at Enterprise and above")
 				return
 			}
-			require.False(t, ids[shared.ID], "shared prompts are omitted below Enterprise")
+			require.False(t, ids[shared.ID], "shared skills are omitted below Enterprise")
 		})
 	}
 
-	t.Run("nil checker lists only own prompts", func(t *testing.T) {
+	t.Run("nil checker lists only own skills", func(t *testing.T) {
 		e.api.licenseChecker = nil
 
-		req := httptest.NewRequest(http.MethodGet, "/custom-prompts", nil)
+		req := httptest.NewRequest(http.MethodGet, "/skills", nil)
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 		require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
 
-		var prompts []customprompts.CustomPrompt
-		require.NoError(t, json.NewDecoder(recorder.Body).Decode(&prompts))
-		ids := make(map[string]bool, len(prompts))
-		for _, p := range prompts {
-			ids[p.ID] = true
+		var list []skills.Skill
+		require.NoError(t, json.NewDecoder(recorder.Body).Decode(&list))
+		ids := make(map[string]bool, len(list))
+		for _, sk := range list {
+			ids[sk.ID] = true
 		}
 		require.True(t, ids[own.ID])
 		require.False(t, ids[shared.ID])
 	})
 }
 
-func TestRenderAndPinSharedPromptByLevel(t *testing.T) {
+func TestRenderAndPinSharedSkillByLevel(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	e, cpStore := setupCustomPromptsTestEnvironment(t)
+	e, skillsStore := setupSkillsTestEnvironment(t)
 	defer e.Cleanup(t)
 	e.api.licenseChecker = enterprise.NewLicenseChecker(e.client)
 	e.mockAPI.On("LogError", mock.Anything).Maybe()
@@ -193,8 +193,8 @@ func TestRenderAndPinSharedPromptByLevel(t *testing.T) {
 	require.NoError(t, err)
 	e.api.prompts = promptsObj
 
-	shared := createTestPrompt(t, cpStore, testOtherUserID, true)
-	own := createTestPrompt(t, cpStore, testUserID, false)
+	shared := createTestSkill(t, skillsStore, testOtherUserID, true)
+	own := createTestSkill(t, skillsStore, testUserID, false)
 
 	e.mockAPI.On("GetUser", testUserID).Return(&model.User{
 		Id:       testUserID,
@@ -204,13 +204,13 @@ func TestRenderAndPinSharedPromptByLevel(t *testing.T) {
 	for _, level := range enterprisetest.AllLevels {
 		t.Run("render shared/"+level.String(), func(t *testing.T) {
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
-			req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+shared.ID+"/render", strings.NewReader(`{}`))
+			req := httptest.NewRequest(http.MethodPost, "/skills/"+shared.ID+"/render", strings.NewReader(`{}`))
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 			resp := recorder.Result()
 			if level < enterprise.LevelEnterprise {
-				requireLicenseDenied(t, resp, enterprise.CapSharedPrompts)
+				requireLicenseDenied(t, resp, enterprise.CapSharedSkills)
 				return
 			}
 			require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -218,7 +218,7 @@ func TestRenderAndPinSharedPromptByLevel(t *testing.T) {
 
 		t.Run("render own/"+level.String(), func(t *testing.T) {
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
-			req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+own.ID+"/render", strings.NewReader(`{}`))
+			req := httptest.NewRequest(http.MethodPost, "/skills/"+own.ID+"/render", strings.NewReader(`{}`))
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -227,14 +227,14 @@ func TestRenderAndPinSharedPromptByLevel(t *testing.T) {
 
 		t.Run("pin shared/"+level.String(), func(t *testing.T) {
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
-			body := fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, shared.ID)
-			req := httptest.NewRequest(http.MethodPut, "/custom-prompts/pins", strings.NewReader(body))
+			body := fmt.Sprintf(`{"skill_id":%q,"pinned":true}`, shared.ID)
+			req := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(body))
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 			resp := recorder.Result()
 			if level < enterprise.LevelEnterprise {
-				requireLicenseDenied(t, resp, enterprise.CapSharedPrompts)
+				requireLicenseDenied(t, resp, enterprise.CapSharedSkills)
 				return
 			}
 			require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -242,8 +242,8 @@ func TestRenderAndPinSharedPromptByLevel(t *testing.T) {
 
 		t.Run("unpin shared is never gated/"+level.String(), func(t *testing.T) {
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
-			body := fmt.Sprintf(`{"prompt_id":%q,"pinned":false}`, shared.ID)
-			req := httptest.NewRequest(http.MethodPut, "/custom-prompts/pins", strings.NewReader(body))
+			body := fmt.Sprintf(`{"skill_id":%q,"pinned":false}`, shared.ID)
+			req := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(body))
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -251,12 +251,12 @@ func TestRenderAndPinSharedPromptByLevel(t *testing.T) {
 		})
 	}
 
-	t.Run("nil checker denies render of shared prompt", func(t *testing.T) {
+	t.Run("nil checker denies render of shared skill", func(t *testing.T) {
 		e.api.licenseChecker = nil
-		req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+shared.ID+"/render", strings.NewReader(`{}`))
+		req := httptest.NewRequest(http.MethodPost, "/skills/"+shared.ID+"/render", strings.NewReader(`{}`))
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
-		requireLicenseDenied(t, recorder.Result(), enterprise.CapSharedPrompts)
+		requireLicenseDenied(t, recorder.Result(), enterprise.CapSharedSkills)
 	})
 }

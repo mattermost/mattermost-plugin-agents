@@ -54,7 +54,7 @@ type evalScenario struct {
 	// approvalMCPTools are offered as MCP tools that require user approval.
 	approvalMCPTools []llm.Tool
 	// skillStore supplies user-created skills; nil leaves only built-in skills.
-	skillStore skills.PromptStore
+	skillStore skills.SkillStore
 	// convStore seeds pre-existing conversations/turns when non-nil.
 	convStore *fakeConvStore
 	// enableChannelTools enables channel mention tool calling when true.

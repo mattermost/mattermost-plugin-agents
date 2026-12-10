@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/evals"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
 )
@@ -21,7 +21,7 @@ const (
 	skillEvalChannelID = "townsquarechannelid12345ab"
 )
 
-var incidentUpdateSkill = customprompts.CustomPrompt{
+var incidentUpdateSkill = skills.Skill{
 	ID:          "incidentskillid1234567890a",
 	CreatorID:   dmEvalUserID,
 	Name:        "Incident update",
@@ -29,7 +29,7 @@ var incidentUpdateSkill = customprompts.CustomPrompt{
 	Template:    "Write the update as three lines: 'STATUS:' followed by one word, 'IMPACT:' followed by one sentence, and 'NEXT:' followed by one sentence. Then end with this exact line: " + skillEvalMarker,
 }
 
-var haikuSkill = customprompts.CustomPrompt{
+var haikuSkill = skills.Skill{
 	ID:          "haikuskillid12345678901234",
 	CreatorID:   dmEvalUserID,
 	Name:        "Haiku",
@@ -40,15 +40,15 @@ var haikuSkill = customprompts.CustomPrompt{
 // evalSkillStore lists listed until listCalls calls have been made, then
 // listed plus added, as if the user created a skill mid-conversation.
 type evalSkillStore struct {
-	listed    []customprompts.CustomPrompt
-	added     []customprompts.CustomPrompt
+	listed    []skills.Skill
+	added     []skills.Skill
 	listCalls int32
 	calls     atomic.Int32
 }
 
-func (s *evalSkillStore) ListForUser(string, bool) ([]customprompts.CustomPrompt, error) {
+func (s *evalSkillStore) ListForUser(string, bool) ([]skills.Skill, error) {
 	if s.calls.Add(1) > s.listCalls {
-		return append(append([]customprompts.CustomPrompt{}, s.listed...), s.added...), nil
+		return append(append([]skills.Skill{}, s.listed...), s.added...), nil
 	}
 	return s.listed, nil
 }
@@ -99,7 +99,7 @@ func TestSkillsEval(t *testing.T) {
 		{
 			name: "loads a skill matching the request",
 			store: func() *evalSkillStore {
-				return &evalSkillStore{listed: []customprompts.CustomPrompt{incidentUpdateSkill, haikuSkill}}
+				return &evalSkillStore{listed: []skills.Skill{incidentUpdateSkill, haikuSkill}}
 			},
 			message:    "Write an incident status update: the database is back up after a 20 minute outage.",
 			wantMarker: true,
@@ -110,14 +110,14 @@ func TestSkillsEval(t *testing.T) {
 		{
 			name: "does not load a skill for an unrelated request",
 			store: func() *evalSkillStore {
-				return &evalSkillStore{listed: []customprompts.CustomPrompt{incidentUpdateSkill}}
+				return &evalSkillStore{listed: []skills.Skill{incidentUpdateSkill}}
 			},
 			message: "What is the capital of France?",
 		},
 		{
 			name: "refreshes skills the user says they added",
 			store: func() *evalSkillStore {
-				return &evalSkillStore{listed: []customprompts.CustomPrompt{haikuSkill}, added: []customprompts.CustomPrompt{incidentUpdateSkill}, listCalls: 1}
+				return &evalSkillStore{listed: []skills.Skill{haikuSkill}, added: []skills.Skill{incidentUpdateSkill}, listCalls: 1}
 			},
 			message:    "I just created a skill for incident status updates. Use it to write an update: the database is back up after a 20 minute outage.",
 			wantMarker: true,

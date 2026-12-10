@@ -4,7 +4,7 @@
 import React, {useEffect, useRef} from 'react';
 import styled from 'styled-components';
 
-import CustomPromptsPage from '@/components/custom_prompts/custom_prompts_page';
+import SkillsPage from '@/components/skills/skills_page';
 
 import AgentChatPage from './agent_chat_page';
 import AgentsLanding from './agents_landing';
@@ -21,7 +21,7 @@ const Content = ({route}: {route: AgentsRoute & AgentsNavigation}) => {
     case 'landing':
         return <AgentsLanding nav={route}/>;
     case 'prompts':
-        return <CustomPromptsPage/>;
+        return <SkillsPage/>;
     case 'settings':
         return (
             <AgentsSettingsPage

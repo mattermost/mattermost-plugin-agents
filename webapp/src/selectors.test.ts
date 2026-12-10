@@ -2,9 +2,9 @@
 // See LICENSE.txt for license information.
 
 import manifest from './manifest';
-import {getCustomPrompts, getPinnedPromptIds} from './selectors';
+import {getSkills, getPinnedSkillIds} from './selectors';
 
-type SelectorState = Parameters<typeof getCustomPrompts>[0];
+type SelectorState = Parameters<typeof getSkills>[0];
 
 const makeState = (pluginState?: Record<string, unknown>) => ({
     [`plugins-${manifest.id}`]: pluginState,
@@ -12,12 +12,12 @@ const makeState = (pluginState?: Record<string, unknown>) => ({
 
 describe('array selectors return stable references while unloaded', () => {
     const selectors = [
-        {name: 'getCustomPrompts', select: getCustomPrompts},
-        {name: 'getPinnedPromptIds', select: getPinnedPromptIds},
+        {name: 'getSkills', select: getSkills},
+        {name: 'getPinnedSkillIds', select: getPinnedSkillIds},
     ];
 
     const states = [
-        {desc: 'null plugin state values', state: makeState({customPrompts: null, pinnedPromptIds: null})},
+        {desc: 'null plugin state values', state: makeState({skills: null, pinnedSkillIds: null})},
         {desc: 'missing plugin state', state: makeState()},
     ];
 
@@ -32,11 +32,11 @@ describe('array selectors return stable references while unloaded', () => {
     });
 
     it('returns the stored arrays once loaded', () => {
-        const customPrompts = [{id: 'p1'}];
-        const pinnedPromptIds = ['p1'];
-        const state = makeState({customPrompts, pinnedPromptIds});
+        const skills = [{id: 's1'}];
+        const pinnedSkillIds = ['s1'];
+        const state = makeState({skills, pinnedSkillIds});
 
-        expect(getCustomPrompts(state)).toBe(customPrompts);
-        expect(getPinnedPromptIds(state)).toBe(pinnedPromptIds);
+        expect(getSkills(state)).toBe(skills);
+        expect(getPinnedSkillIds(state)).toBe(pinnedSkillIds);
     });
 });

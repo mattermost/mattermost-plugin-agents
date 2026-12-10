@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-package customprompts
+package skills
 
 import (
 	"fmt"
@@ -33,7 +33,7 @@ func testDB(t *testing.T) *mmapi.DBClient {
 	}
 	defer rootDB.Close()
 
-	dbName := fmt.Sprintf("customprompts_test_%d", model.GetMillis())
+	dbName := fmt.Sprintf("skills_test_%d", model.GetMillis())
 
 	_, err = rootDB.Exec("CREATE DATABASE " + dbName)
 	require.NoError(t, err, "Failed to create test database")
@@ -70,18 +70,18 @@ func testDB(t *testing.T) *mmapi.DBClient {
 
 func TestCreateAndGet(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	creatorID := model.NewId()
-	prompt := CustomPrompt{
+	sk := Skill{
 		CreatorID:   creatorID,
-		Name:        "Test Prompt",
-		Description: "A test prompt",
+		Name:        "Test Skill",
+		Description: "A test skill",
 		Template:    "Hello {{.BotName}}",
 		IsShared:    true,
 	}
 
-	created, err := store.Create(prompt)
+	created, err := s.Create(sk)
 	require.NoError(t, err)
 	require.NotEmpty(t, created.ID)
 	require.NotZero(t, created.CreatedAt)
@@ -89,12 +89,12 @@ func TestCreateAndGet(t *testing.T) {
 	require.Zero(t, created.DeletedAt)
 
 	// Verify all fields survive database round-trip
-	got, err := store.Get(created.ID)
+	got, err := s.Get(created.ID)
 	require.NoError(t, err)
 	require.Equal(t, created.ID, got.ID)
 	require.Equal(t, creatorID, got.CreatorID)
-	require.Equal(t, "Test Prompt", got.Name)
-	require.Equal(t, "A test prompt", got.Description)
+	require.Equal(t, "Test Skill", got.Name)
+	require.Equal(t, "A test skill", got.Description)
 	require.Equal(t, "Hello {{.BotName}}", got.Template)
 	require.True(t, got.IsShared)
 	require.Equal(t, created.CreatedAt, got.CreatedAt)
@@ -104,37 +104,37 @@ func TestCreateAndGet(t *testing.T) {
 
 func TestCreateAndGetEmptyDescription(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
-	created, err := store.Create(CustomPrompt{
+	created, err := s.Create(Skill{
 		CreatorID: model.NewId(),
 		Name:      "Minimal",
 		Template:  "Template",
 	})
 	require.NoError(t, err)
 
-	got, err := store.Get(created.ID)
+	got, err := s.Get(created.ID)
 	require.NoError(t, err)
 	require.Empty(t, got.Description)
 }
 
 func TestGetNonExistent(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
-	_, err := store.Get(model.NewId())
+	_, err := s.Get(model.NewId())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not found")
 }
 
 func TestUpdateOnlyByCreator(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	creatorID := model.NewId()
 	otherUserID := model.NewId()
 
-	created, err := store.Create(CustomPrompt{
+	created, err := s.Create(Skill{
 		CreatorID:   creatorID,
 		Name:        "Original Name",
 		Description: "Original Description",
@@ -164,7 +164,7 @@ func TestUpdateOnlyByCreator(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := store.Update(CustomPrompt{
+			err := s.Update(Skill{
 				ID:        created.ID,
 				CreatorID: tc.userID,
 				Name:      tc.newName,
@@ -176,7 +176,7 @@ func TestUpdateOnlyByCreator(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 
-				got, getErr := store.Get(created.ID)
+				got, getErr := s.Get(created.ID)
 				require.NoError(t, getErr)
 				require.Equal(t, tc.newName, got.Name)
 			}
@@ -186,12 +186,12 @@ func TestUpdateOnlyByCreator(t *testing.T) {
 
 func TestDeleteOnlyByCreator(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	creatorID := model.NewId()
 	otherUserID := model.NewId()
 
-	created, err := store.Create(CustomPrompt{
+	created, err := s.Create(Skill{
 		CreatorID: creatorID,
 		Name:      "To Be Deleted",
 		Template:  "Template",
@@ -217,7 +217,7 @@ func TestDeleteOnlyByCreator(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := store.Delete(created.ID, tc.userID)
+			err := s.Delete(created.ID, tc.userID)
 			if tc.expectErr {
 				require.Error(t, err)
 				require.Contains(t, err.Error(), "not found or not owned")
@@ -225,7 +225,7 @@ func TestDeleteOnlyByCreator(t *testing.T) {
 				require.NoError(t, err)
 
 				// Verify it's no longer retrievable
-				_, getErr := store.Get(created.ID)
+				_, getErr := s.Get(created.ID)
 				require.Error(t, getErr)
 				require.Contains(t, getErr.Error(), "not found")
 			}
@@ -235,13 +235,13 @@ func TestDeleteOnlyByCreator(t *testing.T) {
 
 func TestListForUser(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	userA := model.NewId()
 	userB := model.NewId()
 
-	// Create user A's private prompt
-	_, err := store.Create(CustomPrompt{
+	// Create user A's private skill
+	_, err := s.Create(Skill{
 		CreatorID: userA,
 		Name:      "A Private",
 		Template:  "Template A",
@@ -249,8 +249,8 @@ func TestListForUser(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Create user A's shared prompt
-	_, err = store.Create(CustomPrompt{
+	// Create user A's shared skill
+	_, err = s.Create(Skill{
 		CreatorID: userA,
 		Name:      "A Shared",
 		Template:  "Template A Shared",
@@ -258,8 +258,8 @@ func TestListForUser(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Create user B's private prompt
-	_, err = store.Create(CustomPrompt{
+	// Create user B's private skill
+	_, err = s.Create(Skill{
 		CreatorID: userB,
 		Name:      "B Private",
 		Template:  "Template B",
@@ -267,8 +267,8 @@ func TestListForUser(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Create user B's shared prompt
-	_, err = store.Create(CustomPrompt{
+	// Create user B's shared skill
+	_, err = s.Create(Skill{
 		CreatorID: userB,
 		Name:      "B Shared",
 		Template:  "Template B Shared",
@@ -297,13 +297,13 @@ func TestListForUser(t *testing.T) {
 			expectedNames: []string{"A Shared", "B Private", "B Shared"},
 		},
 		{
-			name:          "user A without shared sees only own prompts",
+			name:          "user A without shared sees only own skills",
 			userID:        userA,
 			includeShared: false,
 			expectedNames: []string{"A Private", "A Shared"},
 		},
 		{
-			name:          "user B without shared sees only own prompts",
+			name:          "user B without shared sees only own skills",
 			userID:        userB,
 			includeShared: false,
 			expectedNames: []string{"B Private", "B Shared"},
@@ -312,12 +312,12 @@ func TestListForUser(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			prompts, listErr := store.ListForUser(tc.userID, tc.includeShared)
+			list, listErr := s.ListForUser(tc.userID, tc.includeShared)
 			require.NoError(t, listErr)
-			require.Len(t, prompts, len(tc.expectedNames))
+			require.Len(t, list, len(tc.expectedNames))
 
 			for i, name := range tc.expectedNames {
-				require.Equal(t, name, prompts[i].Name)
+				require.Equal(t, name, list[i].Name)
 			}
 		})
 	}
@@ -325,89 +325,89 @@ func TestListForUser(t *testing.T) {
 
 func TestListForUserExcludesSoftDeleted(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	userID := model.NewId()
 
-	created, err := store.Create(CustomPrompt{
+	created, err := s.Create(Skill{
 		CreatorID: userID,
 		Name:      "Will Delete",
 		Template:  "Template",
 	})
 	require.NoError(t, err)
 
-	_, err = store.Create(CustomPrompt{
+	_, err = s.Create(Skill{
 		CreatorID: userID,
 		Name:      "Will Keep",
 		Template:  "Template",
 	})
 	require.NoError(t, err)
 
-	err = store.Delete(created.ID, userID)
+	err = s.Delete(created.ID, userID)
 	require.NoError(t, err)
 
-	prompts, err := store.ListForUser(userID, true)
+	list, err := s.ListForUser(userID, true)
 	require.NoError(t, err)
-	require.Len(t, prompts, 1)
-	require.Equal(t, "Will Keep", prompts[0].Name)
+	require.Len(t, list, 1)
+	require.Equal(t, "Will Keep", list[0].Name)
 }
 
 func TestPinUnpin(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	userID := model.NewId()
 
-	p1, err := store.Create(CustomPrompt{
+	s1, err := s.Create(Skill{
 		CreatorID: userID,
-		Name:      "Prompt 1",
+		Name:      "Skill 1",
 		Template:  "Template 1",
 	})
 	require.NoError(t, err)
 
-	p2, err := store.Create(CustomPrompt{
+	s2, err := s.Create(Skill{
 		CreatorID: userID,
-		Name:      "Prompt 2",
+		Name:      "Skill 2",
 		Template:  "Template 2",
 	})
 	require.NoError(t, err)
 
 	// Pin both
-	err = store.SetPinned(userID, p1.ID, true)
+	err = s.SetPinned(userID, s1.ID, true)
 	require.NoError(t, err)
 
-	err = store.SetPinned(userID, p2.ID, true)
+	err = s.SetPinned(userID, s2.ID, true)
 	require.NoError(t, err)
 
 	// Verify pinned IDs
-	pinnedIDs, err := store.GetPinnedIDs(userID)
+	pinnedIDs, err := s.GetPinnedIDs(userID)
 	require.NoError(t, err)
 	require.Len(t, pinnedIDs, 2)
-	require.ElementsMatch(t, []string{p1.ID, p2.ID}, pinnedIDs)
+	require.ElementsMatch(t, []string{s1.ID, s2.ID}, pinnedIDs)
 
 	// Unpin one
-	err = store.SetPinned(userID, p1.ID, false)
+	err = s.SetPinned(userID, s1.ID, false)
 	require.NoError(t, err)
 
-	pinnedIDs, err = store.GetPinnedIDs(userID)
+	pinnedIDs, err = s.GetPinnedIDs(userID)
 	require.NoError(t, err)
 	require.Len(t, pinnedIDs, 1)
-	require.Equal(t, p2.ID, pinnedIDs[0])
+	require.Equal(t, s2.ID, pinnedIDs[0])
 
 	// Pin the same one again (idempotent)
-	err = store.SetPinned(userID, p2.ID, true)
+	err = s.SetPinned(userID, s2.ID, true)
 	require.NoError(t, err)
 
-	pinnedIDs, err = store.GetPinnedIDs(userID)
+	pinnedIDs, err = s.GetPinnedIDs(userID)
 	require.NoError(t, err)
 	require.Len(t, pinnedIDs, 1)
 }
 
 func TestUpdateNonExistent(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
-	err := store.Update(CustomPrompt{
+	err := s.Update(Skill{
 		ID:        model.NewId(),
 		CreatorID: model.NewId(),
 		Name:      "Ghost",
@@ -419,60 +419,60 @@ func TestUpdateNonExistent(t *testing.T) {
 
 func TestDeleteAlreadyDeleted(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	userID := model.NewId()
-	created, err := store.Create(CustomPrompt{
+	created, err := s.Create(Skill{
 		CreatorID: userID,
 		Name:      "Double Delete",
 		Template:  "Template",
 	})
 	require.NoError(t, err)
 
-	err = store.Delete(created.ID, userID)
+	err = s.Delete(created.ID, userID)
 	require.NoError(t, err)
 
 	// Second delete should fail — row has DeletedAt != 0
-	err = store.Delete(created.ID, userID)
+	err = s.Delete(created.ID, userID)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not found or not owned")
 }
 
 func TestListForUserEmpty(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
-	prompts, err := store.ListForUser(model.NewId(), true)
+	list, err := s.ListForUser(model.NewId(), true)
 	require.NoError(t, err)
-	require.NotNil(t, prompts)
-	require.Empty(t, prompts)
+	require.NotNil(t, list)
+	require.Empty(t, list)
 }
 
-func TestGetPinnedIDsExcludesDeletedPrompts(t *testing.T) {
+func TestGetPinnedIDsExcludesDeletedSkills(t *testing.T) {
 	dbClient := testDB(t)
-	store := NewStore(dbClient)
+	s := NewStore(dbClient)
 
 	userID := model.NewId()
-	created, err := store.Create(CustomPrompt{
+	created, err := s.Create(Skill{
 		CreatorID: userID,
 		Name:      "Will Delete",
 		Template:  "Template",
 	})
 	require.NoError(t, err)
 
-	err = store.SetPinned(userID, created.ID, true)
+	err = s.SetPinned(userID, created.ID, true)
 	require.NoError(t, err)
 
-	err = store.Delete(created.ID, userID)
+	err = s.Delete(created.ID, userID)
 	require.NoError(t, err)
 
-	// GetPinnedIDs filters out soft-deleted prompts
-	pinnedIDs, err := store.GetPinnedIDs(userID)
+	// GetPinnedIDs filters out soft-deleted skills
+	pinnedIDs, err := s.GetPinnedIDs(userID)
 	require.NoError(t, err)
-	require.Empty(t, pinnedIDs, "GetPinnedIDs should exclude deleted prompts")
+	require.Empty(t, pinnedIDs, "GetPinnedIDs should exclude deleted skills")
 }
 
-func TestCustomPromptValidate(t *testing.T) {
+func TestSkillValidate(t *testing.T) {
 	tests := []struct {
 		name        string
 		description string
@@ -484,8 +484,8 @@ func TestCustomPromptValidate(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			prompt := CustomPrompt{Name: "Skill", Description: tc.description, Template: "x"}
-			err := prompt.Validate()
+			sk := Skill{Name: "Skill", Description: tc.description, Template: "x"}
+			err := sk.Validate()
 			if tc.wantErr {
 				require.Error(t, err)
 				return

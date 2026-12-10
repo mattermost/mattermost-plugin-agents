@@ -22,7 +22,7 @@ const groups = {
         'tests/tool-config/policy-change.spec.ts',
         'tests/tool-config/tab-layout.spec.ts',
         'tests/tool-config/mock-api/tool-preview-cards.spec.ts',
-        'tests/custom-prompts/custom-prompts.spec.ts',
+        'tests/skills/skills.spec.ts',
         'tests/meeting-summary/summary-persistence.spec.ts',
         'tests/channel-summarization/oversized_image.spec.ts',
         'tests/channel-analysis/backend-verification/real-api.spec.ts',

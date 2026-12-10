@@ -8,10 +8,10 @@ import {agentDMOpenChat} from './agent_dm_open_chat';
 import {agentDMRawView} from './agent_dm_view';
 import {makeCallsPostButtonClickedHandler} from './calls_button';
 import {dictationAvailability} from './dictation/availability';
-import {getCustomPrompts as fetchCustomPromptsAPI, getCustomPromptPins} from './client';
+import {getSkills as fetchSkillsAPI, getSkillPins} from './client';
 import {licenseAllows} from './license';
 import manifest from './manifest';
-import {CustomPrompt} from './types';
+import {Skill} from './types';
 import type {AIThread} from './types/ai_thread';
 import {LinkPolicy, PLAIN_TEXT_LINK_POLICY} from './utils/link_allowlist';
 
@@ -19,9 +19,9 @@ type WebappStore = Store<GlobalState, UnknownAction>
 
 const CallsClickHandler = 'calls_post_button_clicked_handler';
 export const BotsHandler = manifest.id + '_bots';
-export const CustomPromptsHandler = 'SET_CUSTOM_PROMPTS';
-export const PinnedPromptIdsHandler = 'SET_PINNED_PROMPT_IDS';
-export const ShowCustomPromptsModalHandler = 'SHOW_CUSTOM_PROMPTS_MODAL';
+export const SkillsHandler = 'SET_SKILLS';
+export const PinnedSkillIdsHandler = 'SET_PINNED_SKILL_IDS';
+export const ShowSkillsModalHandler = 'SHOW_SKILLS_MODAL';
 export const SetLinkPolicyHandler = 'SET_LINK_POLICY';
 
 export async function setupRedux(registry: any, store: WebappStore) {
@@ -34,9 +34,9 @@ export async function setupRedux(registry: any, store: WebappStore) {
         linkPolicy,
         htmlArtifactsEnabled,
         scopedSessionsSupported,
-        customPrompts,
-        pinnedPromptIds,
-        showCustomPromptsModal,
+        skills,
+        pinnedSkillIds,
+        showSkillsModal,
         agentDMRawView,
         agentDMOpenChat,
         dictationAvailability,
@@ -206,51 +206,51 @@ export function selectedPostId(state = '', action: any) {
     }
 }
 
-function customPrompts(state: CustomPrompt[] | null = null, action: any) {
+function skills(state: Skill[] | null = null, action: any) {
     switch (action.type) {
-    case CustomPromptsHandler:
-        return action.customPrompts;
+    case SkillsHandler:
+        return action.skills;
     default:
         return state;
     }
 }
 
-function pinnedPromptIds(state: string[] | null = null, action: any) {
+function pinnedSkillIds(state: string[] | null = null, action: any) {
     switch (action.type) {
-    case PinnedPromptIdsHandler:
-        return action.pinnedPromptIds;
+    case PinnedSkillIdsHandler:
+        return action.pinnedSkillIds;
     default:
         return state;
     }
 }
 
-function showCustomPromptsModal(state = false, action: any) {
+function showSkillsModal(state = false, action: any) {
     switch (action.type) {
-    case ShowCustomPromptsModalHandler:
+    case ShowSkillsModalHandler:
         return action.show;
     default:
         return state;
     }
 }
 
-export function fetchCustomPrompts() {
+export function fetchSkills() {
     return async (dispatch: Dispatch) => {
         try {
-            const prompts = await fetchCustomPromptsAPI();
-            dispatch({type: CustomPromptsHandler, customPrompts: prompts});
+            const list = await fetchSkillsAPI();
+            dispatch({type: SkillsHandler, skills: list});
         } catch (e) {
-            console.error('Failed to fetch custom prompts:', e); // eslint-disable-line no-console
+            console.error('Failed to fetch skills:', e); // eslint-disable-line no-console
         }
     };
 }
 
-export function fetchPinnedPromptIds() {
+export function fetchPinnedSkillIds() {
     return async (dispatch: Dispatch) => {
         try {
-            const ids = await getCustomPromptPins();
-            dispatch({type: PinnedPromptIdsHandler, pinnedPromptIds: ids});
+            const ids = await getSkillPins();
+            dispatch({type: PinnedSkillIdsHandler, pinnedSkillIds: ids});
         } catch (e) {
-            console.error('Failed to fetch pinned prompt IDs:', e); // eslint-disable-line no-console
+            console.error('Failed to fetch pinned skill IDs:', e); // eslint-disable-line no-console
         }
     };
 }

@@ -150,7 +150,7 @@ export const ChannelSummarizePopover = ({bots, activeBot, setActiveBot, channelN
                         leadingIcon={<Icon glyph={<IconAI/>}/>}
                         trailingIcon={(
                             <IconButton
-                                data-testid='send-custom-prompt-button'
+                                data-testid='send-channel-prompt-button'
                                 size='x-small'
                                 icon={<Icon glyph={<SendIcon/>}/>}
                                 aria-label={intl.formatMessage({defaultMessage: 'Send'})}

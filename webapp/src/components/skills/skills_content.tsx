@@ -16,15 +16,15 @@ import {SearchInput} from '@mattermost/compass-ui/components/search-input';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {Tabs} from '@mattermost/compass-ui/components/tabs';
 
-import {getCustomPrompts, getPinnedPromptIds} from '@/selectors';
-import {fetchCustomPrompts, fetchPinnedPromptIds} from '@/redux';
-import {createCustomPrompt, updateCustomPrompt, deleteCustomPrompt, setCustomPromptPin} from '@/client';
+import {getSkills, getPinnedSkillIds} from '@/selectors';
+import {fetchSkills, fetchPinnedSkillIds} from '@/redux';
+import {createSkill, updateSkill, deleteSkill, setSkillPin} from '@/client';
 
 import ConfirmationDialog from '../confirmation_dialog';
 import {TooltipAboveModals} from '@/components/dropdown';
 import {UnderlineTab, UnderlineTabs} from '@/components/underline_tabs';
 
-import CustomPromptForm from './custom_prompt_form';
+import SkillForm from './skill_form';
 
 const SheetContent = styled.div`
     display: flex;
@@ -56,7 +56,7 @@ const PageSearchRow = styled.div`
     flex-shrink: 0;
 `;
 
-const PagePromptEmptyState = styled(EmptyState)`
+const PageSkillEmptyState = styled(EmptyState)`
     padding-top: var(--spacing-xxl);
 `;
 
@@ -78,14 +78,14 @@ const SearchContainer = styled.div`
     }
 `;
 
-const PromptList = styled.div<{$page?: boolean}>`
+const SkillList = styled.div<{$page?: boolean}>`
     display: flex;
     flex-direction: column;
     margin: ${({$page}) => ($page ? '0' : '0 var(--spacing-xxxl) var(--spacing-l)')};
     border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
 `;
 
-const PromptRowContainer = styled.div`
+const SkillRowContainer = styled.div`
     border-bottom: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
     background: var(--center-channel-bg);
 
@@ -94,14 +94,14 @@ const PromptRowContainer = styled.div`
     }
 `;
 
-const PromptRowHeader = styled.div`
+const SkillRowHeader = styled.div`
     display: flex;
     align-items: center;
     gap: var(--spacing-xs);
     padding-right: var(--spacing-l);
 `;
 
-const PromptRowMain = styled.div`
+const SkillRowMain = styled.div`
     flex: 1;
     min-width: 0;
     padding: var(--spacing-l) 0 var(--spacing-l) var(--spacing-l);
@@ -113,12 +113,12 @@ const PromptRowMain = styled.div`
     }
 `;
 
-const PromptInfo = styled.div`
+const SkillInfo = styled.div`
     flex: 1;
     min-width: 0;
 `;
 
-const PromptName = styled.div`
+const SkillName = styled.div`
     font-size: var(--font-size-100);
     font-weight: var(--font-weight-semibold);
     line-height: var(--line-height-100);
@@ -128,7 +128,7 @@ const PromptName = styled.div`
     text-overflow: ellipsis;
 `;
 
-const PromptDescription = styled.div`
+const SkillDescription = styled.div`
     font-size: var(--font-size-75);
     line-height: var(--line-height-75);
     color: rgba(var(--center-channel-color-rgb), 0.56);
@@ -146,7 +146,7 @@ const ErrorBanner = styled(SectionNotice)<{$page?: boolean}>`
     margin: ${({$page}) => ($page ? '0 0 var(--spacing-xs)' : 'var(--spacing-xs) var(--spacing-xxxl) 0')};
 `;
 
-export interface CustomPromptsContentRenderProps {
+export interface SkillsContentRenderProps {
 
     /** Header title for the current view: list, "New Skill", or the skill being edited. */
     title: React.ReactNode;
@@ -167,11 +167,11 @@ export interface CustomPromptsContentRenderProps {
     body: React.ReactNode;
 }
 
-interface CustomPromptsContentProps {
+interface SkillsContentProps {
 
     /**
      * Whether the host is currently showing the content. Turning true clears the
-     * error banner and (re)fetches prompts and pins; turning false resets
+     * error banner and (re)fetches skills and pins; turning false resets
      * the view back to the list.
      */
     active: boolean;
@@ -184,59 +184,59 @@ interface CustomPromptsContentProps {
     layout?: 'modal' | 'page';
 
     /** Presentation contract: the host renders its own title/back chrome around `body`. */
-    children: (props: CustomPromptsContentRenderProps) => React.ReactNode;
+    children: (props: SkillsContentRenderProps) => React.ReactNode;
 }
 
 // The delete confirmation sits above the host product header on the page, and above the modal (2000)
 // in the modal.
 const CONFIRM_Z_INDEX = {page: 1100, modal: 3000};
 
-const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPromptsContentProps) => {
+const SkillsContent = ({active, layout = 'modal', children}: SkillsContentProps) => {
     const isPage = layout === 'page';
     const intl = useIntl();
     const dispatch = useDispatch();
-    const prompts = useSelector(getCustomPrompts);
-    const pinnedIds = useSelector(getPinnedPromptIds);
+    const skills = useSelector(getSkills);
+    const pinnedIds = useSelector(getPinnedSkillIds);
     const currentUserId = useSelector((state: any) => state.entities.users.currentUserId);
 
     const [activeTab, setActiveTab] = useState<'all' | 'yours'>('all');
     const [searchQuery, setSearchQuery] = useState('');
-    const [editingPromptId, setEditingPromptId] = useState<string | null>(null);
+    const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
     const [showCreateForm, setShowCreateForm] = useState(false);
     const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
     const [error, setError] = useState('');
 
-    const editingPrompt = useMemo(() => {
-        if (!editingPromptId || !prompts?.length) {
+    const editingSkill = useMemo(() => {
+        if (!editingSkillId || !skills?.length) {
             return null;
         }
-        return prompts.find((p) => p.id === editingPromptId) ?? null;
-    }, [editingPromptId, prompts]);
+        return skills.find((s) => s.id === editingSkillId) ?? null;
+    }, [editingSkillId, skills]);
 
     useEffect(() => {
-        if (editingPromptId && prompts && !prompts.some((p) => p.id === editingPromptId)) {
-            setEditingPromptId(null);
+        if (editingSkillId && skills && !skills.some((s) => s.id === editingSkillId)) {
+            setEditingSkillId(null);
         }
-    }, [editingPromptId, prompts]);
+    }, [editingSkillId, skills]);
 
     useEffect(() => {
         if (active) {
             setError('');
-            dispatch(fetchCustomPrompts() as any);
-            dispatch(fetchPinnedPromptIds() as any);
+            dispatch(fetchSkills() as any);
+            dispatch(fetchPinnedSkillIds() as any);
             return;
         }
         setShowCreateForm(false);
-        setEditingPromptId(null);
+        setEditingSkillId(null);
         setSearchQuery('');
         setDeleteConfirmId(null);
     }, [active, dispatch]);
 
-    const handleTogglePin = useCallback(async (promptId: string) => {
-        const isPinned = pinnedIds.includes(promptId);
+    const handleTogglePin = useCallback(async (skillId: string) => {
+        const isPinned = pinnedIds.includes(skillId);
         try {
-            await setCustomPromptPin(promptId, !isPinned);
-            dispatch(fetchPinnedPromptIds() as any);
+            await setSkillPin(skillId, !isPinned);
+            dispatch(fetchPinnedSkillIds() as any);
         } catch (e) {
             console.error('Failed to toggle pin:', e); // eslint-disable-line no-console
             setError(intl.formatMessage({defaultMessage: 'Failed to update pin. Please try again.'}));
@@ -245,35 +245,35 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
 
     const handleCreate = useCallback(async (data: {name: string; description: string; template: string; is_shared: boolean}) => {
         try {
-            await createCustomPrompt(data);
-            dispatch(fetchCustomPrompts() as any);
+            await createSkill(data);
+            dispatch(fetchSkills() as any);
             setShowCreateForm(false);
         } catch (e) {
-            console.error('Failed to create prompt:', e); // eslint-disable-line no-console
+            console.error('Failed to create skill:', e); // eslint-disable-line no-console
             setError(intl.formatMessage({defaultMessage: 'Failed to create skill. Please try again.'}));
         }
     }, [dispatch, intl]);
 
     const handleUpdate = useCallback(async (id: string, data: {name: string; description: string; template: string; is_shared: boolean}) => {
         try {
-            await updateCustomPrompt(id, data);
-            dispatch(fetchCustomPrompts() as any);
-            setEditingPromptId(null);
+            await updateSkill(id, data);
+            dispatch(fetchSkills() as any);
+            setEditingSkillId(null);
         } catch (e) {
-            console.error('Failed to update prompt:', e); // eslint-disable-line no-console
+            console.error('Failed to update skill:', e); // eslint-disable-line no-console
             setError(intl.formatMessage({defaultMessage: 'Failed to update skill. Please try again.'}));
         }
     }, [dispatch, intl]);
 
     const handleDelete = useCallback(async (id: string) => {
         try {
-            await deleteCustomPrompt(id);
-            dispatch(fetchCustomPrompts() as any);
-            dispatch(fetchPinnedPromptIds() as any);
-            setEditingPromptId(null);
+            await deleteSkill(id);
+            dispatch(fetchSkills() as any);
+            dispatch(fetchPinnedSkillIds() as any);
+            setEditingSkillId(null);
             setDeleteConfirmId(null);
         } catch (e) {
-            console.error('Failed to delete prompt:', e); // eslint-disable-line no-console
+            console.error('Failed to delete skill:', e); // eslint-disable-line no-console
             setError(intl.formatMessage({defaultMessage: 'Failed to delete skill. Please try again.'}));
             setDeleteConfirmId(null);
         }
@@ -281,23 +281,23 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
 
     const handleFormBack = useCallback(() => {
         setShowCreateForm(false);
-        setEditingPromptId(null);
+        setEditingSkillId(null);
     }, []);
 
-    const filteredPrompts = (prompts || []).filter((prompt) => {
-        if (activeTab === 'yours' && prompt.creator_id !== currentUserId) {
+    const filteredSkills = (skills || []).filter((skill) => {
+        if (activeTab === 'yours' && skill.creator_id !== currentUserId) {
             return false;
         }
         if (searchQuery) {
             const q = searchQuery.toLowerCase();
-            return prompt.name.toLowerCase().includes(q) || prompt.description.toLowerCase().includes(q);
+            return skill.name.toLowerCase().includes(q) || skill.description.toLowerCase().includes(q);
         }
         return true;
     });
 
     const openCreateForm = () => {
         setShowCreateForm(true);
-        setEditingPromptId(null);
+        setEditingSkillId(null);
     };
 
     const createButton = (
@@ -327,19 +327,19 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
         if (showCreateForm) {
             return <FormattedMessage defaultMessage='New Skill'/>;
         }
-        if (editingPrompt) {
-            return editingPrompt.name;
+        if (editingSkill) {
+            return editingSkill.name;
         }
         return <FormattedMessage defaultMessage='Skills'/>;
     })();
 
     const body = (
         <SheetContent>
-            {showCreateForm || editingPrompt ? (
+            {showCreateForm || editingSkill ? (
                 <ModalBody
                     $stickyFormFooter={Boolean(
                         showCreateForm ||
-                (editingPrompt && editingPrompt.creator_id === currentUserId),
+                (editingSkill && editingSkill.creator_id === currentUserId),
                     )}
                 >
                     {error && (
@@ -350,22 +350,22 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
                         />
                     )}
                     {showCreateForm ? (
-                        <CustomPromptForm
+                        <SkillForm
                             flush={isPage}
                             stickyFooter={true}
                             onSave={handleCreate}
                             onDiscard={handleFormBack}
                         />
                     ) : (
-                        editingPrompt && (
-                            <CustomPromptForm
+                        editingSkill && (
+                            <SkillForm
                                 flush={isPage}
-                                stickyFooter={editingPrompt.creator_id === currentUserId}
-                                prompt={editingPrompt}
-                                readOnly={editingPrompt.creator_id !== currentUserId}
-                                onSave={(data) => handleUpdate(editingPrompt.id, data)}
+                                stickyFooter={editingSkill.creator_id === currentUserId}
+                                skill={editingSkill}
+                                readOnly={editingSkill.creator_id !== currentUserId}
+                                onSave={(data) => handleUpdate(editingSkill.id, data)}
                                 onDiscard={handleFormBack}
-                                {...(editingPrompt.creator_id === currentUserId ? {onDelete: () => setDeleteConfirmId(editingPrompt.id)} : {})}
+                                {...(editingSkill.creator_id === currentUserId ? {onDelete: () => setDeleteConfirmId(editingSkill.id)} : {})}
                             />
                         )
                     )}
@@ -422,65 +422,65 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
                                 title={error}
                             />
                         )}
-                        <PromptList $page={isPage}>
-                            {filteredPrompts.map((prompt) => {
-                                const isPinned = pinnedIds.includes(prompt.id);
+                        <SkillList $page={isPage}>
+                            {filteredSkills.map((skill) => {
+                                const isPinned = pinnedIds.includes(skill.id);
                                 let pinLabel = intl.formatMessage({defaultMessage: 'Pin skill'});
                                 if (isPinned) {
                                     pinLabel = intl.formatMessage({defaultMessage: 'Unpin skill'});
                                 }
-                                const openPrompt = () => {
-                                    setEditingPromptId(prompt.id);
+                                const openSkill = () => {
+                                    setEditingSkillId(skill.id);
                                     setShowCreateForm(false);
                                 };
 
                                 return (
-                                    <PromptRowContainer key={prompt.id}>
-                                        <PromptRowHeader>
-                                            <PromptRowMain
+                                    <SkillRowContainer key={skill.id}>
+                                        <SkillRowHeader>
+                                            <SkillRowMain
                                                 role='button'
                                                 tabIndex={0}
                                                 aria-label={intl.formatMessage(
                                                     {defaultMessage: 'Open skill {name}'},
-                                                    {name: prompt.name},
+                                                    {name: skill.name},
                                                 )}
-                                                onClick={openPrompt}
+                                                onClick={openSkill}
                                                 onKeyDown={(e) => {
                                                     if (e.key === 'Enter' || e.key === ' ') {
                                                         e.preventDefault();
-                                                        openPrompt();
+                                                        openSkill();
                                                     }
                                                 }}
                                             >
-                                                <PromptInfo>
-                                                    <PromptName>{prompt.name}</PromptName>
-                                                    {prompt.description && (
-                                                        <PromptDescription>{prompt.description}</PromptDescription>
+                                                <SkillInfo>
+                                                    <SkillName>{skill.name}</SkillName>
+                                                    {skill.description && (
+                                                        <SkillDescription>{skill.description}</SkillDescription>
                                                     )}
-                                                </PromptInfo>
-                                            </PromptRowMain>
+                                                </SkillInfo>
+                                            </SkillRowMain>
                                             <TooltipAboveModals title={pinLabel}>
                                                 <PinButton
                                                     size='small'
                                                     active={isPinned}
                                                     aria-pressed={isPinned}
                                                     icon={<Icon glyph={isPinned ? <PinIcon/> : <PinOutlineIcon/>}/>}
-                                                    onClick={() => handleTogglePin(prompt.id)}
+                                                    onClick={() => handleTogglePin(skill.id)}
                                                     aria-label={pinLabel}
                                                 />
                                             </TooltipAboveModals>
-                                        </PromptRowHeader>
-                                    </PromptRowContainer>
+                                        </SkillRowHeader>
+                                    </SkillRowContainer>
                                 );
                             })}
-                            {filteredPrompts.length === 0 && (
+                            {filteredSkills.length === 0 && (
                                 isPage ? (
-                                    <PagePromptEmptyState title={<FormattedMessage defaultMessage='No skills found'/>}/>
+                                    <PageSkillEmptyState title={<FormattedMessage defaultMessage='No skills found'/>}/>
                                 ) : (
                                     <EmptyState title={<FormattedMessage defaultMessage='No skills found'/>}/>
                                 )
                             )}
-                        </PromptList>
+                        </SkillList>
                     </ModalBody>
                 </>
             )}
@@ -491,9 +491,9 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
         <>
             {children({
                 title,
-                showBack: Boolean(showCreateForm || editingPrompt),
+                showBack: Boolean(showCreateForm || editingSkill),
                 onBack: handleFormBack,
-                createAction: isPage && !showCreateForm && !editingPrompt ? createButton : null,
+                createAction: isPage && !showCreateForm && !editingSkill ? createButton : null,
                 body,
             })}
             <ConfirmationDialog
@@ -511,4 +511,4 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
     );
 };
 
-export default CustomPromptsContent;
+export default SkillsContent;
