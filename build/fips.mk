@@ -11,7 +11,7 @@
 #   TOKEN=$$(curl -s -u "$$(echo $$CREDS | jq -r .Username):$$(echo $$CREDS | jq -r .Secret)" \
 #     "https://cgr.dev/token?scope=repository:mattermost.com/go-openssl-fips:pull" | jq -r .token); \
 #   curl -s -H "Authorization: Bearer $$TOKEN" "https://cgr.dev/v2/mattermost.com/go-openssl-fips/tags/list"
-FIPS_IMAGE ?= cgr.dev/mattermost.com/go-openssl-fips:1.27.4
+FIPS_IMAGE ?= cgr.dev/mattermost.com/go-openssl-fips:1.27.4@sha256:fc7c80a8a70c5efe73cf897573272f1abf4c56e56af7e48ea703ad75abff7450
 BUNDLE_NAME_FIPS ?= $(PLUGIN_ID)-$(PLUGIN_VERSION)-fips.tar.gz
 FIPS_BIN := server/dist-fips/plugin-linux-amd64-fips
 
