@@ -31,9 +31,9 @@ func TestLevelFor(t *testing.T) {
 		{name: "empty license", license: &model.License{}, want: LevelUnlicensed},
 		{name: "unknown sku without features", license: &model.License{SkuShortName: "mystery"}, want: LevelUnlicensed},
 		{name: "professional", license: &model.License{SkuShortName: model.LicenseShortSkuProfessional}, want: LevelProfessional},
-		{name: "legacy E10", license: &model.License{SkuShortName: model.LicenseShortSkuE10}, want: LevelProfessional},
+		{name: "legacy E10", license: &model.License{SkuShortName: model.LicenseShortSkuE10}, want: LevelProfessional}, //nolint:staticcheck // covers retired SKU
 		{name: "enterprise", license: &model.License{SkuShortName: model.LicenseShortSkuEnterprise}, want: LevelEnterprise},
-		{name: "legacy E20", license: &model.License{SkuShortName: model.LicenseShortSkuE20}, want: LevelEnterprise},
+		{name: "legacy E20", license: &model.License{SkuShortName: model.LicenseShortSkuE20}, want: LevelEnterprise}, //nolint:staticcheck // covers retired SKU
 		{name: "entry behaves as enterprise", license: &model.License{SkuShortName: model.LicenseShortSkuMattermostEntry}, want: LevelEnterprise},
 		{name: "enterprise advanced", license: &model.License{SkuShortName: model.LicenseShortSkuEnterpriseAdvanced}, want: LevelEnterpriseAdvanced},
 		{
