@@ -28,7 +28,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -44,6 +43,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -223,7 +223,7 @@ type API struct {
 	conversationStore     ConversationStore
 	convService           *conversation.Service
 	getSearchInitError    func() string
-	customPromptsStore    *customprompts.Store
+	skillsStore           *skills.Store
 	autoReplyStore        ChannelAutoReplyStore
 	accessChecker         *accesscontrol.Checker
 	mcpRequestLimiter     *mcpRequestLimiter
@@ -277,7 +277,7 @@ func New(
 	streamStopNotifier StreamStopClusterNotifier,
 	conversationStore ConversationStore,
 	getSearchInitError func() string,
-	customPromptsStore *customprompts.Store,
+	skillsStore *skills.Store,
 	autoReplyStore ChannelAutoReplyStore,
 	accessChecker *accesscontrol.Checker,
 ) *API {
@@ -316,7 +316,7 @@ func New(
 		streamStopNotifier:    streamStopNotifier,
 		conversationStore:     conversationStore,
 		getSearchInitError:    getSearchInitError,
-		customPromptsStore:    customPromptsStore,
+		skillsStore:           skillsStore,
 		autoReplyStore:        autoReplyStore,
 		accessChecker:         accessChecker,
 	}
@@ -479,15 +479,18 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	// for external read_file callbacks.
 	router.POST("/files/content", a.handleRawFileContent)
 
-	// Custom prompts routes — available to all authenticated users
-	promptsRouter := router.Group("/custom-prompts")
-	promptsRouter.POST("", a.handleCreateCustomPrompt)
-	promptsRouter.GET("", a.handleListCustomPrompts)
-	promptsRouter.PUT("/:id", a.handleUpdateCustomPrompt)
-	promptsRouter.DELETE("/:id", a.handleDeleteCustomPrompt)
-	promptsRouter.GET("/pins", a.handleGetPromptPins)
-	promptsRouter.PUT("/pins", a.handleSetPromptPin)
-	promptsRouter.POST("/:id/render", a.handleRenderCustomPrompt)
+	// Skills routes — available to all authenticated users.
+	// /custom-prompts stays aliased to the same handlers for backwards compatibility.
+	for _, prefix := range []string{"/skills", "/custom-prompts"} {
+		skillsRouter := router.Group(prefix)
+		skillsRouter.POST("", a.handleCreateSkill)
+		skillsRouter.GET("", a.handleListSkills)
+		skillsRouter.PUT("/:id", a.handleUpdateSkill)
+		skillsRouter.DELETE("/:id", a.handleDeleteSkill)
+		skillsRouter.GET("/pins", a.handleGetSkillPins)
+		skillsRouter.PUT("/pins", a.handleSetSkillPin)
+		skillsRouter.POST("/:id/render", a.handleRenderSkill)
+	}
 
 	botRequiredRouter := router.Group("")
 	botRequiredRouter.Use(a.aiBotRequired)

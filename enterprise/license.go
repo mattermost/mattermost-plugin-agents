@@ -72,7 +72,7 @@ const (
 	CapSemanticSearch        Capability = "semantic_search"
 	CapMeetings              Capability = "meetings"
 	CapMCPServiceAccount     Capability = "mcp_service_account"
-	CapSharedPrompts         Capability = "shared_prompts"
+	CapSharedSkills          Capability = "shared_skills"
 	CapMultipleLLMServices   Capability = "multiple_llm_services"
 	CapModelFallback         Capability = "model_fallback"
 	CapStateChangingTools    Capability = "state_changing_tools"
@@ -105,7 +105,7 @@ var capabilities = map[Capability]capabilitySpec{
 	CapSemanticSearch:       {LevelEnterprise, "Semantic AI search"},
 	CapMeetings:             {LevelEnterprise, "Meeting transcription and summaries"},
 	CapMCPServiceAccount:    {LevelEnterprise, "MCP service-account authentication"},
-	CapSharedPrompts:        {LevelEnterprise, "Shared prompt libraries"},
+	CapSharedSkills:         {LevelEnterprise, "Shared skills"},
 	CapDictation:            {LevelEnterprise, "Live dictation"},
 
 	CapChannelAutoReply:     {LevelEnterpriseAdvanced, "Channel agent auto-reply"},

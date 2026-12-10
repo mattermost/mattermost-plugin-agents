@@ -10,19 +10,19 @@ import {ArrowLeftIcon} from '@mattermost/compass-icons/components';
 import {Icon} from '@mattermost/compass-ui/components/icon';
 import {IconButton} from '@mattermost/compass-ui/components/icon-button';
 
-import CustomPromptsContent from './custom_prompts_content';
+import SkillsContent from './skills_content';
 
 /**
- * Custom Prompts as a product page (the `prompts` view of the Agents product).
+ * Skills as a product page (the `prompts` view of the Agents product).
  * Same content and behavior as the modal, under page chrome. Fills the product
  * content outlet: the outlet is a flex column with min-height: 0, so this page
  * takes the remaining height and the list/form scroll inside it.
  */
-const CustomPromptsPage = () => {
+const SkillsPage = () => {
     const intl = useIntl();
 
     return (
-        <CustomPromptsContent
+        <SkillsContent
             active={true}
             layout='page'
         >
@@ -54,7 +54,7 @@ const CustomPromptsPage = () => {
                     </ContentColumn>
                 </PageContainer>
             )}
-        </CustomPromptsContent>
+        </SkillsContent>
     );
 };
 
@@ -148,4 +148,4 @@ const PageBody = styled.div`
     min-height: 0;
 `;
 
-export default CustomPromptsPage;
+export default SkillsPage;

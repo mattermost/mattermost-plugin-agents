@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
@@ -19,19 +18,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type skillsTestPromptStore struct {
-	prompts []customprompts.CustomPrompt
-	err     error
+type skillsTestStore struct {
+	skills []skills.Skill
+	err    error
 }
 
-func (s skillsTestPromptStore) ListForUser(userID string, _ bool) ([]customprompts.CustomPrompt, error) {
+func (s skillsTestStore) ListForUser(userID string, _ bool) ([]skills.Skill, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	var out []customprompts.CustomPrompt
-	for _, p := range s.prompts {
-		if p.CreatorID == userID || p.IsShared {
-			out = append(out, p)
+	var out []skills.Skill
+	for _, sk := range s.skills {
+		if sk.CreatorID == userID || sk.IsShared {
+			out = append(out, sk)
 		}
 	}
 	return out, nil
@@ -41,8 +40,8 @@ func (s skillsTestPromptStore) ListForUser(userID string, _ bool) ([]custompromp
 // policy, and only for ordinary conversations.
 func TestTurnPolicySkills(t *testing.T) {
 	const loadInstruction = "call load_skill"
-	personal := customprompts.CustomPrompt{ID: model.NewId(), CreatorID: testRequesterID, Name: "Standup", Description: "Use for standup notes.", Template: "Standup"}
-	shared := customprompts.CustomPrompt{ID: model.NewId(), CreatorID: model.NewId(), Name: "Release notes", Description: "Use for release notes.", Template: "Release notes", IsShared: true}
+	personal := skills.Skill{ID: model.NewId(), CreatorID: testRequesterID, Name: "Standup", Description: "Use for standup notes.", Template: "Standup"}
+	shared := skills.Skill{ID: model.NewId(), CreatorID: model.NewId(), Name: "Release notes", Description: "Use for release notes.", Template: "Release notes", IsShared: true}
 
 	promptsEngine, err := llm.NewPrompts(prompts.PromptsFolder)
 	require.NoError(t, err)
@@ -72,7 +71,7 @@ func TestTurnPolicySkills(t *testing.T) {
 			builder := newChannelFollowUpTestBuilder(t, []llm.Tool{
 				channelFollowUpTestMCPTool("mattermost__read_channel", "embedded://mattermost", "Read channel posts"),
 			}, &channelFollowUpTestConfig{enableChannelMentionToolCalling: tt.allowToolsInChannel})
-			builder.SetSkillProvider(skills.NewProvider(skillsTestPromptStore{prompts: []customprompts.CustomPrompt{personal, shared}, err: tt.storeErr}, promptsEngine, func() bool { return true }))
+			builder.SetSkillProvider(skills.NewProvider(skillsTestStore{skills: []skills.Skill{personal, shared}, err: tt.storeErr}, promptsEngine, func() bool { return true }))
 
 			cfg := channelFollowUpTestBot().GetConfig()
 			cfg.Skills = llm.SkillsConfig{AllowPersonal: true, EnabledSharedIDs: []string{shared.ID}}

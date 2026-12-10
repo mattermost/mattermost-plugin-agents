@@ -41,10 +41,10 @@ const (
 	AuditEventRestoreAgentVersion = "restoreAgentVersion"
 	AuditEventDeleteAgentVersions = "deleteAgentVersions"
 
-	// Custom prompts.
-	AuditEventCreateCustomPrompt = "createCustomPrompt"
-	AuditEventUpdateCustomPrompt = "updateCustomPrompt"
-	AuditEventDeleteCustomPrompt = "deleteCustomPrompt"
+	// Skills.
+	AuditEventCreateSkill = "createSkill"
+	AuditEventUpdateSkill = "updateSkill"
+	AuditEventDeleteSkill = "deleteSkill"
 
 	// Channel configuration.
 	AuditEventUpdateChannelAutoReply = "updateChannelAutoReply"
@@ -131,10 +131,10 @@ func buildAuditEventRegistry(a *API) map[string]string {
 		handlerFuncName(a.handleRestoreAgentVersion): AuditEventRestoreAgentVersion,
 		handlerFuncName(a.handleDeleteAgentVersions): AuditEventDeleteAgentVersions,
 
-		// Custom prompts.
-		handlerFuncName(a.handleCreateCustomPrompt): AuditEventCreateCustomPrompt,
-		handlerFuncName(a.handleUpdateCustomPrompt): AuditEventUpdateCustomPrompt,
-		handlerFuncName(a.handleDeleteCustomPrompt): AuditEventDeleteCustomPrompt,
+		// Skills.
+		handlerFuncName(a.handleCreateSkill): AuditEventCreateSkill,
+		handlerFuncName(a.handleUpdateSkill): AuditEventUpdateSkill,
+		handlerFuncName(a.handleDeleteSkill): AuditEventDeleteSkill,
 
 		// Channel configuration.
 		handlerFuncName(a.handlePutChannelAutoReply): AuditEventUpdateChannelAutoReply,

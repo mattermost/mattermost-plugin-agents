@@ -8,13 +8,13 @@ import styled, {css, keyframes} from 'styled-components';
 
 import {UserAvatar} from '@mattermost/compass-ui/components/user-avatar';
 
-import {createPost, getProfilePictureUrl, renderCustomPrompt} from '@/client';
+import {createPost, getProfilePictureUrl, renderSkill} from '@/client';
 import type {LLMBot} from '@/bots';
 import {AdvancedTextEditor} from '@/mm_webapp';
 import {noMotionWhenReduced} from '@/components/llmbot_post/motion';
-import {fetchCustomPrompts, fetchPinnedPromptIds} from '@/redux';
-import {getCustomPrompts, getPinnedPromptIds, isCustomPromptsLoaded, isPinnedPromptIdsLoaded} from '@/selectors';
-import type {CustomPrompt} from '@/types';
+import {fetchSkills, fetchPinnedSkillIds} from '@/redux';
+import {getSkills, getPinnedSkillIds, isSkillsLoaded, isPinnedSkillIdsLoaded} from '@/selectors';
+import type {Skill} from '@/types';
 
 import {CHAT_CONTENT_MAX_WIDTH, HOST_COMPOSER_CONTAINER_CLASS, hostComposerInset} from './agent_chat_host_styles';
 import PinnedSkills from './pinned_skills';
@@ -77,10 +77,10 @@ interface HostSubmitResult {
 const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) => {
     const intl = useIntl();
     const dispatch = useDispatch();
-    const prompts = useSelector(getCustomPrompts);
-    const pinnedIds = useSelector(getPinnedPromptIds);
-    const promptsLoaded = useSelector(isCustomPromptsLoaded);
-    const pinsLoaded = useSelector(isPinnedPromptIdsLoaded);
+    const skills = useSelector(getSkills);
+    const pinnedIds = useSelector(getPinnedSkillIds);
+    const skillsLoaded = useSelector(isSkillsLoaded);
+    const pinsLoaded = useSelector(isPinnedSkillIdsLoaded);
     const [runningId, setRunningId] = useState<string | null>(null);
     const [pinnedSkillError, setPinnedSkillError] = useState<string | null>(null);
 
@@ -100,32 +100,32 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
         };
     }, []);
 
-    // The lists are fetched once and kept fresh by the prompts page and menu, so a new chat only
+    // The lists are fetched once and kept fresh by the skills page and menu, so a new chat only
     // fetches what has not loaded yet (a failed fetch leaves it unloaded, and is not retried here).
     useEffect(() => {
-        if (!promptsLoaded) {
-            dispatch(fetchCustomPrompts() as any);
+        if (!skillsLoaded) {
+            dispatch(fetchSkills() as any);
         }
-    }, [dispatch, promptsLoaded]);
+    }, [dispatch, skillsLoaded]);
 
     useEffect(() => {
         if (!pinsLoaded) {
-            dispatch(fetchPinnedPromptIds() as any);
+            dispatch(fetchPinnedSkillIds() as any);
         }
     }, [dispatch, pinsLoaded]);
 
     const pinned = useMemo(() => pinnedIds.
-        map((id) => prompts.find((p) => p.id === id)).
-        filter((p): p is CustomPrompt => Boolean(p)), [prompts, pinnedIds]);
+        map((id) => skills.find((s) => s.id === id)).
+        filter((s): s is Skill => Boolean(s)), [skills, pinnedIds]);
 
-    // A pinned skill runs on click, as the old pinned buttons did: it posts the rendered prompt as the
+    // A pinned skill runs on click: it posts the rendered skill as the
     // chat's first message instead of putting it in the composer to edit.
-    const runPinnedSkill = useCallback(async (prompt: CustomPrompt) => {
+    const runPinnedSkill = useCallback(async (skill: Skill) => {
         if (inFlight.current) {
             return;
         }
         inFlight.current = true;
-        setRunningId(prompt.id);
+        setRunningId(skill.id);
         setPinnedSkillError(null);
 
         const release = () => {
@@ -136,7 +136,7 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
         };
 
         try {
-            const {rendered} = await renderCustomPrompt(prompt.id, channelId, bot.id);
+            const {rendered} = await renderSkill(skill.id, channelId, bot.id);
             if (firstMessageCreated.current || !mounted.current) {
                 release();
                 return;
@@ -151,7 +151,7 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
                 return;
             }
         } catch (e) {
-            console.error('Failed to run custom prompt:', e); // eslint-disable-line no-console
+            console.error('Failed to run skill:', e); // eslint-disable-line no-console
         }
         release();
         if (mounted.current) {
@@ -190,7 +190,7 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
             <ComposerGroup>
                 {pinned.length > 0 && (
                     <PinnedSkills
-                        prompts={pinned}
+                        skills={pinned}
                         disabled={runningId !== null}
                         error={pinnedSkillError}
                         onPick={runPinnedSkill}

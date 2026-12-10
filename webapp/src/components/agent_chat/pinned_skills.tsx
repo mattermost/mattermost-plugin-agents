@@ -13,7 +13,7 @@ import Dropdown from '@/components/dropdown';
 import {handleMenuNavigation} from '@/components/menu/menu_keyboard';
 import {useFocusMenuOnOpen} from '@/components/menu/use_focus_menu_on_open';
 import {useMenuTransition} from '@/hooks/use_menu_transition';
-import type {CustomPrompt} from '@/types';
+import type {Skill} from '@/types';
 
 import {fitPinnedSkillLines, type PinnedSkillFit, type PinnedSkillFitInput} from './pinned_skill_layout';
 
@@ -30,18 +30,18 @@ type Metrics = Omit<PinnedSkillFitInput, 'maxLines'>;
 const sameMetrics = (a: Metrics | null, b: Metrics) => a !== null && JSON.stringify(a) === JSON.stringify(b);
 
 interface PinnedSkillsProps {
-    prompts: CustomPrompt[];
+    skills: Skill[];
     disabled: boolean;
 
     /** Why the last run failed, shown under the buttons until the next attempt. */
     error: string | null;
-    onPick: (prompt: CustomPrompt) => void;
+    onPick: (skill: Skill) => void;
 }
 
-// The pinned prompts as at most four buttons on one row, with the ones that do not fit behind a "+N"
+// The pinned skills as at most four buttons on one row, with the ones that do not fit behind a "+N"
 // chip. The browser's own wrapping can't do this (it can't swap the last button for a chip), so each
 // button is measured in a hidden row and the row is laid out here.
-const PinnedSkills = ({prompts, disabled, error, onPick}: PinnedSkillsProps) => {
+const PinnedSkills = ({skills, disabled, error, onPick}: PinnedSkillsProps) => {
     const intl = useIntl();
     const groupRef = useRef<HTMLDivElement>(null);
     const measureRef = useRef<HTMLDivElement>(null);
@@ -66,7 +66,7 @@ const PinnedSkills = ({prompts, disabled, error, onPick}: PinnedSkillsProps) => 
     // Measure before paint so a changed list never shows a frame in the wrong layout.
     useLayoutEffect(() => {
         measure();
-    }, [measure, prompts]);
+    }, [measure, skills]);
 
     // The width changes with the panel; the buttons change with the font loading.
     useEffect(() => {
@@ -83,13 +83,13 @@ const PinnedSkills = ({prompts, disabled, error, onPick}: PinnedSkillsProps) => 
     // Nothing is shown until the group has been measured at a real width (a width of zero means it is
     // hidden or still sliding in), so the buttons never flash in a layout that is about to change.
     const fit = useMemo<PinnedSkillFit | null>(() => {
-        if (!metrics || metrics.widths.length !== prompts.length || metrics.available <= 0) {
+        if (!metrics || metrics.widths.length !== skills.length || metrics.available <= 0) {
             return null;
         }
         return fitPinnedSkillLines({...metrics, maxLines: MAX_PINNED_SKILL_LINES, maxVisible: MAX_VISIBLE_PINNED_SKILLS});
-    }, [metrics, prompts]);
+    }, [metrics, skills]);
 
-    const hidden = fit ? prompts.slice(fit.visibleCount) : [];
+    const hidden = fit ? skills.slice(fit.visibleCount) : [];
 
     // The menu's open state lives here, above the row: a resize that changes what fits rebuilds the
     // chip, and the menu has to stay open through that.
@@ -112,19 +112,19 @@ const PinnedSkills = ({prompts, disabled, error, onPick}: PinnedSkillsProps) => 
                 ref={measureRef}
                 aria-hidden={true}
             >
-                {prompts.map((prompt) => (
+                {skills.map((skill) => (
                     <MeasureItem
-                        key={prompt.id}
+                        key={skill.id}
                         {...{[MEASURE_ATTRIBUTE]: 'item'}}
                     >
                         <PinnedSkillButton tabIndex={-1}>
-                            {prompt.name}
+                            {skill.name}
                         </PinnedSkillButton>
                     </MeasureItem>
                 ))}
                 <MeasureItem {...{[MEASURE_ATTRIBUTE]: 'chip'}}>
                     <PinnedSkillButton tabIndex={-1}>
-                        {`+${prompts.length}`}
+                        {`+${skills.length}`}
                     </PinnedSkillButton>
                 </MeasureItem>
             </MeasureRow>
@@ -134,9 +134,9 @@ const PinnedSkills = ({prompts, disabled, error, onPick}: PinnedSkillsProps) => 
                     data-testid='agent-chat-pinned-skill-line'
                 >
                     {line.map((entry) => (entry === 'more' ? (
-                        <MorePrompts
+                        <MoreSkills
                             key='more'
-                            prompts={hidden}
+                            skills={hidden}
                             disabled={disabled}
                             open={moreOpen}
                             onOpenChange={setMoreOpen}
@@ -144,12 +144,12 @@ const PinnedSkills = ({prompts, disabled, error, onPick}: PinnedSkillsProps) => 
                         />
                     ) : (
                         <PinnedSkillButton
-                            key={prompts[entry].id}
-                            title={prompts[entry].description}
+                            key={skills[entry].id}
+                            title={skills[entry].description}
                             disabled={disabled}
-                            onClick={() => onPick(prompts[entry])}
+                            onClick={() => onPick(skills[entry])}
                         >
-                            {prompts[entry].name}
+                            {skills[entry].name}
                         </PinnedSkillButton>
                     )))}
                 </PinnedSkillLine>
@@ -159,17 +159,17 @@ const PinnedSkills = ({prompts, disabled, error, onPick}: PinnedSkillsProps) => 
     );
 };
 
-interface MorePromptsProps {
-    prompts: CustomPrompt[];
+interface MoreSkillsProps {
+    skills: Skill[];
     disabled: boolean;
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    onPick: (prompt: CustomPrompt) => void;
+    onPick: (skill: Skill) => void;
 }
 
 // The "+N" after the pinned skill buttons: the pinned skills that did not fit, in a menu. The row
 // sits on the composer, so the menu opens upward.
-const MorePrompts = ({prompts, disabled, open, onOpenChange, onPick}: MorePromptsProps) => {
+const MoreSkills = ({skills, disabled, open, onOpenChange, onPick}: MoreSkillsProps) => {
     const intl = useIntl();
     const menu = useMenuTransition(open);
     const menuId = `pinned-skills-more-menu-${useId().replace(/:/g, '')}`;
@@ -185,13 +185,13 @@ const MorePrompts = ({prompts, disabled, open, onOpenChange, onPick}: MorePrompt
             target={(
                 <PinnedSkillButton
                     disabled={disabled}
-                    aria-label={intl.formatMessage({defaultMessage: 'More skills ({count})'}, {count: prompts.length})}
+                    aria-label={intl.formatMessage({defaultMessage: 'More skills ({count})'}, {count: skills.length})}
                     aria-haspopup='menu'
                     aria-expanded={open}
                     title={label}
                     onClick={() => onOpenChange(!open)}
                 >
-                    {`+${prompts.length}`}
+                    {`+${skills.length}`}
                 </PinnedSkillButton>
             )}
         >
@@ -205,11 +205,11 @@ const MorePrompts = ({prompts, disabled, open, onOpenChange, onPick}: MorePrompt
                 onKeyDown={handleMenuNavigation}
                 onClick={() => onOpenChange(false)}
             >
-                {prompts.map((prompt) => (
+                {skills.map((skill) => (
                     <DropdownMenuItem
-                        key={prompt.id}
-                        label={prompt.name}
-                        onClick={() => onPick(prompt)}
+                        key={skill.id}
+                        label={skill.name}
+                        onClick={() => onPick(skill)}
                     />
                 ))}
             </PopoverMenu>

@@ -19,9 +19,9 @@ import (
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -89,28 +89,28 @@ func setupTestDBClient(t *testing.T, namePrefix string) *mmapi.DBClient {
 	return mmapi.NewTestDBClient(db)
 }
 
-func setupCustomPromptsTestEnvironment(t *testing.T) (*TestEnvironment, *customprompts.Store) {
+func setupSkillsTestEnvironment(t *testing.T) (*TestEnvironment, *skills.Store) {
 	t.Helper()
 
-	cpStore := customprompts.NewStore(setupTestDBClient(t, "customprompts_api_test"))
+	skillsStore := skills.NewStore(setupTestDBClient(t, "skills_api_test"))
 
 	env := SetupTestEnvironment(t)
-	env.api.customPromptsStore = cpStore
+	env.api.skillsStore = skillsStore
 
-	return env, cpStore
+	return env, skillsStore
 }
 
-func createTestPrompt(t *testing.T, cpStore *customprompts.Store, creatorID string, shared bool) customprompts.CustomPrompt {
+func createTestSkill(t *testing.T, skillsStore *skills.Store, creatorID string, shared bool) skills.Skill {
 	t.Helper()
-	prompt, err := cpStore.Create(customprompts.CustomPrompt{
+	skill, err := skillsStore.Create(skills.Skill{
 		CreatorID:   creatorID,
-		Name:        "Test Prompt " + model.NewId()[:8],
+		Name:        "Test Skill " + model.NewId()[:8],
 		Description: "test",
 		Template:    "hello",
 		IsShared:    shared,
 	})
 	require.NoError(t, err)
-	return prompt
+	return skill
 }
 
 func TestRenderRequestBot(t *testing.T) {
@@ -155,18 +155,18 @@ func TestRenderRequestBot(t *testing.T) {
 	}
 }
 
-func TestCustomPromptOwnership(t *testing.T) {
+func TestSkillOwnership(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	e, cpStore := setupCustomPromptsTestEnvironment(t)
+	e, skillsStore := setupSkillsTestEnvironment(t)
 	defer e.Cleanup(t)
 
 	e.mockAPI.On("LogError", mock.Anything).Maybe()
 
 	t.Run("owner can update", func(t *testing.T) {
-		prompt := createTestPrompt(t, cpStore, testUserID, false)
-		req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+prompt.ID, strings.NewReader(`{"name":"Updated","description":"updated","template":"hi"}`))
+		skill := createTestSkill(t, skillsStore, testUserID, false)
+		req := httptest.NewRequest(http.MethodPut, "/skills/"+skill.ID, strings.NewReader(`{"name":"Updated","description":"updated","template":"hi"}`))
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -185,24 +185,24 @@ func TestCustomPromptOwnership(t *testing.T) {
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				prompt := createTestPrompt(t, cpStore, testUserID, false)
-				read, err := cpStore.Get(prompt.ID)
+				skill := createTestSkill(t, skillsStore, testUserID, false)
+				read, err := skillsStore.Get(skill.ID)
 				require.NoError(t, err)
 				if tc.stale {
 					edited := read
 					edited.Name = "Edited elsewhere"
 					edited.UpdatedAt = 0
-					require.NoError(t, cpStore.Update(edited))
+					require.NoError(t, skillsStore.Update(edited))
 				}
 
 				body := fmt.Sprintf(`{"name":"Shared","description":"test","template":"hello","is_shared":false,"updated_at":%d}`, read.UpdatedAt)
-				req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+prompt.ID, strings.NewReader(body))
+				req := httptest.NewRequest(http.MethodPut, "/skills/"+skill.ID, strings.NewReader(body))
 				req.Header.Set("Mattermost-User-Id", testUserID)
 				recorder := httptest.NewRecorder()
 				e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 				require.Equal(t, tc.wantStatus, recorder.Code)
 
-				stored, err := cpStore.Get(prompt.ID)
+				stored, err := skillsStore.Get(skill.ID)
 				require.NoError(t, err)
 				assert.Equal(t, tc.wantName, stored.Name)
 			})
@@ -210,16 +210,16 @@ func TestCustomPromptOwnership(t *testing.T) {
 	})
 
 	t.Run("non-owner cannot update", func(t *testing.T) {
-		prompt := createTestPrompt(t, cpStore, testUserID, false)
-		req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+prompt.ID, strings.NewReader(`{"name":"Hacked","description":"hacked","template":"hacked"}`))
+		skill := createTestSkill(t, skillsStore, testUserID, false)
+		req := httptest.NewRequest(http.MethodPut, "/skills/"+skill.ID, strings.NewReader(`{"name":"Hacked","description":"hacked","template":"hacked"}`))
 		req.Header.Set("Mattermost-User-Id", testOtherUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 		require.Equal(t, http.StatusNotFound, recorder.Code)
 	})
 
-	t.Run("update nonexistent prompt", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+model.NewId(), strings.NewReader(`{"name":"Ghost","description":"ghost","template":"ghost"}`))
+	t.Run("update nonexistent skill", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "/skills/"+model.NewId(), strings.NewReader(`{"name":"Ghost","description":"ghost","template":"ghost"}`))
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -227,8 +227,8 @@ func TestCustomPromptOwnership(t *testing.T) {
 	})
 
 	t.Run("owner can delete", func(t *testing.T) {
-		prompt := createTestPrompt(t, cpStore, testUserID, false)
-		req := httptest.NewRequest(http.MethodDelete, "/custom-prompts/"+prompt.ID, nil)
+		skill := createTestSkill(t, skillsStore, testUserID, false)
+		req := httptest.NewRequest(http.MethodDelete, "/skills/"+skill.ID, nil)
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -236,16 +236,16 @@ func TestCustomPromptOwnership(t *testing.T) {
 	})
 
 	t.Run("non-owner cannot delete", func(t *testing.T) {
-		prompt := createTestPrompt(t, cpStore, testUserID, false)
-		req := httptest.NewRequest(http.MethodDelete, "/custom-prompts/"+prompt.ID, nil)
+		skill := createTestSkill(t, skillsStore, testUserID, false)
+		req := httptest.NewRequest(http.MethodDelete, "/skills/"+skill.ID, nil)
 		req.Header.Set("Mattermost-User-Id", testOtherUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 		require.Equal(t, http.StatusNotFound, recorder.Code)
 	})
 
-	t.Run("delete nonexistent prompt", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodDelete, "/custom-prompts/"+model.NewId(), nil)
+	t.Run("delete nonexistent skill", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/skills/"+model.NewId(), nil)
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -253,11 +253,11 @@ func TestCustomPromptOwnership(t *testing.T) {
 	})
 }
 
-func TestCustomPromptRenderVisibility(t *testing.T) {
+func TestSkillRenderVisibility(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	e, cpStore := setupCustomPromptsTestEnvironment(t)
+	e, skillsStore := setupSkillsTestEnvironment(t)
 	defer e.Cleanup(t)
 
 	e.mockAPI.On("LogError", mock.Anything).Maybe()
@@ -269,14 +269,14 @@ func TestCustomPromptRenderVisibility(t *testing.T) {
 	require.NoError(t, err)
 	e.api.prompts = prompts
 
-	t.Run("owner can render own private prompt", func(t *testing.T) {
-		prompt := createTestPrompt(t, cpStore, testUserID, false)
+	t.Run("owner can render own private skill", func(t *testing.T) {
+		skill := createTestSkill(t, skillsStore, testUserID, false)
 		e.mockAPI.On("GetUser", testUserID).Return(&model.User{
 			Id:       testUserID,
 			Username: "testuser",
 		}, nil).Maybe()
 
-		req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+prompt.ID+"/render", strings.NewReader(`{}`))
+		req := httptest.NewRequest(http.MethodPost, "/skills/"+skill.ID+"/render", strings.NewReader(`{}`))
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -288,14 +288,14 @@ func TestCustomPromptRenderVisibility(t *testing.T) {
 		require.True(t, ok, "response should contain 'rendered' key")
 	})
 
-	t.Run("any user can render shared prompt", func(t *testing.T) {
-		prompt := createTestPrompt(t, cpStore, testUserID, true)
+	t.Run("any user can render shared skill", func(t *testing.T) {
+		skill := createTestSkill(t, skillsStore, testUserID, true)
 		e.mockAPI.On("GetUser", testOtherUserID).Return(&model.User{
 			Id:       testOtherUserID,
 			Username: "otheruser",
 		}, nil).Maybe()
 
-		req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+prompt.ID+"/render", strings.NewReader(`{}`))
+		req := httptest.NewRequest(http.MethodPost, "/skills/"+skill.ID+"/render", strings.NewReader(`{}`))
 		req.Header.Set("Mattermost-User-Id", testOtherUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -307,17 +307,17 @@ func TestCustomPromptRenderVisibility(t *testing.T) {
 		require.True(t, ok, "response should contain 'rendered' key")
 	})
 
-	t.Run("non-owner cannot render private prompt", func(t *testing.T) {
-		prompt := createTestPrompt(t, cpStore, testUserID, false)
-		req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+prompt.ID+"/render", strings.NewReader(`{}`))
+	t.Run("non-owner cannot render private skill", func(t *testing.T) {
+		skill := createTestSkill(t, skillsStore, testUserID, false)
+		req := httptest.NewRequest(http.MethodPost, "/skills/"+skill.ID+"/render", strings.NewReader(`{}`))
 		req.Header.Set("Mattermost-User-Id", testOtherUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 		require.Equal(t, http.StatusNotFound, recorder.Code)
 	})
 
-	t.Run("render nonexistent prompt", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+model.NewId()+"/render", strings.NewReader(`{}`))
+	t.Run("render nonexistent skill", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/skills/"+model.NewId()+"/render", strings.NewReader(`{}`))
 		req.Header.Set("Mattermost-User-Id", testUserID)
 		recorder := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
@@ -325,8 +325,72 @@ func TestCustomPromptRenderVisibility(t *testing.T) {
 	})
 }
 
-func TestAuditCustomPrompts(t *testing.T) {
-	// Distinctive user content planted in requests and stored prompts to
+func TestSkillPinValidationAndCompatibility(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	t.Run("missing both skill_id and prompt_id returns 400", func(t *testing.T) {
+		e := SetupTestEnvironment(t)
+		defer e.Cleanup(t)
+		e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+		for _, path := range []string{"/skills/pins", "/custom-prompts/pins"} {
+			req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"pinned":true}`))
+			req.Header.Set("Mattermost-User-Id", testUserID)
+			recorder := httptest.NewRecorder()
+			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+			require.Equal(t, http.StatusBadRequest, recorder.Code, path)
+		}
+	})
+
+	t.Run("legacy /custom-prompts routes and prompt_id payload remain supported", func(t *testing.T) {
+		e, skillsStore := setupSkillsTestEnvironment(t)
+		defer e.Cleanup(t)
+		e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+		// Create via legacy /custom-prompts route
+		createReq := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(`{"name":"Legacy","description":"d","template":"hi"}`))
+		createReq.Header.Set("Mattermost-User-Id", testUserID)
+		createRec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, createRec, createReq)
+		require.Equal(t, http.StatusCreated, createRec.Code)
+
+		var created skills.Skill
+		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+		require.NotEmpty(t, created.ID)
+
+		// Pin using legacy prompt_id field on /custom-prompts/pins
+		pinReq := httptest.NewRequest(http.MethodPut, "/custom-prompts/pins", strings.NewReader(fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, created.ID)))
+		pinReq.Header.Set("Mattermost-User-Id", testUserID)
+		pinRec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, pinRec, pinReq)
+		require.Equal(t, http.StatusOK, pinRec.Code)
+
+		// Verify pin visible via canonical /skills/pins
+		getPinsReq := httptest.NewRequest(http.MethodGet, "/skills/pins", nil)
+		getPinsReq.Header.Set("Mattermost-User-Id", testUserID)
+		getPinsRec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, getPinsRec, getPinsReq)
+		require.Equal(t, http.StatusOK, getPinsRec.Code)
+		var pins []string
+		require.NoError(t, json.Unmarshal(getPinsRec.Body.Bytes(), &pins))
+		assert.Contains(t, pins, created.ID)
+
+		// Unpin using canonical skill_id on /skills/pins
+		unpinReq := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(fmt.Sprintf(`{"skill_id":%q,"pinned":false}`, created.ID)))
+		unpinReq.Header.Set("Mattermost-User-Id", testUserID)
+		unpinRec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, unpinRec, unpinReq)
+		require.Equal(t, http.StatusOK, unpinRec.Code)
+
+		pinsAfter, err := skillsStore.GetPinnedIDs(testUserID)
+		require.NoError(t, err)
+		assert.NotContains(t, pinsAfter, created.ID)
+	})
+}
+
+func TestAuditSkills(t *testing.T) {
+	// Distinctive user content planted in requests and stored skills to
 	// prove it never reaches the audit record.
 	const (
 		plantedTemplate = "PLANTED-TEMPLATE-CONTENT-xyzzy"
@@ -336,16 +400,16 @@ func TestAuditCustomPrompts(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	e, cpStore := setupCustomPromptsTestEnvironment(t)
+	e, skillsStore := setupSkillsTestEnvironment(t)
 	defer e.Cleanup(t)
 
 	e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-	// Stored prompts carry the planted content too, so ownership checks that
-	// fetch the prompt cannot leak it into the record either.
-	createPlantedPrompt := func(t *testing.T, creatorID string) customprompts.CustomPrompt {
+	// Stored skills carry the planted content too, so ownership checks that
+	// fetch the skill cannot leak it into the record either.
+	createPlantedSkill := func(t *testing.T, creatorID string) skills.Skill {
 		t.Helper()
-		prompt, err := cpStore.Create(customprompts.CustomPrompt{
+		skill, err := skillsStore.Create(skills.Skill{
 			CreatorID:   creatorID,
 			Name:        plantedTitle,
 			Description: "test",
@@ -353,22 +417,22 @@ func TestAuditCustomPrompts(t *testing.T) {
 			IsShared:    false,
 		})
 		require.NoError(t, err)
-		return prompt
+		return skill
 	}
 
 	tests := []struct {
 		name           string
 		event          string
-		buildRequest   func(t *testing.T) (req *http.Request, promptID string)
+		buildRequest   func(t *testing.T) (req *http.Request, skillID string)
 		expectedStatus int
-		validateRecord func(t *testing.T, rec *model.AuditRecord, promptID string, responseBody []byte)
+		validateRecord func(t *testing.T, rec *model.AuditRecord, skillID string, responseBody []byte)
 	}{
 		{
-			name:  "create success records prompt id and sharing flag",
-			event: AuditEventCreateCustomPrompt,
+			name:  "create success records skill id and sharing flag",
+			event: AuditEventCreateSkill,
 			buildRequest: func(t *testing.T) (*http.Request, string) {
 				body := `{"name":"` + plantedTitle + `","description":"d","template":"` + plantedTemplate + `","is_shared":true}`
-				req := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(body))
+				req := httptest.NewRequest(http.MethodPost, "/skills", strings.NewReader(body))
 				req.Header.Set("Mattermost-User-Id", testUserID)
 				return req, ""
 			},
@@ -378,23 +442,23 @@ func TestAuditCustomPrompts(t *testing.T) {
 				assert.Equal(t, testUserID, rec.Actor.UserId)
 				assert.Equal(t, true, rec.EventData.Parameters["is_shared"])
 
-				// The recorded ID must be the created prompt's actual ID, not
+				// The recorded ID must be the created skill's actual ID, not
 				// just any non-empty string.
-				var created customprompts.CustomPrompt
+				var created skills.Skill
 				require.NoError(t, json.Unmarshal(responseBody, &created))
 				require.NotEmpty(t, created.ID)
-				assert.Equal(t, created.ID, rec.EventData.Parameters["prompt_id"])
+				assert.Equal(t, created.ID, rec.EventData.Parameters["skill_id"])
 			},
 		},
 		{
-			name:  "create failing validation records a 400 fail without a prompt id",
-			event: AuditEventCreateCustomPrompt,
+			name:  "create failing validation records a 400 fail without a skill id",
+			event: AuditEventCreateSkill,
 			buildRequest: func(t *testing.T) (*http.Request, string) {
 				// An over-length name fails Validate while the request still
 				// carries both planted content fields.
-				overlongName := plantedTitle + strings.Repeat("x", customprompts.MaxPromptNameLength)
+				overlongName := plantedTitle + strings.Repeat("x", skills.MaxSkillNameLength)
 				body := `{"name":"` + overlongName + `","description":"d","template":"` + plantedTemplate + `"}`
-				req := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(body))
+				req := httptest.NewRequest(http.MethodPost, "/skills", strings.NewReader(body))
 				req.Header.Set("Mattermost-User-Id", testUserID)
 				return req, ""
 			},
@@ -402,77 +466,77 @@ func TestAuditCustomPrompts(t *testing.T) {
 			validateRecord: func(t *testing.T, rec *model.AuditRecord, _ string, _ []byte) {
 				assert.Equal(t, model.AuditStatusFail, rec.Status)
 				assert.Equal(t, http.StatusBadRequest, rec.Error.Code)
-				assert.NotContains(t, rec.EventData.Parameters, "prompt_id",
-					"a create that never happened must not claim a prompt id")
+				assert.NotContains(t, rec.EventData.Parameters, "skill_id",
+					"a create that never happened must not claim a skill id")
 			},
 		},
 		{
-			name:  "update success records prompt id and sharing flag",
-			event: AuditEventUpdateCustomPrompt,
+			name:  "update success records skill id and sharing flag",
+			event: AuditEventUpdateSkill,
 			buildRequest: func(t *testing.T) (*http.Request, string) {
-				prompt := createPlantedPrompt(t, testUserID)
+				skill := createPlantedSkill(t, testUserID)
 				body := `{"name":"Updated","description":"updated","template":"` + plantedTemplate + `","is_shared":true}`
-				req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+prompt.ID, strings.NewReader(body))
+				req := httptest.NewRequest(http.MethodPut, "/skills/"+skill.ID, strings.NewReader(body))
 				req.Header.Set("Mattermost-User-Id", testUserID)
-				return req, prompt.ID
+				return req, skill.ID
 			},
 			expectedStatus: http.StatusNoContent,
-			validateRecord: func(t *testing.T, rec *model.AuditRecord, promptID string, _ []byte) {
+			validateRecord: func(t *testing.T, rec *model.AuditRecord, skillID string, _ []byte) {
 				assert.Equal(t, model.AuditStatusSuccess, rec.Status)
 				assert.Equal(t, testUserID, rec.Actor.UserId)
-				assert.Equal(t, promptID, rec.EventData.Parameters["prompt_id"])
+				assert.Equal(t, skillID, rec.EventData.Parameters["skill_id"])
 				assert.Equal(t, true, rec.EventData.Parameters["is_shared"])
 			},
 		},
 		{
-			name:  "update by non-owner records a 404 fail with the prompt id",
-			event: AuditEventUpdateCustomPrompt,
+			name:  "update by non-owner records a 404 fail with the skill id",
+			event: AuditEventUpdateSkill,
 			buildRequest: func(t *testing.T) (*http.Request, string) {
-				prompt := createPlantedPrompt(t, testUserID)
+				skill := createPlantedSkill(t, testUserID)
 				body := `{"name":"Hacked","description":"hacked","template":"` + plantedTemplate + `"}`
-				req := httptest.NewRequest(http.MethodPut, "/custom-prompts/"+prompt.ID, strings.NewReader(body))
+				req := httptest.NewRequest(http.MethodPut, "/skills/"+skill.ID, strings.NewReader(body))
 				req.Header.Set("Mattermost-User-Id", testOtherUserID)
-				return req, prompt.ID
+				return req, skill.ID
 			},
 			expectedStatus: http.StatusNotFound,
-			validateRecord: func(t *testing.T, rec *model.AuditRecord, promptID string, _ []byte) {
+			validateRecord: func(t *testing.T, rec *model.AuditRecord, skillID string, _ []byte) {
 				assert.Equal(t, model.AuditStatusFail, rec.Status)
 				assert.Equal(t, testOtherUserID, rec.Actor.UserId)
 				assert.Equal(t, http.StatusNotFound, rec.Error.Code)
-				assert.Equal(t, promptID, rec.EventData.Parameters["prompt_id"])
+				assert.Equal(t, skillID, rec.EventData.Parameters["skill_id"])
 			},
 		},
 		{
-			name:  "delete success records the prompt id",
-			event: AuditEventDeleteCustomPrompt,
+			name:  "delete success records the skill id",
+			event: AuditEventDeleteSkill,
 			buildRequest: func(t *testing.T) (*http.Request, string) {
-				prompt := createPlantedPrompt(t, testUserID)
-				req := httptest.NewRequest(http.MethodDelete, "/custom-prompts/"+prompt.ID, nil)
+				skill := createPlantedSkill(t, testUserID)
+				req := httptest.NewRequest(http.MethodDelete, "/skills/"+skill.ID, nil)
 				req.Header.Set("Mattermost-User-Id", testUserID)
-				return req, prompt.ID
+				return req, skill.ID
 			},
 			expectedStatus: http.StatusNoContent,
-			validateRecord: func(t *testing.T, rec *model.AuditRecord, promptID string, _ []byte) {
+			validateRecord: func(t *testing.T, rec *model.AuditRecord, skillID string, _ []byte) {
 				assert.Equal(t, model.AuditStatusSuccess, rec.Status)
 				assert.Equal(t, testUserID, rec.Actor.UserId)
-				assert.Equal(t, promptID, rec.EventData.Parameters["prompt_id"])
+				assert.Equal(t, skillID, rec.EventData.Parameters["skill_id"])
 			},
 		},
 		{
-			name:  "delete by non-owner records a 404 fail with the prompt id",
-			event: AuditEventDeleteCustomPrompt,
+			name:  "delete by non-owner records a 404 fail with the skill id",
+			event: AuditEventDeleteSkill,
 			buildRequest: func(t *testing.T) (*http.Request, string) {
-				prompt := createPlantedPrompt(t, testUserID)
-				req := httptest.NewRequest(http.MethodDelete, "/custom-prompts/"+prompt.ID, nil)
+				skill := createPlantedSkill(t, testUserID)
+				req := httptest.NewRequest(http.MethodDelete, "/skills/"+skill.ID, nil)
 				req.Header.Set("Mattermost-User-Id", testOtherUserID)
-				return req, prompt.ID
+				return req, skill.ID
 			},
 			expectedStatus: http.StatusNotFound,
-			validateRecord: func(t *testing.T, rec *model.AuditRecord, promptID string, _ []byte) {
+			validateRecord: func(t *testing.T, rec *model.AuditRecord, skillID string, _ []byte) {
 				assert.Equal(t, model.AuditStatusFail, rec.Status)
 				assert.Equal(t, testOtherUserID, rec.Actor.UserId)
 				assert.Equal(t, http.StatusNotFound, rec.Error.Code)
-				assert.Equal(t, promptID, rec.EventData.Parameters["prompt_id"])
+				assert.Equal(t, skillID, rec.EventData.Parameters["skill_id"])
 			},
 		},
 	}
@@ -481,7 +545,7 @@ func TestAuditCustomPrompts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			records := e.CaptureAuditRecords()
 
-			req, promptID := tt.buildRequest(t)
+			req, skillID := tt.buildRequest(t)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{SessionId: "sessionid", IPAddress: "127.0.0.1"}, recorder, req)
 
@@ -490,12 +554,12 @@ func TestAuditCustomPrompts(t *testing.T) {
 			rec := (*records)[0]
 			assert.Equal(t, tt.event, rec.EventName)
 			assert.Equal(t, "sessionid", rec.Actor.SessionId)
-			tt.validateRecord(t, rec, promptID, recorder.Body.Bytes())
+			tt.validateRecord(t, rec, skillID, recorder.Body.Bytes())
 
 			raw, err := json.Marshal(rec)
 			require.NoError(t, err)
-			assert.NotContains(t, string(raw), plantedTemplate, "audit record must never carry the prompt template")
-			assert.NotContains(t, string(raw), plantedTitle, "audit record must never carry the prompt title")
+			assert.NotContains(t, string(raw), plantedTemplate, "audit record must never carry the skill template")
+			assert.NotContains(t, string(raw), plantedTitle, "audit record must never carry the skill title")
 		})
 	}
 }
