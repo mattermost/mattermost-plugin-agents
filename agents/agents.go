@@ -775,6 +775,7 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 	}
 
 	revertRename := func() {}
+	reconcileStaleRename := func() {}
 	renameReverted := false
 	failed := false
 	if usernameChanged {
@@ -798,15 +799,33 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 				}
 				renameReverted = true
 			}
+			reconcileStaleRename = func() {
+				// Re-read the committed agent so a stale rename restores the
+				// winning writer's username instead of overwriting it with
+				// prev.Name. Leave renameReverted false so the deferred
+				// refreshBotsAndNotify reconciles bot caches across nodes.
+				current, getErr := m.Store.GetAgent(cfg.ID)
+				if getErr != nil {
+					m.logError("Failed to reload agent to reconcile bot username after stale update", "agent_id", cfg.ID, "error", getErr.Error())
+					return
+				}
+				if current == nil || current.Name == "" || current.Name == cfg.Name {
+					return
+				}
+				if _, patchErr := m.ACL.PluginAPI.Bot.Patch(cfg.BotUserID, &model.BotPatch{Username: &current.Name}); patchErr != nil {
+					m.logError("Failed to reconcile bot username after stale agent update", "agent_id", cfg.ID, "target_username", current.Name, "error", patchErr.Error())
+				}
+			}
 		}
 	}
 
 	if err := m.Store.UpdateAgent(cfg, meta); err != nil {
 		failed = true
-		revertRename()
 		if errors.Is(err, store.ErrAgentStaleUpdate) {
+			reconcileStaleRename()
 			return nil, fmt.Errorf("%w: %w", ErrConflict, err)
 		}
+		revertRename()
 		return nil, fmt.Errorf("failed to update agent: %w", err)
 	}
 
