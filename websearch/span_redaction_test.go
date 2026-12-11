@@ -67,6 +67,13 @@ func TestSearchTransportErrorsDoNotLeakIntoSpansOrLogs(t *testing.T) {
 					Search(context.Background(), sentinelQuery, 5)
 			},
 		},
+		{
+			name: "tinyfish",
+			search: func(l Logger) (*SearchResponse, error) {
+				return NewTinyFishProvider(sentinelKey, "https://example.invalid", failingClient, l).
+					Search(context.Background(), sentinelQuery, 5)
+			},
+		},
 	}
 
 	for _, tc := range tests {

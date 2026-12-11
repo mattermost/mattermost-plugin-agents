@@ -20,6 +20,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -813,3 +814,76 @@ func (m *mockLanguageModel) CountTokens(_ context.Context, _ llm.CompletionReque
 }
 func (m *mockLanguageModel) InputTokenLimit() int  { return 1000 }
 func (m *mockLanguageModel) OutputTokenLimit() int { return 1000 }
+
+func TestTinyFishWebSearchProvider(t *testing.T) {
+	t.Run("tools follow whether an API key is configured", func(t *testing.T) {
+		tests := []struct {
+			name      string
+			apiKey    string
+			wantTools bool
+		}{
+			{name: "with api key", apiKey: "tf-test-key", wantTools: true},
+			{name: "without api key", apiKey: "", wantTools: false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				service := NewWebSearchService(func() *config.Config {
+					return &config.Config{WebSearch: config.WebSearchConfig{
+						Enabled:  true,
+						Provider: "tinyfish",
+						TinyFish: config.WebSearchTinyFishConfig{APIKey: tt.apiKey},
+					}}
+				}, &mockLogger{}, http.DefaultClient, enterprisetest.CheckerAt(enterprise.LevelEnterprise))
+				bot := bots.NewBot(llm.BotConfig{Name: "mockbot"}, llm.ServiceConfig{Type: "mock"}, &model.Bot{Username: "mockbot"}, &mockLanguageModel{})
+
+				assert.Equal(t, tt.wantTools, service.Tool() != nil)
+				assert.Equal(t, tt.wantTools, service.SourceTool(bot) != nil)
+			})
+		}
+	})
+
+	t.Run("search runs against TinyFish with the configured key, limit and denylist", func(t *testing.T) {
+		var gotReq *http.Request
+		client := &http.Client{Transport: &mockTransport{RoundTripFunc: func(req *http.Request) (*http.Response, error) {
+			gotReq = req
+			body := `{"query":"q","results":[` +
+				`{"position":1,"title":"Kept one","url":"https://kept.example/1","snippet":"first"},` +
+				`{"position":2,"title":"Denied","url":"https://blocked.example/2","snippet":"second"},` +
+				`{"position":3,"title":"Kept two","url":"https://kept.example/3","snippet":"third"},` +
+				`{"position":4,"title":"Over the limit","url":"https://kept.example/4","snippet":"fourth"}],"total_results":4,"page":0}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString(body)),
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+			}, nil
+		}}}
+		service := NewWebSearchService(func() *config.Config {
+			return &config.Config{WebSearch: config.WebSearchConfig{
+				Enabled:        true,
+				Provider:       "tinyfish",
+				TinyFish:       config.WebSearchTinyFishConfig{APIKey: "tf-test-key", ResultLimit: 3},
+				DomainDenylist: []string{"blocked.example"},
+			}}
+		}, &mockLogger{}, client, enterprisetest.CheckerAt(enterprise.LevelEnterprise))
+
+		tool := service.Tool()
+		require.NotNil(t, tool)
+		llmCtx := &llm.Context{Parameters: map[string]any{}}
+		out, err := tool.Resolver(context.Background(), llmCtx, func(v any) error {
+			v.(*WebSearchToolArgs).Query = "mattermost agents"
+			return nil
+		})
+		require.NoError(t, err)
+
+		require.NotNil(t, gotReq)
+		assert.Equal(t, "api.search.tinyfish.ai", gotReq.URL.Host)
+		assert.Equal(t, "mattermost agents", gotReq.URL.Query().Get("query"))
+		assert.Equal(t, "tf-test-key", gotReq.Header.Get("X-API-Key"))
+
+		assert.Contains(t, out, "https://kept.example/1")
+		assert.Contains(t, out, "https://kept.example/3")
+		assert.NotContains(t, out, "https://blocked.example/2")
+		assert.NotContains(t, out, "https://kept.example/4", "the configured result limit applies before the denylist")
+		assert.ElementsMatch(t, []string{"https://kept.example/1", "https://kept.example/3"}, llmCtx.Parameters[WebSearchAllowedURLsKey])
+	})
+}

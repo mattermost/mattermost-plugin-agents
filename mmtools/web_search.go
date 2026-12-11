@@ -193,6 +193,17 @@ func (s *webSearchService) Tool() *llm.Tool {
 			s.httpClient,
 			s.logger,
 		)
+	case "tinyfish":
+		if webCfg.TinyFish.APIKey == "" {
+			s.logWarn("web search misconfigured: missing TinyFish API key")
+			return nil
+		}
+		s.provider = websearch.NewTinyFishProvider(
+			webCfg.TinyFish.APIKey,
+			"",
+			s.httpClient,
+			s.logger,
+		)
 	default:
 		s.logDebug("web search provider not supported", "provider", webCfg.Provider)
 		return nil
@@ -233,6 +244,10 @@ func (s *webSearchService) SourceTool(bot *bots.Bot) *llm.Tool {
 		}
 	case "searxng":
 		if strings.TrimSpace(webCfg.SearXNG.BaseURL) == "" {
+			return nil
+		}
+	case "tinyfish":
+		if webCfg.TinyFish.APIKey == "" {
 			return nil
 		}
 	default:
@@ -327,6 +342,8 @@ func (s *webSearchService) resolve(ctx context.Context, llmContext *llm.Context,
 		resultLimit = webCfg.Brave.ResultLimit
 	case "searxng":
 		resultLimit = webCfg.SearXNG.ResultLimit
+	case "tinyfish":
+		resultLimit = webCfg.TinyFish.ResultLimit
 	}
 
 	// Perform the search

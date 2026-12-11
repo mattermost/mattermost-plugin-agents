@@ -29,6 +29,7 @@ const enabledConfig: WebSearchConfig = {
     provider: 'brave',
     brave: {apiKey: '', resultLimit: 5, apiURL: ''},
     searxng: {baseURL: '', resultLimit: 5},
+    tinyfish: {apiKey: '', resultLimit: 5},
     domainDenylist: [],
 };
 
@@ -86,6 +87,7 @@ describe('WebSearchPanel provider', () => {
         {provider: 'google', shown: true},
         {provider: 'brave', shown: false},
         {provider: 'searxng', shown: false},
+        {provider: 'tinyfish', shown: false},
     ])('unsupported provider message for $provider shown: $shown', ({provider, shown}) => {
         render(
             <IntlProvider locale='en'>
@@ -97,5 +99,99 @@ describe('WebSearchPanel provider', () => {
         );
 
         expect(screen.queryByText(unsupportedMessage) !== null).toBe(shown);
+    });
+});
+
+describe('WebSearchPanel TinyFish settings', () => {
+    test('shows TinyFish key and limit only when TinyFish is selected', () => {
+        const {rerender} = render(
+            <IntlProvider locale='en'>
+                <WebSearchPanel
+                    value={enabledConfig}
+                    onChange={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+        expect(screen.queryByText('TinyFish API Key')).toBeNull();
+
+        rerender(
+            <IntlProvider locale='en'>
+                <WebSearchPanel
+                    value={{...enabledConfig, provider: 'tinyfish'}}
+                    onChange={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+        expect(screen.getByText('TinyFish API Key')).not.toBeNull();
+        expect(screen.getByText('TinyFish Result Limit')).not.toBeNull();
+        expect(screen.queryByText('Brave API Key')).toBeNull();
+    });
+
+    test('edits write to the tinyfish section and keep the other providers', () => {
+        const onChange = jest.fn();
+        const value = {...enabledConfig, provider: 'tinyfish', tinyfish: {apiKey: 'old', resultLimit: 5}};
+        const {container} = render(
+            <IntlProvider locale='en'>
+                <WebSearchPanel
+                    value={value}
+                    onChange={onChange}
+                />
+            </IntlProvider>,
+        );
+
+        const keyInput = container.querySelector('input[type="password"]') as HTMLInputElement;
+        fireEvent.change(keyInput, {target: {value: 'tf-new-key'}});
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+            tinyfish: {apiKey: 'tf-new-key', resultLimit: 5},
+            brave: enabledConfig.brave,
+            searxng: enabledConfig.searxng,
+        }));
+
+        const limitInput = container.querySelector('input[type="number"]') as HTMLInputElement;
+        fireEvent.change(limitInput, {target: {value: '8'}});
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+            tinyfish: {apiKey: 'old', resultLimit: 8},
+        }));
+
+        fireEvent.change(limitInput, {target: {value: '50'}});
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+            tinyfish: {apiKey: 'old', resultLimit: 10},
+        }));
+
+        fireEvent.change(limitInput, {target: {value: '0'}});
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+            tinyfish: {apiKey: 'old', resultLimit: 1},
+        }));
+    });
+
+    test('shows the default limit for the zero-valued config the server sends', () => {
+        const value = {...enabledConfig, provider: 'tinyfish', tinyfish: {apiKey: '', resultLimit: 0}};
+        const {container} = render(
+            <IntlProvider locale='en'>
+                <WebSearchPanel
+                    value={value}
+                    onChange={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+
+        const limitInput = container.querySelector('input[type="number"]') as HTMLInputElement;
+        expect(limitInput.value).toBe('5');
+    });
+
+    test('fills TinyFish defaults when a stored config predates the provider', () => {
+        const legacy = {...enabledConfig, provider: 'tinyfish'} as Partial<WebSearchConfig>;
+        delete legacy.tinyfish;
+        const {container} = render(
+            <IntlProvider locale='en'>
+                <WebSearchPanel
+                    value={legacy as WebSearchConfig}
+                    onChange={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+
+        const limitInput = container.querySelector('input[type="number"]') as HTMLInputElement;
+        expect(limitInput.value).toBe('5');
     });
 });

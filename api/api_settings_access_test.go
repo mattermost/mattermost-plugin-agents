@@ -203,8 +203,9 @@ func configWithEverySecret() *config.Config {
 			}},
 		},
 		WebSearch: config.WebSearchConfig{
-			SearXNG: config.WebSearchSearXNGConfig{BaseURL: "https://searx:sentinel-searxng-password@searx.example.com"},
-			Brave:   config.WebSearchBraveConfig{APIKey: "sentinel-brave-key", APIURL: "https://brave.example.com/sentinel-brave-path-token/search"},
+			SearXNG:  config.WebSearchSearXNGConfig{BaseURL: "https://searx:sentinel-searxng-password@searx.example.com"},
+			Brave:    config.WebSearchBraveConfig{APIKey: "sentinel-brave-key", APIURL: "https://brave.example.com/sentinel-brave-path-token/search"},
+			TinyFish: config.WebSearchTinyFishConfig{APIKey: "sentinel-tinyfish-key"},
 		},
 		EmbeddingSearchConfig: embeddings.EmbeddingSearchConfig{
 			EmbeddingProvider: embeddings.UpstreamConfig{
@@ -228,6 +229,7 @@ var maskedCredentials = []string{
 	"sentinel-mcp-service-account",
 	"sentinel-mcp-client-secret",
 	"sentinel-brave-key",
+	"sentinel-tinyfish-key",
 	"sentinel-embedding-key",
 	"sentinel-otlp-header",
 }

@@ -49,6 +49,7 @@ func RedactSecrets(cfg Config) Config {
 	}
 
 	out.WebSearch.Brave.APIKey = maskSecret(out.WebSearch.Brave.APIKey)
+	out.WebSearch.TinyFish.APIKey = maskSecret(out.WebSearch.TinyFish.APIKey)
 	out.OpenTelemetryHeaders = maskSecret(out.OpenTelemetryHeaders)
 
 	provider := &out.EmbeddingSearchConfig.EmbeddingProvider
@@ -101,6 +102,7 @@ func RestoreSecrets(incoming Config, stored *Config) Config {
 	}
 
 	out.WebSearch.Brave.APIKey = resolveSecret(out.WebSearch.Brave.APIKey, stored.WebSearch.Brave.APIKey)
+	out.WebSearch.TinyFish.APIKey = resolveSecret(out.WebSearch.TinyFish.APIKey, stored.WebSearch.TinyFish.APIKey)
 	out.OpenTelemetryHeaders = resolveSecret(out.OpenTelemetryHeaders, stored.OpenTelemetryHeaders)
 
 	provider := &out.EmbeddingSearchConfig.EmbeddingProvider
@@ -374,6 +376,7 @@ func MaskedCredentialFields(cfg Config) []string {
 		}
 	}
 	add("webSearch.brave.apiKey", cfg.WebSearch.Brave.APIKey)
+	add("webSearch.tinyfish.apiKey", cfg.WebSearch.TinyFish.APIKey)
 	add("openTelemetryHeaders", cfg.OpenTelemetryHeaders)
 	if params, ok := decodeParameters(cfg.EmbeddingSearchConfig.EmbeddingProvider.Parameters); ok {
 		if value, isString := parameterString(params, embeddingProviderAPIKeyParam); isString {

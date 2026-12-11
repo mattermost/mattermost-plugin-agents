@@ -22,11 +22,17 @@ export type WebSearchSearXNGConfig = {
     resultLimit: number;
 };
 
+export type WebSearchTinyFishConfig = {
+    apiKey: string;
+    resultLimit: number;
+};
+
 export type WebSearchConfig = {
     enabled: boolean;
     provider: string;
     brave: WebSearchBraveConfig;
     searxng: WebSearchSearXNGConfig;
+    tinyfish: WebSearchTinyFishConfig;
     domainDenylist: string[] | null; // server sends nil Go slice as JSON null
 };
 
@@ -37,6 +43,7 @@ type Props = {
 
 const DEFAULT_BRAVE_CONFIG = {apiKey: '', resultLimit: 5, apiURL: ''};
 const DEFAULT_SEARXNG_CONFIG = {baseURL: '', resultLimit: 5};
+const DEFAULT_TINYFISH_CONFIG = {apiKey: '', resultLimit: 5};
 
 const WebSearchPanel = ({value, onChange}: Props) => {
     const intl = useIntl();
@@ -45,6 +52,11 @@ const WebSearchPanel = ({value, onChange}: Props) => {
     // Provide defaults for missing config objects
     const brave = value.brave || DEFAULT_BRAVE_CONFIG;
     const searxng = value.searxng || DEFAULT_SEARXNG_CONFIG;
+
+    // The server sends a zero-valued tinyfish object for installs that never set it,
+    // and searches then use the default limit, so show that default.
+    const storedTinyfish = value.tinyfish || DEFAULT_TINYFISH_CONFIG;
+    const tinyfish = storedTinyfish.resultLimit > 0 ? storedTinyfish : {...storedTinyfish, resultLimit: DEFAULT_TINYFISH_CONFIG.resultLimit};
     const domainDenylist = value.domainDenylist || [];
 
     const handleUpdate = (patch: Partial<WebSearchConfig>) => {
@@ -57,6 +69,10 @@ const WebSearchPanel = ({value, onChange}: Props) => {
 
     const handleSearxngUpdate = (patch: Partial<WebSearchSearXNGConfig>) => {
         handleUpdate({searxng: {...searxng, ...patch}});
+    };
+
+    const handleTinyfishUpdate = (patch: Partial<WebSearchTinyFishConfig>) => {
+        handleUpdate({tinyfish: {...tinyfish, ...patch}});
     };
 
     return (
@@ -84,6 +100,7 @@ const WebSearchPanel = ({value, onChange}: Props) => {
                     options={[
                         {value: 'brave', label: 'Brave Search'},
                         {value: 'searxng', label: intl.formatMessage({defaultMessage: 'SearXNG (self-hosted)'})},
+                        {value: 'tinyfish', label: 'TinyFish Search'},
                     ]}
                 />
                 {value.provider === 'brave' && (
@@ -131,6 +148,30 @@ const WebSearchPanel = ({value, onChange}: Props) => {
                             onChange={(e) => {
                                 const parsed = parseInt(e.target.value, 10);
                                 handleSearxngUpdate({resultLimit: Number.isNaN(parsed) ? 5 : parsed});
+                            }}
+                            disabled={!value.enabled}
+                        />
+                    </>
+                )}
+                {value.provider === 'tinyfish' && (
+                    <>
+                        <TextItem
+                            label={intl.formatMessage({defaultMessage: 'TinyFish API Key'})}
+                            type='password'
+                            value={tinyfish.apiKey}
+                            onChange={(e) => handleTinyfishUpdate({apiKey: e.target.value})}
+                            helptext={intl.formatMessage({defaultMessage: 'Create a key at agent.tinyfish.ai/api-keys.'})}
+                            disabled={!value.enabled}
+                        />
+                        <TextItem
+                            label={intl.formatMessage({defaultMessage: 'TinyFish Result Limit'})}
+                            type='number'
+                            value={tinyfish.resultLimit.toString()}
+                            onChange={(e) => {
+                                // Searches return at most 10 results, so keep the stored limit within 1 to 10.
+                                const parsed = parseInt(e.target.value, 10);
+                                const limit = Number.isNaN(parsed) ? DEFAULT_TINYFISH_CONFIG.resultLimit : Math.min(Math.max(parsed, 1), 10);
+                                handleTinyfishUpdate({resultLimit: limit});
                             }}
                             disabled={!value.enabled}
                         />

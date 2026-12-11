@@ -36,6 +36,7 @@ const (
 	sentinelMCPHeaderToken       = "sentinel-mcp-header-token"
 	sentinelMCPServiceAccount    = "sentinel-mcp-sa-header-token"
 	sentinelBraveAPIKey          = "sentinel-brave-key"
+	sentinelTinyFishAPIKey       = "sentinel-tinyfish-key"
 	sentinelEmbeddingAPIKey      = "sentinel-embedding-key"
 	sentinelOTelHeaders          = "Authorization=Basic sentinel-otel-token"
 )
@@ -122,6 +123,9 @@ func storedCredentialConfig() *config.Config {
 			Brave: config.WebSearchBraveConfig{
 				APIKey: sentinelBraveAPIKey,
 				APIURL: visibleBraveAPIURL,
+			},
+			TinyFish: config.WebSearchTinyFishConfig{
+				APIKey: sentinelTinyFishAPIKey,
 			},
 		},
 		EmbeddingSearchConfig: embeddings.EmbeddingSearchConfig{
@@ -248,6 +252,11 @@ func credentialFields() []credentialField {
 			set:  func(cfg *config.Config, v string) { cfg.WebSearch.Brave.APIKey = v },
 		},
 		{
+			name: "webSearch.tinyfish.apiKey",
+			get:  func(cfg config.Config) string { return cfg.WebSearch.TinyFish.APIKey },
+			set:  func(cfg *config.Config, v string) { cfg.WebSearch.TinyFish.APIKey = v },
+		},
+		{
 			name: "embeddingSearchConfig.embeddingProvider.parameters.apiKey",
 			get:  func(cfg config.Config) string { return embeddingProviderParam(cfg, "apiKey") },
 			set: func(cfg *config.Config, v string) {
@@ -289,6 +298,7 @@ func TestGetConfigDoesNotReturnStoredCredentials(t *testing.T) {
 		{field: "mcp.servers[0].headers[Authorization]", sentinel: sentinelMCPHeaderToken},
 		{field: "mcp.servers[0].serviceAccountHeaders[Authorization]", sentinel: sentinelMCPServiceAccount},
 		{field: "webSearch.brave.apiKey", sentinel: sentinelBraveAPIKey},
+		{field: "webSearch.tinyfish.apiKey", sentinel: sentinelTinyFishAPIKey},
 		{field: "embeddingSearchConfig.embeddingProvider.parameters.apiKey", sentinel: sentinelEmbeddingAPIKey},
 		{field: "openTelemetryHeaders", sentinel: sentinelOTelHeaders},
 	}
