@@ -52,6 +52,7 @@ Fix common Agents problems by symptom. Start with the Mattermost Server log, fil
 | Atlassian shows an authorization error | An Atlassian organization admin must allow your domain. See [Atlassian MCP server](mcp_integrations.md#atlassian-mcp-server). |
 | Users can't connect OAuth servers on mobile | Mobile can't start MCP OAuth. Use web or desktop. |
 | The agent says it can't find a tool it should have | With dynamic tool loading, `search_tools` might not surface it. Add a **Retrieval description override** on the **Tools** tab, or turn dynamic loading off for that agent. |
+| A specific MCP tool is missing from the catalog or `search_tools` | Agents skips any MCP tool whose input schema declares a property key (at the top level or inside nested objects, array items, composition keywords, or `$defs`/`definitions` subschemas) outside `^[a-zA-Z0-9_.-]{1,64}$`, such as OData `$filter` parameters. Check the server log for `Skipping MCP tool with invalid input schema property key`, which records `serverID`, `tool`, and `invalidKey`. If an LLM provider still rejects a tool definition by index, the server log records `Provider rejected tool definition` with `provider`, `model`, `tool_index`, and `tool_name`. |
 | External MCP client problems | See [Troubleshooting in the MCP server guide](mcp_server.md#troubleshooting). |
 
 ## Search, summaries, and meetings

@@ -158,9 +158,21 @@ type ServiceClient struct {
 	fallbackServices []llm.ServiceConfig
 }
 
+// ServiceClientOption configures optional settings on a ServiceClient.
+type ServiceClientOption func(*Config)
+
+// WithErrorLogger configures a structured server-side logger for provider
+// diagnostics (such as resolving a provider-rejected tool index back to its
+// tool name).
+func WithErrorLogger(log func(msg string, keyValuePairs ...any)) ServiceClientOption {
+	return func(cfg *Config) {
+		cfg.ErrorLogger = log
+	}
+}
+
 // NewServiceClient builds the Bifrost client for a service and its fallback
 // chain.
-func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.ServiceConfig) (*ServiceClient, error) {
+func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.ServiceConfig, opts ...ServiceClientOption) (*ServiceClient, error) {
 	provider, err := MapServiceTypeToProvider(serviceConfig.Type)
 	if err != nil {
 		return nil, err
@@ -176,6 +188,11 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 		InputTokenLimit:  serviceConfig.InputTokenLimit,
 		OutputTokenLimit: serviceConfig.OutputTokenLimit,
 		UseResponsesAPI:  llm.ServiceUsesResponsesAPI(serviceConfig),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	for _, fbSvc := range fallbackServices {

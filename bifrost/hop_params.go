@@ -27,7 +27,11 @@ type hopRequest func(req *schemas.BifrostRequest) error
 // reasoning (Opus 5.5 rejects the thinking:{type:"disabled"} that Sonnet 5
 // needs, Opus 4.6 rejects xhigh, and an effort meant to minimize an always-on
 // model's thinking turns thinking on for a budget-based or Gemini fallback).
-type hopRequestPlugin struct{}
+type hopRequestPlugin struct {
+	account  *multiProviderAccount
+	logError func(msg string, keyValuePairs ...any)
+	fallback schemas.Logger
+}
 
 func (hopRequestPlugin) GetName() string { return "mattermost-ai-hop-request" }
 
@@ -40,24 +44,45 @@ func (hopRequestPlugin) PreRequestHook(*schemas.BifrostContext, *schemas.Bifrost
 // PreLLMHook runs once per attempt, with a fallback's provider and model
 // already swapped in. The primary's request is built by the request builders,
 // so only fallbacks are rebuilt; an attempt whose index is unknown is rebuilt
-// too, since the rebuilt request is correct for any hop.
-func (hopRequestPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) (*schemas.BifrostRequest, *schemas.LLMPluginShortCircuit, error) {
-	if index, ok := ctx.Value(schemas.BifrostContextKeyFallbackIndex).(int); ok && index == 0 {
-		return req, nil, nil
+// too, since the rebuilt request is correct for any hop. Every attempt records
+// its sent tool array so PostLLMHook can resolve a rejected tool index.
+func (p hopRequestPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) (*schemas.BifrostRequest, *schemas.LLMPluginShortCircuit, error) {
+	if index, ok := ctx.Value(schemas.BifrostContextKeyFallbackIndex).(int); !ok || index != 0 {
+		if rebuild, ok := ctx.Value(hopRequestKey{}).(hopRequest); ok && req != nil {
+			if err := rebuild(req); err != nil {
+				return req, nil, err
+			}
+		}
 	}
-	if rebuild, ok := ctx.Value(hopRequestKey{}).(hopRequest); ok && req != nil {
-		return req, nil, rebuild(req)
+	if req != nil {
+		provider, _, _ := req.GetRequestFields()
+		baseProvider, chatOnly := p.providerMeta(provider)
+		recordSentTools(ctx, req, baseProvider, chatOnly)
 	}
 	return req, nil, nil
 }
 
-func (hopRequestPlugin) PostLLMHook(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError, error) {
+func (p hopRequestPlugin) PostLLMHook(ctx *schemas.BifrostContext, resp *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError, error) {
+	if bifrostErr != nil {
+		logProviderToolRejection(ctx, bifrostErr, p.logError, p.fallback)
+	}
 	return resp, bifrostErr, nil
 }
 
+func (p hopRequestPlugin) providerMeta(name schemas.ModelProvider) (schemas.ModelProvider, bool) {
+	if p.account != nil {
+		if entry := p.account.entries[name]; entry != nil {
+			return entry.Provider, entry.chatOnly
+		}
+	}
+	return name, false
+}
+
 // withHopRequest attaches the per-attempt rebuilder for request as
-// requested, before any clamp to a service's or model's output limit.
+// requested, before any clamp to a service's or model's output limit, and
+// initializes per-attempt sent-tool tracking for provider error diagnostics.
 func (b *LLM) withHopRequest(ctx *schemas.BifrostContext, request llm.CompletionRequest, cfg llm.LanguageModelConfig) {
+	trackSentTools(ctx)
 	ctx.SetValue(hopRequestKey{}, hopRequest(func(req *schemas.BifrostRequest) error {
 		return b.applyHopRequest(req, request, cfg)
 	}))

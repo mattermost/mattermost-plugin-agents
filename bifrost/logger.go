@@ -29,11 +29,21 @@ func newSanitizingLogger(inner schemas.Logger, apiKeys ...string) schemas.Logger
 // API keys. Pass the primary key plus every fallback key so a fallback
 // provider's credential never leaks through Bifrost's own request/error logs.
 func newBifrostClient(account schemas.Account, apiKeys ...string) (*bifrostcore.Bifrost, error) {
+	return newBifrostClientWithErrorLogger(account, nil, apiKeys...)
+}
+
+func newBifrostClientWithErrorLogger(account schemas.Account, errorLogger func(msg string, keyValuePairs ...any), apiKeys ...string) (*bifrostcore.Bifrost, error) {
+	logger := newSanitizingLogger(bifrostcore.NewDefaultLogger(schemas.LogLevelInfo), apiKeys...)
+	mpa, _ := account.(*multiProviderAccount)
 	return bifrostcore.Init(context.Background(), schemas.BifrostConfig{
-		Account:    account,
-		LLMPlugins: []schemas.LLMPlugin{hopRequestPlugin{}},
-		Logger:     newSanitizingLogger(bifrostcore.NewDefaultLogger(schemas.LogLevelInfo), apiKeys...),
-		Tracer:     newOTelTracer(),
+		Account: account,
+		LLMPlugins: []schemas.LLMPlugin{hopRequestPlugin{
+			account:  mpa,
+			logError: errorLogger,
+			fallback: logger,
+		}},
+		Logger: logger,
+		Tracer: newOTelTracer(),
 	})
 }
 
