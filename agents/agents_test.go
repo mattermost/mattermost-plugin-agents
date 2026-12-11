@@ -183,49 +183,82 @@ func TestManagerFailClosedNilLicenseAndEmptyPatch(t *testing.T) {
 	require.ErrorIs(t, err, ErrValidation)
 }
 
+type recordingAgentNotifier struct {
+	notified []string
+}
+
+func (n *recordingAgentNotifier) PublishAgentUpdate(agentID string) error {
+	n.notified = append(n.notified, agentID)
+	return nil
+}
+
 func TestManagerPatchOptimisticConcurrency(t *testing.T) {
 	adminID := model.NewId()
 	agentID := model.NewId()
 	botUserID := model.NewId()
 
 	newDisplayName := "Helper Renamed"
-	newUsername := "helper_v2"
+	newUsername := "alpha"
 
 	tests := []struct {
-		name              string
-		patch             Patch
-		simulateRace      bool
-		wantErr           error
-		wantDisplayName   string
-		wantModel         string
-		wantUsername      string
-		expectRevertPatch bool
+		name               string
+		patch              Patch
+		simulateRace       func(a *llm.BotConfig)
+		wantErr            error
+		wantDisplayName    string
+		wantModel          string
+		wantUsername       string
+		wantReconcileBotTo string
+		wantRefreshNotify  bool
 	}{
 		{
-			name:            "uncontended display-name patch preserves existing model",
-			patch:           Patch{DisplayName: &newDisplayName},
-			wantDisplayName: newDisplayName,
-			wantModel:       "model-a",
-			wantUsername:    "helper",
+			name:              "uncontended display-name patch preserves existing model",
+			patch:             Patch{DisplayName: &newDisplayName},
+			wantDisplayName:   newDisplayName,
+			wantModel:         "model-a",
+			wantUsername:      "helper",
+			wantRefreshNotify: true,
 		},
 		{
-			name:            "contended display-name patch fails with ErrConflict and preserves concurrent model",
-			patch:           Patch{DisplayName: &newDisplayName},
-			simulateRace:    true,
+			name:  "contended display-name patch fails with ErrConflict and preserves concurrent model",
+			patch: Patch{DisplayName: &newDisplayName},
+			simulateRace: func(a *llm.BotConfig) {
+				a.Model = "model-b"
+				a.UpdateAt = 200
+			},
 			wantErr:         ErrConflict,
 			wantDisplayName: "Helper",
 			wantModel:       "model-b",
 			wantUsername:    "helper",
 		},
 		{
-			name:              "contended username patch reverts bot rename before returning ErrConflict",
-			patch:             Patch{Username: &newUsername},
-			simulateRace:      true,
-			wantErr:           ErrConflict,
-			wantDisplayName:   "Helper",
-			wantModel:         "model-b",
-			wantUsername:      "helper",
-			expectRevertPatch: true,
+			name:  "contended username patch reconciles bot back to committed unchanged username and refreshes",
+			patch: Patch{Username: &newUsername},
+			simulateRace: func(a *llm.BotConfig) {
+				a.Model = "model-b"
+				a.UpdateAt = 200
+			},
+			wantErr:            ErrConflict,
+			wantDisplayName:    "Helper",
+			wantModel:          "model-b",
+			wantUsername:       "helper",
+			wantReconcileBotTo: "helper",
+			wantRefreshNotify:  true,
+		},
+		{
+			name:  "contended username patch after concurrent rename reconciles bot to winning username and refreshes",
+			patch: Patch{Username: &newUsername},
+			simulateRace: func(a *llm.BotConfig) {
+				a.Name = "beta"
+				a.Model = "model-b"
+				a.UpdateAt = 200
+			},
+			wantErr:            ErrConflict,
+			wantDisplayName:    "Helper",
+			wantModel:          "model-b",
+			wantUsername:       "beta",
+			wantReconcileBotTo: "beta",
+			wantRefreshNotify:  true,
 		},
 	}
 
@@ -246,10 +279,11 @@ func TestManagerPatchOptimisticConcurrency(t *testing.T) {
 					return p != nil && p.Username != nil && *p.Username == newUsername
 				})).Return(&model.Bot{UserId: botUserID, Username: newUsername}, nil).Once()
 			}
-			if tc.expectRevertPatch {
+			if tc.wantReconcileBotTo != "" {
+				target := tc.wantReconcileBotTo
 				mockAPI.On("PatchBot", botUserID, mock.MatchedBy(func(p *model.BotPatch) bool {
-					return p != nil && p.Username != nil && *p.Username == "helper"
-				})).Return(&model.Bot{UserId: botUserID, Username: "helper"}, nil).Once()
+					return p != nil && p.Username != nil && *p.Username == target
+				})).Return(&model.Bot{UserId: botUserID, Username: target}, nil).Once()
 			}
 			if tc.patch.DisplayName != nil && tc.wantErr == nil {
 				mockAPI.On("PatchBot", botUserID, mock.MatchedBy(func(p *model.BotPatch) bool {
@@ -274,12 +308,12 @@ func TestManagerPatchOptimisticConcurrency(t *testing.T) {
 					},
 				},
 			}
-			if tc.simulateRace {
+			if tc.simulateRace != nil {
 				agStore.beforeUpdate = func() {
-					agStore.agents[agentID].Model = "model-b"
-					agStore.agents[agentID].UpdateAt = 200
+					tc.simulateRace(agStore.agents[agentID])
 				}
 			}
+			notifier := &recordingAgentNotifier{}
 
 			mgr := &Manager{
 				ACL:   ACL{PluginAPI: pluginAPI, AccessChecker: ac},
@@ -287,7 +321,8 @@ func TestManagerPatchOptimisticConcurrency(t *testing.T) {
 				ConfigStore: okConfigStore{cfg: &config.Config{
 					Services: []llm.ServiceConfig{{ID: "svc1", Name: "OpenAI", Type: llm.ServiceTypeOpenAI, APIKey: "sk-test", DefaultModel: "gpt-4o"}},
 				}},
-				LicenseChecker: enterprise.NewLicenseChecker(pluginAPI),
+				LicenseChecker:       enterprise.NewLicenseChecker(pluginAPI),
+				ClusterAgentNotifier: notifier,
 			}
 
 			_, err := mgr.Patch(context.Background(), adminID, agentID, tc.patch)
@@ -302,6 +337,11 @@ func TestManagerPatchOptimisticConcurrency(t *testing.T) {
 			assert.Equal(t, tc.wantDisplayName, stored.DisplayName)
 			assert.Equal(t, tc.wantModel, stored.Model)
 			assert.Equal(t, tc.wantUsername, stored.Name)
+			if tc.wantRefreshNotify {
+				assert.Equal(t, []string{agentID}, notifier.notified)
+			} else {
+				assert.Empty(t, notifier.notified)
+			}
 			mockAPI.AssertExpectations(t)
 		})
 	}
