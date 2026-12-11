@@ -13,7 +13,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
-	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 )
@@ -23,30 +22,9 @@ import (
 // call is made; the composition is computed from stored turns.
 func (a *API) handleGetConversationContext(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	conversationID := c.Param("conversationid")
 
-	conv, err := a.getReadableConversation(conversationID)
-	if err != nil {
-		if errors.Is(err, store.ErrConversationNotFound) {
-			c.AbortWithError(http.StatusNotFound, fmt.Errorf("conversation not found"))
-			return
-		}
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get conversation: %w", err))
-		return
-	}
-
-	if conv.ChannelID != nil {
-		allowed, permErr := mmapi.CanReadChannelContentByID(a.channelContentAccess(), userID, *conv.ChannelID)
-		if permErr != nil {
-			c.AbortWithError(http.StatusInternalServerError, permErr)
-			return
-		}
-		if !allowed {
-			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
-			return
-		}
-	} else if userID != conv.UserID {
-		c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
+	conv, ok := a.loadAuthorizedConversation(c)
+	if !ok {
 		return
 	}
 

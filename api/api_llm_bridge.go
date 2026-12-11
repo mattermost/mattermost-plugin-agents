@@ -446,7 +446,7 @@ func (a *API) bridgeScopedChannel(bot *bots.Bot, userID, channelID string, tools
 	}
 	// The scope grants the channel regardless of membership, so the caller's
 	// user must be able to read it.
-	if !mmapi.CanReadChannelContent(a.channelContentAccess(), userID, channel) {
+	if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
 		return nil, http.StatusForbidden, errors.New("user_id cannot read channel_id")
 	}
 	if !active {

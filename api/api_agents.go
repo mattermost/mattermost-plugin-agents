@@ -394,7 +394,7 @@ func (a *API) checkScopedChannelMode(c *gin.Context, userID string, proposed llm
 			abortAgentRequest(c, http.StatusBadRequest, fmt.Errorf("scoped extra channel %s must be an active public or private channel", channelID))
 			return false
 		}
-		if !mmapi.CanReadChannelContent(a.channelContentAccess(), userID, channel) {
+		if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
 			abortAgentRequest(c, http.StatusForbidden, fmt.Errorf("you can only add scoped extra channels you can read; %s is not one", channelID))
 			return false
 		}

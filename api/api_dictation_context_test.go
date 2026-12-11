@@ -51,6 +51,7 @@ func contextUserID(n int) string {
 // mock registers the plugin API calls channel context makes. Arguments are
 // exact, so a lookup with different paging fails the test.
 func (c contextChannel) mock(e *dictationEnv) {
+	e.mockAPI.On("HasPermissionToChannel", testUserID, contextChannelID, model.PermissionReadChannel).Return(true).Maybe()
 	e.mockAPI.On("HasPermissionToChannel", testUserID, contextChannelID, model.PermissionReadChannelContent).Return(c.canRead).Maybe()
 	if c.channel != nil {
 		e.mockAPI.On("HasPermissionToTeam", testUserID, c.channel.TeamId, model.PermissionReadPublicChannel).Return(c.canRead).Maybe()
@@ -253,6 +254,18 @@ func TestCreateDictationSessionChannelContext(t *testing.T) {
 			body:       sessionBody(contextChannelID),
 			channel:    &contextChannel{channel: team, canRead: false, posters: []string{soren.Id}, users: everyone},
 			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "a non-member delegated admin with read_channel only on a private channel is denied",
+			body:       sessionBody(contextChannelID),
+			channel:    &contextChannel{channel: &model.Channel{Id: contextChannelID, TeamId: model.NewId(), Type: model.ChannelTypePrivate}, canRead: false, posters: []string{soren.Id}, users: everyone},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "a transient channel lookup error during permission check returns 500",
+			body:       sessionBody(contextChannelID),
+			channel:    &contextChannel{channel: team, canRead: false, chanErr: true},
+			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "a failed channel lookup sends no context",

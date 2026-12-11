@@ -43,14 +43,10 @@ func (a *API) channelReadAuthorizationRequired(c *gin.Context) {
 	}
 	c.Set(ContextChannelKey, channel)
 
-	if !mmapi.CanReadChannelContent(a.channelContentAccess(), userID, channel) {
+	if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
 		c.AbortWithError(http.StatusForbidden, errors.New("user doesn't have permission to read channel"))
 		return
 	}
-}
-
-func (a *API) channelContentAccess() mmapi.ChannelContentAccess {
-	return mmapi.PluginChannelContentAccess(a.pluginAPI)
 }
 
 func (a *API) channelAuthorizationRequired(c *gin.Context) {

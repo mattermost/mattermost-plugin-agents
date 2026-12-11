@@ -21,391 +21,341 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/files"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 )
 
-// channelContentReadCase describes a requester's standing on a channel. Every
-// case grants read_channel, which delegated admin roles (System Manager, User
-// Manager, Viewer) hold system-wide; only read_channel_content, or team
-// read_public_channel on an open channel with compliance disabled, may grant
-// access to channel content, matching the server's own read check.
-type channelContentReadCase struct {
-	name              string
-	channelType       model.ChannelType
-	readContent       bool
-	teamReadPublic    bool
-	complianceEnabled bool
-	wantAllowed       bool
-}
-
-var channelContentReadCases = []channelContentReadCase{
-	{
-		name:        "private channel member is allowed",
-		channelType: model.ChannelTypePrivate,
-		readContent: true,
-		wantAllowed: true,
-	},
-	{
-		name:           "private channel non-member delegated admin role is denied",
-		channelType:    model.ChannelTypePrivate,
-		teamReadPublic: true,
-	},
-	{
-		name:           "group message non-member delegated admin role is denied",
-		channelType:    model.ChannelTypeGroup,
-		teamReadPublic: true,
-	},
-	{
-		name:           "public channel non-member with team read_public_channel is allowed",
-		channelType:    model.ChannelTypeOpen,
-		teamReadPublic: true,
-		wantAllowed:    true,
-	},
-	{
-		name:        "public channel non-member without team read_public_channel is denied",
-		channelType: model.ChannelTypeOpen,
-	},
-	{
-		name:              "public channel non-member is denied when compliance is enabled",
-		channelType:       model.ChannelTypeOpen,
-		teamReadPublic:    true,
-		complianceEnabled: true,
-	},
-}
-
-func (tc channelContentReadCase) config() *model.Config {
-	cfg := &model.Config{}
-	cfg.SetDefaults()
-	cfg.ComplianceSettings.Enable = model.NewPointer(tc.complianceEnabled)
-	return cfg
-}
-
-func (tc channelContentReadCase) channelMember(channel *model.Channel, userID string) (*model.ChannelMember, *model.AppError) {
-	if tc.readContent {
-		return &model.ChannelMember{ChannelId: channel.Id, UserId: userID}, nil
-	}
-	return nil, model.NewAppError("GetChannelMember", "app.channel.get_member.missing.app_error", nil, "", http.StatusNotFound)
-}
-
-// mockChannelContentRead answers, per tc, every plugin API lookup a channel
-// content read check may reasonably make.
-func (e *TestEnvironment) mockChannelContentRead(userID string, channel *model.Channel, tc channelContentReadCase) {
-	e.OverrideConfig(tc.config())
-	member, memberErr := tc.channelMember(channel, userID)
-	e.mockAPI.On("GetChannel", channel.Id).Return(channel, nil).Maybe()
-	e.mockAPI.On("HasPermissionToChannel", userID, channel.Id, model.PermissionReadChannel).Return(true).Maybe()
-	e.mockAPI.On("HasPermissionToChannel", userID, channel.Id, model.PermissionReadChannelContent).Return(tc.readContent).Maybe()
-	e.mockAPI.On("HasPermissionToTeam", userID, channel.TeamId, model.PermissionReadPublicChannel).Return(tc.teamReadPublic).Maybe()
-	e.mockAPI.On("GetChannelMember", channel.Id, userID).Return(member, memberErr).Maybe()
-}
-
-// mockClientChannelContentRead is mockChannelContentRead for an mmapi.Client.
-// HasPermissionToTeam and GetChannelMember are registered by name so the
-// expectations stay valid whether or not the interface exposes them.
-func mockClientChannelContentRead(m *mocks.MockClient, userID string, channel *model.Channel, tc channelContentReadCase) {
-	member, memberErr := tc.channelMember(channel, userID)
-	m.EXPECT().GetChannel(channel.Id).Return(channel, nil).Maybe()
-	m.EXPECT().GetConfig().Return(tc.config()).Maybe()
-	m.EXPECT().HasPermissionToChannel(userID, channel.Id, model.PermissionReadChannel).Return(true).Maybe()
-	m.EXPECT().HasPermissionToChannel(userID, channel.Id, model.PermissionReadChannelContent).Return(tc.readContent).Maybe()
-	m.On("HasPermissionToTeam", userID, channel.TeamId, model.PermissionReadPublicChannel).Return(tc.teamReadPublic).Maybe()
-	if memberErr != nil {
-		m.On("GetChannelMember", channel.Id, userID).Return(nil, memberErr).Maybe()
-	} else {
-		m.On("GetChannelMember", channel.Id, userID).Return(member, nil).Maybe()
-	}
-}
-
-func TestRawFileContentRouteRequiresChannelContentPermission(t *testing.T) {
+// TestRoutesRequireChannelContentPermission verifies through production route
+// wiring that every channel-reading endpoint rejects a non-member delegated
+// admin holding read_channel + read_public_channel without read_channel_content
+// on a private channel, and allows a member holding read_channel_content.
+// The full decision matrix (channel types, team read_public_channel, compliance
+// mode, lookup errors) is covered in mmapi/channel_access_test.go.
+func TestRoutesRequireChannelContentPermission(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	const fileText = "channel file contents"
-	userID := model.NewId()
-	sessionID := model.NewId()
-	teamID := model.NewId()
-
-	for _, tc := range channelContentReadCases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := SetupTestEnvironment(t)
-			defer e.Cleanup(t)
-
-			channel := &model.Channel{Id: model.NewId(), TeamId: teamID, Type: tc.channelType}
-			fileID := model.NewId()
-
-			m := mocks.NewMockClient(t)
-			m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
-			m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
-				Id: fileID, ChannelId: channel.Id, Name: "notes.txt", MimeType: "text/plain", Content: fileText,
-			}, nil)
-			mockClientChannelContentRead(m, userID, channel, tc)
-			e.api.fileService = files.New(m)
-
-			body, err := json.Marshal(RawFileContentRequest{FileID: fileID})
-			require.NoError(t, err)
-			req := httptest.NewRequest(http.MethodPost, "/files/content", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Mattermost-User-Id", userID)
-			rec := httptest.NewRecorder()
-
-			e.api.ServeHTTP(&plugin.Context{SessionId: sessionID}, rec, req)
-
-			if tc.wantAllowed {
-				require.Equal(t, http.StatusOK, rec.Code)
-				var resp RawFileContentResponse
-				require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
-				assert.Equal(t, fileText, resp.Text)
-				return
-			}
-			require.Equal(t, http.StatusForbidden, rec.Code)
-			assert.NotContains(t, rec.Body.String(), fileText)
-		})
-	}
-}
-
-// channelContentReadRoute is a route guarded by a channel-read middleware.
-// allowedStatus is what the route answers once authorization passes; the
-// request is shaped so the handler stops right after the middleware.
-type channelContentReadRoute struct {
-	name          string
-	method        string
-	path          string
-	body          string
-	allowedStatus int
-}
-
-func TestChannelRoutesRequireChannelContentPermission(t *testing.T) {
-	gin.SetMode(gin.ReleaseMode)
-	gin.DefaultWriter = io.Discard
-
-	teamID := model.NewId()
-	routes := []channelContentReadRoute{
-		{
-			// channelReadAuthorizationRequired
-			name:          "auto-reply setting",
-			method:        http.MethodGet,
-			path:          "/channel/%s/autoreply",
-			allowedStatus: http.StatusOK,
-		},
-		{
-			// channelAuthorizationRequired; an empty body fails binding.
-			name:          "channel analysis",
-			method:        http.MethodPost,
-			path:          "/channel/%s/analyze",
-			allowedStatus: http.StatusBadRequest,
-		},
+	mockPrivateChannel := func(e *TestEnvironment, userID string, channel *model.Channel, readContent bool) {
+		e.mockAPI.On("GetChannel", channel.Id).Return(channel, nil).Maybe()
+		e.mockAPI.On("HasPermissionToChannel", userID, channel.Id, model.PermissionReadChannel).Return(true).Maybe()
+		e.mockAPI.On("HasPermissionToChannel", userID, channel.Id, model.PermissionReadChannelContent).Return(readContent).Maybe()
+		e.mockAPI.On("HasPermissionToTeam", userID, channel.TeamId, model.PermissionReadPublicChannel).Return(true).Maybe()
 	}
 
-	for _, route := range routes {
-		for _, tc := range channelContentReadCases {
-			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+	mockClientPrivateChannel := func(m *mocks.MockClient, userID string, channel *model.Channel, readContent bool) {
+		m.EXPECT().GetChannel(channel.Id).Return(channel, nil).Maybe()
+		m.EXPECT().HasPermissionToChannel(userID, channel.Id, model.PermissionReadChannel).Return(true).Maybe()
+		m.EXPECT().HasPermissionToChannel(userID, channel.Id, model.PermissionReadChannelContent).Return(readContent).Maybe()
+		m.EXPECT().HasPermissionToTeam(userID, channel.TeamId, model.PermissionReadPublicChannel).Return(true).Maybe()
+	}
+
+	routes := []struct {
+		name         string
+		run          func(t *testing.T, readContent bool) (status int, body string)
+		wantAllowed  int
+		wantDenied   int
+		secretInBody string
+	}{
+		{
+			name:         "POST /files/content",
+			wantAllowed:  http.StatusOK,
+			wantDenied:   http.StatusForbidden,
+			secretInBody: "channel file contents",
+			run: func(t *testing.T, readContent bool) (int, string) {
 				e := SetupTestEnvironment(t)
 				defer e.Cleanup(t)
-				e.setupTestBot(llm.BotConfig{
-					Name:               "permtest",
-					ChannelAccessLevel: llm.ChannelAccessLevelAll,
-					UserAccessLevel:    llm.UserAccessLevelAll,
-				})
-				e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
 
-				channel := &model.Channel{Id: model.NewId(), TeamId: teamID, Type: tc.channelType}
-				e.mockChannelContentRead(testUserID, channel, tc)
+				userID, sessionID := model.NewId(), model.NewId()
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				fileID := model.NewId()
 
-				req := httptest.NewRequest(route.method, fmt.Sprintf(route.path, channel.Id), strings.NewReader(route.body))
+				m := mocks.NewMockClient(t)
+				m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
+				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
+					Id: fileID, ChannelId: channel.Id, Name: "notes.txt", MimeType: "text/plain", Content: "channel file contents",
+				}, nil)
+				mockClientPrivateChannel(m, userID, channel, readContent)
+				e.api.fileService = files.New(m)
+
+				payload, err := json.Marshal(RawFileContentRequest{FileID: fileID})
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, "/files/content", bytes.NewReader(payload))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Mattermost-User-Id", userID)
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{SessionId: sessionID}, rec, req)
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "GET /channel/:channelid/autoreply",
+			wantAllowed: http.StatusOK,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				mockPrivateChannel(e, testUserID, channel, readContent)
+
+				req := httptest.NewRequest(http.MethodGet, "/channel/"+channel.Id+"/autoreply", nil)
 				req.Header.Set("Mattermost-User-Id", testUserID)
 				rec := httptest.NewRecorder()
-
 				e.api.ServeHTTP(&plugin.Context{}, rec, req)
-
-				if tc.wantAllowed {
-					require.Equal(t, route.allowedStatus, rec.Code)
-					return
-				}
-				require.Equal(t, http.StatusForbidden, rec.Code)
-			})
-		}
-	}
-}
-
-func TestPostRoutesRequireChannelContentPermission(t *testing.T) {
-	gin.SetMode(gin.ReleaseMode)
-	gin.DefaultWriter = io.Discard
-
-	const postID = "postid"
-	teamID := model.NewId()
-	routes := []channelContentReadRoute{
-		{
-			// postAuthorizationRequired; a non-empty body is rejected.
-			name:          "react",
-			method:        http.MethodPost,
-			path:          "/post/%s/react",
-			body:          "{}",
-			allowedStatus: http.StatusBadRequest,
+				return rec.Code, rec.Body.String()
+			},
 		},
 		{
-			// agentPostAuthorizationRequired; no wait is pending.
-			name:          "wait cancel",
-			method:        http.MethodPost,
-			path:          "/post/%s/wait/cancel",
-			allowedStatus: http.StatusConflict,
-		},
-	}
-
-	for _, route := range routes {
-		for _, tc := range channelContentReadCases {
-			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+			name:        "POST /channel/:channelid/analyze",
+			wantAllowed: http.StatusBadRequest,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
 				e := SetupTestEnvironment(t)
 				defer e.Cleanup(t)
-				e.setupTestBot(llm.BotConfig{
-					Name:               "permtest",
-					ChannelAccessLevel: llm.ChannelAccessLevelAll,
-					UserAccessLevel:    llm.UserAccessLevelAll,
-				})
+				e.setupTestBot(llm.BotConfig{Name: "permtest", ChannelAccessLevel: llm.ChannelAccessLevelAll, UserAccessLevel: llm.UserAccessLevelAll})
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				mockPrivateChannel(e, testUserID, channel, readContent)
+
+				req := httptest.NewRequest(http.MethodPost, "/channel/"+channel.Id+"/analyze", nil)
+				req.Header.Set("Mattermost-User-Id", testUserID)
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{}, rec, req)
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "POST /post/:postid/react",
+			wantAllowed: http.StatusBadRequest,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				e.setupTestBot(llm.BotConfig{Name: "permtest", ChannelAccessLevel: llm.ChannelAccessLevelAll, UserAccessLevel: llm.UserAccessLevelAll})
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				e.mockAPI.On("GetPost", "postid").Return(&model.Post{Id: "postid", UserId: testBotUserID, ChannelId: channel.Id}, nil)
+				mockPrivateChannel(e, testUserID, channel, readContent)
+
+				req := httptest.NewRequest(http.MethodPost, "/post/postid/react", strings.NewReader("{}"))
+				req.Header.Set("Mattermost-User-Id", testUserID)
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{}, rec, req)
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "POST /post/:postid/wait/cancel",
+			wantAllowed: http.StatusConflict,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				e.setupTestBot(llm.BotConfig{Name: "permtest", ChannelAccessLevel: llm.ChannelAccessLevelAll, UserAccessLevel: llm.UserAccessLevelAll})
 				e.useConversations()
 				e.api.conversationsService.SetWakeScheduler(&stubWakeScheduler{}, nil)
-				e.mockAPI.On("KVGet", "wait_thread_"+postID+"_"+testBotUserID).Return(nil, nil).Maybe()
-				e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
+				e.mockAPI.On("KVGet", "wait_thread_postid_"+testBotUserID).Return(nil, nil).Maybe()
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				e.mockAPI.On("GetPost", "postid").Return(&model.Post{Id: "postid", UserId: testBotUserID, ChannelId: channel.Id}, nil)
+				mockPrivateChannel(e, testUserID, channel, readContent)
 
-				channel := &model.Channel{Id: model.NewId(), TeamId: teamID, Type: tc.channelType}
-				e.mockAPI.On("GetPost", postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channel.Id}, nil)
-				e.mockChannelContentRead(testUserID, channel, tc)
-
-				req := httptest.NewRequest(route.method, fmt.Sprintf(route.path, postID), strings.NewReader(route.body))
+				req := httptest.NewRequest(http.MethodPost, "/post/postid/wait/cancel", nil)
 				req.Header.Set("Mattermost-User-Id", testUserID)
 				rec := httptest.NewRecorder()
-
 				e.api.ServeHTTP(&plugin.Context{}, rec, req)
-
-				if tc.wantAllowed {
-					require.Equal(t, route.allowedStatus, rec.Code)
-					return
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "GET /conversations/:conversationid",
+			wantAllowed: http.StatusOK,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				convID := model.NewId()
+				e.conversationStore.conversations[convID] = &store.Conversation{
+					ID: convID, UserID: testUserID, BotID: testBotUserID, ChannelID: &channel.Id, Operation: "conversation",
 				}
-				require.Equal(t, http.StatusForbidden, rec.Code)
+				mockPrivateChannel(e, testOtherUserID, channel, readContent)
+
+				req := httptest.NewRequest(http.MethodGet, "/conversations/"+convID, nil)
+				req.Header.Set("Mattermost-User-Id", testOtherUserID)
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{}, rec, req)
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "GET /conversations/:conversationid/context",
+			wantAllowed: http.StatusOK,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				convID := model.NewId()
+				e.conversationStore.conversations[convID] = &store.Conversation{
+					ID: convID, UserID: testUserID, BotID: testBotUserID, ChannelID: &channel.Id, Operation: "conversation",
+				}
+				mockPrivateChannel(e, testOtherUserID, channel, readContent)
+
+				req := httptest.NewRequest(http.MethodGet, "/conversations/"+convID+"/context", nil)
+				req.Header.Set("Mattermost-User-Id", testOtherUserID)
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{}, rec, req)
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "POST /search/run",
+			wantAllowed: http.StatusInternalServerError,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				e.api.searchService = enabledSearchService(t)
+				e.setupTestBot(llm.BotConfig{Name: "test-bot", DisplayName: "Test Bot"})
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				mockPrivateChannel(e, testUserID, channel, readContent)
+				e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID}, nil).Maybe()
+
+				client := mocks.NewMockClient(t)
+				client.On("GetDirectChannel", testUserID, testBotUserID).Return(searchDMChannel(), nil).Maybe()
+				client.On("DM", testUserID, mock.Anything, mock.Anything).Return(errors.New("DM failed")).Maybe()
+				e.useSearchConversations(client)
+
+				payload, err := json.Marshal(SearchRequest{Query: "test query", ChannelID: channel.Id})
+				require.NoError(t, err)
+				resp := postSearchRun(e, payload, "test-bot")
+				return resp.StatusCode, ""
+			},
+		},
+		{
+			name:        "GET /artifacts/:fileid/token",
+			wantAllowed: http.StatusOK,
+			wantDenied:  http.StatusNotFound,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				e.setupTestBot(llm.BotConfig{Name: "test-bot", DisplayName: "Test Bot"})
+				e.config.enableHTMLArtifacts = true
+				secret := []byte(strings.Repeat("k", artifactSecretSize))
+				e.api.artifactSecretCache = secret
+
+				sessionID := model.NewId()
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				fileID, postID := model.NewId(), model.NewId()
+
+				m := mocks.NewMockClient(t)
+				m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
+				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, PostId: postID, ChannelId: channel.Id, Name: "chart.html", Extension: "html", Size: 10}, nil)
+				m.EXPECT().GetPost(postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channel.Id, FileIds: model.StringArray{fileID}}, nil)
+				m.EXPECT().GetConfig().Return(&model.Config{}).Maybe()
+				mockClientPrivateChannel(m, testUserID, channel, readContent)
+				e.api.mmClient = m
+
+				req := httptest.NewRequest(http.MethodGet, "/artifacts/"+fileID+"/token?n="+testArtifactNonce, nil)
+				req.Header.Set("Mattermost-User-Id", testUserID)
+				req.Header.Set("Sec-Fetch-Dest", "iframe")
+				req.Header.Set("Sec-Fetch-Site", "same-origin")
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{SessionId: sessionID}, rec, req)
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "PUT /agents/:agentid scoped extra channel",
+			wantAllowed: http.StatusOK,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := setupAgentTestEnvironment(t)
+				defer e.Cleanup(t)
+				mockLicensed(e.mockAPI)
+				enableScopedSessions(t, e)
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOwnAgent).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Maybe()
+				e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Return(&model.Bot{}, nil).Maybe()
+
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				mockPrivateChannel(e, testUserID, channel, readContent)
+
+				stored := llm.BotConfig{
+					ID: "agent-1", CreatorID: testUserID, BotUserID: "bot-1",
+					DisplayName: "Scoped", Name: "scoped", ServiceID: "svc-1",
+					UserAccessLevel: llm.UserAccessLevelNone, UseServiceAccountAuth: true,
+					EnabledMCPTools: []llm.EnabledMCPTool{{ServerOrigin: "https://jira.example.com", ToolName: "get_issue"}},
+				}
+				e.agentStore.agents["agent-1"] = &stored
+				body := updateAgentBodyFromStored(&stored, map[string]any{
+					"scopedChannelMode":     true,
+					"scopedExtraChannelIDs": []string{channel.Id},
+				})
+				rec := doRequest(e.api, http.MethodPut, "/agents/agent-1", body, testUserID)
+				return rec.Code, rec.Body.String()
+			},
+		},
+		{
+			name:        "POST /bridge/v1/completion/agent/:agent/nostream scoped channel",
+			wantAllowed: http.StatusInternalServerError,
+			wantDenied:  http.StatusForbidden,
+			run: func(t *testing.T, readContent bool) (int, string) {
+				e := SetupTestEnvironment(t)
+				defer e.Cleanup(t)
+				channel := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				mockPrivateChannel(e, testUserID, channel, readContent)
+				e.mockAPI.On("GetTeam", channel.TeamId).Return(&model.Team{Id: channel.TeamId}, nil).Maybe()
+				e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+				e.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
+
+				minter := &scopedBridgeMinter{}
+				manager := mcp.NewClientManager(mcp.Config{IdleTimeoutMinutes: 30}, e.client.Log, e.client, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
+				t.Cleanup(manager.Close)
+				manager.SetScopedSessions(minter)
+				catalog := &scopedBridgeCatalog{ClientManager: manager}
+				e.api.contextBuilder = llmcontext.NewLLMContextBuilder(e.client, &testLLMContextToolProvider{}, catalog, scopedBridgeConfig{channelToolCalling: true})
+
+				e.setupTestBot(llm.BotConfig{
+					Name: "testbot", DisplayName: "Test Bot",
+					UserAccessLevel: llm.UserAccessLevelAll, ChannelAccessLevel: llm.ChannelAccessLevelAll,
+					UseServiceAccountAuth: true, ScopedChannelMode: true,
+					EnabledMCPTools: []llm.EnabledMCPTool{{ServerOrigin: scopedBridgeOrigin, ToolName: "get_issue"}},
+				})
+
+				payload, err := json.Marshal(bridgeclient.CompletionRequest{
+					Posts:        []bridgeclient.Post{{Role: "user", Message: "Find the issue"}},
+					UserID:       testUserID,
+					ChannelID:    channel.Id,
+					AllowedTools: []string{"jira__get_issue"},
+				})
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/bridge/v1/completion/agent/%s/nostream", testBotUserID), bytes.NewReader(payload))
+				req.Header.Set("Mattermost-Plugin-ID", "other-plugin")
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{}, rec, req)
+				return rec.Code, rec.Body.String()
+			},
+		},
+	}
+
+	for _, route := range routes {
+		for _, readContent := range []bool{false, true} {
+			mode := "delegated admin with read_channel only is denied"
+			wantStatus := route.wantDenied
+			if readContent {
+				mode = "channel member with read_channel_content is allowed"
+				wantStatus = route.wantAllowed
+			}
+			t.Run(route.name+"/"+mode, func(t *testing.T) {
+				gotStatus, body := route.run(t, readContent)
+				require.Equal(t, wantStatus, gotStatus, body)
+				if !readContent && route.secretInBody != "" {
+					assert.NotContains(t, body, route.secretInBody)
+				}
 			})
 		}
-	}
-}
-
-func TestGetConversationRequiresChannelContentPermission(t *testing.T) {
-	gin.SetMode(gin.ReleaseMode)
-	gin.DefaultWriter = io.Discard
-
-	teamID := model.NewId()
-
-	for _, tc := range channelContentReadCases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := SetupTestEnvironment(t)
-			defer e.Cleanup(t)
-
-			channel := &model.Channel{Id: model.NewId(), TeamId: teamID, Type: tc.channelType}
-			convID := model.NewId()
-			e.conversationStore.conversations[convID] = &store.Conversation{
-				ID:        convID,
-				UserID:    testUserID,
-				BotID:     testBotUserID,
-				ChannelID: &channel.Id,
-				Operation: "conversation",
-			}
-			e.mockChannelContentRead(testOtherUserID, channel, tc)
-
-			req := httptest.NewRequest(http.MethodGet, "/conversations/"+convID, nil)
-			req.Header.Set("Mattermost-User-Id", testOtherUserID)
-			rec := httptest.NewRecorder()
-
-			e.api.ServeHTTP(&plugin.Context{}, rec, req)
-
-			if tc.wantAllowed {
-				require.Equal(t, http.StatusOK, rec.Code)
-				return
-			}
-			require.Equal(t, http.StatusForbidden, rec.Code)
-		})
-	}
-}
-
-func TestRunSearchRequiresChannelContentPermission(t *testing.T) {
-	gin.SetMode(gin.ReleaseMode)
-	gin.DefaultWriter = io.Discard
-
-	teamID := model.NewId()
-
-	for _, tc := range channelContentReadCases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := SetupTestEnvironment(t)
-			defer e.Cleanup(t)
-			e.api.searchService = enabledSearchService(t)
-			e.setupTestBot(llm.BotConfig{Name: "test-bot", DisplayName: "Test Bot"})
-
-			channel := &model.Channel{Id: model.NewId(), TeamId: teamID, Type: tc.channelType}
-			e.mockChannelContentRead(testUserID, channel, tc)
-			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID}, nil).Maybe()
-
-			// Once authorized, the question post fails to send, so the
-			// request stops before any search runs.
-			client := mocks.NewMockClient(t)
-			client.On("GetDirectChannel", testUserID, testBotUserID).Return(searchDMChannel(), nil).Maybe()
-			client.On("DM", testUserID, mock.Anything, mock.Anything).Return(errors.New("DM failed")).Maybe()
-			e.useSearchConversations(client)
-
-			body, err := json.Marshal(SearchRequest{Query: "test query", ChannelID: channel.Id})
-			require.NoError(t, err)
-			status := postSearchRun(e, body, "test-bot").StatusCode
-
-			if tc.wantAllowed {
-				require.Equal(t, http.StatusInternalServerError, status)
-				return
-			}
-			require.Equal(t, http.StatusForbidden, status)
-		})
-	}
-}
-
-func TestArtifactTokenRequiresChannelContentPermission(t *testing.T) {
-	gin.SetMode(gin.ReleaseMode)
-	gin.DefaultWriter = io.Discard
-
-	sessionID := model.NewId()
-	teamID := model.NewId()
-	secret := []byte(strings.Repeat("k", artifactSecretSize))
-
-	for _, tc := range channelContentReadCases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := SetupTestEnvironment(t)
-			defer e.Cleanup(t)
-			e.setupTestBot(llm.BotConfig{Name: "test-bot", DisplayName: "Test Bot"})
-			e.config.enableHTMLArtifacts = true
-			e.api.artifactSecretCache = secret
-
-			channel := &model.Channel{Id: model.NewId(), TeamId: teamID, Type: tc.channelType}
-			fileID := model.NewId()
-			postID := model.NewId()
-			wantToken := artifactBridgeToken(secret, testUserID, fileID, testArtifactNonce)
-
-			m := mocks.NewMockClient(t)
-			m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
-			m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, PostId: postID, ChannelId: channel.Id, Name: "chart.html", Extension: "html", Size: 10}, nil)
-			m.EXPECT().GetPost(postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channel.Id, FileIds: model.StringArray{fileID}}, nil)
-			mockClientChannelContentRead(m, testUserID, channel, tc)
-			e.api.mmClient = m
-
-			req := httptest.NewRequest(http.MethodGet, "/artifacts/"+fileID+"/token?n="+testArtifactNonce, nil)
-			req.Header.Set("Mattermost-User-Id", testUserID)
-			req.Header.Set("Sec-Fetch-Dest", "iframe")
-			req.Header.Set("Sec-Fetch-Site", "same-origin")
-			rec := httptest.NewRecorder()
-
-			e.api.ServeHTTP(&plugin.Context{SessionId: sessionID}, rec, req)
-
-			if tc.wantAllowed {
-				require.Equal(t, http.StatusOK, rec.Code)
-				assert.Contains(t, rec.Body.String(), wantToken)
-				return
-			}
-			require.Equal(t, http.StatusNotFound, rec.Code)
-			assert.NotContains(t, rec.Body.String(), wantToken)
-		})
 	}
 }

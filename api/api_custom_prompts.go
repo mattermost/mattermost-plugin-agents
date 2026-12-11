@@ -263,18 +263,17 @@ func (a *API) handleRenderCustomPrompt(c *gin.Context) {
 
 	// Add channel context if provided
 	if req.ChannelID != "" {
-		allowed, permErr := mmapi.CanReadChannelContentByID(a.channelContentAccess(), userID, req.ChannelID)
-		if permErr != nil {
-			c.AbortWithError(http.StatusInternalServerError, permErr)
-			return
-		}
-		if !allowed {
+		channel, channelErr := a.pluginAPI.Channel.Get(req.ChannelID)
+		if mmapi.IsNotFound(channelErr) {
 			c.AbortWithError(http.StatusForbidden, errors.New("user doesn't have permission to read channel"))
 			return
 		}
-		channel, channelErr := a.pluginAPI.Channel.Get(req.ChannelID)
 		if channelErr != nil {
-			c.AbortWithError(http.StatusBadRequest, fmt.Errorf("failed to get channel: %w", channelErr))
+			c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get channel: %w", channelErr))
+			return
+		}
+		if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
+			c.AbortWithError(http.StatusForbidden, errors.New("user doesn't have permission to read channel"))
 			return
 		}
 		if a.contextBuilder != nil {

@@ -78,18 +78,17 @@ func (a *API) handleRunSearch(c *gin.Context) {
 			c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid channel ID"))
 			return
 		}
-		allowed, permErr := mmapi.CanReadChannelContentByID(a.channelContentAccess(), userID, req.ChannelID)
-		if permErr != nil {
-			c.AbortWithError(http.StatusInternalServerError, permErr)
-			return
-		}
-		if !allowed {
+		channel, err := a.pluginAPI.Channel.Get(req.ChannelID)
+		if mmapi.IsNotFound(err) {
 			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to read the channel"))
 			return
 		}
-		channel, err := a.pluginAPI.Channel.Get(req.ChannelID)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get channel: %w", err))
+			return
+		}
+		if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
+			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to read the channel"))
 			return
 		}
 		searchReq.Channel = channel
