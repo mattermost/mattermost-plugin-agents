@@ -952,11 +952,13 @@ func (a *API) updateAgent(c *gin.Context, userID string, cfg *llm.BotConfig, req
 	}
 
 	if err := a.agentStore.UpdateAgent(cfg, meta); err != nil {
-		revertRename()
+		// After a conflict the stored name may belong to a concurrent save, so
+		// the deferred refresh reconciles the bot with it instead.
 		if errors.Is(err, store.ErrAgentConflict) {
 			a.abortAgentWriteConflict(c, cfg.ID, userID)
 			return nil, false
 		}
+		revertRename()
 		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to update agent: %w", err))
 		return nil, false
 	}

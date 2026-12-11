@@ -301,3 +301,69 @@ func TestAgentWriteRevokedAfterAuthorization(t *testing.T) {
 		})
 	}
 }
+
+// A save that loses to a concurrent rename must not put the bot account back
+// on the name it had before either request.
+func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
+	e := setupAgentTestEnvironment(t)
+	defer e.Cleanup(t)
+	mockLicensed(e.mockAPI)
+	e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	e.mockAPI.On("GetUserByUsername", mock.Anything).
+		Return(nil, model.NewAppError("GetUserByUsername", "app.user.missing", nil, "", http.StatusNotFound)).Maybe()
+
+	var mu sync.Mutex
+	var renames []string
+	e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Run(func(args mock.Arguments) {
+		if patch := args.Get(1).(*model.BotPatch); patch.Username != nil {
+			mu.Lock()
+			renames = append(renames, *patch.Username)
+			mu.Unlock()
+		}
+	}).Return(&model.Bot{UserId: "bot-1"}, nil).Maybe()
+
+	stored := &llm.BotConfig{
+		ID: concurrentAgentID, CreatorID: testUserID, BotUserID: "bot-1",
+		DisplayName: "Agent", Name: "old-name", ServiceID: "svc-1",
+	}
+	e.agentStore.agents[concurrentAgentID] = stored
+
+	gated := &gatedGetAgentStore{
+		mockAgentStore: e.agentStore,
+		agentID:        concurrentAgentID,
+		loaded:         make(chan struct{}),
+		release:        make(chan struct{}),
+	}
+	e.api.agentStore = gated
+
+	payload, err := json.Marshal(updateAgentBodyFromStored(stored, map[string]any{"username": "name-a"}))
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut, "/agents/"+concurrentAgentID, bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Mattermost-User-Id", testUserID)
+	done := serveAsync(e, req)
+
+	select {
+	case <-gated.loaded:
+	case recorder := <-done:
+		require.FailNowf(t, "request finished without loading the agent", "status %d: %s", recorder.Result().StatusCode, recorder.Body.String())
+	case <-time.After(concurrentWaitLimit):
+		require.FailNow(t, "request never loaded the agent")
+	}
+
+	current, err := e.agentStore.GetAgent(concurrentAgentID)
+	require.NoError(t, err)
+	other := doRequest(e.api, http.MethodPut, "/agents/"+concurrentAgentID, updateAgentBodyFromStored(current, map[string]any{"username": "name-b"}), testUserID)
+	require.Equal(t, http.StatusOK, other.Result().StatusCode, other.Body.String())
+	close(gated.release)
+
+	recorder := waitForResponse(t, done)
+	assert.Equal(t, http.StatusConflict, recorder.Result().StatusCode, recorder.Body.String())
+
+	final, err := e.agentStore.GetAgent(concurrentAgentID)
+	require.NoError(t, err)
+	assert.Equal(t, "name-b", final.Name)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.NotContains(t, renames, "old-name", "a lost save must not restore the name from before the concurrent rename")
+}
