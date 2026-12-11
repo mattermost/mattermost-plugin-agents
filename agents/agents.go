@@ -366,14 +366,13 @@ func LicensedPoolCount(reasons []config.AgentInactiveReason) int {
 }
 
 // CheckCreateAllowed verifies userID may create an agent and that the license
-// cap has capacity. Callers that want to fail fast before decoding a request
-// body call this once and pass prechecked=true to CreateWithPrecheck.
+// cap has capacity. Fails closed when LicenseChecker is nil (Free-tier cap).
 func (m *Manager) CheckCreateAllowed(userID string) error {
 	if !m.ACL.CanCreate(userID) {
 		return fmt.Errorf("%w: user does not have permission to create agents", ErrForbidden)
 	}
-	if m.LicenseChecker == nil {
-		return nil
+	if m.Store == nil {
+		return errors.New("agent store unavailable")
 	}
 	limit, capped := m.LicenseChecker.AgentLimit()
 	if !capped {
@@ -606,11 +605,9 @@ func (m *Manager) List(ctx context.Context, userID string) (ListResult, error) {
 				inactive[bot.ID] = reasons[i]
 			}
 		}
-		if m.LicenseChecker != nil {
-			if _, capped := m.LicenseChecker.AgentLimit(); capped {
-				result.ActiveCount = LicensedPoolCount(reasons)
-				result.HasActiveCap = true
-			}
+		if _, capped := m.LicenseChecker.AgentLimit(); capped {
+			result.ActiveCount = LicensedPoolCount(reasons)
+			result.HasActiveCap = true
 		}
 	}
 
@@ -682,6 +679,9 @@ func (m *Manager) CreatePrechecked(ctx context.Context, userID string, input Cre
 	}
 	if err := proposed.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	if m.ACL.AccessChecker == nil {
+		return nil, errors.New("access checker unavailable")
 	}
 	if err := m.ACL.AccessChecker.ValidateAgentWrite(ctx, userID, proposed, nil); err != nil {
 		return nil, err
@@ -767,6 +767,9 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrValidation, err)
 	}
+	if m.ACL.AccessChecker == nil {
+		return nil, errors.New("access checker unavailable")
+	}
 	if err := m.ACL.AccessChecker.ValidateAgentWrite(ctx, userID, cfg, &prev); err != nil {
 		return nil, err
 	}
@@ -835,9 +838,36 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 	return cfg, nil
 }
 
+// IsEmpty reports whether patch specifies no fields to change.
+func (p Patch) IsEmpty() bool {
+	return p.Username == nil &&
+		p.DisplayName == nil &&
+		p.ServiceID == nil &&
+		p.Model == nil &&
+		p.CustomInstructions == nil &&
+		p.ChannelAccessLevel == nil &&
+		p.ChannelIDs == nil &&
+		p.UserAccessLevel == nil &&
+		p.UserIDs == nil &&
+		p.TeamIDs == nil &&
+		p.AdminUserIDs == nil &&
+		p.AutoEnableNewMCPTools == nil &&
+		p.MCPDynamicToolLoading == nil &&
+		p.EnableVision == nil &&
+		p.DisableTools == nil &&
+		p.ReasoningEnabled == nil &&
+		p.ReasoningEffort == nil &&
+		p.ThinkingBudget == nil &&
+		p.MaxToolTurns == nil
+}
+
 // Patch loads agentID, overlays only non-nil fields from patch, and updates it.
 func (m *Manager) Patch(ctx context.Context, userID, agentID string, patch Patch) (*llm.BotConfig, error) {
 	audit.AddParam(audit.RecordFromContext(ctx), audit.KeyAgentID, audit.TruncateID(agentID))
+
+	if patch.IsEmpty() {
+		return nil, fmt.Errorf("%w: provide at least one field to update", ErrValidation)
+	}
 
 	cfg, err := m.LoadManageable(ctx, agentID, userID, "not authorized to modify this agent", nil)
 	if err != nil {
@@ -927,8 +957,10 @@ func (m *Manager) Delete(ctx context.Context, userID, agentID string) (string, e
 		m.logError("Failed to clear settings that referenced the deleted agent", "agent_id", cfg.ID, "error", err.Error())
 	}
 
-	if err := m.ACL.AccessChecker.DeletePolicy(ctx, userID, accesscontrol.ResourceTypeAgent, cfg.ID); err != nil && !errors.Is(err, accesscontrol.ErrPolicyNotFound) {
-		m.logError("Failed to delete access policy for deleted agent", "agent_id", cfg.ID, "error", err.Error())
+	if m.ACL.AccessChecker != nil {
+		if err := m.ACL.AccessChecker.DeletePolicy(ctx, userID, accesscontrol.ResourceTypeAgent, cfg.ID); err != nil && !errors.Is(err, accesscontrol.ErrPolicyNotFound) {
+			m.logError("Failed to delete access policy for deleted agent", "agent_id", cfg.ID, "error", err.Error())
+		}
 	}
 
 	ensureErr := m.refreshBotsAndNotify(cfg.ID)
@@ -958,6 +990,9 @@ func (m *Manager) ListProviders(ctx context.Context, userID string) ([]ProviderI
 	out := make([]ProviderInfo, 0, len(cfg.Services))
 	for _, svc := range cfg.Services {
 		if !bypassPolicies {
+			if m.ACL.AccessChecker == nil {
+				continue
+			}
 			if policyErr := m.ACL.AccessChecker.CanUseService(ctx, userID, svc.ID); policyErr != nil {
 				continue
 			}
@@ -1005,7 +1040,7 @@ func (m *Manager) ListProviderModelsPrechecked(ctx context.Context, userID, serv
 	}
 
 	if !m.ACL.CanBypassServicePolicies(userID) {
-		if policyErr := m.ACL.AccessChecker.CanUseService(ctx, userID, svc.ID); policyErr != nil {
+		if m.ACL.AccessChecker == nil || m.ACL.AccessChecker.CanUseService(ctx, userID, svc.ID) != nil {
 			return nil, fmt.Errorf("%w: you do not have access to the selected service", ErrForbidden)
 		}
 	}

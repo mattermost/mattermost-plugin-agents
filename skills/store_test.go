@@ -383,7 +383,7 @@ func TestPinUnpin(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify pinned IDs
-	pinnedIDs, err := s.GetPinnedIDs(userID)
+	pinnedIDs, err := s.GetPinnedIDs(userID, true)
 	require.NoError(t, err)
 	require.Len(t, pinnedIDs, 2)
 	require.ElementsMatch(t, []string{s1.ID, s2.ID}, pinnedIDs)
@@ -392,7 +392,7 @@ func TestPinUnpin(t *testing.T) {
 	err = s.SetPinned(userID, s1.ID, false)
 	require.NoError(t, err)
 
-	pinnedIDs, err = s.GetPinnedIDs(userID)
+	pinnedIDs, err = s.GetPinnedIDs(userID, true)
 	require.NoError(t, err)
 	require.Len(t, pinnedIDs, 1)
 	require.Equal(t, s2.ID, pinnedIDs[0])
@@ -401,7 +401,7 @@ func TestPinUnpin(t *testing.T) {
 	err = s.SetPinned(userID, s2.ID, true)
 	require.NoError(t, err)
 
-	pinnedIDs, err = s.GetPinnedIDs(userID)
+	pinnedIDs, err = s.GetPinnedIDs(userID, true)
 	require.NoError(t, err)
 	require.Len(t, pinnedIDs, 1)
 }
@@ -470,9 +470,43 @@ func TestGetPinnedIDsExcludesDeletedSkills(t *testing.T) {
 	require.NoError(t, err)
 
 	// GetPinnedIDs filters out soft-deleted skills
-	pinnedIDs, err := s.GetPinnedIDs(userID)
+	pinnedIDs, err := s.GetPinnedIDs(userID, true)
 	require.NoError(t, err)
 	require.Empty(t, pinnedIDs, "GetPinnedIDs should exclude deleted skills")
+}
+
+func TestGetPinnedIDsRespectsIncludeShared(t *testing.T) {
+	dbClient := testDB(t)
+	s := NewStore(dbClient)
+
+	userA := model.NewId()
+	userB := model.NewId()
+
+	ownSkill, err := s.Create(Skill{
+		CreatorID: userA,
+		Name:      "Own Skill",
+		Template:  "Template",
+	})
+	require.NoError(t, err)
+
+	sharedByB, err := s.Create(Skill{
+		CreatorID: userB,
+		Name:      "Shared By B",
+		Template:  "Template",
+		IsShared:  true,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, s.SetPinned(userA, ownSkill.ID, true))
+	require.NoError(t, s.SetPinned(userA, sharedByB.ID, true))
+
+	withShared, err := s.GetPinnedIDs(userA, true)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{ownSkill.ID, sharedByB.ID}, withShared)
+
+	withoutShared, err := s.GetPinnedIDs(userA, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{ownSkill.ID}, withoutShared)
 }
 
 func TestSkillValidate(t *testing.T) {

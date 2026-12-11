@@ -384,7 +384,7 @@ func TestSkillPinValidationAndCompatibility(t *testing.T) {
 		e.api.ServeHTTP(&plugin.Context{}, unpinRec, unpinReq)
 		require.Equal(t, http.StatusOK, unpinRec.Code)
 
-		pinsAfter, err := skillsStore.GetPinnedIDs(testUserID)
+		pinsAfter, err := skillsStore.GetPinnedIDs(testUserID, true)
 		require.NoError(t, err)
 		assert.NotContains(t, pinsAfter, created.ID)
 	})
