@@ -190,7 +190,6 @@ func TestDevToolsSecurityGating(t *testing.T) {
 
 	devTools := []string{
 		"create_user",
-		"create_team",
 		"create_post_as_user",
 	}
 

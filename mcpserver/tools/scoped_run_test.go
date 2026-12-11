@@ -307,3 +307,61 @@ func TestScopedOutOfScopeErrorsReachTheModelAsNotFound(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedRunBlocksUnsupportedAndWriteToolsDirectly(t *testing.T) {
+	tests := []struct {
+		name     string
+		toolName string
+		args     map[string]any
+	}{
+		{
+			name:     "blocks state-changing tool under scoped session",
+			toolName: "create_post",
+			args:     map[string]any{"channel_id": model.NewId(), "message": "hello"},
+		},
+		{
+			name:     "blocks scoped-unsupported read tool under scoped session",
+			toolName: "list_agents",
+			args:     map[string]any{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				http.Error(w, "should not be reached", http.StatusInternalServerError)
+			}))
+			defer server.Close()
+
+			provider := newTestProvider(t, server.URL)
+			provider.authProvider = auth.NewSessionAuthenticationProvider(server.URL, "", &testLogger{t: t})
+			provider.accessMode = AccessModeRemote
+			provider.allowStateChangingTools = func() bool { return true }
+			mcpServer := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+			provider.ProvideTools(mcpServer)
+
+			ctx := scopedContext(t)
+			ctx = context.WithValue(ctx, auth.SessionIDContextKey, "session-id")
+			ctx = context.WithValue(ctx, auth.TokenResolverContextKey, auth.TokenResolver(func(string) (string, error) { return "token", nil }))
+			serverTransport, clientTransport := mcp.NewInMemoryTransports()
+			serverSession, err := mcpServer.Connect(ctx, serverTransport, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = serverSession.Close() })
+			session, err := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "0"}, nil).Connect(t.Context(), clientTransport, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = session.Close() })
+
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+				Name:      tt.toolName,
+				Arguments: tt.args,
+			})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			require.Len(t, result.Content, 1)
+			assert.Equal(t, scopedOutOfScopeMessage, result.Content[0].(*mcp.TextContent).Text)
+			assert.False(t, called, "blocked tool must fail closed before reaching Mattermost")
+		})
+	}
+}

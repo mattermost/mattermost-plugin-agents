@@ -4,8 +4,10 @@
 package format
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -180,12 +182,46 @@ func WritePost(w *strings.Builder, entry PostEntry) {
 		fmt.Fprintf(w, "Root ID: %s\n", entry.Post.RootId)
 	}
 
+	// Optional Priority
+	if entry.Post.Metadata != nil && entry.Post.Metadata.Priority != nil {
+		writePostPriority(w, entry.Post.Metadata.Priority)
+	}
+
 	// Timestamp (only when available)
 	if entry.Post.CreateAt > 0 {
 		fmt.Fprintf(w, "Time: %s\n", TimeFromMillis(entry.Post.CreateAt))
 	}
 
 	fmt.Fprintf(w, "Message: %s\n\n", PostBody(entry.Post))
+}
+
+// writePostPriority writes a single Priority line when priority metadata has any active settings.
+func writePostPriority(w *strings.Builder, p *model.PostPriority) {
+	if p == nil {
+		return
+	}
+	label := ""
+	if p.Priority != nil {
+		label = strings.TrimSpace(*p.Priority)
+	}
+	var flags []string
+	if p.RequestedAck != nil && *p.RequestedAck {
+		flags = append(flags, "acknowledgement requested")
+	}
+	if p.PersistentNotifications != nil && *p.PersistentNotifications {
+		flags = append(flags, "persistent notifications")
+	}
+	if label == "" && len(flags) == 0 {
+		return
+	}
+	switch {
+	case label != "" && len(flags) > 0:
+		fmt.Fprintf(w, "Priority: %s (%s)\n", label, strings.Join(flags, ", "))
+	case label != "":
+		fmt.Fprintf(w, "Priority: %s\n", label)
+	default:
+		fmt.Fprintf(w, "Priority: standard (%s)\n", strings.Join(flags, ", "))
+	}
 }
 
 // PostInfoEntry holds data for formatting a single post's metadata/context.
@@ -213,6 +249,32 @@ func WritePostInfo(w *strings.Builder, entry PostInfoEntry) {
 	fmt.Fprintf(w, "You are a member of this channel: %t\n", entry.PostInfo.HasJoinedChannel)
 	fmt.Fprintf(w, "You are a member of this team: %t\n", entry.PostInfo.HasJoinedTeam)
 	w.WriteString("\n")
+}
+
+// WritePostAcknowledgements writes a post's priority settings and user acknowledgements.
+// usernames maps user IDs to usernames; missing IDs fall back to the raw user ID.
+func WritePostAcknowledgements(w *strings.Builder, postID string, priority *model.PostPriority, acks []*model.PostAcknowledgement, usernames map[string]string) {
+	fmt.Fprintf(w, "Acknowledgements for post %s:\n", postID)
+	writePostPriority(w, priority)
+	if len(acks) == 0 {
+		w.WriteString("Acknowledged by (0): (none)\n")
+		return
+	}
+	fmt.Fprintf(w, "Acknowledged by (%d):\n", len(acks))
+	for _, ack := range acks {
+		if ack == nil {
+			continue
+		}
+		name := usernames[ack.UserId]
+		if name == "" {
+			name = ack.UserId
+		}
+		if ts := TimeFromMillis(ack.AcknowledgedAt); ts != "" {
+			fmt.Fprintf(w, "- %s (%s)\n", name, ts)
+		} else {
+			fmt.Fprintf(w, "- %s\n", name)
+		}
+	}
 }
 
 // ScheduledPostEntry holds data for formatting a single scheduled post.
@@ -428,6 +490,15 @@ func WriteSidebarCategory(w *strings.Builder, entry SidebarCategoryEntry) {
 	fmt.Fprintf(w, "ID: %s\n", c.Id)
 	fmt.Fprintf(w, "Name: %s\n", c.DisplayName)
 	fmt.Fprintf(w, "Type: %s\n", c.Type)
+	if c.Sorting != "" {
+		fmt.Fprintf(w, "Sorting: %s\n", c.Sorting)
+	}
+	if c.Collapsed {
+		w.WriteString("Collapsed: true\n")
+	}
+	if c.Muted {
+		w.WriteString("Muted: true\n")
+	}
 	fmt.Fprintf(w, "Channels (%d): %s\n", len(c.Channels), strings.Join(c.Channels, ", "))
 	w.WriteString("\n")
 }
@@ -486,6 +557,51 @@ func WriteCPAField(w *strings.Builder, entry CPAFieldEntry) {
 	fmt.Fprintf(w, "Name: %s\n", entry.Field.Name)
 	fmt.Fprintf(w, "Type: %s\n", entry.Field.Type)
 	w.WriteString("\n")
+}
+
+// CPAFieldSummary returns a deterministic comma-separated summary of CPA fields
+// ("Name (id)") for error messages and disambiguation.
+func CPAFieldSummary(fields []*model.PropertyField) string {
+	if len(fields) == 0 {
+		return "(none defined)"
+	}
+	sorted := make([]*model.PropertyField, 0, len(fields))
+	for _, f := range fields {
+		if f != nil {
+			sorted = append(sorted, f)
+		}
+	}
+	slices.SortFunc(sorted, func(a, b *model.PropertyField) int {
+		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	parts := make([]string, 0, len(sorted))
+	for _, f := range sorted {
+		parts = append(parts, fmt.Sprintf("%s (%s)", f.Name, f.ID))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// WritePreferences writes a user's Mattermost preferences sorted by category and name.
+func WritePreferences(w *strings.Builder, prefs model.Preferences) {
+	if len(prefs) == 0 {
+		w.WriteString("Preferences (0): (none)\n")
+		return
+	}
+	sorted := make(model.Preferences, len(prefs))
+	copy(sorted, prefs)
+	slices.SortFunc(sorted, func(a, b model.Preference) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	fmt.Fprintf(w, "Preferences (%d):\n", len(sorted))
+	for _, pref := range sorted {
+		fmt.Fprintf(w, "- [%s] %s = %s\n", pref.Category, pref.Name, pref.Value)
+	}
 }
 
 // TeamMemberEntry holds data for formatting a single team membership record.
@@ -565,6 +681,32 @@ func WriteGroup(w *strings.Builder, entry GroupEntry) {
 	if g.MemberCount != nil {
 		fmt.Fprintf(w, "Member Count: %d\n", *g.MemberCount)
 	}
+	w.WriteString("\n")
+}
+
+// GroupSyncableEntry holds data for formatting a single group syncable.
+type GroupSyncableEntry struct {
+	HeaderLabel string
+	Syncable    *model.GroupSyncable
+}
+
+// WriteGroupSyncable writes a group syncable (synced team or channel) to the builder.
+func WriteGroupSyncable(w *strings.Builder, entry GroupSyncableEntry) {
+	writeHeader(w, entry.HeaderLabel)
+	s := entry.Syncable
+	fmt.Fprintf(w, "Type: %s\n", s.Type)
+	fmt.Fprintf(w, "Syncable ID: %s\n", s.SyncableId)
+	if s.ChannelDisplayName != "" {
+		fmt.Fprintf(w, "Channel: %s\n", s.ChannelDisplayName)
+	}
+	if s.TeamDisplayName != "" {
+		fmt.Fprintf(w, "Team: %s\n", s.TeamDisplayName)
+	}
+	if s.TeamID != "" && s.Type == model.GroupSyncableTypeChannel {
+		fmt.Fprintf(w, "Team ID: %s\n", s.TeamID)
+	}
+	fmt.Fprintf(w, "Auto Add: %t\n", s.AutoAdd)
+	fmt.Fprintf(w, "Scheme Admin: %t\n", s.SchemeAdmin)
 	w.WriteString("\n")
 }
 

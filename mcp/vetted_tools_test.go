@@ -33,9 +33,9 @@ func TestSeedVettedToolConfigs(t *testing.T) {
 			wantCount: 8,
 		},
 		{
-			name:      "Mattermost seeds 69 read tools",
+			name:      "Mattermost seeds 76 read tools",
 			baseURL:   EmbeddedClientKey,
-			wantCount: 69,
+			wantCount: 76,
 		},
 		{
 			name:    "unknown host returns nil",
@@ -108,12 +108,43 @@ func TestSeedVettedToolConfigsSpotChecks(t *testing.T) {
 		requireToolConfig(t, configs, "get_user", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "get_channel_member", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "search_files", ToolPolicyAutoRunInDM, true)
+		requireToolConfig(t, configs, "get_post_acknowledgements", ToolPolicyAutoRunInDM, true)
+		requireToolConfig(t, configs, "get_group_members", ToolPolicyAutoRunInDM, true)
+		requireToolConfig(t, configs, "list_group_syncables", ToolPolicyAutoRunInDM, true)
+		requireToolConfig(t, configs, "list_ai_services", ToolPolicyAutoRunInDM, true)
+		requireToolConfig(t, configs, "get_channel_autoreply", ToolPolicyAutoRunInDM, true)
+		requireToolConfig(t, configs, "list_skills", ToolPolicyAutoRunInDM, true)
+		requireToolConfig(t, configs, "get_skill", ToolPolicyAutoRunInDM, true)
+		// Sensitive reads and provider-probing reads stay at the runtime default (policy="ask").
+		requireNoToolConfig(t, configs, "list_service_models")
+		requireNoToolConfig(t, configs, "get_user_preferences")
+		requireNoToolConfig(t, configs, "get_agent")
+		requireNoToolConfig(t, configs, "list_agent_versions")
+		requireNoToolConfig(t, configs, "get_agent_version")
+		requireNoToolConfig(t, configs, "list_ai_conversations")
+		requireNoToolConfig(t, configs, "get_ai_conversation")
+		requireNoToolConfig(t, configs, "render_skill")
 		// Write tools are never seeded.
 		requireNoToolConfig(t, configs, "create_post")
 		requireNoToolConfig(t, configs, "update_user")
 		requireNoToolConfig(t, configs, "create_group")
 		requireNoToolConfig(t, configs, "update_group")
 		requireNoToolConfig(t, configs, "delete_group")
+		requireNoToolConfig(t, configs, "set_custom_status")
+		requireNoToolConfig(t, configs, "create_sidebar_category")
+		requireNoToolConfig(t, configs, "archive_team")
+		requireNoToolConfig(t, configs, "create_agent")
+		requireNoToolConfig(t, configs, "update_agent")
+		requireNoToolConfig(t, configs, "delete_agent")
+		requireNoToolConfig(t, configs, "restore_agent_version")
+		requireNoToolConfig(t, configs, "delete_agent_versions")
+		requireNoToolConfig(t, configs, "set_channel_autoreply")
+		requireNoToolConfig(t, configs, "rename_ai_conversation")
+		requireNoToolConfig(t, configs, "archive_ai_conversation")
+		requireNoToolConfig(t, configs, "create_skill")
+		requireNoToolConfig(t, configs, "update_skill")
+		requireNoToolConfig(t, configs, "delete_skill")
+		requireNoToolConfig(t, configs, "set_skill_pin")
 		// Credential-exposing reads stay at the runtime default (policy="ask").
 		requireNoToolConfig(t, configs, "get_file_link")
 		requireNoToolConfig(t, configs, "list_incoming_webhooks")

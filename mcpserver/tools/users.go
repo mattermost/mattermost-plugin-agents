@@ -5,6 +5,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -62,17 +63,44 @@ type UpdateUserArgs struct {
 	Position  *string `json:"position,omitempty" jsonschema:"New position/title (optional)"`
 }
 
+// UpdateUserCPAValuesArgs represents arguments for the update_user_cpa_values tool.
+type UpdateUserCPAValuesArgs struct {
+	UserID string         `json:"user_id,omitempty" jsonschema:"Target user ID; omit for yourself,maxLength=26"`
+	Values map[string]any `json:"values" jsonschema:"Map of CPA field ID or field name to new value"`
+}
+
+// GetUserPreferencesArgs represents arguments for the get_user_preferences tool.
+type GetUserPreferencesArgs struct {
+	Category string `json:"category,omitempty" jsonschema:"Optional preference category (e.g. notifications, display_settings, theme)"`
+	Name     string `json:"name,omitempty" jsonschema:"Optional preference name within the category (requires category)"`
+}
+
+// UserPreferenceInput specifies a single Mattermost preference entry.
+type UserPreferenceInput struct {
+	Category string `json:"category" jsonschema:"Preference category,minLength=1,maxLength=32"`
+	Name     string `json:"name" jsonschema:"Preference name,minLength=1,maxLength=32"`
+	Value    string `json:"value" jsonschema:"Preference value,maxLength=2000"`
+}
+
+// UpdateUserPreferencesArgs represents arguments for the update_user_preferences tool.
+type UpdateUserPreferencesArgs struct {
+	Preferences []UserPreferenceInput `json:"preferences" jsonschema:"Preferences to create or update"`
+}
+
 const (
-	getMeDescription               = "Get the authenticated agent/bot's own user profile (current user). No parameters."
-	getUserDescription             = "Get a single user's full profile by ID. Parameters: user_id (required)."
-	getUserByUsernameDescription   = "Get a user's profile by username. Parameters: username (required, without @; a user ID is also accepted)."
-	getUserByEmailDescription      = "Get a user's profile by email. Parameters: email (required)."
-	getUsersByIDsDescription       = "Batch-fetch user profiles by a list of IDs. Parameters: user_ids (required list)."
-	getUsersByUsernamesDescription = "Batch-fetch user profiles by a list of usernames. Parameters: usernames (required list, without @)."
-	getUserStatsDescription        = "Get the total user count on the server. No parameters."
-	getUserCPAValuesDescription    = "Get a user's Custom Profile Attribute (CPA) values. Parameters: user_id (required)."
-	listCPAFieldsDescription       = "List the server's Custom Profile Attribute (CPA) field definitions. No parameters."
-	updateUserDescription          = "Update profile fields (nickname, first name, last name, position). Parameters: user_id (optional, defaults to you), plus any of nickname, first_name, last_name, position."
+	getMeDescription                 = "Get the authenticated agent/bot's own user profile (current user). No parameters."
+	getUserDescription               = "Get a single user's full profile by ID. Parameters: user_id (required)."
+	getUserByUsernameDescription     = "Get a user's profile by username. Parameters: username (required, without @; a user ID is also accepted)."
+	getUserByEmailDescription        = "Get a user's profile by email. Parameters: email (required)."
+	getUsersByIDsDescription         = "Batch-fetch user profiles by a list of IDs. Parameters: user_ids (required list)."
+	getUsersByUsernamesDescription   = "Batch-fetch user profiles by a list of usernames. Parameters: usernames (required list, without @)."
+	getUserStatsDescription          = "Get the total user count on the server. No parameters."
+	getUserCPAValuesDescription      = "Get a user's Custom Profile Attribute (CPA) values. Parameters: user_id (required)."
+	listCPAFieldsDescription         = "List the server's Custom Profile Attribute (CPA) field definitions. No parameters."
+	updateUserDescription            = "Update profile fields (nickname, first name, last name, position). Parameters: user_id (optional, defaults to you), plus any of nickname, first_name, last_name, position."
+	updateUserCPAValuesDescription   = "Update Custom Profile Attribute (CPA) values for yourself or another user. Keys may be field IDs or case-insensitive field names."
+	getUserPreferencesDescription    = "Read your own Mattermost preferences, optionally filtered by category or category and name."
+	updateUserPreferencesDescription = "Create or update one or more of your own Mattermost preferences."
 )
 
 // getUserTools returns the user profile read/update tools.
@@ -88,6 +116,9 @@ func (p *MattermostToolProvider) getUserTools() []MCPTool {
 		mcpReadTool(p, "get_user_cpa_values", getUserCPAValuesDescription, p.toolGetUserCPAValues),
 		mcpReadTool(p, "list_cpa_fields", listCPAFieldsDescription, p.toolListCPAFields),
 		mcpTool(p, "update_user", updateUserDescription, p.toolUpdateUser),
+		mcpTool(p, "update_user_cpa_values", updateUserCPAValuesDescription, p.toolUpdateUserCPAValues),
+		mcpReadTool(p, "get_user_preferences", getUserPreferencesDescription, p.toolGetUserPreferences),
+		mcpTool(p, "update_user_preferences", updateUserPreferencesDescription, p.toolUpdateUserPreferences),
 	}
 }
 
@@ -286,6 +317,157 @@ func (p *MattermostToolProvider) toolUpdateUser(mcpContext *MCPToolContext, args
 		return "", fmt.Errorf("error updating user: %w", err)
 	}
 	return fmt.Sprintf("Successfully updated user '%s' (ID: %s)", updated.Username, updated.Id), nil
+}
+
+// toolUpdateUserCPAValues implements the update_user_cpa_values tool.
+func (p *MattermostToolProvider) toolUpdateUserCPAValues(mcpContext *MCPToolContext, args UpdateUserCPAValuesArgs) (string, error) {
+	if err := optionalID("user_id", args.UserID); err != nil {
+		return "", err
+	}
+	if len(args.Values) == 0 {
+		return "", fmt.Errorf("values cannot be empty")
+	}
+
+	keys := make([]string, 0, len(args.Values))
+	needsLookup := false
+	for k := range args.Values {
+		keys = append(keys, k)
+		if !model.IsValidId(k) {
+			needsLookup = true
+		}
+	}
+	slices.Sort(keys)
+
+	var fields []*model.PropertyField
+	byName := make(map[string]string)
+	if needsLookup {
+		var err error
+		fields, _, err = mcpContext.Client.ListCPAFields(mcpContext.Ctx)
+		if err != nil {
+			return "", fmt.Errorf("error fetching custom profile attribute fields: %w", err)
+		}
+		for _, field := range fields {
+			if field != nil {
+				byName[strings.ToLower(strings.TrimSpace(field.Name))] = field.ID
+			}
+		}
+	}
+
+	resolved := make(map[string]json.RawMessage, len(args.Values))
+	for _, k := range keys {
+		fieldID := k
+		if !model.IsValidId(k) {
+			matchedID, ok := byName[strings.ToLower(strings.TrimSpace(k))]
+			if !ok {
+				return "", fmt.Errorf("unknown custom profile attribute field %q; available fields: %s", k, format.CPAFieldSummary(fields))
+			}
+			fieldID = matchedID
+		}
+		if _, dup := resolved[fieldID]; dup {
+			return "", fmt.Errorf("duplicate custom profile attribute field %q", fieldID)
+		}
+		raw, err := json.Marshal(args.Values[k])
+		if err != nil {
+			return "", fmt.Errorf("error encoding value for field %q: %w", k, err)
+		}
+		resolved[fieldID] = raw
+	}
+
+	if args.UserID == "" {
+		if _, _, err := mcpContext.Client.PatchCPAValues(mcpContext.Ctx, resolved); err != nil {
+			return "", fmt.Errorf("error updating custom profile attribute values: %w", err)
+		}
+		return fmt.Sprintf("Successfully updated %d custom profile attribute value(s)", len(resolved)), nil
+	}
+
+	if _, _, err := mcpContext.Client.PatchCPAValuesForUser(mcpContext.Ctx, args.UserID, resolved); err != nil {
+		return "", fmt.Errorf("error updating custom profile attribute values: %w", err)
+	}
+	return fmt.Sprintf("Successfully updated %d custom profile attribute value(s) for user %s", len(resolved), args.UserID), nil
+}
+
+// toolGetUserPreferences implements the get_user_preferences tool.
+func (p *MattermostToolProvider) toolGetUserPreferences(mcpContext *MCPToolContext, args GetUserPreferencesArgs) (string, error) {
+	category := strings.TrimSpace(args.Category)
+	name := strings.TrimSpace(args.Name)
+	if name != "" && category == "" {
+		return "", fmt.Errorf("category is required when name is provided")
+	}
+
+	userID, err := p.resolveUserID(mcpContext)
+	if err != nil {
+		return "", err
+	}
+
+	var prefs model.Preferences
+	switch {
+	case category != "" && name != "":
+		pref, _, pErr := mcpContext.Client.GetPreferenceByCategoryAndName(mcpContext.Ctx, userID, category, name)
+		if pErr != nil {
+			return "", fmt.Errorf("error fetching preference: %w", pErr)
+		}
+		if pref != nil {
+			prefs = model.Preferences{*pref}
+		}
+	case category != "":
+		var pErr error
+		prefs, _, pErr = mcpContext.Client.GetPreferencesByCategory(mcpContext.Ctx, userID, category)
+		if pErr != nil {
+			return "", fmt.Errorf("error fetching preferences: %w", pErr)
+		}
+	default:
+		var pErr error
+		prefs, _, pErr = mcpContext.Client.GetPreferences(mcpContext.Ctx, userID)
+		if pErr != nil {
+			return "", fmt.Errorf("error fetching preferences: %w", pErr)
+		}
+	}
+
+	if len(prefs) == 0 {
+		if category != "" {
+			return fmt.Sprintf("no preferences found in category %q", category), nil
+		}
+		return "no preferences found", nil
+	}
+
+	var result strings.Builder
+	format.WritePreferences(&result, prefs)
+	return result.String(), nil
+}
+
+// toolUpdateUserPreferences implements the update_user_preferences tool.
+func (p *MattermostToolProvider) toolUpdateUserPreferences(mcpContext *MCPToolContext, args UpdateUserPreferencesArgs) (string, error) {
+	if len(args.Preferences) == 0 {
+		return "", fmt.Errorf("preferences cannot be empty")
+	}
+
+	userID, err := p.resolveUserID(mcpContext)
+	if err != nil {
+		return "", err
+	}
+
+	prefs := make(model.Preferences, 0, len(args.Preferences))
+	for i, item := range args.Preferences {
+		category := strings.TrimSpace(item.Category)
+		name := strings.TrimSpace(item.Name)
+		if category == "" {
+			return "", fmt.Errorf("preferences[%d].category cannot be empty", i)
+		}
+		if name == "" {
+			return "", fmt.Errorf("preferences[%d].name cannot be empty", i)
+		}
+		prefs = append(prefs, model.Preference{
+			UserId:   userID,
+			Category: category,
+			Name:     name,
+			Value:    item.Value,
+		})
+	}
+
+	if _, err := mcpContext.Client.UpdatePreferences(mcpContext.Ctx, userID, prefs); err != nil {
+		return "", fmt.Errorf("error updating preferences: %w", err)
+	}
+	return fmt.Sprintf("Successfully updated %d preference(s)", len(prefs)), nil
 }
 
 // formatSingleUser renders a single user profile.

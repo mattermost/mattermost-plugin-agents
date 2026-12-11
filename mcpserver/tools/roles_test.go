@@ -35,6 +35,25 @@ func TestRoleToolsValidation(t *testing.T) {
 		{"update_team_member_roles bad user", func() (string, error) {
 			return provider.toolUpdateTeamMemberRoles(mcpCtx, UpdateTeamMemberRolesArgs{TeamID: model.NewId(), UserID: "bad"})
 		}, "must be a valid ID"},
+		{"update_channel_moderations bad channel", func() (string, error) {
+			return provider.toolUpdateChannelModerations(mcpCtx, UpdateChannelModerationsArgs{ChannelID: "bad"})
+		}, "must be a valid ID"},
+		{"update_channel_moderations empty rules", func() (string, error) {
+			return provider.toolUpdateChannelModerations(mcpCtx, UpdateChannelModerationsArgs{ChannelID: model.NewId()})
+		}, "moderations cannot be empty"},
+		{"update_channel_moderations bad rule name", func() (string, error) {
+			allow := true
+			return provider.toolUpdateChannelModerations(mcpCtx, UpdateChannelModerationsArgs{
+				ChannelID:   model.NewId(),
+				Moderations: []ChannelModerationRuleInput{{Name: "delete_channel", Members: &allow}},
+			})
+		}, "invalid moderation name"},
+		{"update_channel_moderations missing members and guests", func() (string, error) {
+			return provider.toolUpdateChannelModerations(mcpCtx, UpdateChannelModerationsArgs{
+				ChannelID:   model.NewId(),
+				Moderations: []ChannelModerationRuleInput{{Name: "create_post"}},
+			})
+		}, "must specify at least one of members or guests"},
 	}
 
 	for _, tt := range tests {
@@ -109,4 +128,51 @@ func TestToolUpdateChannelMemberRoles(t *testing.T) {
 	assert.True(t, got.SchemeAdmin)
 	assert.True(t, got.SchemeUser)
 	assert.Contains(t, out, "channel admin")
+}
+
+func TestToolUpdateChannelModerations(t *testing.T) {
+	channelID := model.NewId()
+	allow := true
+	deny := false
+
+	var gotPatch []*model.ChannelModerationPatch
+	var method string
+	mux := http.NewServeMux()
+	mux.HandleFunc(fmt.Sprintf("/api/v4/channels/%s/moderations/patch", channelID), func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&gotPatch))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]*model.ChannelModeration{
+			{
+				Name: "create_post",
+				Roles: &model.ChannelModeratedRoles{
+					Members: &model.ChannelModeratedRole{Value: true, Enabled: true},
+					Guests:  &model.ChannelModeratedRole{Value: false, Enabled: true},
+				},
+			},
+		})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	provider := newTestProvider(t, ts.URL)
+	mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+	out, err := provider.toolUpdateChannelModerations(mcpCtx, UpdateChannelModerationsArgs{
+		ChannelID: channelID,
+		Moderations: []ChannelModerationRuleInput{
+			{Name: "create_post", Members: &allow, Guests: &deny},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPut, method)
+	require.Len(t, gotPatch, 1)
+	require.NotNil(t, gotPatch[0].Name)
+	assert.Equal(t, "create_post", *gotPatch[0].Name)
+	require.NotNil(t, gotPatch[0].Roles)
+	require.NotNil(t, gotPatch[0].Roles.Members)
+	assert.True(t, *gotPatch[0].Roles.Members)
+	require.NotNil(t, gotPatch[0].Roles.Guests)
+	assert.False(t, *gotPatch[0].Roles.Guests)
+	assert.Contains(t, out, "create_post: members=true, guests=false")
 }

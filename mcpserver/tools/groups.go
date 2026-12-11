@@ -67,6 +67,47 @@ type DeleteGroupArgs struct {
 	GroupID string `json:"group_id" jsonschema:"The custom group to delete,minLength=26,maxLength=26"`
 }
 
+// GetGroupMembersArgs represents arguments for the get_group_members tool.
+type GetGroupMembersArgs struct {
+	GroupID string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	Page    int    `json:"page,omitempty" jsonschema:"Page number (default: 0),minimum=0"`
+	PerPage int    `json:"per_page,omitempty" jsonschema:"Members per page (default: 60, max: 200),minimum=1,maximum=200"`
+}
+
+// AddGroupMembersArgs represents arguments for the add_group_members tool.
+type AddGroupMembersArgs struct {
+	GroupID string   `json:"group_id" jsonschema:"Custom group ID,minLength=26,maxLength=26"`
+	UserIDs []string `json:"user_ids" jsonschema:"User IDs to add"`
+}
+
+// RemoveGroupMembersArgs represents arguments for the remove_group_members tool.
+type RemoveGroupMembersArgs struct {
+	GroupID string   `json:"group_id" jsonschema:"Custom group ID,minLength=26,maxLength=26"`
+	UserIDs []string `json:"user_ids" jsonschema:"User IDs to remove"`
+}
+
+// ListGroupSyncablesArgs represents arguments for the list_group_syncables tool.
+type ListGroupSyncablesArgs struct {
+	GroupID      string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	SyncableType string `json:"syncable_type" jsonschema:"Type of synced targets to list,enum=team,enum=channel"`
+}
+
+// LinkGroupSyncableArgs represents arguments for the link_group_syncable tool.
+type LinkGroupSyncableArgs struct {
+	GroupID      string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	SyncableID   string `json:"syncable_id" jsonschema:"Team or channel ID to link,minLength=26,maxLength=26"`
+	SyncableType string `json:"syncable_type" jsonschema:"Target type,enum=team,enum=channel"`
+	AutoAdd      *bool  `json:"auto_add,omitempty" jsonschema:"Automatically add group members to the team or channel"`
+	SchemeAdmin  *bool  `json:"scheme_admin,omitempty" jsonschema:"Grant group members admin role in the linked team or channel"`
+}
+
+// UnlinkGroupSyncableArgs represents arguments for the unlink_group_syncable tool.
+type UnlinkGroupSyncableArgs struct {
+	GroupID      string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	SyncableID   string `json:"syncable_id" jsonschema:"Team or channel ID to unlink,minLength=26,maxLength=26"`
+	SyncableType string `json:"syncable_type" jsonschema:"Target type,enum=team,enum=channel"`
+}
+
 const (
 	getGroupInfoDescription            = "Get a group's metadata. Parameters: group_id (required)."
 	listGroupsDescription              = "List or search custom and LDAP-synced groups. Parameters: query (optional search term), page, per_page."
@@ -75,8 +116,14 @@ const (
 	getTeamGroupsDescription           = "Get the groups synced to a team. Parameters: team_id (required), page, per_page."
 	getUsersInGroupChannelsDescription = "Get the members of given group-message (GM) channels. Parameters: channel_ids (required list)."
 	createGroupDescription             = "Create a custom user group. Parameters: display_name (required), name (required mention handle), description (optional). Custom groups are always mentionable. LDAP and plugin-synced groups cannot be created this way."
-	updateGroupDescription             = "Update a custom user group's display name, mention handle, or description. Parameters: group_id (required), plus any of display_name, name, description. LDAP and plugin-synced groups are refused. Does not add or remove members."
+	updateGroupDescription             = "Update a custom user group's display name, mention handle, or description. LDAP and plugin-synced groups are refused; use add_group_members or remove_group_members for membership changes."
 	deleteGroupDescription             = "Delete a custom user group (a soft delete). Parameters: group_id (required). LDAP and plugin-synced groups are refused."
+	getGroupMembersDescription         = "List members of a user group with pagination."
+	addGroupMembersDescription         = "Add users to a custom user group. LDAP and plugin-synced groups are refused."
+	removeGroupMembersDescription      = "Remove users from a custom user group. LDAP and plugin-synced groups are refused."
+	listGroupSyncablesDescription      = "List teams or channels synced to a user group."
+	linkGroupSyncableDescription       = "Link a user group to a team or channel with optional auto-add and admin role settings."
+	unlinkGroupSyncableDescription     = "Unlink a user group from a team or channel."
 )
 
 // getGroupTools returns the group tools.
@@ -88,9 +135,15 @@ func (p *MattermostToolProvider) getGroupTools() []MCPTool {
 		mcpReadTool(p, "get_channel_groups", getChannelGroupsDescription, p.toolGetChannelGroups),
 		mcpReadTool(p, "get_team_groups", getTeamGroupsDescription, p.toolGetTeamGroups),
 		mcpReadTool(p, "get_users_in_group_channels", getUsersInGroupChannelsDescription, p.toolGetUsersInGroupChannels),
+		mcpReadTool(p, "get_group_members", getGroupMembersDescription, p.toolGetGroupMembers),
+		mcpReadTool(p, "list_group_syncables", listGroupSyncablesDescription, p.toolListGroupSyncables),
 		mcpTool(p, "create_group", createGroupDescription, p.toolCreateGroup),
 		mcpTool(p, "update_group", updateGroupDescription, p.toolUpdateGroup),
 		mcpTool(p, "delete_group", deleteGroupDescription, p.toolDeleteGroup),
+		mcpTool(p, "add_group_members", addGroupMembersDescription, p.toolAddGroupMembers),
+		mcpTool(p, "remove_group_members", removeGroupMembersDescription, p.toolRemoveGroupMembers),
+		mcpTool(p, "link_group_syncable", linkGroupSyncableDescription, p.toolLinkGroupSyncable),
+		mcpTool(p, "unlink_group_syncable", unlinkGroupSyncableDescription, p.toolUnlinkGroupSyncable),
 	}
 }
 
@@ -297,6 +350,133 @@ func (p *MattermostToolProvider) toolDeleteGroup(mcpContext *MCPToolContext, arg
 		return "", fmt.Errorf("error deleting group: %w", err)
 	}
 	return fmt.Sprintf("Successfully deleted custom group '%s' (ID: %s)", group.DisplayName, group.Id), nil
+}
+
+// toolGetGroupMembers implements the get_group_members tool.
+func (p *MattermostToolProvider) toolGetGroupMembers(mcpContext *MCPToolContext, args GetGroupMembersArgs) (string, error) {
+	if err := requireID("group_id", args.GroupID); err != nil {
+		return "", err
+	}
+	page, perPage := normalizePage(args.Page, args.PerPage, 60, 200)
+	users, _, err := mcpContext.Client.GetUsersInGroup(mcpContext.Ctx, args.GroupID, page, perPage, "")
+	if err != nil {
+		return "", fmt.Errorf("error fetching group members: %w", err)
+	}
+	return p.formatUserList(users, fmt.Sprintf("group members (page %d)", page), false), nil
+}
+
+// toolAddGroupMembers implements the add_group_members tool.
+func (p *MattermostToolProvider) toolAddGroupMembers(mcpContext *MCPToolContext, args AddGroupMembersArgs) (string, error) {
+	if err := requireID("group_id", args.GroupID); err != nil {
+		return "", err
+	}
+	if err := requireIDs("user_ids", args.UserIDs); err != nil {
+		return "", err
+	}
+	group, err := requireCustomGroup(mcpContext, args.GroupID, "modified")
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := mcpContext.Client.UpsertGroupMembers(mcpContext.Ctx, args.GroupID, &model.GroupModifyMembers{UserIds: args.UserIDs}); err != nil {
+		return "", fmt.Errorf("error adding group members: %w", err)
+	}
+	return fmt.Sprintf("Successfully added %d user(s) to custom group '%s' (ID: %s)", len(args.UserIDs), group.DisplayName, group.Id), nil
+}
+
+// toolRemoveGroupMembers implements the remove_group_members tool.
+func (p *MattermostToolProvider) toolRemoveGroupMembers(mcpContext *MCPToolContext, args RemoveGroupMembersArgs) (string, error) {
+	if err := requireID("group_id", args.GroupID); err != nil {
+		return "", err
+	}
+	if err := requireIDs("user_ids", args.UserIDs); err != nil {
+		return "", err
+	}
+	group, err := requireCustomGroup(mcpContext, args.GroupID, "modified")
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := mcpContext.Client.DeleteGroupMembers(mcpContext.Ctx, args.GroupID, &model.GroupModifyMembers{UserIds: args.UserIDs}); err != nil {
+		return "", fmt.Errorf("error removing group members: %w", err)
+	}
+	return fmt.Sprintf("Successfully removed %d user(s) from custom group '%s' (ID: %s)", len(args.UserIDs), group.DisplayName, group.Id), nil
+}
+
+// toolListGroupSyncables implements the list_group_syncables tool.
+func (p *MattermostToolProvider) toolListGroupSyncables(mcpContext *MCPToolContext, args ListGroupSyncablesArgs) (string, error) {
+	if err := requireID("group_id", args.GroupID); err != nil {
+		return "", err
+	}
+	syncableType, err := parseGroupSyncableType(args.SyncableType)
+	if err != nil {
+		return "", err
+	}
+	syncables, _, err := mcpContext.Client.GetGroupSyncables(mcpContext.Ctx, args.GroupID, syncableType, "")
+	if err != nil {
+		return "", fmt.Errorf("error fetching group syncables: %w", err)
+	}
+	if len(syncables) == 0 {
+		return fmt.Sprintf("no synced %ss found for group %s", args.SyncableType, args.GroupID), nil
+	}
+	var result strings.Builder
+	fmt.Fprintf(&result, "Found %d synced %s(s):\n\n", len(syncables), args.SyncableType)
+	for i, s := range syncables {
+		format.WriteGroupSyncable(&result, format.GroupSyncableEntry{
+			HeaderLabel: fmt.Sprintf("Syncable %d", i+1),
+			Syncable:    s,
+		})
+	}
+	return result.String(), nil
+}
+
+// toolLinkGroupSyncable implements the link_group_syncable tool.
+func (p *MattermostToolProvider) toolLinkGroupSyncable(mcpContext *MCPToolContext, args LinkGroupSyncableArgs) (string, error) {
+	if err := requireID("group_id", args.GroupID); err != nil {
+		return "", err
+	}
+	if err := requireID("syncable_id", args.SyncableID); err != nil {
+		return "", err
+	}
+	syncableType, err := parseGroupSyncableType(args.SyncableType)
+	if err != nil {
+		return "", err
+	}
+	patch := &model.GroupSyncablePatch{
+		AutoAdd:     args.AutoAdd,
+		SchemeAdmin: args.SchemeAdmin,
+	}
+	if _, _, err := mcpContext.Client.LinkGroupSyncable(mcpContext.Ctx, args.GroupID, args.SyncableID, syncableType, patch); err != nil {
+		return "", fmt.Errorf("error linking group syncable: %w", err)
+	}
+	return fmt.Sprintf("Successfully linked group %s to %s %s", args.GroupID, args.SyncableType, args.SyncableID), nil
+}
+
+// toolUnlinkGroupSyncable implements the unlink_group_syncable tool.
+func (p *MattermostToolProvider) toolUnlinkGroupSyncable(mcpContext *MCPToolContext, args UnlinkGroupSyncableArgs) (string, error) {
+	if err := requireID("group_id", args.GroupID); err != nil {
+		return "", err
+	}
+	if err := requireID("syncable_id", args.SyncableID); err != nil {
+		return "", err
+	}
+	syncableType, err := parseGroupSyncableType(args.SyncableType)
+	if err != nil {
+		return "", err
+	}
+	if _, err := mcpContext.Client.UnlinkGroupSyncable(mcpContext.Ctx, args.GroupID, args.SyncableID, syncableType); err != nil {
+		return "", fmt.Errorf("error unlinking group syncable: %w", err)
+	}
+	return fmt.Sprintf("Successfully unlinked group %s from %s %s", args.GroupID, args.SyncableType, args.SyncableID), nil
+}
+
+func parseGroupSyncableType(value string) (model.GroupSyncableType, error) {
+	switch value {
+	case "team":
+		return model.GroupSyncableTypeTeam, nil
+	case "channel":
+		return model.GroupSyncableTypeChannel, nil
+	default:
+		return "", fmt.Errorf("invalid syncable_type %q (must be team or channel)", value)
+	}
 }
 
 // requireCustomGroup fetches a group and refuses any that is not a custom group.

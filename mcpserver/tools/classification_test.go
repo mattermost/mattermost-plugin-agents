@@ -17,20 +17,23 @@ import (
 // tool: true means read-only. A newly added tool without a row fails the test.
 var expectedToolReadOnly = map[string]bool{
 	// posts
-	"read_post":           true,
-	"create_post":         false,
-	"dm":                  false,
-	"group_message":       false,
-	"get_post_info":       true,
-	"list_pinned_posts":   true,
-	"list_saved_posts":    true,
-	"update_post":         false,
-	"delete_post":         false,
-	"pin_post":            false,
-	"unpin_post":          false,
-	"save_post":           false,
-	"acknowledge_post":    false,
-	"create_post_as_user": false, // dev
+	"read_post":                 true,
+	"create_post":               false,
+	"dm":                        false,
+	"group_message":             false,
+	"get_post_info":             true,
+	"list_pinned_posts":         true,
+	"list_saved_posts":          true,
+	"update_post":               false,
+	"delete_post":               false,
+	"pin_post":                  false,
+	"unpin_post":                false,
+	"save_post":                 false,
+	"unsave_post":               false,
+	"acknowledge_post":          false,
+	"unacknowledge_post":        false,
+	"get_post_acknowledgements": true,
+	"create_post_as_user":       false, // dev
 
 	// scheduled posts
 	"list_scheduled_posts":  true,
@@ -61,6 +64,8 @@ var expectedToolReadOnly = map[string]bool{
 	"mark_channels_viewed":    false,
 	"mark_post_unread":        false,
 	"set_thread_follow":       false,
+	"mark_thread_read":        false,
+	"mark_all_threads_read":   false,
 
 	// channels
 	"read_channel":              true,
@@ -93,6 +98,12 @@ var expectedToolReadOnly = map[string]bool{
 	"set_channel_favorite":          false,
 	"update_channel_notify_props":   false,
 
+	// sidebar
+	"create_sidebar_category":    false,
+	"update_sidebar_category":    false,
+	"delete_sidebar_category":    false,
+	"reorder_sidebar_categories": false,
+
 	// bookmarks
 	"list_channel_bookmarks":  true,
 	"create_channel_bookmark": false,
@@ -100,17 +111,20 @@ var expectedToolReadOnly = map[string]bool{
 	"delete_channel_bookmark": false,
 
 	// users
-	"get_me":                 true,
-	"get_user":               true,
-	"get_user_by_username":   true,
-	"get_user_by_email":      true,
-	"get_users_by_ids":       true,
-	"get_users_by_usernames": true,
-	"get_user_stats":         true,
-	"get_user_cpa_values":    true,
-	"list_cpa_fields":        true,
-	"update_user":            false,
-	"create_user":            false, // dev
+	"get_me":                  true,
+	"get_user":                true,
+	"get_user_by_username":    true,
+	"get_user_by_email":       true,
+	"get_users_by_ids":        true,
+	"get_users_by_usernames":  true,
+	"get_user_stats":          true,
+	"get_user_cpa_values":     true,
+	"list_cpa_fields":         true,
+	"update_user":             false,
+	"update_user_cpa_values":  false,
+	"get_user_preferences":    true,
+	"update_user_preferences": false,
+	"create_user":             false, // dev
 
 	// status
 	"get_user_status":        true,
@@ -118,6 +132,8 @@ var expectedToolReadOnly = map[string]bool{
 	"get_user_custom_status": true,
 	"set_status":             false,
 	"set_dnd":                false,
+	"set_custom_status":      false,
+	"clear_custom_status":    false,
 
 	// teams
 	"get_team_info":                     true,
@@ -135,9 +151,12 @@ var expectedToolReadOnly = map[string]bool{
 	"add_team_members":                  false,
 	"remove_team_member":                false,
 	"update_team":                       false,
+	"archive_team":                      false,
+	"regenerate_team_invite_id":         false,
 	"invite_users_to_team":              false,
 	"invite_users_to_team_and_channels": false,
-	"create_team":                       false, // dev
+	"invite_guests_to_team":             false,
+	"create_team":                       false,
 
 	// search
 	"search_posts": true,
@@ -164,27 +183,73 @@ var expectedToolReadOnly = map[string]bool{
 	"get_channel_groups":          true,
 	"get_team_groups":             true,
 	"get_users_in_group_channels": true,
+	"get_group_members":           true,
+	"list_group_syncables":        true,
 	"create_group":                false,
 	"update_group":                false,
 	"delete_group":                false,
+	"add_group_members":           false,
+	"remove_group_members":        false,
+	"link_group_syncable":         false,
+	"unlink_group_syncable":       false,
 
 	// roles
 	"get_role":                    true,
 	"get_channel_moderations":     true,
+	"update_channel_moderations":  false,
 	"update_channel_member_roles": false,
 	"update_team_member_roles":    false,
 
-	// agents
-	"list_agents": true,
+	// agents & versioning
+	"list_agents":           true,
+	"get_agent":             true,
+	"create_agent":          false,
+	"update_agent":          false,
+	"delete_agent":          false,
+	"list_ai_services":      true,
+	"list_service_models":   true,
+	"list_agent_versions":   true,
+	"get_agent_version":     true,
+	"restore_agent_version": false,
+	"delete_agent_versions": false,
+
+	// channel auto-reply
+	"get_channel_autoreply": true,
+	"set_channel_autoreply": false,
+
+	// AI conversations
+	"list_ai_conversations":   true,
+	"get_ai_conversation":     true,
+	"rename_ai_conversation":  false,
+	"archive_ai_conversation": false,
+
+	// skills
+	"list_skills":   true,
+	"get_skill":     true,
+	"create_skill":  false,
+	"update_skill":  false,
+	"delete_skill":  false,
+	"set_skill_pin": false,
+	"render_skill":  true,
+}
+
+func allStubPluginBackends() PluginBackends {
+	return PluginBackends{
+		Agents:        &fakeAgentBackend{},
+		AutoReply:     &fakeAutoReplyBackend{},
+		Conversations: &fakeConversationBackend{},
+		Skills:        &fakeSkillBackend{},
+	}
 }
 
 func TestMCPToolClassification(t *testing.T) {
 	seen := map[string]bool{}
 	for _, devMode := range []bool{false, true} {
 		provider := &MattermostToolProvider{
-			logger:     &testLogger{t: t},
-			accessMode: AccessModeRemote,
-			devMode:    devMode,
+			logger:         &testLogger{t: t},
+			accessMode:     AccessModeRemote,
+			devMode:        devMode,
+			pluginBackends: allStubPluginBackends(),
 		}
 		for _, tool := range provider.mcpTools() {
 			want, ok := expectedToolReadOnly[tool.Name]
@@ -203,7 +268,7 @@ func TestMCPToolClassification(t *testing.T) {
 // is in this set or in scopedUnsupportedTools, so a new tool must be classified.
 var scopedSupportedReadTools = map[string]bool{
 	"read_channel": true, "get_channel_info": true, "search_channels": true, "list_team_channels": true,
-	"get_channel_stats": true, "read_post": true, "list_pinned_posts": true,
+	"get_channel_stats": true, "read_post": true, "list_pinned_posts": true, "get_post_acknowledgements": true,
 	"get_post_reactions": true, "get_mentions": true, "search_posts": true, "search_users": true,
 	"search_files": true, "read_file": true, "get_file_info": true, "get_post_files": true,
 	"get_team_info": true, "search_teams": true, "get_me": true,
@@ -213,9 +278,10 @@ var scopedSupportedReadTools = map[string]bool{
 
 func TestMCPToolScopedSupportClassification(t *testing.T) {
 	provider := &MattermostToolProvider{
-		logger:     &testLogger{t: t},
-		accessMode: AccessModeRemote,
-		devMode:    true,
+		logger:         &testLogger{t: t},
+		accessMode:     AccessModeRemote,
+		devMode:        true,
+		pluginBackends: allStubPluginBackends(),
 	}
 	seen := map[string]bool{}
 	for _, tool := range provider.mcpTools() {

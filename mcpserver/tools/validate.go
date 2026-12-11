@@ -41,3 +41,14 @@ func optionalID(field, id string) error {
 	}
 	return requireID(field, id)
 }
+
+// optionalIDs validates an optional slice of Mattermost IDs: an empty or nil
+// slice is valid, and every element present must be a valid ID.
+func optionalIDs(field string, ids []string) error {
+	for _, id := range ids {
+		if err := requireID(field, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}

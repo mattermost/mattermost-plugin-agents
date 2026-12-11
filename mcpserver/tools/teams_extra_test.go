@@ -58,6 +58,24 @@ func TestTeamExtraToolsValidation(t *testing.T) {
 		{"invite_and_channels no channels", func() (string, error) {
 			return provider.toolInviteUsersToTeamAndChannels(mcpCtx, InviteUsersToTeamAndChannelsArgs{TeamID: model.NewId(), Emails: []string{"a@b.com"}})
 		}, "channel_ids cannot be empty"},
+		{"invite_guests bad team", func() (string, error) {
+			return provider.toolInviteGuestsToTeam(mcpCtx, InviteGuestsToTeamArgs{TeamID: "bad", Emails: []string{"g@b.com"}, ChannelIDs: []string{model.NewId()}})
+		}, "must be a valid ID"},
+		{"invite_guests empty emails", func() (string, error) {
+			return provider.toolInviteGuestsToTeam(mcpCtx, InviteGuestsToTeamArgs{TeamID: model.NewId(), ChannelIDs: []string{model.NewId()}})
+		}, "emails cannot be empty"},
+		{"invite_guests blank email", func() (string, error) {
+			return provider.toolInviteGuestsToTeam(mcpCtx, InviteGuestsToTeamArgs{TeamID: model.NewId(), Emails: []string{"  "}, ChannelIDs: []string{model.NewId()}})
+		}, "cannot contain empty addresses"},
+		{"invite_guests empty channels", func() (string, error) {
+			return provider.toolInviteGuestsToTeam(mcpCtx, InviteGuestsToTeamArgs{TeamID: model.NewId(), Emails: []string{"g@b.com"}})
+		}, "channel_ids cannot be empty"},
+		{"archive_team bad id", func() (string, error) {
+			return provider.toolArchiveTeam(mcpCtx, ArchiveTeamArgs{TeamID: "bad"})
+		}, "must be a valid ID"},
+		{"regenerate_team_invite_id bad id", func() (string, error) {
+			return provider.toolRegenerateTeamInviteID(mcpCtx, RegenerateTeamInviteIDArgs{TeamID: "bad"})
+		}, "must be a valid ID"},
 	}
 
 	for _, tt := range tests {
@@ -159,4 +177,119 @@ func TestToolGetDMCommonTeams(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "Common")
 	assert.NotContains(t, out, "OnlyU1")
+}
+
+func TestToolInviteGuestsToTeam(t *testing.T) {
+	teamID := model.NewId()
+	ch1 := model.NewId()
+
+	var got model.GuestsInvite
+	var method string
+	mux := http.NewServeMux()
+	mux.HandleFunc(fmt.Sprintf("/api/v4/teams/%s/invite-guests/email", teamID), func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusOK)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	provider := newTestProvider(t, ts.URL)
+	mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+	out, err := provider.toolInviteGuestsToTeam(mcpCtx, InviteGuestsToTeamArgs{
+		TeamID:     teamID,
+		Emails:     []string{"guest@example.com"},
+		ChannelIDs: []string{ch1},
+		Message:    "Welcome!",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, method)
+	assert.Equal(t, []string{"guest@example.com"}, got.Emails)
+	assert.Equal(t, []string{ch1}, got.Channels)
+	assert.Equal(t, "Welcome!", got.Message)
+	assert.Contains(t, out, "Successfully sent guest invitations")
+}
+
+func TestToolArchiveTeam(t *testing.T) {
+	teamID := model.NewId()
+
+	var method string
+	mux := http.NewServeMux()
+	mux.HandleFunc(fmt.Sprintf("/api/v4/teams/%s", teamID), func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		w.WriteHeader(http.StatusOK)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	provider := newTestProvider(t, ts.URL)
+	mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+	out, err := provider.toolArchiveTeam(mcpCtx, ArchiveTeamArgs{TeamID: teamID})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodDelete, method)
+	assert.Contains(t, out, "Successfully archived team")
+}
+
+func TestToolRegenerateTeamInviteID(t *testing.T) {
+	teamID := model.NewId()
+
+	var method string
+	mux := http.NewServeMux()
+	mux.HandleFunc(fmt.Sprintf("/api/v4/teams/%s/regenerate_invite_id", teamID), func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.Team{Id: teamID, DisplayName: "Engineering", InviteId: "freshinvite999"})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	provider := newTestProvider(t, ts.URL)
+	mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+	out, err := provider.toolRegenerateTeamInviteID(mcpCtx, RegenerateTeamInviteIDArgs{TeamID: teamID})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, method)
+	assert.Contains(t, out, "Engineering")
+	assert.Contains(t, out, teamID)
+	assert.NotContains(t, out, "freshinvite999")
+}
+
+func TestCreateTeamPromotedToProductionAndTeamIconLocalOnly(t *testing.T) {
+	tests := []struct {
+		name         string
+		accessMode   AccessMode
+		wantTeamIcon bool
+	}{
+		{name: "local mode exposes team_icon", accessMode: AccessModeLocal, wantTeamIcon: true},
+		{name: "remote mode hides team_icon", accessMode: AccessModeRemote, wantTeamIcon: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := &MattermostToolProvider{
+				logger:     &testLogger{t: t},
+				accessMode: tt.accessMode,
+				devMode:    false,
+			}
+			var found *MCPTool
+			for _, tool := range provider.mcpTools() {
+				if tool.Name == "create_team" {
+					tCopy := tool
+					found = &tCopy
+					break
+				}
+			}
+			require.NotNil(t, found, "create_team must be registered when devMode is false")
+			assert.False(t, found.ReadOnly)
+			assert.NotContains(t, found.Description, "dev mode")
+			require.NotNil(t, found.Schema)
+			if tt.wantTeamIcon {
+				assert.Contains(t, found.Schema.Properties, "team_icon")
+			} else {
+				assert.NotContains(t, found.Schema.Properties, "team_icon")
+			}
+		})
+	}
 }
