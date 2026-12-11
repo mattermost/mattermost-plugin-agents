@@ -1,6 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {ChannelContextPostsCleared} from './channel_context';
 import {BotsHandler} from './redux';
 import {AVAILABILITY_REFRESH_DEBOUNCE_MS, SetDictationAvailability} from './dictation/availability';
 import {LLMBot} from './bots';
@@ -82,6 +83,7 @@ function makeRegistry(websocketHandlers: WebSocketHandlers, extra: Record<string
         registerWebSocketEventHandler: (event: string, handler: (msg: unknown) => void) => {
             websocketHandlers.set(event, handler);
         },
+        registerReconnectHandler: jest.fn(),
     };
 }
 
@@ -182,6 +184,26 @@ describe('bots cache websocket handlers', () => {
         await flush();
 
         expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({type: BotsHandler}));
+    });
+});
+
+describe('reconnect handling', () => {
+    beforeEach(() => {
+        jest.resetModules();
+    });
+
+    test('registers one reconnect handler that also drops cached agent-context pins', async () => {
+        const {dispatch, registry} = await initializePlugin();
+        const registerReconnectHandler = registry.registerReconnectHandler;
+        await flush();
+        dispatch.mockClear();
+
+        // The host keeps one reconnect handler per plugin, so a second
+        // registration would silently replace the first.
+        expect(registerReconnectHandler).toHaveBeenCalledTimes(1);
+        registerReconnectHandler.mock.calls[0][0]();
+
+        expect(dispatch).toHaveBeenCalledWith({type: ChannelContextPostsCleared});
     });
 });
 

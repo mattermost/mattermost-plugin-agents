@@ -47,7 +47,10 @@ const (
 	AuditEventDeleteCustomPrompt = "deleteCustomPrompt"
 
 	// Channel configuration.
-	AuditEventUpdateChannelAutoReply = "updateChannelAutoReply"
+	AuditEventUpdateChannelAutoReply    = "updateChannelAutoReply"
+	AuditEventUpdateChannelInstructions = "updateChannelInstructions"
+	AuditEventPinChannelContextPost     = "pinChannelContextPost"
+	AuditEventUnpinChannelContextPost   = "unpinChannelContextPost"
 
 	// Conversation management by its owner.
 	AuditEventRenameConversation  = "renameConversation"
@@ -137,7 +140,10 @@ func buildAuditEventRegistry(a *API) map[string]string {
 		handlerFuncName(a.handleDeleteCustomPrompt): AuditEventDeleteCustomPrompt,
 
 		// Channel configuration.
-		handlerFuncName(a.handlePutChannelAutoReply): AuditEventUpdateChannelAutoReply,
+		handlerFuncName(a.handlePutChannelAutoReply):     AuditEventUpdateChannelAutoReply,
+		handlerFuncName(a.handlePutChannelInstructions):  AuditEventUpdateChannelInstructions,
+		handlerFuncName(a.handlePinChannelContextPost):   AuditEventPinChannelContextPost,
+		handlerFuncName(a.handleUnpinChannelContextPost): AuditEventUnpinChannelContextPost,
 
 		// Conversation management.
 		handlerFuncName(a.handleRenameConversation):  AuditEventRenameConversation,
