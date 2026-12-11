@@ -25,12 +25,12 @@ type GetTeamMembersArgs struct {
 	ExcludeBots *bool  `json:"exclude_bots,omitempty" jsonschema:"Exclude bot accounts from results (default: true)"`
 }
 
-// CreateTeamArgs represents arguments for the create_team tool (dev mode only)
+// CreateTeamArgs represents arguments for the create_team tool.
 type CreateTeamArgs struct {
 	Name        string `json:"name" jsonschema:"URL name for the team,minLength=1,maxLength=64"`
 	DisplayName string `json:"display_name" jsonschema:"Display name for the team,minLength=1,maxLength=64"`
 	Type        string `json:"type" jsonschema:"Team type,enum=O,enum=I"`
-	Description string `json:"description" jsonschema:"Team description,maxLength=255"`
+	Description string `json:"description,omitempty" jsonschema:"Team description,maxLength=255"`
 	TeamIcon    string `json:"team_icon,omitempty" access:"local" jsonschema:"File path or URL to set as team icon (supports .jpeg, .jpg, .png, .gif)"`
 }
 
@@ -52,6 +52,7 @@ func (p *MattermostToolProvider) getTeamTools() []MCPTool {
 	return []MCPTool{
 		mcpReadTool(p, "get_team_info", getTeamInfoDescription, p.toolGetTeamInfo),
 		mcpReadTool(p, "get_team_members", getTeamMembersDescription, p.toolGetTeamMembers),
+		mcpTool(p, "create_team", createTeamDescription, p.toolCreateTeam),
 		mcpTool(p, "add_team_member", "Add a user to a team (team membership). Parameters: user_id (required), team_id (required). Returns confirmation message.", p.toolAddTeamMember),
 		mcpReadTool(p, "get_team_member", getTeamMemberDescription, p.toolGetTeamMember),
 		mcpReadTool(p, "get_team_stats", getTeamStatsDescription, p.toolGetTeamStats),
@@ -65,15 +66,11 @@ func (p *MattermostToolProvider) getTeamTools() []MCPTool {
 		mcpTool(p, "add_team_members", addTeamMembersDescription, p.toolAddTeamMembers),
 		mcpTool(p, "remove_team_member", removeTeamMemberDescription, p.toolRemoveTeamMember),
 		mcpTool(p, "update_team", updateTeamDescription, p.toolUpdateTeam),
+		mcpTool(p, "archive_team", archiveTeamDescription, p.toolArchiveTeam),
+		mcpTool(p, "regenerate_team_invite_id", regenerateTeamInviteIDDescription, p.toolRegenerateTeamInviteID),
 		mcpTool(p, "invite_users_to_team", inviteUsersToTeamDescription, p.toolInviteUsersToTeam),
 		mcpTool(p, "invite_users_to_team_and_channels", inviteUsersToTeamAndChannelsDescription, p.toolInviteUsersToTeamAndChannels),
-	}
-}
-
-// getDevTeamTools returns development team-related tools for MCP
-func (p *MattermostToolProvider) getDevTeamTools() []MCPTool {
-	return []MCPTool{
-		mcpTool(p, "create_team", "Create a new team (dev mode only)", p.toolCreateTeam),
+		mcpTool(p, "invite_guests_to_team", inviteGuestsToTeamDescription, p.toolInviteGuestsToTeam),
 	}
 }
 
@@ -445,7 +442,26 @@ type InviteUsersToTeamAndChannelsArgs struct {
 	Message    string   `json:"message,omitempty" jsonschema:"Optional custom invite message"`
 }
 
+// InviteGuestsToTeamArgs represents arguments for the invite_guests_to_team tool.
+type InviteGuestsToTeamArgs struct {
+	TeamID     string   `json:"team_id" jsonschema:"Team ID to invite guests to,minLength=26,maxLength=26"`
+	Emails     []string `json:"emails" jsonschema:"Guest email addresses to invite"`
+	ChannelIDs []string `json:"channel_ids" jsonschema:"Channel IDs the invited guests will join"`
+	Message    string   `json:"message,omitempty" jsonschema:"Optional custom invite message"`
+}
+
+// ArchiveTeamArgs represents arguments for the archive_team tool.
+type ArchiveTeamArgs struct {
+	TeamID string `json:"team_id" jsonschema:"Team ID to archive,minLength=26,maxLength=26"`
+}
+
+// RegenerateTeamInviteIDArgs represents arguments for the regenerate_team_invite_id tool.
+type RegenerateTeamInviteIDArgs struct {
+	TeamID string `json:"team_id" jsonschema:"Team ID whose invite token to regenerate,minLength=26,maxLength=26"`
+}
+
 const (
+	createTeamDescription                   = "Create a new Mattermost team (open or invite-only)."
 	getTeamMemberDescription                = "Get a user's team membership record (roles). Parameters: team_id (required), user_id (optional, defaults to you)."
 	getTeamStatsDescription                 = "Get a team's member counts (total and active). Parameters: team_id (required)."
 	getUserTeamsDescription                 = "Get the teams a user belongs to. Parameters: user_id (optional, defaults to you)."
@@ -458,8 +474,11 @@ const (
 	addTeamMembersDescription               = "Add several users to a team (bulk). Parameters: team_id (required), user_ids (required list)."
 	removeTeamMemberDescription             = "Remove a user from a team. Parameters: team_id (required), user_id (required)."
 	updateTeamDescription                   = "Update team fields (display name, description, open-invite setting). Parameters: team_id (required), plus any of display_name, description, allow_open_invite."
+	archiveTeamDescription                  = "Archive (soft-delete) a team."
+	regenerateTeamInviteIDDescription       = "Regenerate a team's invite link token, invalidating the previous invite link."
 	inviteUsersToTeamDescription            = "Email-invite users to a team. Parameters: team_id (required), emails (required list)."
 	inviteUsersToTeamAndChannelsDescription = "Email-invite users to a team and specific channels. Parameters: team_id (required), emails (required list), channel_ids (required list), message (optional)."
+	inviteGuestsToTeamDescription           = "Invite external guest users by email to a team and specific channels."
 )
 
 // toolGetTeamMember implements the get_team_member tool.
@@ -730,6 +749,57 @@ func (p *MattermostToolProvider) toolInviteUsersToTeamAndChannels(mcpContext *MC
 		return "", fmt.Errorf("error inviting users to team and channels: %w", err)
 	}
 	return formatInviteResults(invites), nil
+}
+
+// toolInviteGuestsToTeam implements the invite_guests_to_team tool.
+func (p *MattermostToolProvider) toolInviteGuestsToTeam(mcpContext *MCPToolContext, args InviteGuestsToTeamArgs) (string, error) {
+	if err := requireID("team_id", args.TeamID); err != nil {
+		return "", err
+	}
+	if len(args.Emails) == 0 {
+		return "", fmt.Errorf("emails cannot be empty")
+	}
+	cleanedEmails := make([]string, 0, len(args.Emails))
+	for _, email := range args.Emails {
+		trimmed := strings.TrimSpace(email)
+		if trimmed == "" {
+			return "", fmt.Errorf("emails cannot contain empty addresses")
+		}
+		cleanedEmails = append(cleanedEmails, trimmed)
+	}
+	if err := requireIDs("channel_ids", args.ChannelIDs); err != nil {
+		return "", err
+	}
+
+	if _, err := mcpContext.Client.InviteGuestsToTeam(mcpContext.Ctx, args.TeamID, cleanedEmails, args.ChannelIDs, args.Message); err != nil {
+		return "", fmt.Errorf("error inviting guests to team: %w", err)
+	}
+	return fmt.Sprintf("Successfully sent guest invitations to %d email(s) for team %s", len(cleanedEmails), args.TeamID), nil
+}
+
+// toolArchiveTeam implements the archive_team tool.
+func (p *MattermostToolProvider) toolArchiveTeam(mcpContext *MCPToolContext, args ArchiveTeamArgs) (string, error) {
+	if err := requireID("team_id", args.TeamID); err != nil {
+		return "", err
+	}
+	if _, err := mcpContext.Client.SoftDeleteTeam(mcpContext.Ctx, args.TeamID); err != nil {
+		return "", fmt.Errorf("error archiving team: %w", err)
+	}
+	return fmt.Sprintf("Successfully archived team %s", args.TeamID), nil
+}
+
+// toolRegenerateTeamInviteID implements the regenerate_team_invite_id tool.
+func (p *MattermostToolProvider) toolRegenerateTeamInviteID(mcpContext *MCPToolContext, args RegenerateTeamInviteIDArgs) (string, error) {
+	if err := requireID("team_id", args.TeamID); err != nil {
+		return "", err
+	}
+	team, _, err := mcpContext.Client.RegenerateTeamInviteId(mcpContext.Ctx, args.TeamID)
+	if err != nil {
+		return "", fmt.Errorf("error regenerating team invite ID: %w", err)
+	}
+	var result strings.Builder
+	format.WriteTeamInviteID(&result, team)
+	return result.String(), nil
 }
 
 // formatTeamList renders a slice of teams.
