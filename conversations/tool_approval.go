@@ -259,7 +259,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	if err != nil {
 		return err
 	}
-	llmContext.ResponsePostID = post.Id
+	llmContext.SetConversationRun(convID, post.Id)
 	// Approved tools run below, before this returns; the follow-up builds its
 	// own context and session.
 	defer llmContext.ReleaseScopedSession()
@@ -860,7 +860,7 @@ func (c *Conversations) streamToolFollowUp(
 	if err != nil {
 		return err
 	}
-	llmContext.ResponsePostID = post.Id
+	llmContext.SetConversationRun(conv.ID, post.Id)
 	scopedHandedOff := false
 	defer func() {
 		if !scopedHandedOff {

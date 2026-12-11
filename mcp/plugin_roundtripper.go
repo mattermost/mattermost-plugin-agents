@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -82,18 +83,63 @@ func (p *PluginHTTPRoundTripper) RoundTrip(req *http.Request) (*http.Response, e
 	}
 }
 
+// pluginCallHeaders are the headers that carry identity on calls to plugin MCP
+// servers. pluginCallTransport removes every one of them from each request
+// before setting its own, so only values derived from server-side state reach
+// the source plugin, whatever the request carried before.
+var pluginCallHeaders = []string{
+	pluginmcp.UserIDHeader,
+	pluginmcp.CallSourceHeader,
+	pluginmcp.AgentBotIDHeader,
+	pluginmcp.ConversationIDHeader,
+	pluginmcp.PostIDHeader,
+}
+
+// pluginCallTransport sets the identity headers on requests to a plugin MCP
+// server. The agent identity headers are sent only on agent-source
+// connections, and only when the request context carries an identity derived
+// for the connection's user (see withAgentIdentity).
+type pluginCallTransport struct {
+	base   http.RoundTripper
+	userID string
+	source string
+}
+
+func (t *pluginCallTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	for _, header := range pluginCallHeaders {
+		r.Header.Del(header)
+	}
+	if t.userID != "" {
+		r.Header.Set(pluginmcp.UserIDHeader, t.userID)
+	}
+	if t.source != "" {
+		r.Header.Set(pluginmcp.CallSourceHeader, t.source)
+	}
+	if t.source == pluginmcp.CallSourceAgent {
+		if identity := agentIdentityFor(r.Context(), t.userID); identity.botUserID != "" {
+			r.Header.Set(pluginmcp.AgentBotIDHeader, identity.botUserID)
+			if identity.conversationID != "" {
+				r.Header.Set(pluginmcp.ConversationIDHeader, identity.conversationID)
+			}
+			if identity.postID != "" {
+				r.Header.Set(pluginmcp.PostIDHeader, identity.postID)
+			}
+		}
+	}
+	return t.base.RoundTrip(r)
+}
+
 // PluginServerHTTPClient builds the HTTP client used to reach a
 // plugin-registered MCP server through base (typically a
 // PluginHTTPRoundTripper). When userID is non-empty, it is propagated on every
-// request via the X-Mattermost-UserID header.
-func PluginServerHTTPClient(base http.RoundTripper, userID string) *http.Client {
-	transport := base
-	if userID != "" {
-		transport = &headerTransport{
-			base:    base,
-			headers: map[string]string{MMUserIDHeader: userID},
-		}
-	}
+// request via the X-Mattermost-UserID header. source is
+// pluginmcp.CallSourceAgent for connections agents use,
+// pluginmcp.CallSourceExternal for the external MCP endpoint, or "" for
+// connections that serve neither, such as probes. Only agent connections
+// forward the agent identity attached by withAgentIdentity.
+func PluginServerHTTPClient(base http.RoundTripper, userID, source string) *http.Client {
+	transport := &pluginCallTransport{base: base, userID: userID, source: source}
 	return &http.Client{Transport: transport} //nolint:httpclienttimeout // MCP sessions hold long-lived streams; PluginHTTPRoundTripper bounds each request by its context
 }
 

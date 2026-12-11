@@ -441,7 +441,7 @@ func (c *Conversations) regenerateViaConversation(ctx stdcontext.Context, policy
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	llmContext.ResponsePostID = post.Id
+	llmContext.SetConversationRun(conv.ID, post.Id)
 	scopedHandedOff := false
 	defer func() {
 		if !scopedHandedOff {

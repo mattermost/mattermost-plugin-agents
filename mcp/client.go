@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -88,6 +90,7 @@ type Client struct {
 	sessionID      string                // session ID for embedded server reconnection
 	connCtx        context.Context       // embedded connection context, reused on reconnection
 	serviceAccount bool                  // auth via static ServiceAccountHeaders; remotes only, oauthManager nil
+	pluginServer   bool                  // plugin-registered server reached over PluginHTTP; tool calls forward the agent identity
 }
 
 // clientParams bundles the dependencies for a remote MCP client connection.
@@ -531,7 +534,7 @@ func NewPluginClient(ctx context.Context, userID string, cfg PluginServerConfig,
 	}
 
 	originKey := pluginServerOriginKey(cfg.PluginID)
-	httpClient := PluginServerHTTPClient(NewPluginHTTPRoundTripper(cfg.PluginID, cfg.Path, sourcePluginAPI), userID)
+	httpClient := PluginServerHTTPClient(NewPluginHTTPRoundTripper(cfg.PluginID, cfg.Path, sourcePluginAPI), userID, pluginmcp.CallSourceAgent)
 
 	pluginCfg := ServerConfig{
 		Name:    cfg.Name,
@@ -540,11 +543,12 @@ func NewPluginClient(ctx context.Context, userID string, cfg PluginServerConfig,
 	}
 
 	client := &Client{
-		config:     pluginCfg,
-		tools:      make(map[string]*mcp.Tool),
-		userID:     userID,
-		log:        log,
-		httpClient: httpClient,
+		config:       pluginCfg,
+		tools:        make(map[string]*mcp.Tool),
+		userID:       userID,
+		log:          log,
+		httpClient:   httpClient,
+		pluginServer: true,
 	}
 
 	session, err := ConnectPluginServer(ctx, "mattermost-agents-plugin-bridge", cfg.Path, httpClient)
@@ -720,12 +724,20 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 // Every tool call, whether auto-run or run after approval, passes through here,
 // so a failure is recorded once on the span and in the log.
 func (c *Client) CallToolWithMetadata(ctx context.Context, toolName string, args map[string]any, metadata map[string]any) (string, error) {
-	ctx, span := telemetry.Tracer().Start(ctx, "mcp call tool",
-		trace.WithAttributes(
-			telemetry.MCPTool.String(toolName),
-			telemetry.MCPServer.String(c.config.Name),
-		),
-	)
+	attrs := []attribute.KeyValue{
+		telemetry.MCPTool.String(toolName),
+		telemetry.MCPServer.String(c.config.Name),
+	}
+	if c.pluginServer {
+		// Record whether the call names its agent run, never the IDs.
+		identity := agentIdentityFor(ctx, c.userID)
+		attrs = append(attrs,
+			telemetry.MCPIdentityBot.Bool(identity.botUserID != ""),
+			telemetry.MCPIdentityConversation.Bool(identity.conversationID != ""),
+			telemetry.MCPIdentityPost.Bool(identity.postID != ""),
+		)
+	}
+	ctx, span := telemetry.Tracer().Start(ctx, "mcp call tool", trace.WithAttributes(attrs...))
 	defer span.End()
 
 	text, err := c.callTool(ctx, toolName, args, metadata)

@@ -195,6 +195,9 @@ func (c *Channels) AnalyzeChannelWithRequest(
 	}
 	completionRequest.OperationSubType = operationSubType
 
+	// The analysis post is created from the returned stream, after the
+	// tools run, so tools see only the conversation.
+	context.ConversationID = convResult.ConversationID
 	stream, _, err := c.runAnalysis(ctx, *completionRequest, convResult.ConversationID, "")
 	if err != nil {
 		return nil, err
@@ -222,6 +225,8 @@ func (c *Channels) RegenerateAnalysis(
 	if err := bindChannelTools(context, channelID); err != nil {
 		return nil, nil, err
 	}
+	// The regenerated analysis streams into the existing post.
+	context.SetConversationRun(conv.ID, postID)
 
 	completionRequest, err := c.convSvc.BuildRegenerateRequest(conv, context, postID, conversation.BuildOptions{SessionID: sessionID})
 	if err != nil {
