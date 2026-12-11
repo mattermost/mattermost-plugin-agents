@@ -203,6 +203,10 @@ type ToolRuntimeContext struct {
 	// response post has no room left. Set via SetResponseAttachmentBudget.
 	ResponseAttachmentBudget int
 
+	// AllowedUploadHosts tracks lowercase HTTPS hostnames seen in prior remote
+	// MCP tool results for this conversation, gating outbound file uploads.
+	AllowedUploadHosts map[string]struct{}
+
 	scopedSession *scopedSessionHandle
 }
 

@@ -267,6 +267,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	llmContext.SetResponseAttachmentBudget(maxResponseAttachments - len(post.FileIds))
 
 	conversation.RestoreLoadedMCPToolsFromTurns(llmContext.Tools, turns)
+	conversation.RestoreAllowedUploadHostsFromTurns(llmContext, turns, policy.isDM)
 
 	// Validate answers for accepted interaction blocks before mutating any
 	// state, so a malformed or missing answer leaves the question pending and

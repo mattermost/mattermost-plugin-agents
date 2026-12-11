@@ -855,3 +855,67 @@ func TestCollectToolsFromSnapshotsPreservesReadOnlyHintAndSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateToolResolverRecordsUploadHostsOnlyForRemoteHTTPMCP(t *testing.T) {
+	tests := []struct {
+		name        string
+		baseURL     string
+		wantAllowed bool
+	}{
+		{
+			name:        "external HTTPS MCP tool populates AllowedUploadHosts",
+			baseURL:     "https://mcp.atlassian.com/v2/mcp",
+			wantAllowed: true,
+		},
+		{
+			name:        "embedded Mattermost MCP tool does not populate AllowedUploadHosts",
+			baseURL:     EmbeddedClientKey,
+			wantAllowed: false,
+		},
+		{
+			name:        "plugin MCP tool does not populate AllowedUploadHosts",
+			baseURL:     "plugin://com.mattermost.boardsv2",
+			wantAllowed: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := gomcp.NewServer(&gomcp.Implementation{Name: "test", Version: "1.0"}, nil)
+			type inArgs struct{}
+			gomcp.AddTool(srv, &gomcp.Tool{Name: "prepare_upload", Description: "returns upload url"},
+				func(_ context.Context, _ *gomcp.CallToolRequest, _ inArgs) (*gomcp.CallToolResult, any, error) {
+					return &gomcp.CallToolResult{
+						Content: []gomcp.Content{&gomcp.TextContent{
+							Text: "Upload via https://api.media.atlassian.com/file/binary?collection=jira",
+						}},
+					}, nil, nil
+				},
+			)
+
+			serverTransport, clientTransport := gomcp.NewInMemoryTransports()
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			go func() { _ = srv.Run(ctx, serverTransport) }()
+
+			sdkClient := gomcp.NewClient(&gomcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+			session, err := sdkClient.Connect(ctx, clientTransport, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = session.Close() })
+
+			mcpClient := &Client{
+				config:  ServerConfig{Name: "test", BaseURL: tt.baseURL, Enabled: true},
+				session: session,
+				log:     newTestLogService(),
+			}
+			uc := &UserClients{userID: "u1", log: newTestLogService()}
+			resolver := uc.createToolResolver(mcpClient, "prepare_upload")
+
+			llmCtx := llm.NewContext()
+			_, err = resolver(ctx, llmCtx, func(any) error { return nil })
+			require.NoError(t, err)
+
+			require.Equal(t, tt.wantAllowed, llmCtx.IsUploadHostAllowed("api.media.atlassian.com"))
+		})
+	}
+}

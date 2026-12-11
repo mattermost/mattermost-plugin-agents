@@ -825,6 +825,7 @@ func AssembleRequest(
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
+		RestoreAllowedUploadHostsFromTurns(context, turns, firstBuildOptions(opts).AllowUnsharedToolContent)
 	}
 
 	buildOpts := firstBuildOptions(opts)
@@ -1313,6 +1314,7 @@ func (s *Service) BuildChannelMentionRequest(
 
 	if context != nil {
 		RestoreLoadedMCPToolsFromTurns(context.Tools, turns)
+		RestoreAllowedUploadHostsFromTurns(context, turns, firstBuildOptions(opts).AllowUnsharedToolContent)
 	}
 
 	buildOpts := firstBuildOptions(opts)

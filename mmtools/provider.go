@@ -4,6 +4,8 @@
 package mmtools
 
 import (
+	"net/http"
+
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -18,10 +20,12 @@ type ToolProvider interface {
 
 // MMToolProvider implements ToolProvider with all built-in Mattermost tools
 type MMToolProvider struct {
-	pluginAPI     mmapi.Client
-	webSearch     WebSearchService
-	htmlArtifacts func() bool
-	scheduleWake  ScheduleWake
+	pluginAPI         mmapi.Client
+	webSearch         WebSearchService
+	htmlArtifacts     func() bool
+	scheduleWake      ScheduleWake
+	uploadHTTPClient  *http.Client
+	allowRemoteUpload func() bool
 }
 
 // NewMMToolProvider creates a new tool provider. htmlArtifacts reports
@@ -39,6 +43,14 @@ func NewMMToolProvider(pluginAPI mmapi.Client, webSearch WebSearchService, htmlA
 // Called after conversations are wired because the wake handler resumes them.
 func (p *MMToolProvider) SetScheduleWake(schedule ScheduleWake) {
 	p.scheduleWake = schedule
+}
+
+// SetUploadHTTPClient installs the SSRF-hardened HTTP client and Remote MCP
+// license predicate used by UploadFileToURL. Nil keeps the tool out of the
+// catalog and fails closed.
+func (p *MMToolProvider) SetUploadHTTPClient(client *http.Client, allowRemoteMCP func() bool) {
+	p.uploadHTTPClient = client
+	p.allowRemoteUpload = allowRemoteMCP
 }
 
 // GetTools returns all available tools. Tool execution is restricted at runtime via
@@ -70,6 +82,11 @@ func (p *MMToolProvider) GetTools(bot *bots.Bot, llmContext *llm.Context) []llm.
 
 	if llmContext != nil && llmContext.ToolCatalog.InteractiveUserPresent {
 		builtInTools = append(builtInTools, NewAskUserQuestionTool())
+		// Scoped channel turns run built-in tools without asking, but every upload needs approval.
+		scoped := llmContext.ToolCatalog.ScopedTurn != nil || llmContext.ToolCatalog.ScopedPreview
+		if !scoped && p.pluginAPI != nil && p.uploadHTTPClient != nil && p.allowRemoteUpload != nil && p.allowRemoteUpload() && llmContext.RequestingUser != nil {
+			builtInTools = append(builtInTools, NewUploadFileToURLTool(p.pluginAPI, p.uploadHTTPClient, p.allowRemoteUpload))
+		}
 	}
 
 	// Same catalog gate as CreateFile: every flow that streams a response post

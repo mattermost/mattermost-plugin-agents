@@ -43,6 +43,7 @@ Some tools have no policy:
 - `search_tools` and `load_tool`, the dynamic loading helpers, always run without approval.
 - The built-in `CreateFile` tool always runs without approval, because it only attaches a file to the agent's own reply. `wait_for_async_work`, which schedules the agent's own follow-up, does too.
 - `AskUserQuestion` always waits for the user's answer.
+- The built-in `UploadFileToURL` tool always asks before sending a Mattermost file (up to 100 MiB) to an external HTTPS host. Only HTTPS hosts returned by a previous remote MCP tool call in the same conversation are permitted, redirects are not followed, and the user's session file-download policy and channel read access are enforced. It requires an Enterprise license with Remote MCP enabled and is unavailable on scoped channel turns.
 - The built-in web search tool (Brave or SearXNG) always asks. Native provider web search runs inside the provider, so it has no approval card.
 
 ### Choose a policy

@@ -129,6 +129,9 @@ func SuggestedToolPolicy(serverBaseURL, toolName string, readOnlyHint, policiesL
 // origins. Unknown or disabled origins never auto-execute. Tools without a
 // stored policy get DefaultToolPolicy (or the plugin's declared default).
 func LookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool) {
+	if serverBaseURL == "" {
+		return ToolPolicyAsk, false
+	}
 	if serverBaseURL == EmbeddedClientKey {
 		// Backfill the vetted seed for embedded tools the admin hasn't stored a
 		// config for, so tools added after an install first saved its configs

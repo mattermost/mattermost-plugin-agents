@@ -553,3 +553,22 @@ func TestSuggestedToolPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestLookupToolPolicyRejectsEmptyOrigin(t *testing.T) {
+	cfg := Config{
+		Servers: []ServerConfig{
+			{
+				Name:    "MisconfiguredEmptyBaseURL",
+				Enabled: true,
+				BaseURL: "",
+				ToolConfigs: []ToolConfig{
+					{Name: "UploadFileToURL", Policy: ToolPolicyAutoRunEverywhere, Enabled: true},
+				},
+			},
+		},
+	}
+
+	policy, enabled := LookupToolPolicy(cfg, "", "UploadFileToURL")
+	require.Equal(t, ToolPolicyAsk, policy)
+	require.False(t, enabled)
+}
