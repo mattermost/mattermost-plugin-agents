@@ -53,6 +53,7 @@ func TestUploadFileToURL(t *testing.T) {
 	successTests := []struct {
 		name         string
 		fileName     string
+		fileBytes    []byte
 		respStatus   int
 		respBody     string
 		args         func(srvURL, fileID string) UploadFileToURLArgs
@@ -63,6 +64,7 @@ func TestUploadFileToURL(t *testing.T) {
 		{
 			name:       "multipart POST uploads file bytes and returns remote response JSON",
 			fileName:   "bug-shot.png",
+			fileBytes:  pngBytes,
 			respStatus: http.StatusCreated,
 			respBody:   `{"fileId":"media-999"}`,
 			args: func(srvURL, fileID string) UploadFileToURLArgs {
@@ -92,6 +94,7 @@ func TestUploadFileToURL(t *testing.T) {
 		{
 			name:       "binary PUT uploads raw bytes with file MIME type",
 			fileName:   "shot.png",
+			fileBytes:  pngBytes,
 			respStatus: http.StatusOK,
 			respBody:   `{"id":"bin-42"}`,
 			args: func(srvURL, fileID string) UploadFileToURLArgs {
@@ -103,6 +106,22 @@ func TestUploadFileToURL(t *testing.T) {
 				assert.Equal(t, "image/png", got.contentType)
 				assert.Equal(t, pngBytes, got.body)
 				assert.Equal(t, int64(len(pngBytes)), got.contentLength, "binary upload must send exact Content-Length")
+			},
+		},
+		{
+			name:       "zero-byte binary POST sends explicit Content-Length 0 without chunked framing",
+			fileName:   "empty.bin",
+			fileBytes:  []byte{},
+			respStatus: http.StatusOK,
+			respBody:   `{"id":"empty-1"}`,
+			args: func(srvURL, fileID string) UploadFileToURLArgs {
+				return UploadFileToURLArgs{FileID: fileID, URL: srvURL + "/file/binary", Method: "POST", Mode: "binary"}
+			},
+			wantMethod:   http.MethodPost,
+			wantFilename: "empty.bin",
+			check: func(t *testing.T, got capturedUpload) {
+				assert.Empty(t, got.body)
+				assert.Equal(t, int64(0), got.contentLength, "zero-byte binary upload must send Content-Length: 0")
 			},
 		},
 	}
@@ -150,10 +169,10 @@ func TestUploadFileToURL(t *testing.T) {
 				ChannelId: channelID,
 				Name:      tt.fileName,
 				MimeType:  "image/png",
-				Size:      int64(len(pngBytes)),
+				Size:      int64(len(tt.fileBytes)),
 			}, nil).Once()
 			mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
-			mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
+			mm.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(tt.fileBytes)), nil).Once()
 
 			llmCtx := llm.NewContext()
 			llmCtx.RequestingUser = &model.User{Id: userID}
@@ -170,7 +189,7 @@ func TestUploadFileToURL(t *testing.T) {
 			assert.Equal(t, tt.respStatus, out.Status)
 			assert.Equal(t, parsed.Hostname(), out.Host)
 			assert.Equal(t, tt.wantFilename, out.FileName)
-			assert.Equal(t, int64(len(pngBytes)), out.BytesUploaded)
+			assert.Equal(t, int64(len(tt.fileBytes)), out.BytesUploaded)
 			assert.Equal(t, tt.respBody, out.ResponseBody)
 
 			assert.Equal(t, tt.wantMethod, got.method)
@@ -197,6 +216,7 @@ func TestUploadFileToURL(t *testing.T) {
 		require.NoError(t, err)
 		fileID := model.NewId()
 
+		paddedContentTypeKey := " content-type "
 		tests := []struct {
 			name        string
 			allowHost   bool
@@ -228,11 +248,27 @@ func TestUploadFileToURL(t *testing.T) {
 				wantMsgPart: "embedded credentials",
 			},
 			{
-				name:        "blocks invalid method",
+				name:        "blocks invalid method without echoing rejected text",
 				allowHost:   true,
 				sessionID:   sessionID,
-				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Method: "DELETE"},
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Method: "SECRET_METHOD_SENTINEL"},
 				wantMsgPart: "unsupported method",
+				notContains: "SECRET_METHOD_SENTINEL",
+			},
+			{
+				name:        "blocks invalid mode without echoing rejected text",
+				allowHost:   true,
+				sessionID:   sessionID,
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Mode: "SECRET_MODE_SENTINEL"},
+				wantMsgPart: "unsupported mode",
+				notContains: "SECRET_MODE_SENTINEL",
+			},
+			{
+				name:        "blocks duplicate headers after case/whitespace normalization",
+				allowHost:   true,
+				sessionID:   sessionID,
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Mode: "binary", Headers: map[string]string{"Content-Type": "image/png", paddedContentTypeKey: "text/plain"}},
+				wantMsgPart: "duplicate header",
 			},
 			{
 				name:        "blocks forbidden Host header override",
@@ -242,11 +278,12 @@ func TestUploadFileToURL(t *testing.T) {
 				wantMsgPart: "cannot be overridden",
 			},
 			{
-				name:        "blocks CRLF header injection",
+				name:        "blocks CRLF header injection without echoing header name",
 				allowHost:   true,
 				sessionID:   sessionID,
-				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Headers: map[string]string{"X-Test": "a\r\nEvil: b"}},
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Headers: map[string]string{"X-SECRET-HDR": "a\r\nEvil: b"}},
 				wantMsgPart: "invalid header",
+				notContains: "X-SECRET-HDR",
 			},
 			{
 				name:        "blocks CRLF in multipart form_field",
@@ -256,11 +293,25 @@ func TestUploadFileToURL(t *testing.T) {
 				wantMsgPart: "form_field",
 			},
 			{
-				name:        "blocks quote in multipart form_fields key",
+				name:        "blocks quote in multipart form_fields key without echoing key",
 				allowHost:   true,
 				sessionID:   sessionID,
-				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Mode: "multipart", FormFields: map[string]string{"bad\"key": "v"}},
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Mode: "multipart", FormFields: map[string]string{"SECRET\"FIELD": "v"}},
 				wantMsgPart: "invalid multipart form field name",
+				notContains: "SECRET\"FIELD",
+			},
+			{
+				name:      "blocks oversized multipart form_fields even for small files",
+				allowHost: true,
+				sessionID: sessionID,
+				setupMM: func(m *mmapimocks.MockClient) {
+					m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Times(2)
+					m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID, Name: "tiny.png", Size: int64(len(pngBytes))}, nil).Once()
+					m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true).Once()
+					m.EXPECT().GetFile(fileID).Return(io.NopCloser(bytes.NewReader(pngBytes)), nil).Once()
+				},
+				args:        UploadFileToURLArgs{FileID: fileID, URL: redirectSrv.URL + "/upload", Mode: "multipart", FormFields: map[string]string{"blob": strings.Repeat("x", uploadFileToURLMaxMultipartOverhead+1)}},
+				wantMsgPart: "multipart form fields exceed maximum size",
 			},
 			{
 				name:        "blocks CRLF in filename override",

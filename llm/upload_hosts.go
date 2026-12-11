@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
 	"regexp"
@@ -36,7 +35,7 @@ func ParseStrictUploadArguments(raw json.RawMessage) (map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, fmt.Errorf("invalid JSON arguments: %w", err)
+		return nil, errors.New("invalid JSON arguments")
 	}
 	delim, ok := tok.(json.Delim)
 	if !ok || delim != '{' {
@@ -48,7 +47,7 @@ func ParseStrictUploadArguments(raw json.RawMessage) (map[string]json.RawMessage
 	for dec.More() {
 		keyTok, keyErr := dec.Token()
 		if keyErr != nil {
-			return nil, fmt.Errorf("invalid argument key: %w", keyErr)
+			return nil, errors.New("invalid argument key")
 		}
 		key, ok := keyTok.(string)
 		if !ok {
@@ -56,15 +55,15 @@ func ParseStrictUploadArguments(raw json.RawMessage) (map[string]json.RawMessage
 		}
 		folded := strings.ToLower(key)
 		if _, dup := seenFolded[folded]; dup {
-			return nil, fmt.Errorf("duplicate argument key %q", key)
+			return nil, errors.New("duplicate argument key")
 		}
 		seenFolded[folded] = struct{}{}
 		if _, allowed := allowedUploadArgKeys[key]; !allowed {
-			return nil, fmt.Errorf("unsupported argument key %q", key)
+			return nil, errors.New("unsupported argument key")
 		}
 		var val json.RawMessage
 		if valErr := dec.Decode(&val); valErr != nil {
-			return nil, fmt.Errorf("invalid value for %q: %w", key, valErr)
+			return nil, errors.New("invalid argument value")
 		}
 		fields[key] = val
 	}
@@ -79,7 +78,7 @@ func ParseStrictUploadArguments(raw json.RawMessage) (map[string]json.RawMessage
 	return fields, nil
 }
 
-var httpsURLPattern = regexp.MustCompile(`https://[^\s"'` + "`" + `<>()\[\]{}|\\^]+`)
+var httpsURLPattern = regexp.MustCompile(`(?i)https://[^\s"'` + "`" + `<>()\[\]{}|\\^]+`)
 
 func normalizeUploadHost(host string) string {
 	h := strings.TrimSpace(strings.ToLower(host))

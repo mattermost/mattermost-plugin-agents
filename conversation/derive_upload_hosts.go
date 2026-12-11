@@ -22,6 +22,16 @@ func isExternalHTTPRemoteOrigin(serverOrigin string) bool {
 	return strings.HasPrefix(normalized, "https://") || strings.HasPrefix(normalized, "http://")
 }
 
+func turnRunID(turn store.Turn) string {
+	if turn.RunPostID != nil && *turn.RunPostID != "" {
+		return *turn.RunPostID
+	}
+	if turn.PostID != nil && *turn.PostID != "" {
+		return *turn.PostID
+	}
+	return ""
+}
+
 // DeriveAllowedUploadHosts returns the deduplicated HTTPS hostnames that
 // appeared in successful tool results from external remote MCP servers in the
 // conversation history. Embedded Mattermost tool results (e.g. read_channel)
@@ -34,6 +44,7 @@ func DeriveAllowedUploadHosts(turns []store.Turn, includeUnshared bool) []string
 	}
 
 	var prevRemoteToolUseIDs map[string]struct{}
+	remoteToolUseByRun := make(map[string]map[string]struct{})
 	seen := make(map[string]struct{})
 	var hosts []string
 
@@ -44,10 +55,11 @@ func DeriveAllowedUploadHosts(turns []store.Turn, includeUnshared bool) []string
 			continue
 		}
 
-		// Match tool_result blocks only against the immediately preceding
-		// assistant turn's remote tool_use IDs so a provider that reuses
-		// tool-call IDs across turns cannot promote a later embedded tool's
-		// result into a remote MCP result.
+		// Match tool_result blocks to their issuing assistant turn (scoped by
+		// RunPostID/PostID when present, falling back to the immediately
+		// preceding assistant turn) so out-of-order approvals still restore
+		// hosts while a reused tool-call ID in a later embedded turn cannot
+		// promote an embedded result into a remote MCP result.
 		var turnRemoteToolUseIDs map[string]struct{}
 		for _, block := range blocks {
 			if block.Type == BlockTypeToolUse && block.ID != "" && isExternalHTTPRemoteOrigin(block.ServerOrigin) {
@@ -58,6 +70,11 @@ func DeriveAllowedUploadHosts(turns []store.Turn, includeUnshared bool) []string
 			}
 		}
 
+		runID := turnRunID(turn)
+		if turn.Role == "assistant" && runID != "" {
+			remoteToolUseByRun[runID] = turnRemoteToolUseIDs
+		}
+
 		for _, block := range blocks {
 			if block.Type != BlockTypeToolResult || block.ToolUseID == "" || block.Status != StatusSuccess {
 				continue
@@ -66,8 +83,13 @@ func DeriveAllowedUploadHosts(turns []store.Turn, includeUnshared bool) []string
 				continue
 			}
 			_, inCurrent := turnRemoteToolUseIDs[block.ToolUseID]
-			_, inPrev := prevRemoteToolUseIDs[block.ToolUseID]
-			if !inCurrent && !inPrev {
+			inIssuing := false
+			if runID != "" {
+				_, inIssuing = remoteToolUseByRun[runID][block.ToolUseID]
+			} else {
+				_, inIssuing = prevRemoteToolUseIDs[block.ToolUseID]
+			}
+			if !inCurrent && !inIssuing {
 				continue
 			}
 			for _, host := range llm.ExtractHTTPSHostsFromText(block.Content) {

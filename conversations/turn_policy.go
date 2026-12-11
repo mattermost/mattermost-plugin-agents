@@ -454,6 +454,11 @@ func (p *turnPolicy) autoExecuteDecision(llmCtx *llm.Context, tc llm.ToolCall, c
 	if isAutoExecuteBuiltIn(lookup.Tool) {
 		return true
 	}
+	// Built-in tools have no MCP server origin and must never fall through to
+	// MCP server policy lookup (which could match a misconfigured empty BaseURL).
+	if lookup.ServerOrigin == "" {
+		return false
+	}
 	policy, enabled := p.c.toolPolicyChecker.GetToolPolicy(lookup.ServerOrigin, lookup.BareName)
 	if !enabled {
 		return false

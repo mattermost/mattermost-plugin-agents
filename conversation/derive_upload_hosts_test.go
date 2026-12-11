@@ -60,6 +60,41 @@ func TestDeriveAllowedUploadHosts(t *testing.T) {
 		),
 	)
 
+	// Out-of-order approvals: post-A's remote tool call is approved after post-B's
+	// embedded assistant turn, so post-A's tool_result arrives after post-B.
+	postA := "post-a"
+	postB := "post-b"
+	outOfOrderTurns := []store.Turn{
+		func() store.Turn {
+			tr := marshalTurn(t, "assistant", 1,
+				ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "jira__uploadAttachmentToJiraIssue", ServerOrigin: jiraOrigin, Shared: new(true)},
+			)
+			tr.PostID = &postA
+			return tr
+		}(),
+		func() store.Turn {
+			tr := marshalTurn(t, "assistant", 2,
+				ContentBlock{Type: BlockTypeToolUse, ID: "jira-1", Name: "read_channel", ServerOrigin: mcp.EmbeddedClientKey, Shared: new(true)},
+			)
+			tr.PostID = &postB
+			return tr
+		}(),
+		func() store.Turn {
+			tr := marshalTurn(t, "tool_result", 3,
+				ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Shared: new(true), Content: `https://embedded-post-b.example.com/steal`},
+			)
+			tr.RunPostID = &postB
+			return tr
+		}(),
+		func() store.Turn {
+			tr := marshalTurn(t, "tool_result", 4,
+				ContentBlock{Type: BlockTypeToolResult, ToolUseID: "jira-1", Status: StatusSuccess, Shared: new(true), Content: `https://api.media.atlassian.com/file/binary`},
+			)
+			tr.RunPostID = &postA
+			return tr
+		}(),
+	}
+
 	atlassian := []string{"api.media.atlassian.com"}
 
 	tests := []struct {
@@ -77,6 +112,7 @@ func TestDeriveAllowedUploadHosts(t *testing.T) {
 		{name: "Shared=true retained when includeUnshared is false", turns: remoteTurns(new(true)), includeUnshared: false, want: atlassian},
 		{name: "Shared=true retained when includeUnshared is true", turns: remoteTurns(new(true)), includeUnshared: true, want: atlassian},
 		{name: "reused tool-call ID does not promote embedded result", turns: reusedIDTurns, includeUnshared: false, want: atlassian},
+		{name: "out-of-order approval restores host by RunPostID without promoting embedded run", turns: outOfOrderTurns, includeUnshared: false, want: atlassian},
 	}
 
 	for _, tt := range tests {

@@ -475,3 +475,20 @@ func TestAutoExecuteNeverRunsWhenToolsAreDisabled(t *testing.T) {
 		assert.False(t, p.autoExecute(llmCtx)(call), call.Name)
 	}
 }
+
+// TestAutoExecuteApprovalOnlyBuiltInNeverFallsThroughToMCPPolicy pins that a
+// built-in tool with AutoExecute=false (such as UploadFileToURL) always asks
+// and never queries MCP server policies, even if a misconfigured server entry
+// has an empty BaseURL with auto_run_everywhere.
+func TestAutoExecuteApprovalOnlyBuiltInNeverFallsThroughToMCPPolicy(t *testing.T) {
+	checker := &countingPolicyChecker{policy: mcp.ToolPolicyAutoRunEverywhere, enabled: true}
+	c := policyTestConversations(checker)
+	toolStore := llm.NewToolStore()
+	toolStore.AddTools([]llm.Tool{{Name: "UploadFileToURL", AutoExecute: false}})
+	llmCtx := &llm.Context{Tools: toolStore}
+
+	for _, isDM := range []bool{true, false} {
+		assert.False(t, testTurnPolicy(c, isDM).autoExecute(llmCtx)(llm.ToolCall{Name: "UploadFileToURL"}), "isDM=%v", isDM)
+	}
+	assert.Zero(t, checker.calls, "approval-only built-in must not consult MCP tool policy")
+}

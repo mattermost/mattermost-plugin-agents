@@ -42,6 +42,11 @@ func TestExtractHTTPSHostsFromText(t *testing.T) {
 			text: `{"uploadUrl":"https://uploads.example.com/v1","cdn":"https://cdn.example.net/assets"}`,
 			want: []string{"uploads.example.com", "cdn.example.net"},
 		},
+		{
+			name: "recognizes uppercase and mixed-case HTTPS scheme",
+			text: `Upload via HTTPS://Uploads.Example.COM/v1 or Https://Other.Example.org/file`,
+			want: []string{"uploads.example.com", "other.example.org"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -97,6 +102,15 @@ func TestRedactToolArgumentsForClient(t *testing.T) {
 	// Unknown extra keys, case-colliding keys, opaque URLs, and non-object headers/form_fields fail closed.
 	assert.Equal(t, json.RawMessage("{}"), RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","FILE_ID":"f2","url":"https://good.example/a"}`)))
 	assert.Equal(t, json.RawMessage("{}"), RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","extra_secret":"leaked"}`)))
+
+	// Strict argument validation errors never echo rejected key names or raw JSON text.
+	_, dupErr := ParseStrictUploadArguments(json.RawMessage(`{"file_id":"f1","FILE_ID":"f2"}`))
+	require.Error(t, dupErr)
+	assert.NotContains(t, dupErr.Error(), "FILE_ID")
+
+	_, unknownErr := ParseStrictUploadArguments(json.RawMessage(`{"SECRET_KEY_SENTINEL":"val"}`))
+	require.Error(t, unknownErr)
+	assert.NotContains(t, unknownErr.Error(), "SECRET_KEY_SENTINEL")
 
 	opaque := RedactToolArgumentsForClient("UploadFileToURL", "", json.RawMessage(`{"file_id":"f1","url":"https:user:secret@uploads.example.com/path","headers":"Bearer string-leak","form_fields":["secret-array"]}`))
 	assert.NotContains(t, string(opaque), "secret")

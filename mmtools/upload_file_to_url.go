@@ -33,6 +33,9 @@ const (
 	// UploadFileToURLToolName is the runtime name of the built-in outbound file upload tool.
 	UploadFileToURLToolName = "UploadFileToURL"
 
+	// uploadFileToURLMaxBytes caps each upload at 100 MiB. Note that Mattermost's
+	// plugin API File.Get returns a single in-memory []byte copy before staging
+	// to disk, so peak heap per active upload is bounded by this limit.
 	uploadFileToURLMaxBytes             = 100 * 1024 * 1024 // 100 MiB
 	uploadFileToURLMaxMultipartOverhead = 1 * 1024 * 1024   // 1 MiB for multipart boundaries and form_fields
 	uploadFileToURLMaxRespBytes         = 64 * 1024         // 64 KiB
@@ -68,7 +71,10 @@ type UploadFileToURLResult struct {
 	Truncated     bool   `json:"truncated,omitempty"`
 }
 
-var errUploadFileTooLarge = errors.New("file exceeds maximum upload size")
+var (
+	errUploadFileTooLarge      = errors.New("file exceeds maximum upload size")
+	errUploadMultipartTooLarge = errors.New("multipart form fields exceed maximum size")
+)
 
 var forbiddenUploadHeaders = []string{
 	"host",
@@ -186,18 +192,26 @@ func resolveUploadFileToURL(ctx context.Context, client mmapi.Client, httpClient
 		}
 		return "could not read the requested Mattermost file", fmt.Errorf("UploadFileToURL GetFile failed: %w", err)
 	}
-	defer reader.Close()
 
 	staged, err := stageUploadBody(mode, args.FormField, args.FormFields, fileName, fileInfo.MimeType, args.Headers, reader)
+	_ = reader.Close()
+	reader = nil
 	if err != nil {
 		if errors.Is(err, errUploadFileTooLarge) {
 			return fmt.Sprintf("file is too large to upload (max %d bytes)", uploadFileToURLMaxBytes), fmt.Errorf("UploadFileToURL: %w", err)
+		}
+		if errors.Is(err, errUploadMultipartTooLarge) {
+			return fmt.Sprintf("multipart form fields exceed maximum size (max %d bytes)", uploadFileToURLMaxMultipartOverhead), fmt.Errorf("UploadFileToURL: %w", err)
 		}
 		return "failed to prepare upload payload", fmt.Errorf("UploadFileToURL stage body: %w", err)
 	}
 	defer staged.cleanup()
 
-	req, err := http.NewRequestWithContext(ctx, method, parsedURL.String(), staged.file)
+	var reqBody io.Reader = staged.file
+	if staged.contentLength == 0 {
+		reqBody = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, method, parsedURL.String(), reqBody)
 	if err != nil {
 		return "failed to build upload request", fmt.Errorf("UploadFileToURL new request: %w", err)
 	}
@@ -293,7 +307,7 @@ func validateUploadTargetURL(rawURL string, llmCtx *llm.Context) (*url.URL, erro
 		return nil, errors.New("url must include a host")
 	}
 	if !llmCtx.IsUploadHostAllowed(host) {
-		return nil, fmt.Errorf("upload blocked: host %q was not returned by a previous remote MCP tool call in this conversation", host)
+		return nil, errors.New("upload blocked: target host was not returned by a previous remote MCP tool call in this conversation")
 	}
 	return parsed, nil
 }
@@ -304,7 +318,7 @@ func validateUploadMethod(raw string) (string, error) {
 		return http.MethodPost, nil
 	}
 	if method != http.MethodPost && method != http.MethodPut {
-		return "", fmt.Errorf("unsupported method %q: only POST and PUT are allowed", raw)
+		return "", errors.New("unsupported method: only POST and PUT are allowed")
 	}
 	return method, nil
 }
@@ -315,20 +329,25 @@ func validateUploadMode(raw string) (string, error) {
 		return uploadFileToURLModeMultipart, nil
 	}
 	if mode != uploadFileToURLModeMultipart && mode != uploadFileToURLModeBinary {
-		return "", fmt.Errorf("unsupported mode %q: use %q or %q", raw, uploadFileToURLModeMultipart, uploadFileToURLModeBinary)
+		return "", fmt.Errorf("unsupported mode: use %q or %q", uploadFileToURLModeMultipart, uploadFileToURLModeBinary)
 	}
 	return mode, nil
 }
 
 func validateUploadHeaders(headers map[string]string, mode string) error {
+	seen := make(map[string]struct{}, len(headers))
 	for rawKey, val := range headers {
 		key := strings.TrimSpace(rawKey)
 		if key == "" || strings.ContainsAny(key, "\r\n:") || strings.ContainsAny(val, "\r\n") {
-			return fmt.Errorf("invalid header %q", rawKey)
+			return errors.New("invalid header name or value")
 		}
 		lower := strings.ToLower(key)
+		if _, dup := seen[lower]; dup {
+			return errors.New("duplicate header name")
+		}
+		seen[lower] = struct{}{}
 		if slices.Contains(forbiddenUploadHeaders, lower) {
-			return fmt.Errorf("header %q cannot be overridden", key)
+			return fmt.Errorf("header %q cannot be overridden", lower)
 		}
 		if mode == uploadFileToURLModeMultipart && lower == "content-type" {
 			return errors.New("do not set Content-Type in multipart mode; it is generated automatically with the multipart boundary")
@@ -343,7 +362,7 @@ func validateMultipartFieldNames(formField string, formFields map[string]string)
 	}
 	for rawKey := range formFields {
 		if strings.TrimSpace(rawKey) == "" || strings.ContainsAny(rawKey, "\r\n\"") {
-			return fmt.Errorf("invalid multipart form field name %q", rawKey)
+			return errors.New("invalid multipart form field name")
 		}
 	}
 	return nil
@@ -418,10 +437,25 @@ func stageUploadBody(mode, formField string, formFields map[string]string, fileN
 		}
 		slices.Sort(keys)
 
+		var overheadBytes int64
+		for _, k := range keys {
+			overheadBytes += int64(len(k)) + int64(len(formFields[k]))
+			if overheadBytes > uploadFileToURLMaxMultipartOverhead {
+				return nil, errUploadMultipartTooLarge
+			}
+		}
+
 		writer := multipart.NewWriter(tmp)
 		for _, k := range keys {
 			if fieldErr := writer.WriteField(k, formFields[k]); fieldErr != nil {
 				return nil, fieldErr
+			}
+			pos, posErr := tmp.Seek(0, io.SeekCurrent)
+			if posErr != nil {
+				return nil, posErr
+			}
+			if pos > uploadFileToURLMaxMultipartOverhead {
+				return nil, errUploadMultipartTooLarge
 			}
 		}
 		part, partErr := writer.CreateFormFile(field, fileName)
@@ -442,8 +476,8 @@ func stageUploadBody(mode, formField string, formFields map[string]string, fileN
 		if statErr != nil {
 			return nil, statErr
 		}
-		if stat.Size() > uploadFileToURLMaxBytes+uploadFileToURLMaxMultipartOverhead {
-			return nil, errUploadFileTooLarge
+		if stat.Size()-n > uploadFileToURLMaxMultipartOverhead {
+			return nil, errUploadMultipartTooLarge
 		}
 		staged.fileBytes = n
 		staged.contentLength = stat.Size()
