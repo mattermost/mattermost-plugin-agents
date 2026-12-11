@@ -163,6 +163,25 @@ func (e *dictationEnv) waitEnd(t *testing.T) sessionEnd {
 	}
 }
 
+// endedSessions counts the sessions recorded as ended across users.
+func (m *memoryLeaseStore) endedSessions() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, v := range m.values {
+		n += bytes.Count(v, []byte(`"ended":true`))
+	}
+	return n
+}
+
+// requireHungUp waits for the server to hang up exactly callID. The end
+// notification goes out before the hangup.
+func (e *dictationEnv) requireHungUp(t *testing.T, callID string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return len(e.fake.Hangups()) > 0 }, 10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, []string{callID}, e.fake.Hangups())
+}
+
 // denyingAccess makes the access checker deny the dictation service.
 func denyingAccess() *accesscontrol.Checker {
 	return accesscontrol.New(perIDDecisionClient{denied: map[string]bool{dictationServiceID: true}}, nil, accesscontrol.NoMCPServerIDs, nil)
@@ -433,7 +452,7 @@ func TestDictationSessionClosedOnPolicyChange(t *testing.T) {
 			require.NoError(t, e.fake.SendEvent(callID, tt.event))
 
 			assert.Equal(t, sessionEnd{testUserID, sessionID, dictation.EndReasonPolicy}, e.waitEnd(t))
-			assert.Equal(t, []string{callID}, e.fake.Hangups())
+			e.requireHungUp(t, callID)
 		})
 	}
 }
@@ -457,7 +476,7 @@ func TestDictationSessionKeptOnAllowedEvents(t *testing.T) {
 			require.NoError(t, e.fake.SendEvent(callID, tt.event))
 			// The session runs until the cap instead of closing for policy.
 			assert.Equal(t, sessionEnd{testUserID, sessionID, dictation.EndReasonDurationLimit}, e.waitEnd(t))
-			assert.Equal(t, []string{callID}, e.fake.Hangups())
+			e.requireHungUp(t, callID)
 		})
 	}
 }
@@ -468,7 +487,7 @@ func TestDictationSessionDurationCap(t *testing.T) {
 	sessionID, callID := e.startSession(t)
 
 	assert.Equal(t, sessionEnd{testUserID, sessionID, dictation.EndReasonDurationLimit}, e.waitEnd(t))
-	assert.Equal(t, []string{callID}, e.fake.Hangups())
+	e.requireHungUp(t, callID)
 }
 
 func TestDictationSessionsHungUpOnShutdown(t *testing.T) {
@@ -481,7 +500,7 @@ func TestDictationSessionsHungUpOnShutdown(t *testing.T) {
 	svc.Shutdown()
 
 	assert.Equal(t, sessionEnd{testUserID, sessionID, dictation.EndReasonShutdown}, e.waitEnd(t))
-	assert.Equal(t, []string{callID}, e.fake.Hangups())
+	e.requireHungUp(t, callID)
 }
 
 func TestDictationConcurrentSessionCapAcrossNodes(t *testing.T) {
@@ -533,7 +552,7 @@ func TestDictationSessionOversizedEventClosesSession(t *testing.T) {
 	_ = e.fake.SendEvent(callID, huge)
 
 	assert.Equal(t, sessionEnd{testUserID, sessionID, dictation.EndReasonPolicy}, e.waitEnd(t))
-	assert.Contains(t, e.fake.Hangups(), callID)
+	require.Eventually(t, func() bool { return slices.Contains(e.fake.Hangups(), callID) }, 10*time.Second, 10*time.Millisecond)
 }
 
 func TestDictationHangupFailures(t *testing.T) {
@@ -558,7 +577,11 @@ func TestDictationHangupFailures(t *testing.T) {
 			require.NoError(t, e.fake.SendEvent(callID, llmtest.SessionUpdated("gpt-4o-transcribe", nil, nil, nil)))
 			e.waitEnd(t)
 
-			assert.Len(t, e.fake.HangupAttempts(), tt.wantAttempts)
+			// The end notification goes out before the hangup and its retries.
+			require.Eventually(t, func() bool { return len(e.fake.HangupAttempts()) == tt.wantAttempts }, 10*time.Second, 10*time.Millisecond)
+			if tt.wantFreed {
+				require.Eventually(t, func() bool { return e.leases.endedSessions() == 1 }, 5*time.Second, 10*time.Millisecond)
+			}
 			e.startSession(t)
 			status := e.postSession(offerBody(testOffer)).Code
 			if tt.wantFreed {

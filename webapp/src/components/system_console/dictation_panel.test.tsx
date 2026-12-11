@@ -54,7 +54,7 @@ const service = (overrides: Partial<LLMService>): LLMService => ({
 
 const anthropic = service({id: 'svc-anthropic', name: 'Claude', type: 'anthropic'});
 const openai = service({id: 'svc-openai', name: 'OpenAI dictation', type: 'openai', apiKey: '********************************'});
-const azure = service({id: 'svc-azure', name: 'Azure', type: 'azure'});
+const azure = service({id: 'svc-azure', name: 'Azure', type: 'azure', apiKey: '********************************', apiURL: 'https://res.openai.azure.com/'});
 const compatible = service({id: 'svc-compat', name: 'Compatible', type: 'openaicompatible'});
 const unsavedOpenAI = service({id: '', name: 'New OpenAI', type: 'openai'});
 
@@ -75,8 +75,8 @@ function renderPanel(value: DictationConfig, services: LLMService[], onChange = 
 }
 
 describe('dictationServices', () => {
-    test('lists only saved OpenAI services', () => {
-        expect(dictationServices([anthropic, openai, azure, compatible, unsavedOpenAI])).toEqual([openai]);
+    test('lists only saved OpenAI and Azure services', () => {
+        expect(dictationServices([anthropic, openai, azure, compatible, unsavedOpenAI])).toEqual([openai, azure]);
     });
 });
 
@@ -86,10 +86,15 @@ describe('validateDictationConfig', () => {
         {name: 'valid', config: enabled, want: {}},
         {name: 'no service', config: {...enabled, serviceID: ''}, want: {serviceID: 'Select the service that transcribes dictation.'}},
         {name: 'deleted service', config: {...enabled, serviceID: 'gone'}, want: {serviceID: expect.stringContaining('no longer exists')}},
-        {name: 'wrong service type', config: {...enabled, serviceID: anthropic.id}, want: {serviceID: expect.stringContaining('not an OpenAI service')}},
+        {name: 'wrong service type', config: {...enabled, serviceID: anthropic.id}, want: {serviceID: expect.stringContaining('not an OpenAI or Azure service')}},
+        {name: 'azure service', config: {...enabled, serviceID: azure.id}, want: {}},
+        {name: 'azure deployment named after a dated model', config: {...enabled, serviceID: azure.id, model: 'gpt-realtime-whisper-2026-05-06'}, want: {}},
+        {name: 'azure deployment with a custom name', config: {...enabled, serviceID: azure.id, model: 'dictation-prod'}, want: {model: expect.stringContaining('Name the Azure deployment after its model')}},
+        {name: 'openai model with any name', config: {...enabled, model: 'gpt-future-transcribe'}, want: {}},
+        {name: 'azure service without an endpoint', config: {...enabled, serviceID: 'svc-azure-noendpoint'}, want: {serviceID: expect.stringContaining('no API URL')}},
         {name: 'empty model', config: {...enabled, model: '  '}, want: {model: 'Enter the transcription model.'}},
     ])('$name', ({config, want}) => {
-        expect(validateDictationConfig(config, [anthropic, openai], intl)).toEqual(want);
+        expect(validateDictationConfig(config, [anthropic, openai, azure, {...azure, id: 'svc-azure-noendpoint', apiURL: ''}], intl)).toEqual(want);
     });
 
     test.each([
@@ -115,21 +120,21 @@ describe('DictationPanel', () => {
         useIsLicensedFor.mockReturnValue(true);
     });
 
-    test('offers only OpenAI services, independent of the services agents use', () => {
-        const onChange = renderPanel(enabled, [anthropic, openai, compatible]);
+    test('offers only OpenAI and Azure services, independent of the services agents use', () => {
+        const onChange = renderPanel(enabled, [anthropic, openai, azure, compatible]);
         const select = getSelect('Transcription service');
-        expect(optionLabels(select)).toEqual(['OpenAI dictation']);
+        expect(optionLabels(select)).toEqual(['OpenAI dictation', 'Azure']);
 
-        chooseOption(select, 'OpenAI dictation');
-        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({serviceID: openai.id}));
+        chooseOption(select, 'Azure');
+        expect(onChange).toHaveBeenCalledWith(expect.objectContaining({serviceID: azure.id}));
     });
 
     test.each([
-        {name: 'no OpenAI service', services: [anthropic], description: 'Add an OpenAI service under AI Services and save. It doesn\'t need an agent.'},
-        {name: 'an unsaved OpenAI service', services: [anthropic, unsavedOpenAI], description: 'Save the configuration to use the OpenAI service you added.'},
+        {name: 'no eligible service', services: [anthropic], description: 'Add an OpenAI or Azure service under AI Services and save. It doesn\'t need an agent.'},
+        {name: 'an unsaved OpenAI service', services: [anthropic, unsavedOpenAI], description: 'Save the configuration to use the service you added.'},
     ])('shows an empty state with $name', ({services, description}) => {
         renderPanel(enabled, services);
-        expect(screen.getByText('No OpenAI service is available for dictation')).toBeTruthy();
+        expect(screen.getByText('No OpenAI or Azure service is available for dictation')).toBeTruthy();
         expect(screen.getByText(description)).toBeTruthy();
         expect(screen.queryByRole('combobox', {name: 'Transcription service'})).toBeNull();
     });
@@ -138,7 +143,7 @@ describe('DictationPanel', () => {
         renderPanel({...enabled, serviceID: anthropic.id}, [anthropic, openai]);
         const select = screen.getByRole('combobox', {name: 'Transcription service'});
         expect(select.getAttribute('aria-invalid')).toBe('true');
-        expect(document.getElementById(select.getAttribute('aria-describedby') ?? '')?.textContent).toMatch(/not an OpenAI service/);
+        expect(document.getElementById(select.getAttribute('aria-describedby') ?? '')?.textContent).toMatch(/not an OpenAI or Azure service/);
     });
 
     test('marks a missing model invalid and describes it with the error', () => {

@@ -3,7 +3,7 @@
 
 import type {DictationSessionEndReason} from './types';
 
-const SESSION_END_REASONS: readonly DictationSessionEndReason[] = ['duration_limit', 'policy', 'shutdown'];
+const SESSION_END_REASONS: readonly DictationSessionEndReason[] = ['duration_limit', 'policy', 'shutdown', 'transcription_failed'];
 
 type Listener = (reason: DictationSessionEndReason) => void;
 
