@@ -13,4 +13,17 @@ const (
 	// EventAgentScopedToolCall: a scoped run auto-ran a tool without asking
 	// the requester. The actor is the requester.
 	EventAgentScopedToolCall = "agentScopedToolCall"
+
+	// Shared domain mutations emitted by both HTTP routes and in-process MCP.
+	EventCreateAgent            = "createAgent"
+	EventUpdateAgent            = "updateAgent"
+	EventDeleteAgent            = "deleteAgent"
+	EventRestoreAgentVersion    = "restoreAgentVersion"
+	EventDeleteAgentVersions    = "deleteAgentVersions"
+	EventCreateSkill            = "createSkill"
+	EventUpdateSkill            = "updateSkill"
+	EventDeleteSkill            = "deleteSkill"
+	EventUpdateChannelAutoReply = "updateChannelAutoReply"
+	EventRenameConversation     = "renameConversation"
+	EventArchiveConversation    = "archiveConversation"
 )

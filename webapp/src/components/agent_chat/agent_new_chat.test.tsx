@@ -7,8 +7,8 @@ import {createStore} from 'redux';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 
 import manifest from '@/manifest';
-import {renderCustomPrompt, createPost} from '@/client';
-import {fetchCustomPrompts, fetchPinnedPromptIds} from '@/redux';
+import {renderSkill, createPost} from '@/client';
+import {fetchSkills, fetchPinnedSkillIds} from '@/redux';
 
 import {lastAdvancedTextEditorProps} from '../../../tests/fake_advanced_text_editor';
 import {usePinnedSkillsLayoutMock} from '../../../tests/pinned_skills_layout_mock';
@@ -17,14 +17,14 @@ import AgentNewChat, {NEW_CHAT_GREETINGS} from './agent_new_chat';
 
 jest.mock('@/client', () => ({
     getProfilePictureUrl: (id: string) => `/users/${id}/image`,
-    renderCustomPrompt: jest.fn(),
+    renderSkill: jest.fn(),
     createPost: jest.fn(),
 }));
 
 // The data fetches are covered elsewhere; the state the tests seed is what renders.
 jest.mock('@/redux', () => ({
-    fetchCustomPrompts: jest.fn(() => ({type: 'noop'})),
-    fetchPinnedPromptIds: jest.fn(() => ({type: 'noop'})),
+    fetchSkills: jest.fn(() => ({type: 'noop'})),
+    fetchPinnedSkillIds: jest.fn(() => ({type: 'noop'})),
 }));
 
 jest.mock('@/mm_webapp', () => ({
@@ -41,12 +41,12 @@ jest.mock('react-intl', () => {
     return {...actual, useIntl: () => intl};
 });
 
-const makePrompt = (id: string) => ({id, name: `Prompt ${id}`, description: '', template: '', creator_id: 'me', is_shared: false, created_at: 0, updated_at: 0, deleted_at: 0});
+const makeSkill = (id: string) => ({id, name: `Skill ${id}`, description: '', template: '', creator_id: 'me', is_shared: false, created_at: 0, updated_at: 0, deleted_at: 0});
 
 // null is the store's "not fetched yet".
-const makeStore = (prompts: ReturnType<typeof makePrompt>[] | null = [], pinnedPromptIds: string[] | null = []) => createStore(() => ({
+const makeStore = (skills: ReturnType<typeof makeSkill>[] | null = [], pinnedSkillIds: string[] | null = []) => createStore(() => ({
     entities: {users: {currentUserId: 'me'}},
-    [`plugins-${manifest.id}`]: {customPrompts: prompts, pinnedPromptIds},
+    [`plugins-${manifest.id}`]: {skills, pinnedSkillIds},
 }));
 
 let store = makeStore();
@@ -143,48 +143,48 @@ describe('AgentNewChat', () => {
     });
 
     describe('pinned skills', () => {
-        const chips = () => screen.queryAllByRole('button').filter((b) => b.textContent?.startsWith('Prompt '));
+        const chips = () => screen.queryAllByRole('button').filter((b) => b.textContent?.startsWith('Skill '));
 
-        test('shows only pinned prompts, in pin order', () => {
-            store = makeStore(['1', '2', '3', '4'].map(makePrompt), ['3', '1']);
+        test('shows only pinned skills, in pin order', () => {
+            store = makeStore(['1', '2', '3', '4'].map(makeSkill), ['3', '1']);
             render(ui());
-            expect(chips().map((b) => b.textContent)).toEqual(['Prompt 3', 'Prompt 1']);
+            expect(chips().map((b) => b.textContent)).toEqual(['Skill 3', 'Skill 1']);
         });
 
         test.each([
-            {name: 'there are no custom prompts', prompts: [] as string[], pinned: [] as string[]},
-            {name: 'no prompt is pinned', prompts: ['1', '2'], pinned: [] as string[]},
-        ])('shows nothing when $name', ({prompts, pinned}) => {
-            store = makeStore(prompts.map(makePrompt), pinned);
+            {name: 'there are no skills', skills: [] as string[], pinned: [] as string[]},
+            {name: 'no skill is pinned', skills: ['1', '2'], pinned: [] as string[]},
+        ])('shows nothing when $name', ({skills, pinned}) => {
+            store = makeStore(skills.map(makeSkill), pinned);
             render(ui());
             expect(screen.queryByTestId('agent-chat-pinned-skills')).toBeNull();
         });
 
-        test('ignores a pin whose prompt is gone', () => {
-            store = makeStore(['1', '2'].map(makePrompt), ['gone', '2']);
+        test('ignores a pin whose skill is gone', () => {
+            store = makeStore(['1', '2'].map(makeSkill), ['gone', '2']);
             render(ui());
-            expect(chips().map((b) => b.textContent)).toEqual(['Prompt 2']);
+            expect(chips().map((b) => b.textContent)).toEqual(['Skill 2']);
         });
 
         test.each([
-            {name: 'fetches the prompts and the pins when they have not loaded', loaded: false, calls: 1},
-            {name: 'does not refetch prompts and pins that have loaded', loaded: true, calls: 0},
+            {name: 'fetches the skills and the pins when they have not loaded', loaded: false, calls: 1},
+            {name: 'does not refetch skills and pins that have loaded', loaded: true, calls: 0},
         ])('$name', ({loaded, calls}) => {
-            (fetchCustomPrompts as jest.Mock).mockClear();
-            (fetchPinnedPromptIds as jest.Mock).mockClear();
-            store = loaded ? makeStore([makePrompt('1')], ['1']) : makeStore(null, null);
+            (fetchSkills as jest.Mock).mockClear();
+            (fetchPinnedSkillIds as jest.Mock).mockClear();
+            store = loaded ? makeStore([makeSkill('1')], ['1']) : makeStore(null, null);
             render(ui());
-            expect(fetchCustomPrompts).toHaveBeenCalledTimes(calls);
-            expect(fetchPinnedPromptIds).toHaveBeenCalledTimes(calls);
+            expect(fetchSkills).toHaveBeenCalledTimes(calls);
+            expect(fetchPinnedSkillIds).toHaveBeenCalledTimes(calls);
         });
 
-        test('two clicks before React re-renders post the prompt once', async () => {
-            (renderCustomPrompt as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
+        test('two clicks before React re-renders post the skill once', async () => {
+            (renderSkill as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
             (createPost as jest.Mock).mockReset().mockResolvedValue({id: 'post1'});
-            store = makeStore([makePrompt('1')], ['1']);
+            store = makeStore([makeSkill('1')], ['1']);
             const onCreated = jest.fn();
             render(ui('page', onCreated));
-            const button = screen.getByRole('button', {name: 'Prompt 1'});
+            const button = screen.getByRole('button', {name: 'Skill 1'});
 
             // Both land in one batch, so neither render has disabled the button for the other.
             act(() => {
@@ -196,48 +196,48 @@ describe('AgentNewChat', () => {
             expect(createPost).toHaveBeenCalledTimes(1);
         });
 
-        test('clicking a prompt posts its rendered text to the agent DM and opens the chat', async () => {
-            (renderCustomPrompt as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
+        test('clicking a skill posts its rendered text to the agent DM and opens the chat', async () => {
+            (renderSkill as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
             (createPost as jest.Mock).mockResolvedValue({id: 'post1'});
-            store = makeStore([makePrompt('1')], ['1']);
+            store = makeStore([makeSkill('1')], ['1']);
             const onCreated = jest.fn();
             render(ui('page', onCreated));
 
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
 
             await waitFor(() => expect(onCreated).toHaveBeenCalledWith('post1'));
-            expect(renderCustomPrompt).toHaveBeenCalledWith('1', 'dm1', 'bot1');
+            expect(renderSkill).toHaveBeenCalledWith('1', 'dm1', 'bot1');
             expect(createPost).toHaveBeenCalledWith({channel_id: 'dm1', message: 'rendered text', root_id: ''});
         });
 
-        test('a failed run posts nothing, says so and re-enables the prompts; the next attempt clears the message', async () => {
+        test('a failed run posts nothing, says so and re-enables the skills; the next attempt clears the message', async () => {
             jest.spyOn(console, 'error').mockImplementation(() => 0);
-            (renderCustomPrompt as jest.Mock).mockRejectedValueOnce(new Error('nope'));
+            (renderSkill as jest.Mock).mockRejectedValueOnce(new Error('nope'));
             (createPost as jest.Mock).mockReset().mockResolvedValue({id: 'post1'});
-            store = makeStore([makePrompt('1')], ['1']);
+            store = makeStore([makeSkill('1')], ['1']);
             const onCreated = jest.fn();
             render(ui('page', onCreated));
 
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
             expect((await screen.findByRole('alert')).textContent).toBe('Couldn\'t run that skill. Please try again.');
-            expect((screen.getByRole('button', {name: 'Prompt 1'}) as HTMLButtonElement).disabled).toBe(false);
+            expect((screen.getByRole('button', {name: 'Skill 1'}) as HTMLButtonElement).disabled).toBe(false);
             expect(createPost).not.toHaveBeenCalled();
             expect(onCreated).not.toHaveBeenCalled();
 
-            (renderCustomPrompt as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            (renderSkill as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
             await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
             await waitFor(() => expect(onCreated).toHaveBeenCalledWith('post1'));
         });
 
         test('a post that comes back without an id is reported as a failure', async () => {
-            (renderCustomPrompt as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
+            (renderSkill as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
             (createPost as jest.Mock).mockReset().mockResolvedValue({});
-            store = makeStore([makePrompt('1')], ['1']);
+            store = makeStore([makeSkill('1')], ['1']);
             const onCreated = jest.fn();
             render(ui('page', onCreated));
 
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
 
             expect(await screen.findByRole('alert')).toBeTruthy();
             expect(onCreated).not.toHaveBeenCalled();
@@ -246,13 +246,13 @@ describe('AgentNewChat', () => {
         test('the composer is inert while a pinned skill runs and usable again after a failure', async () => {
             jest.spyOn(console, 'error').mockImplementation(() => 0);
             const render1 = deferred<{rendered: string}>();
-            (renderCustomPrompt as jest.Mock).mockReturnValue(render1.promise);
-            store = makeStore([makePrompt('1')], ['1']);
+            (renderSkill as jest.Mock).mockReturnValue(render1.promise);
+            store = makeStore([makeSkill('1')], ['1']);
             render(ui());
             const composer = screen.getByTestId('agent-chat-new-composer');
             expect(composer.hasAttribute('inert')).toBe(false);
 
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
             expect(composer.hasAttribute('inert')).toBe(true);
 
             await act(async () => {
@@ -263,15 +263,15 @@ describe('AgentNewChat', () => {
 
         test('a pinned skill does not post a second first message once the composer has sent one', async () => {
             const render1 = deferred<{rendered: string}>();
-            (renderCustomPrompt as jest.Mock).mockReturnValue(render1.promise);
+            (renderSkill as jest.Mock).mockReturnValue(render1.promise);
             (createPost as jest.Mock).mockReset().mockResolvedValue({id: 'skill-post'});
-            store = makeStore([makePrompt('1')], ['1']);
+            store = makeStore([makeSkill('1')], ['1']);
             const onCreated = jest.fn();
             render(ui('page', onCreated));
 
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
 
-            // The composer sends the chat's first message while the prompt is still rendering.
+            // The composer sends the chat's first message while the skill is still rendering.
             act(() => lastAdvancedTextEditorProps().afterSubmit!({created: {id: 'composer-post'}}));
             await act(async () => {
                 render1.resolve({rendered: 'rendered text'});
@@ -284,13 +284,13 @@ describe('AgentNewChat', () => {
 
         test('a pinned skill does not post after the view is gone', async () => {
             const render1 = deferred<{rendered: string}>();
-            (renderCustomPrompt as jest.Mock).mockReturnValue(render1.promise);
+            (renderSkill as jest.Mock).mockReturnValue(render1.promise);
             (createPost as jest.Mock).mockReset().mockResolvedValue({id: 'skill-post'});
-            store = makeStore([makePrompt('1')], ['1']);
+            store = makeStore([makeSkill('1')], ['1']);
             const onCreated = jest.fn();
             const {unmount} = render(ui('page', onCreated));
 
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
             unmount();
             await act(async () => {
                 render1.resolve({rendered: 'rendered text'});
@@ -301,14 +301,14 @@ describe('AgentNewChat', () => {
         });
 
         test('a pinned skill that posts after the view is gone does not navigate', async () => {
-            (renderCustomPrompt as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
+            (renderSkill as jest.Mock).mockResolvedValue({rendered: 'rendered text'});
             const post = deferred<{id: string}>();
             (createPost as jest.Mock).mockReset().mockReturnValue(post.promise);
-            store = makeStore([makePrompt('1')], ['1']);
+            store = makeStore([makeSkill('1')], ['1']);
             const onCreated = jest.fn();
             const {unmount} = render(ui('page', onCreated));
 
-            fireEvent.click(screen.getByRole('button', {name: 'Prompt 1'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Skill 1'}));
             await waitFor(() => expect(createPost).toHaveBeenCalledTimes(1));
             unmount();
             await act(async () => {

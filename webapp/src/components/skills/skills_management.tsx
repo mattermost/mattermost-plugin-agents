@@ -8,19 +8,19 @@ import {useSelector, useDispatch} from 'react-redux';
 
 import {Modal} from '@mattermost/compass-ui/components/modal';
 
-import {getShowCustomPromptsModal} from '@/selectors';
-import {ShowCustomPromptsModalHandler} from '@/redux';
+import {getShowSkillsModal} from '@/selectors';
+import {ShowSkillsModalHandler} from '@/redux';
 
 import {AnimatedModalShell} from '@/components/animated_modal_shell';
 
-import CustomPromptsContent from './custom_prompts_content';
+import SkillsContent from './skills_content';
 
 const Sheet = styled.div`
     display: flex;
     max-width: calc(100vw - 32px);
 `;
 
-const PromptsModal = styled(Modal)`
+const SkillsModalFrame = styled(Modal)`
     && {
         height: 80vh;
         max-width: 100%;
@@ -32,15 +32,15 @@ const PromptsModal = styled(Modal)`
 // has one modal.
 const isPopoutWindow = () => window.WebappUtils?.popouts?.isPopoutWindow?.() ?? window.location.pathname.includes('/_popout/');
 
-export const PopoutCustomPromptsManagement = () => (isPopoutWindow() ? <CustomPromptsModal/> : null);
+export const PopoutSkillsManagement = () => (isPopoutWindow() ? <SkillsModal/> : null);
 
-const CustomPromptsModal = () => {
+const SkillsModal = () => {
     const intl = useIntl();
     const dispatch = useDispatch();
-    const show = useSelector(getShowCustomPromptsModal);
+    const show = useSelector(getShowSkillsModal);
 
     const handleClose = useCallback(() => {
-        dispatch({type: ShowCustomPromptsModalHandler, show: false});
+        dispatch({type: ShowSkillsModalHandler, show: false});
     }, [dispatch]);
 
     const handleModalClick = (e: React.MouseEvent) => {
@@ -48,7 +48,7 @@ const CustomPromptsModal = () => {
     };
 
     return (
-        <CustomPromptsContent active={show}>
+        <SkillsContent active={show}>
             {({title, showBack, onBack, body}) => (
                 <AnimatedModalShell
                     show={show}
@@ -59,7 +59,7 @@ const CustomPromptsModal = () => {
                     <Sheet
                         onClick={handleModalClick}
                     >
-                        <PromptsModal
+                        <SkillsModalFrame
                             open={show}
                             closeOnEscape={false}
                             size='medium'
@@ -74,12 +74,12 @@ const CustomPromptsModal = () => {
                             scrollable={false}
                         >
                             {body}
-                        </PromptsModal>
+                        </SkillsModalFrame>
                     </Sheet>
                 </AnimatedModalShell>
             )}
-        </CustomPromptsContent>
+        </SkillsContent>
     );
 };
 
-export default CustomPromptsModal;
+export default SkillsModal;

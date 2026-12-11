@@ -14,7 +14,7 @@ import {TextInput} from '@mattermost/compass-ui/components/text-input';
 import {useMenuTransition} from '@/hooks/use_menu_transition';
 import {useIsLicensedFor} from '@/license';
 
-import {CustomPrompt} from '@/types';
+import {Skill} from '@/types';
 import {MaxSkillDescriptionRunes} from '@/types/agents';
 import Dropdown from '../dropdown';
 
@@ -99,13 +99,13 @@ const VisibilityLabel = styled.div`
     margin-bottom: var(--spacing-xxxs);
 `;
 
-const SystemPromptHeader = styled.div`
+const InstructionsHeader = styled.div`
     display: flex;
     align-items: center;
     justify-content: space-between;
 `;
 
-const SystemPromptLabel = styled.label`
+const InstructionsLabel = styled.label`
     font-size: var(--font-size-75);
     font-weight: var(--font-weight-regular);
     line-height: var(--line-height-75);
@@ -128,28 +128,28 @@ const ReadOnlyMuted = styled(ReadOnlyText)`
     color: rgba(var(--center-channel-color-rgb), 0.56);
 `;
 
-interface CustomPromptFormProps {
-    prompt?: CustomPrompt;
+interface SkillFormProps {
+    skill?: Skill;
     onSave: (data: {name: string; description: string; template: string; is_shared: boolean}) => void | Promise<void>;
     onDiscard: () => void;
     onDelete?: () => void;
     readOnly?: boolean;
 
-    /** When true, actions sit in a footer bar and the body scrolls (new prompt modal). */
+    /** When true, actions sit in a footer bar and the body scrolls (new skill modal). */
     stickyFooter?: boolean;
 
     /** Drop the horizontal inset when the host column already provides it (page layout). */
     flush?: boolean;
 }
 
-const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, stickyFooter, flush}: CustomPromptFormProps) => {
+const SkillForm = ({skill, onSave, onDiscard, onDelete, readOnly, stickyFooter, flush}: SkillFormProps) => {
     const intl = useIntl();
-    const [name, setName] = useState(prompt?.name ?? '');
-    const [description, setDescription] = useState(prompt?.description ?? '');
-    const [template, setTemplate] = useState(prompt?.template ?? '');
-    const [isShared, setIsShared] = useState(prompt?.is_shared ?? false);
-    const sharedPromptsLicensed = useIsLicensedFor('shared_prompts');
-    const canShare = sharedPromptsLicensed || isShared;
+    const [name, setName] = useState(skill?.name ?? '');
+    const [description, setDescription] = useState(skill?.description ?? '');
+    const [template, setTemplate] = useState(skill?.template ?? '');
+    const [isShared, setIsShared] = useState(skill?.is_shared ?? false);
+    const sharedSkillsLicensed = useIsLicensedFor('shared_skills');
+    const canShare = sharedSkillsLicensed || isShared;
     const [showContextVars, setShowContextVars] = useState(false);
     const contextVarsMenu = useMenuTransition(showContextVars);
     const [errors, setErrors] = useState<{name?: boolean; template?: boolean}>({});
@@ -208,7 +208,7 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
                         <FormattedMessage defaultMessage='Visibility'/>
                     </VisibilityLabel>
                     <ReadOnlyText>
-                        {prompt?.is_shared ? (
+                        {skill?.is_shared ? (
                             <FormattedMessage defaultMessage='Public'/>
                         ) : (
                             <FormattedMessage defaultMessage='Private'/>
@@ -219,21 +219,21 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
                     <VisibilityLabel>
                         <FormattedMessage defaultMessage='Action Title'/>
                     </VisibilityLabel>
-                    <ReadOnlyText>{prompt?.name}</ReadOnlyText>
+                    <ReadOnlyText>{skill?.name}</ReadOnlyText>
                 </FieldGroup>
-                {prompt?.description && (
+                {skill?.description && (
                     <FieldGroup>
                         <VisibilityLabel>
                             <FormattedMessage defaultMessage='Brief Description'/>
                         </VisibilityLabel>
-                        <ReadOnlyMuted>{prompt.description}</ReadOnlyMuted>
+                        <ReadOnlyMuted>{skill.description}</ReadOnlyMuted>
                     </FieldGroup>
                 )}
                 <FieldGroup>
                     <VisibilityLabel>
                         <FormattedMessage defaultMessage='Instructions'/>
                     </VisibilityLabel>
-                    <ReadOnlyText>{prompt?.template}</ReadOnlyText>
+                    <ReadOnlyText>{skill?.template}</ReadOnlyText>
                 </FieldGroup>
             </FormContainer>
         );
@@ -281,16 +281,16 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
                     <RadioGroup>
                         {canShare && (
                             <InlineRadio
-                                name={`visibility-${prompt?.id ?? 'new'}`}
+                                name={`visibility-${skill?.id ?? 'new'}`}
                                 checked={isShared}
-                                disabled={!sharedPromptsLicensed}
+                                disabled={!sharedSkillsLicensed}
                                 onChange={() => setIsShared(true)}
                             >
                                 <FormattedMessage defaultMessage='Public'/>
                             </InlineRadio>
                         )}
                         <InlineRadio
-                            name={`visibility-${prompt?.id ?? 'new'}`}
+                            name={`visibility-${skill?.id ?? 'new'}`}
                             checked={!isShared}
                             onChange={() => setIsShared(false)}
                         >
@@ -303,7 +303,7 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
                 </FieldGroup>
                 <FieldGroup>
                     <TextInput
-                        id={`prompt-name-${prompt?.id ?? 'new'}`}
+                        id={`skill-name-${skill?.id ?? 'new'}`}
                         label={<FormattedMessage defaultMessage='Action Title'/>}
                         value={name}
                         maxLength={64}
@@ -322,7 +322,7 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
                 </FieldGroup>
                 <FieldGroup>
                     <TextArea
-                        id={`prompt-description-${prompt?.id ?? 'new'}`}
+                        id={`skill-description-${skill?.id ?? 'new'}`}
                         label={<FormattedMessage defaultMessage='Brief Description'/>}
                         rows={2}
                         maxLength={MaxSkillDescriptionRunes}
@@ -332,10 +332,10 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
                     />
                 </FieldGroup>
                 <FieldGroup>
-                    <SystemPromptHeader>
-                        <SystemPromptLabel htmlFor={`prompt-template-${prompt?.id ?? 'new'}`}>
+                    <InstructionsHeader>
+                        <InstructionsLabel htmlFor={`skill-template-${skill?.id ?? 'new'}`}>
                             <FormattedMessage defaultMessage='Instructions'/>
-                        </SystemPromptLabel>
+                        </InstructionsLabel>
                         <Dropdown
                             target={
                                 <Button
@@ -357,9 +357,9 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
                                 onExited={contextVarsMenu.onExited}
                             />
                         </Dropdown>
-                    </SystemPromptHeader>
+                    </InstructionsHeader>
                     <TextArea
-                        id={`prompt-template-${prompt?.id ?? 'new'}`}
+                        id={`skill-template-${skill?.id ?? 'new'}`}
                         ref={templateRef}
                         rows={6}
                         value={template}
@@ -382,4 +382,4 @@ const CustomPromptForm = ({prompt, onSave, onDiscard, onDelete, readOnly, sticky
     );
 };
 
-export default CustomPromptForm;
+export default SkillForm;

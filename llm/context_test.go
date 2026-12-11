@@ -96,7 +96,7 @@ func TestContextToolCallability(t *testing.T) {
 	}
 }
 
-func TestContext_CustomPromptVars(t *testing.T) {
+func TestContext_SkillVars(t *testing.T) {
 	tests := []struct {
 		name     string
 		context  *Context
@@ -176,7 +176,7 @@ func TestContext_CustomPromptVars(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			vars := tt.context.CustomPromptVars()
+			vars := tt.context.SkillVars()
 			assert.Equal(t, tt.expected, vars)
 		})
 	}

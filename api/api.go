@@ -22,13 +22,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bifrost"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -44,6 +44,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -156,6 +157,7 @@ type ConversationStore interface {
 	GetTurnByPostID(postID string) (*store.Turn, error)
 	UpdateTurnContent(id string, content json.RawMessage) error
 	GetConversationIncludingArchived(id string) (*store.Conversation, error)
+	GetConversationSummariesForUser(userID string, limit, offset int) ([]store.ConversationSummary, error)
 	GetBotDMConversationSummariesForUser(userID string, limit, offset int) ([]store.ConversationSummary, error)
 	GetBotDMBotIDsForUser(userID string) ([]string, error)
 	RenameConversation(id, title string) (bool, error)
@@ -223,7 +225,7 @@ type API struct {
 	conversationStore     ConversationStore
 	convService           *conversation.Service
 	getSearchInitError    func() string
-	customPromptsStore    *customprompts.Store
+	skillsStore           *skills.Store
 	autoReplyStore        ChannelAutoReplyStore
 	accessChecker         *accesscontrol.Checker
 	mcpRequestLimiter     *mcpRequestLimiter
@@ -277,7 +279,7 @@ func New(
 	streamStopNotifier StreamStopClusterNotifier,
 	conversationStore ConversationStore,
 	getSearchInitError func() string,
-	customPromptsStore *customprompts.Store,
+	skillsStore *skills.Store,
 	autoReplyStore ChannelAutoReplyStore,
 	accessChecker *accesscontrol.Checker,
 ) *API {
@@ -316,7 +318,7 @@ func New(
 		streamStopNotifier:    streamStopNotifier,
 		conversationStore:     conversationStore,
 		getSearchInitError:    getSearchInitError,
-		customPromptsStore:    customPromptsStore,
+		skillsStore:           skillsStore,
 		autoReplyStore:        autoReplyStore,
 		accessChecker:         accessChecker,
 	}
@@ -327,6 +329,67 @@ func New(
 // SetConversationService sets the conversation entity service for channel analysis.
 func (a *API) SetConversationService(svc *conversation.Service) {
 	a.convService = svc
+}
+
+func (a *API) acl() agents.ACL {
+	var settingsFn func() config.SettingsAccess
+	if a.config != nil {
+		settingsFn = a.config.SettingsAccess
+	}
+	return agents.ACL{
+		PluginAPI:      a.pluginAPI,
+		SettingsAccess: settingsFn,
+		AccessChecker:  a.accessChecker,
+	}
+}
+
+func (a *API) skills() *skills.Catalog {
+	var repo skills.Repository
+	if a.skillsStore != nil {
+		repo = a.skillsStore
+	}
+	var botLookup skills.BotLookup
+	if a.bots != nil {
+		botLookup = a.bots
+	}
+	return skills.NewCatalog(repo, a.pluginAPI, botLookup, a.licenseChecker)
+}
+
+func (a *API) autoReply() *autoreply.Channels {
+	var enableAmbient func() bool
+	if a.config != nil {
+		enableAmbient = a.config.EnableAmbientAutoReply
+	}
+	return autoreply.NewChannels(a.autoReplyStore, a.pluginAPI, a.mmClient, a.licenseChecker, enableAmbient)
+}
+
+func (a *API) history() *conversation.History {
+	return conversation.NewHistory(a.conversationStore, a.pluginAPI, a.mmClient, a.postBatchGetter(), func(botID string) string {
+		if a.bots == nil {
+			return ""
+		}
+		if bot := a.bots.GetBotByID(botID); bot != nil && bot.GetMMBot() != nil {
+			return bot.GetMMBot().Username
+		}
+		return ""
+	})
+}
+
+func (a *API) agents() *agents.Manager {
+	return &agents.Manager{
+		ACL:                  a.acl(),
+		Store:                a.agentStore,
+		ConfigStore:          a.configStore,
+		ConfigUpdater:        a.configUpdater,
+		Bots:                 a.bots,
+		MMClient:             a.mmClient,
+		LicenseChecker:       a.licenseChecker,
+		ClusterNotifier:      a.clusterNotifier,
+		ClusterAgentNotifier: a.clusterAgentNotifier,
+		ScopedSessionsSupported: func() bool {
+			return a.contextBuilder != nil && a.contextBuilder.ServerSupportsScopedSessions()
+		},
+	}
 }
 
 // clientContextKey holds the server's request context, which ends when the
@@ -479,15 +542,18 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	// for external read_file callbacks.
 	router.POST("/files/content", a.handleRawFileContent)
 
-	// Custom prompts routes — available to all authenticated users
-	promptsRouter := router.Group("/custom-prompts")
-	promptsRouter.POST("", a.handleCreateCustomPrompt)
-	promptsRouter.GET("", a.handleListCustomPrompts)
-	promptsRouter.PUT("/:id", a.handleUpdateCustomPrompt)
-	promptsRouter.DELETE("/:id", a.handleDeleteCustomPrompt)
-	promptsRouter.GET("/pins", a.handleGetPromptPins)
-	promptsRouter.PUT("/pins", a.handleSetPromptPin)
-	promptsRouter.POST("/:id/render", a.handleRenderCustomPrompt)
+	// Skills routes — available to all authenticated users.
+	// /custom-prompts stays aliased to the same handlers for backwards compatibility.
+	for _, prefix := range []string{"/skills", "/custom-prompts"} {
+		skillsRouter := router.Group(prefix)
+		skillsRouter.POST("", a.handleCreateSkill)
+		skillsRouter.GET("", a.handleListSkills)
+		skillsRouter.PUT("/:id", a.handleUpdateSkill)
+		skillsRouter.DELETE("/:id", a.handleDeleteSkill)
+		skillsRouter.GET("/pins", a.handleGetSkillPins)
+		skillsRouter.PUT("/pins", a.handleSetSkillPin)
+		skillsRouter.POST("/:id/render", a.handleRenderSkill)
+	}
 
 	botRequiredRouter := router.Group("")
 	botRequiredRouter.Use(a.aiBotRequired)

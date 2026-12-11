@@ -4,11 +4,11 @@
 import React from 'react';
 import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 
-import CustomPromptsDropdown from './custom_prompts_dropdown';
+import SkillsDropdown from './skills_dropdown';
 
 const mockDispatch = jest.fn();
-const mockRenderCustomPrompt = jest.fn();
-let mockPluginState: {customPrompts: Array<{id: string; name: string}>; pinnedPromptIds: string[] | null} = {customPrompts: [], pinnedPromptIds: null};
+const mockRenderSkill = jest.fn();
+let mockPluginState: {skills: Array<{id: string; name: string}>; pinnedSkillIds: string[] | null} = {skills: [], pinnedSkillIds: null};
 
 jest.mock('react-redux', () => ({
     useSelector: (selector: (state: unknown) => unknown) => selector({[`plugins-${jest.requireActual('@/manifest').default.id}`]: mockPluginState}),
@@ -27,13 +27,13 @@ jest.mock('@/bots', () => ({
 }));
 
 jest.mock('@/client', () => ({
-    renderCustomPrompt: (...args: unknown[]) => mockRenderCustomPrompt(...args),
+    renderSkill: (...args: unknown[]) => mockRenderSkill(...args),
 }));
 
 jest.mock('@/redux', () => ({
-    fetchCustomPrompts: () => ({type: 'FETCH_CUSTOM_PROMPTS'}),
-    fetchPinnedPromptIds: () => ({type: 'FETCH_PINNED_PROMPT_IDS'}),
-    ShowCustomPromptsModalHandler: 'SHOW_CUSTOM_PROMPTS_MODAL',
+    fetchSkills: () => ({type: 'FETCH_SKILLS'}),
+    fetchPinnedSkillIds: () => ({type: 'FETCH_PINNED_SKILL_IDS'}),
+    ShowSkillsModalHandler: 'SHOW_SKILLS_MODAL',
 }));
 
 jest.mock('@/components/bot_selector', () => ({
@@ -41,7 +41,7 @@ jest.mock('@/components/bot_selector', () => ({
 }));
 
 const renderDropdown = (updateText = jest.fn()) => render(
-    <CustomPromptsDropdown
+    <SkillsDropdown
         draft={{}}
         getSelectedText={() => ({start: 0, end: 0})}
         updateText={updateText}
@@ -50,28 +50,28 @@ const renderDropdown = (updateText = jest.fn()) => render(
     />,
 );
 
-describe('CustomPromptsDropdown', () => {
+describe('SkillsDropdown', () => {
     beforeEach(() => {
-        mockPluginState = {customPrompts: [{id: 'prompt-id', name: 'Summary'}], pinnedPromptIds: null};
+        mockPluginState = {skills: [{id: 'skill-id', name: 'Summary'}], pinnedSkillIds: null};
     });
 
     test.each([
-        {name: 'pinned prompts come first, in their list order', pinned: ['c', 'a'], expected: ['Alpha', 'Gamma', 'Beta']},
+        {name: 'pinned skills come first, in their list order', pinned: ['c', 'a'], expected: ['Alpha', 'Gamma', 'Beta']},
         {name: 'without pins the list order is kept', pinned: [], expected: ['Alpha', 'Beta', 'Gamma']},
         {name: 'before the pins load the list order is kept', pinned: null, expected: ['Alpha', 'Beta', 'Gamma']},
     ])('$name', ({pinned, expected}) => {
-        mockPluginState = {customPrompts: [{id: 'a', name: 'Alpha'}, {id: 'b', name: 'Beta'}, {id: 'c', name: 'Gamma'}], pinnedPromptIds: pinned};
+        mockPluginState = {skills: [{id: 'a', name: 'Alpha'}, {id: 'b', name: 'Beta'}, {id: 'c', name: 'Gamma'}], pinnedSkillIds: pinned};
         renderDropdown();
 
         const names = screen.getAllByRole('menuitem').map((item) => item.textContent).filter((text) => text !== 'Manage skills');
         expect(names).toEqual(expected);
     });
 
-    test('menu items are focusable and insert the rendered prompt', async () => {
-        mockRenderCustomPrompt.mockResolvedValue({rendered: 'Summarize this channel'});
+    test('menu items are focusable and insert the rendered skill', async () => {
+        mockRenderSkill.mockResolvedValue({rendered: 'Summarize this channel'});
         const updateText = jest.fn();
         render(
-            <CustomPromptsDropdown
+            <SkillsDropdown
                 draft={{}}
                 getSelectedText={() => ({start: 0, end: 0})}
                 updateText={updateText}
@@ -89,7 +89,7 @@ describe('CustomPromptsDropdown', () => {
     });
 
     test('renders disabled empty state and Manage skills action', () => {
-        mockPluginState = {customPrompts: [], pinnedPromptIds: []};
+        mockPluginState = {skills: [], pinnedSkillIds: []};
         mockDispatch.mockClear();
         renderDropdown();
 
@@ -97,6 +97,6 @@ describe('CustomPromptsDropdown', () => {
         expect(emptyItem.disabled).toBe(true);
 
         fireEvent.click(screen.getByRole('menuitem', {name: 'Manage skills'}));
-        expect(mockDispatch).toHaveBeenCalledWith({type: 'SHOW_CUSTOM_PROMPTS_MODAL', show: true});
+        expect(mockDispatch).toHaveBeenCalledWith({type: 'SHOW_SKILLS_MODAL', show: true});
     });
 });

@@ -30,12 +30,12 @@ jest.mock('./product_sidebar', () => ({
             <button
                 type='button'
                 onClick={onSelectPrompts}
-            >{'Custom Prompts'}</button>
+            >{'Skills'}</button>
         </nav>
     ),
 }));
 
-jest.mock('@/components/custom_prompts/custom_prompts_page', () => ({__esModule: true, default: () => <div>{'prompts view'}</div>}));
+jest.mock('@/components/skills/skills_page', () => ({__esModule: true, default: () => <div>{'skills view'}</div>}));
 jest.mock('./agents_list', () => ({__esModule: true, default: ({openCreate}: {openCreate: boolean}) => <div>{openCreate ? 'create open' : 'agents list'}</div>}));
 jest.mock('./settings/agents_settings_page', () => ({__esModule: true, default: ({section}: {section?: string}) => <div>{`settings ${section ?? 'default'}`}</div>}));
 jest.mock('./agent_chat_page', () => ({__esModule: true, default: ({botId, rootId}: {botId: string; rootId?: string}) => <div>{`chat ${botId} ${rootId ?? 'new'}`}</div>}));
@@ -89,9 +89,9 @@ describe('AgentsPage', () => {
         const history = renderPage(`${AGENTS_ROUTE}/all`);
         expect(screen.getByText('agents list')).toBeTruthy();
 
-        act(() => screen.getByRole('button', {name: 'Custom Prompts'}).click());
+        act(() => screen.getByRole('button', {name: 'Skills'}).click());
         expect(history.push).toHaveBeenCalledWith(`${AGENTS_ROUTE}/prompts`);
-        expect(screen.getByText('prompts view')).toBeTruthy();
+        expect(screen.getByText('skills view')).toBeTruthy();
 
         act(() => screen.getByRole('button', {name: 'All agents'}).click());
         expect(history.push).toHaveBeenCalledWith(`${AGENTS_ROUTE}/all`);

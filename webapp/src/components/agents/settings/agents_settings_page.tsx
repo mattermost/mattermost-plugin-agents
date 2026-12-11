@@ -362,7 +362,7 @@ const AgentsSettingsPage = ({section = DEFAULT_SETTINGS_SECTION, onSelectSection
     );
 };
 
-// Same column as the All agents and Custom Prompts views.
+// Same column as the All agents and Skills views.
 const CONTENT_MAX_WIDTH = '960px';
 
 const PageContainer = styled.div`

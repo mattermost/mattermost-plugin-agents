@@ -5,8 +5,8 @@ import React, {useState} from 'react';
 import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {IntlProvider} from 'react-intl';
 
-import {getCustomPrompts, updateCustomPrompt} from '@/client';
-import {CustomPrompt} from '@/types';
+import {getSkills, updateSkill} from '@/client';
+import {Skill} from '@/types';
 import {SkillsConfig, normalizeSkillsConfig} from '@/types/agents';
 
 import SkillsTab from './skills_tab';
@@ -26,8 +26,8 @@ jest.mock('react-intl', () => {
 });
 
 jest.mock('@/client', () => ({
-    getCustomPrompts: jest.fn(),
-    updateCustomPrompt: jest.fn(),
+    getSkills: jest.fn(),
+    updateSkill: jest.fn(),
 }));
 
 // WithTooltip renders its title alongside children so tests can assert the tooltip text.
@@ -40,15 +40,15 @@ jest.mock('@mattermost/shared/components/tooltip', () => ({
     ),
 }));
 
-const mockGetCustomPrompts = getCustomPrompts as jest.MockedFunction<typeof getCustomPrompts>;
-const mockUpdateCustomPrompt = updateCustomPrompt as jest.MockedFunction<typeof updateCustomPrompt>;
+const mockGetSkills = getSkills as jest.MockedFunction<typeof getSkills>;
+const mockUpdateSkill = updateSkill as jest.MockedFunction<typeof updateSkill>;
 
 const ME = 'user_me';
 const sharedID = 's'.repeat(26);
 const personalID = 'p'.repeat(26);
 const hiddenID = 'h'.repeat(26);
 
-function prompt(overrides: Partial<CustomPrompt>): CustomPrompt {
+function makeSkill(overrides: Partial<Skill>): Skill {
     return {
         id: 'x'.repeat(26),
         creator_id: ME,
@@ -63,9 +63,9 @@ function prompt(overrides: Partial<CustomPrompt>): CustomPrompt {
     };
 }
 
-const sharedSkill = prompt({id: sharedID, creator_id: 'someone_else', name: 'Release notes', description: 'Write release notes', is_shared: true});
-const personalSkill = prompt({id: personalID, name: 'My drafts', description: '', template: 'Draft it'});
-const othersPrivateSkill = prompt({id: 'o'.repeat(26), creator_id: 'someone_else', name: 'Not mine'});
+const sharedSkill = makeSkill({id: sharedID, creator_id: 'someone_else', name: 'Release notes', description: 'Write release notes', is_shared: true});
+const personalSkill = makeSkill({id: personalID, name: 'My drafts', description: '', template: 'Draft it'});
+const othersPrivateSkill = makeSkill({id: 'o'.repeat(26), creator_id: 'someone_else', name: 'Not mine'});
 
 function renderTab({initial = normalizeSkillsConfig(), sharingLicensed = true}: {initial?: SkillsConfig; sharingLicensed?: boolean} = {}) {
     const changes: Array<Partial<SkillsConfig>> = [];
@@ -102,8 +102,8 @@ function row(name: string): HTMLElement {
 describe('SkillsTab', () => {
     beforeEach(() => {
         jest.clearAllMocks();
-        mockGetCustomPrompts.mockResolvedValue([sharedSkill, personalSkill, othersPrivateSkill]);
-        mockUpdateCustomPrompt.mockResolvedValue();
+        mockGetSkills.mockResolvedValue([sharedSkill, personalSkill, othersPrivateSkill]);
+        mockUpdateSkill.mockResolvedValue();
     });
 
     test('lists shared skills and the current user\'s personal skills', async () => {
@@ -156,7 +156,7 @@ describe('SkillsTab', () => {
         fireEvent.click(await screen.findByRole('button', {name: 'Share skill My drafts'}));
 
         await waitFor(() => expect(within(screen.getByRole('region', {name: 'Shared skills'})).queryByText('My drafts')).not.toBeNull());
-        expect(mockUpdateCustomPrompt).toHaveBeenCalledWith(personalID, {name: 'My drafts', description: '', template: 'Draft it', is_shared: true, updated_at: 0});
+        expect(mockUpdateSkill).toHaveBeenCalledWith(personalID, {name: 'My drafts', description: '', template: 'Draft it', is_shared: true, updated_at: 0});
         expect(latest().enabledSharedIDs).toEqual([hiddenID, personalID]);
         expect(within(row('My drafts')).getByRole('switch', {name: 'Disable skill My drafts'})).not.toBeNull();
     });
@@ -164,15 +164,15 @@ describe('SkillsTab', () => {
     test('sharing sends the stored skill, conditional on its revision', async () => {
         renderTab();
         const button = await screen.findByRole('button', {name: 'Share skill My drafts'});
-        mockGetCustomPrompts.mockResolvedValue([sharedSkill, {...personalSkill, template: 'Edited elsewhere', updated_at: 42}, othersPrivateSkill]);
+        mockGetSkills.mockResolvedValue([sharedSkill, {...personalSkill, template: 'Edited elsewhere', updated_at: 42}, othersPrivateSkill]);
 
         fireEvent.click(button);
 
-        await waitFor(() => expect(mockUpdateCustomPrompt).toHaveBeenCalledWith(personalID, {name: 'My drafts', description: '', template: 'Edited elsewhere', is_shared: true, updated_at: 42}));
+        await waitFor(() => expect(mockUpdateSkill).toHaveBeenCalledWith(personalID, {name: 'My drafts', description: '', template: 'Edited elsewhere', is_shared: true, updated_at: 42}));
     });
 
     test('a failed share leaves the skill personal and reports the error', async () => {
-        mockUpdateCustomPrompt.mockRejectedValue(new Error('nope'));
+        mockUpdateSkill.mockRejectedValue(new Error('nope'));
         const {changes} = renderTab();
 
         fireEvent.click(await screen.findByRole('button', {name: 'Share skill My drafts'}));
@@ -209,7 +209,7 @@ describe('SkillsTab', () => {
     });
 
     test('shows an empty state when there are no skills', async () => {
-        mockGetCustomPrompts.mockResolvedValue([]);
+        mockGetSkills.mockResolvedValue([]);
         renderTab();
 
         expect(await screen.findByText('No skills yet')).not.toBeNull();
@@ -217,7 +217,7 @@ describe('SkillsTab', () => {
     });
 
     test('reports a failed load', async () => {
-        mockGetCustomPrompts.mockRejectedValue(new Error('boom'));
+        mockGetSkills.mockRejectedValue(new Error('boom'));
         renderTab();
 
         expect(await screen.findByText('Failed to load skills.')).not.toBeNull();

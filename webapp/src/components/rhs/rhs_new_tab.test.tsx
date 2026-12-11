@@ -71,8 +71,8 @@ type Bot = ReturnType<typeof makeBot>;
 const makeStore = (bots: Bot[], loadedChannels: string[] = []) => {
     const initial = {
 
-        // The prompts and pins are loaded (none), so the new chat does not fetch them; this store has no thunk middleware.
-        [pluginKey]: {bots, customPrompts: [], pinnedPromptIds: []},
+        // The skills and pins are loaded (none), so the new chat does not fetch them; this store has no thunk middleware.
+        [pluginKey]: {bots, skills: [], pinnedSkillIds: []},
         entities: {
             users: {currentUserId: 'me'},
             channels: {

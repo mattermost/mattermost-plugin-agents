@@ -6,11 +6,11 @@ import {Provider} from 'react-redux';
 import {applyMiddleware, createStore, Middleware} from 'redux';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 
-import {CustomPromptsHandler, PinnedPromptIdsHandler, ShowCustomPromptsModalHandler} from '@/redux';
+import {SkillsHandler, PinnedSkillIdsHandler, ShowSkillsModalHandler} from '@/redux';
 import manifest from '@/manifest';
-import {CustomPrompt} from '@/types';
+import {Skill} from '@/types';
 
-import CustomPromptsManagement, {PopoutCustomPromptsManagement} from './custom_prompts_management';
+import SkillsManagement, {PopoutSkillsManagement} from './skills_management';
 
 jest.mock('@/mm_webapp', () => ({
     AdvancedTextEditor: null,
@@ -46,32 +46,32 @@ jest.mock('@/license', () => ({
 
 // @/client is the HTTP boundary. The fake keeps server-side state so the real
 // redux thunks refetch and the UI reflects what the "server" holds.
-let serverPrompts: CustomPrompt[] = [];
+let serverSkills: Skill[] = [];
 let serverPins: string[] = [];
-const mockGetCustomPrompts = jest.fn(async () => serverPrompts.map((p) => ({...p})));
-const mockGetCustomPromptPins = jest.fn(async () => [...serverPins]);
-const mockCreateCustomPrompt = jest.fn();
-const mockUpdateCustomPrompt = jest.fn();
-const mockDeleteCustomPrompt = jest.fn();
-const mockSetCustomPromptPin = jest.fn();
+const mockGetSkills = jest.fn(async () => serverSkills.map((s) => ({...s})));
+const mockGetSkillPins = jest.fn(async () => [...serverPins]);
+const mockCreateSkill = jest.fn();
+const mockUpdateSkill = jest.fn();
+const mockDeleteSkill = jest.fn();
+const mockSetSkillPin = jest.fn();
 jest.mock('@/client', () => ({
-    getCustomPrompts: () => mockGetCustomPrompts(),
-    getCustomPromptPins: () => mockGetCustomPromptPins(),
-    createCustomPrompt: (...a: unknown[]) => mockCreateCustomPrompt(...a),
-    updateCustomPrompt: (...a: unknown[]) => mockUpdateCustomPrompt(...a),
-    deleteCustomPrompt: (...a: unknown[]) => mockDeleteCustomPrompt(...a),
-    setCustomPromptPin: (...a: unknown[]) => mockSetCustomPromptPin(...a),
+    getSkills: () => mockGetSkills(),
+    getSkillPins: () => mockGetSkillPins(),
+    createSkill: (...a: unknown[]) => mockCreateSkill(...a),
+    updateSkill: (...a: unknown[]) => mockUpdateSkill(...a),
+    deleteSkill: (...a: unknown[]) => mockDeleteSkill(...a),
+    setSkillPin: (...a: unknown[]) => mockSetSkillPin(...a),
 }));
 
 const ME = 'me';
 const CONFIRM_TEXT = 'Are you sure you want to delete this skill? This action cannot be undone.';
 const key = `plugins-${manifest.id}`;
 
-function makePrompt(overrides: Partial<CustomPrompt>): CustomPrompt {
+function makeSkill(overrides: Partial<Skill>): Skill {
     return {
-        id: 'p',
+        id: 's',
         creator_id: ME,
-        name: 'Prompt',
+        name: 'Skill',
         description: '',
         template: 'template',
         is_shared: false,
@@ -82,8 +82,8 @@ function makePrompt(overrides: Partial<CustomPrompt>): CustomPrompt {
     };
 }
 
-const mine = makePrompt({id: 'mine', name: 'My Own Prompt', description: 'Summarizes things', template: 'Summarize'});
-const theirs = makePrompt({id: 'theirs', creator_id: 'other', name: 'Shared Admin Prompt', description: 'Made by admin', template: 'Admin template', is_shared: true});
+const mine = makeSkill({id: 'mine', name: 'My Own Skill', description: 'Summarizes things', template: 'Summarize'});
+const theirs = makeSkill({id: 'theirs', creator_id: 'other', name: 'Shared Admin Skill', description: 'Made by admin', template: 'Admin template', is_shared: true});
 
 // The plugin reducer is registered by the host at runtime; mirror its
 // handling of the real action types here.
@@ -91,17 +91,17 @@ const thunk: Middleware = (api) => (next) => (action: any) => (typeof action ===
 
 function makeStore() {
     const initial = {
-        [key]: {customPrompts: null, pinnedPromptIds: null, showCustomPromptsModal: false},
+        [key]: {skills: null, pinnedSkillIds: null, showSkillsModal: false},
         entities: {users: {currentUserId: ME}},
     };
     const reducer = (state: any = initial, action: any) => {
         switch (action.type) {
-        case CustomPromptsHandler:
-            return {...state, [key]: {...state[key], customPrompts: action.customPrompts}};
-        case PinnedPromptIdsHandler:
-            return {...state, [key]: {...state[key], pinnedPromptIds: action.pinnedPromptIds}};
-        case ShowCustomPromptsModalHandler:
-            return {...state, [key]: {...state[key], showCustomPromptsModal: action.show}};
+        case SkillsHandler:
+            return {...state, [key]: {...state[key], skills: action.skills}};
+        case PinnedSkillIdsHandler:
+            return {...state, [key]: {...state[key], pinnedSkillIds: action.pinnedSkillIds}};
+        case ShowSkillsModalHandler:
+            return {...state, [key]: {...state[key], showSkillsModal: action.show}};
         default:
             return state;
         }
@@ -113,11 +113,11 @@ async function renderOpen() {
     const store = makeStore();
     render(
         <Provider store={store}>
-            <CustomPromptsManagement/>
+            <SkillsManagement/>
         </Provider>,
     );
     await act(async () => {
-        store.dispatch({type: ShowCustomPromptsModalHandler, show: true});
+        store.dispatch({type: ShowSkillsModalHandler, show: true});
     });
     await screen.findByText(mine.name);
     return store;
@@ -125,11 +125,11 @@ async function renderOpen() {
 
 const rowNames = () => screen.queryAllByRole('button', {name: /^Open skill /}).map((e) => e.getAttribute('aria-label'));
 
-describe('CustomPromptsManagement', () => {
+describe('SkillsManagement', () => {
     let consoleError: jest.SpyInstance;
 
     beforeEach(() => {
-        serverPrompts = [mine, theirs];
+        serverSkills = [mine, theirs];
         serverPins = [];
         jest.clearAllMocks();
         consoleError = jest.spyOn(console, 'error').mockImplementation(jest.fn());
@@ -147,11 +147,11 @@ describe('CustomPromptsManagement', () => {
         const store = makeStore();
         render(
             <Provider store={store}>
-                <PopoutCustomPromptsManagement/>
+                <PopoutSkillsManagement/>
             </Provider>,
         );
         await act(async () => {
-            store.dispatch({type: ShowCustomPromptsModalHandler, show: true});
+            store.dispatch({type: ShowSkillsModalHandler, show: true});
         });
 
         if (shown) {
@@ -162,33 +162,33 @@ describe('CustomPromptsManagement', () => {
         delete window.WebappUtils;
     });
 
-    test('renders nothing until shown, then fetches and lists prompts', async () => {
+    test('renders nothing until shown, then fetches and lists skills', async () => {
         const store = makeStore();
         render(
             <Provider store={store}>
-                <CustomPromptsManagement/>
+                <SkillsManagement/>
             </Provider>,
         );
         expect(screen.queryByText('All Skills')).toBeNull();
-        expect(mockGetCustomPrompts).not.toHaveBeenCalled();
+        expect(mockGetSkills).not.toHaveBeenCalled();
 
         await act(async () => {
-            store.dispatch({type: ShowCustomPromptsModalHandler, show: true});
+            store.dispatch({type: ShowSkillsModalHandler, show: true});
         });
 
-        expect(await screen.findByText('My Own Prompt')).not.toBeNull();
-        expect(screen.getByText('Shared Admin Prompt')).not.toBeNull();
+        expect(await screen.findByText('My Own Skill')).not.toBeNull();
+        expect(screen.getByText('Shared Admin Skill')).not.toBeNull();
         expect(screen.getByText('Summarizes things')).not.toBeNull();
-        expect(mockGetCustomPrompts).toHaveBeenCalledTimes(1);
-        expect(mockGetCustomPromptPins).toHaveBeenCalledTimes(1);
+        expect(mockGetSkills).toHaveBeenCalledTimes(1);
+        expect(mockGetSkillPins).toHaveBeenCalledTimes(1);
     });
 
-    test('tabs filter between all prompts and the current user\'s prompts', async () => {
+    test('tabs filter between all skills and the current user\'s skills', async () => {
         await renderOpen();
         expect(rowNames()).toHaveLength(2);
 
         fireEvent.click(screen.getByRole('tab', {name: 'Your Skills'}));
-        expect(rowNames()).toEqual(['Open skill My Own Prompt']);
+        expect(rowNames()).toEqual(['Open skill My Own Skill']);
         expect(screen.getByRole('tab', {name: 'Your Skills'}).getAttribute('aria-selected')).toBe('true');
 
         fireEvent.click(screen.getByRole('tab', {name: 'All Skills'}));
@@ -196,9 +196,9 @@ describe('CustomPromptsManagement', () => {
     });
 
     test.each([
-        {query: 'own', expected: ['Open skill My Own Prompt'], why: 'matches name case-insensitively'},
-        {query: 'ADMIN', expected: ['Open skill Shared Admin Prompt'], why: 'matches name or description'},
-        {query: 'made by', expected: ['Open skill Shared Admin Prompt'], why: 'matches description'},
+        {query: 'own', expected: ['Open skill My Own Skill'], why: 'matches name case-insensitively'},
+        {query: 'ADMIN', expected: ['Open skill Shared Admin Skill'], why: 'matches name or description'},
+        {query: 'made by', expected: ['Open skill Shared Admin Skill'], why: 'matches description'},
         {query: 'zzz-nothing', expected: [], why: 'no match'},
     ])('search $why ($query)', async ({query, expected}) => {
         await renderOpen();
@@ -209,34 +209,34 @@ describe('CustomPromptsManagement', () => {
         }
     });
 
-    test('unpinned prompt shows Pin and pins', async () => {
+    test('unpinned skill shows Pin and pins', async () => {
         await renderOpen();
         const pin = screen.getAllByRole('button', {name: 'Pin skill'})[0];
         expect(pin.getAttribute('aria-pressed')).toBe('false');
         fireEvent.click(pin);
-        await waitFor(() => expect(mockSetCustomPromptPin).toHaveBeenCalledWith('mine', true));
-        await waitFor(() => expect(mockGetCustomPromptPins).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(mockSetSkillPin).toHaveBeenCalledWith('mine', true));
+        await waitFor(() => expect(mockGetSkillPins).toHaveBeenCalledTimes(2));
     });
 
-    test('pinned prompt shows Unpin and unpins', async () => {
+    test('pinned skill shows Unpin and unpins', async () => {
         serverPins = ['mine'];
         await renderOpen();
         const unpin = await screen.findByRole('button', {name: 'Unpin skill'});
         expect(unpin.getAttribute('aria-pressed')).toBe('true');
         fireEvent.click(unpin);
-        await waitFor(() => expect(mockSetCustomPromptPin).toHaveBeenCalledWith('mine', false));
+        await waitFor(() => expect(mockSetSkillPin).toHaveBeenCalledWith('mine', false));
     });
 
     test('pin failure shows the error banner', async () => {
-        mockSetCustomPromptPin.mockRejectedValueOnce(new Error('boom'));
+        mockSetSkillPin.mockRejectedValueOnce(new Error('boom'));
         await renderOpen();
         fireEvent.click(screen.getAllByRole('button', {name: 'Pin skill'})[0]);
         expect(await screen.findByText('Failed to update pin. Please try again.')).not.toBeNull();
     });
 
     test('create saves via API, refetches and returns to the list', async () => {
-        mockCreateCustomPrompt.mockImplementation(async (data) => {
-            serverPrompts = [...serverPrompts, makePrompt({id: 'new', ...data})];
+        mockCreateSkill.mockImplementation(async (data) => {
+            serverSkills = [...serverSkills, makeSkill({id: 'new', ...data})];
         });
         await renderOpen();
 
@@ -248,7 +248,7 @@ describe('CustomPromptsManagement', () => {
         fireEvent.change(screen.getByPlaceholderText('Enter the skill instructions'), {target: {value: 'Do it'}});
         fireEvent.click(screen.getByRole('button', {name: 'Save'}));
 
-        await waitFor(() => expect(mockCreateCustomPrompt).toHaveBeenCalledWith({
+        await waitFor(() => expect(mockCreateSkill).toHaveBeenCalledWith({
             name: 'Brand New',
             description: '',
             template: 'Do it',
@@ -259,7 +259,7 @@ describe('CustomPromptsManagement', () => {
     });
 
     test('create failure keeps the form open and shows the banner', async () => {
-        mockCreateCustomPrompt.mockRejectedValueOnce(new Error('nope'));
+        mockCreateSkill.mockRejectedValueOnce(new Error('nope'));
         await renderOpen();
         fireEvent.click(screen.getByRole('button', {name: 'Create new'}));
         fireEvent.change(screen.getByPlaceholderText('Enter a title for your skill'), {target: {value: 'X'}});
@@ -270,35 +270,35 @@ describe('CustomPromptsManagement', () => {
         expect(screen.getByPlaceholderText('Enter a title for your skill')).not.toBeNull();
     });
 
-    test('edit opens the owner\'s prompt, saves changes and returns to the list', async () => {
-        mockUpdateCustomPrompt.mockImplementation(async (id, data) => {
-            serverPrompts = serverPrompts.map((p) => (p.id === id ? {...p, ...data} : p));
+    test('edit opens the owner\'s skill, saves changes and returns to the list', async () => {
+        mockUpdateSkill.mockImplementation(async (id, data) => {
+            serverSkills = serverSkills.map((s) => (s.id === id ? {...s, ...data} : s));
         });
         await renderOpen();
 
-        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Prompt'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Skill'}));
         const title = screen.getByPlaceholderText('Enter a title for your skill') as HTMLInputElement;
-        expect(title.value).toBe('My Own Prompt');
+        expect(title.value).toBe('My Own Skill');
 
         fireEvent.change(title, {target: {value: 'Renamed'}});
         fireEvent.click(screen.getByRole('button', {name: 'Save'}));
 
-        await waitFor(() => expect(mockUpdateCustomPrompt).toHaveBeenCalledWith('mine', expect.objectContaining({name: 'Renamed'})));
+        await waitFor(() => expect(mockUpdateSkill).toHaveBeenCalledWith('mine', expect.objectContaining({name: 'Renamed'})));
         expect(await screen.findByText('Renamed')).not.toBeNull();
-        expect(screen.queryByText('My Own Prompt')).toBeNull();
+        expect(screen.queryByText('My Own Skill')).toBeNull();
     });
 
     test('back from the form returns to the list without saving', async () => {
         await renderOpen();
-        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Prompt'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Skill'}));
         fireEvent.click(screen.getByRole('button', {name: 'Back to skills'}));
         expect(screen.getByRole('tab', {name: 'All Skills'})).not.toBeNull();
-        expect(mockUpdateCustomPrompt).not.toHaveBeenCalled();
+        expect(mockUpdateSkill).not.toHaveBeenCalled();
     });
 
     test('non-owner sees a read-only form with no save or delete', async () => {
         await renderOpen();
-        fireEvent.click(screen.getByRole('button', {name: 'Open skill Shared Admin Prompt'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Open skill Shared Admin Skill'}));
 
         expect(screen.getByText('Admin template')).not.toBeNull();
         expect(screen.queryByPlaceholderText('Enter a title for your skill')).toBeNull();
@@ -307,34 +307,34 @@ describe('CustomPromptsManagement', () => {
     });
 
     test('delete requires confirmation, then deletes and refetches', async () => {
-        mockDeleteCustomPrompt.mockImplementation(async (id) => {
-            serverPrompts = serverPrompts.filter((p) => p.id !== id);
+        mockDeleteSkill.mockImplementation(async (id) => {
+            serverSkills = serverSkills.filter((s) => s.id !== id);
         });
         await renderOpen();
-        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Prompt'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Skill'}));
         fireEvent.click(screen.getByRole('button', {name: 'Delete'}));
 
-        expect(mockDeleteCustomPrompt).not.toHaveBeenCalled();
+        expect(mockDeleteSkill).not.toHaveBeenCalled();
         expect(await screen.findByText(CONFIRM_TEXT)).not.toBeNull();
 
-        // Cancel leaves the prompt alone.
+        // Cancel leaves the skill alone.
         fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
-        expect(mockDeleteCustomPrompt).not.toHaveBeenCalled();
+        expect(mockDeleteSkill).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByText(CONFIRM_TEXT)).toBeNull());
 
         fireEvent.click(screen.getByRole('button', {name: 'Delete'}));
         await screen.findByText(CONFIRM_TEXT);
         fireEvent.click(screen.getAllByRole('button', {name: 'Delete'}).pop()!);
 
-        await waitFor(() => expect(mockDeleteCustomPrompt).toHaveBeenCalledWith('mine'));
-        await waitFor(() => expect(screen.queryByText('My Own Prompt')).toBeNull());
-        expect(screen.getByText('Shared Admin Prompt')).not.toBeNull();
+        await waitFor(() => expect(mockDeleteSkill).toHaveBeenCalledWith('mine'));
+        await waitFor(() => expect(screen.queryByText('My Own Skill')).toBeNull());
+        expect(screen.getByText('Shared Admin Skill')).not.toBeNull();
     });
 
     test('delete failure shows the banner and closes the confirmation', async () => {
-        mockDeleteCustomPrompt.mockRejectedValueOnce(new Error('fail'));
+        mockDeleteSkill.mockRejectedValueOnce(new Error('fail'));
         await renderOpen();
-        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Prompt'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Skill'}));
         fireEvent.click(screen.getByRole('button', {name: 'Delete'}));
         await screen.findByText(CONFIRM_TEXT);
         fireEvent.click(screen.getAllByRole('button', {name: 'Delete'}).pop()!);
@@ -345,8 +345,8 @@ describe('CustomPromptsManagement', () => {
 
     test('closing the modal hides it and resets to the list view', async () => {
         const store = await renderOpen();
-        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Prompt'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Open skill My Own Skill'}));
         fireEvent.click(screen.getByRole('button', {name: 'Close'}));
-        expect((store.getState() as any)[key].showCustomPromptsModal).toBe(false);
+        expect((store.getState() as any)[key].showSkillsModal).toBe(false);
     });
 });

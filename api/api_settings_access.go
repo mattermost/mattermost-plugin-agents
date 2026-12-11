@@ -20,20 +20,13 @@ const (
 // settingsAccessLevel returns how much of the plugin configuration userID may
 // reach: system admins everything, other users what the delegation lists grant.
 func (a *API) settingsAccessLevel(userID string) config.SettingsAccessLevel {
-	level, _ := a.settingsAccess(userID)
-	return level
+	return a.acl().SettingsAccessLevel(userID)
 }
 
 // settingsAccess returns userID's level and whether that level comes from
 // being a system admin rather than from the delegation lists.
 func (a *API) settingsAccess(userID string) (config.SettingsAccessLevel, bool) {
-	if userID == "" {
-		return config.SettingsAccessNone, false
-	}
-	if isSystemAdmin(a.pluginAPI, userID) {
-		return config.SettingsAccessWrite, true
-	}
-	return a.config.SettingsAccess().LevelFor(userID), false
+	return a.acl().ResolveSettingsAccess(userID)
 }
 
 // settingsCallerIsSystemAdmin reports whether the authorization middleware

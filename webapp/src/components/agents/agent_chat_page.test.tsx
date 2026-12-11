@@ -124,8 +124,8 @@ interface StateOptions {
 const makeStore = ({bots, systemPermissions = [], loadedChannels = [], currentTeamId = 'team1', teamMembers = [], posts = {}}: StateOptions) => {
     const initial = {
 
-        // The prompts and pins are loaded (none), so the new chat does not fetch them; this store has no thunk middleware.
-        [pluginKey]: {bots, customPrompts: [], pinnedPromptIds: []},
+        // The skills and pins are loaded (none), so the new chat does not fetch them; this store has no thunk middleware.
+        [pluginKey]: {bots, skills: [], pinnedSkillIds: []},
         entities: {
             users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
             teams: {currentTeamId, myMembers: Object.fromEntries(teamMembers.map((t) => [t, {team_id: t}]))},
