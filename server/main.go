@@ -15,7 +15,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
-	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/api"
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -623,33 +622,6 @@ func (p *Plugin) OnActivate() error {
 	}
 
 	skillsStore := skills.NewStore(dbClient)
-	skillsCatalog := skills.NewCatalog(skillsStore, prompts, pluginAPI, bots, licenseChecker)
-	autoReplyChannels := autoreply.NewChannels(autoreplyService, pluginAPI, mmClient, licenseChecker, p.configuration.EnableAmbientAutoReply)
-	convHistory := conversation.NewHistory(p.store, pluginAPI, mmClient, dbClient, func(botID string) string {
-		if bot := bots.GetBotByID(botID); bot != nil && bot.GetMMBot() != nil {
-			return bot.GetMMBot().Username
-		}
-		return ""
-	})
-	agentsManager := &agents.Manager{
-		ACL: agents.ACL{
-			PluginAPI:      pluginAPI,
-			SettingsAccess: p.configuration.SettingsAccess,
-			AccessChecker:  accessChecker,
-		},
-		Store:                p.store,
-		ConfigStore:          p.store,
-		ConfigUpdater:        &p.configuration,
-		Bots:                 bots,
-		MMClient:             mmClient,
-		LicenseChecker:       licenseChecker,
-		ClusterNotifier:      p,
-		ClusterAgentNotifier: p,
-		ScopedSessionsSupported: func() bool {
-			return mcpClientManager.ScopedSessionsAvailable()
-		},
-	}
-
 	contextBuilder.SetSkillProvider(skills.NewProvider(skillsStore, prompts, func() bool {
 		return licenseChecker.Allows(enterprise.CapSharedSkills)
 	}))
@@ -687,10 +659,6 @@ func (p *Plugin) OnActivate() error {
 		accessChecker,
 	)
 
-	apiService.SetSkillsCatalog(skillsCatalog)
-	apiService.SetAgentsManager(agentsManager)
-	apiService.SetAutoReplyChannels(autoReplyChannels)
-	apiService.SetConversationHistory(convHistory)
 	apiService.SetConversationService(convService)
 
 	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)

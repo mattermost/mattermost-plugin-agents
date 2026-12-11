@@ -87,7 +87,7 @@ func (s *Store) Get(id string) (Skill, error) {
 	}
 
 	if len(rows) == 0 {
-		return Skill{}, fmt.Errorf("skill not found")
+		return Skill{}, ErrNotFound
 	}
 
 	return rows[0], nil
@@ -230,24 +230,30 @@ func (s *Store) SetPinned(userID, skillID string, pinned bool) error {
 	return nil
 }
 
-// GetPinnedIDs returns the IDs of all skills pinned by a user.
-func (s *Store) GetPinnedIDs(userID string) ([]string, error) {
+// GetPinnedIDs returns the IDs of all skills pinned by userID. When
+// includeShared is false, only pins for skills created by userID are returned.
+func (s *Store) GetPinnedIDs(userID string, includeShared bool) ([]string, error) {
 	type pinRow struct {
 		SkillID string `db:"promptid"`
 	}
 
-	var rows []pinRow
-	if err := s.db.DoQuery(&rows, s.db.Builder().
+	query := s.db.Builder().
 		Select("pin.PromptID").
 		From("LLM_CustomPromptPins AS pin").
 		Join("LLM_CustomPrompts AS p ON p.ID = pin.PromptID").
 		Where(sq.Eq{"pin.UserID": userID}).
-		Where(sq.Eq{"p.DeletedAt": 0}).
-		Where(sq.Or{
+		Where(sq.Eq{"p.DeletedAt": 0})
+	if includeShared {
+		query = query.Where(sq.Or{
 			sq.Eq{"p.CreatorID": userID},
 			sq.Eq{"p.IsShared": true},
-		}),
-	); err != nil {
+		})
+	} else {
+		query = query.Where(sq.Eq{"p.CreatorID": userID})
+	}
+
+	var rows []pinRow
+	if err := s.db.DoQuery(&rows, query); err != nil {
 		return nil, fmt.Errorf("failed to get pinned skill IDs: %w", err)
 	}
 

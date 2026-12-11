@@ -112,9 +112,17 @@ func (c *Channels) GetForUser(ctx context.Context, userID, channelID string) (*S
 	if c.pluginAPI == nil {
 		return nil, errors.New("channel auto-reply is not configured")
 	}
+	// Check read permission before Channel.Get so missing and unreadable
+	// private channels produce the same error instead of an existence oracle.
+	if !c.pluginAPI.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
+		return nil, fmt.Errorf("%w: user doesn't have permission to read channel", ErrForbidden)
+	}
 	channel, err := c.pluginAPI.Channel.Get(channelID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrChannelNotFound, err)
+		if errors.Is(err, pluginapi.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %w", ErrChannelNotFound, err)
+		}
+		return nil, fmt.Errorf("failed to get channel: %w", err)
 	}
 	return c.GetForChannel(ctx, userID, channel)
 }
@@ -186,12 +194,15 @@ func (c *Channels) SetForUser(ctx context.Context, userID, channelID string, mod
 	if c.pluginAPI == nil {
 		return nil, errors.New("channel auto-reply is not configured")
 	}
+	if !c.pluginAPI.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
+		return nil, fmt.Errorf("%w: user doesn't have permission to read channel", ErrForbidden)
+	}
 	channel, err := c.pluginAPI.Channel.Get(channelID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrChannelNotFound, err)
-	}
-	if !c.pluginAPI.User.HasPermissionToChannel(userID, channel.Id, model.PermissionReadChannel) {
-		return nil, fmt.Errorf("%w: user doesn't have permission to read channel", ErrForbidden)
+		if errors.Is(err, pluginapi.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %w", ErrChannelNotFound, err)
+		}
+		return nil, fmt.Errorf("failed to get channel: %w", err)
 	}
 	return c.SetForChannel(ctx, userID, channel, mode, botID, instructions)
 }

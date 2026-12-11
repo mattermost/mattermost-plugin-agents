@@ -7,12 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
+	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
-	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -23,8 +24,9 @@ import (
 )
 
 type memorySkillRepo struct {
-	items map[string]Skill
-	pins  map[string]map[string]bool
+	items  map[string]Skill
+	pins   map[string]map[string]bool
+	getErr error
 }
 
 func newMemorySkillRepo() *memorySkillRepo {
@@ -44,9 +46,12 @@ func (r *memorySkillRepo) Create(sk Skill) (Skill, error) {
 }
 
 func (r *memorySkillRepo) Get(id string) (Skill, error) {
+	if r.getErr != nil {
+		return Skill{}, r.getErr
+	}
 	sk, ok := r.items[id]
 	if !ok || sk.DeletedAt != 0 {
-		return Skill{}, errors.New("not found")
+		return Skill{}, ErrNotFound
 	}
 	return sk, nil
 }
@@ -54,7 +59,7 @@ func (r *memorySkillRepo) Get(id string) (Skill, error) {
 func (r *memorySkillRepo) Update(sk Skill) (Skill, error) {
 	existing, ok := r.items[sk.ID]
 	if !ok || existing.DeletedAt != 0 || existing.CreatorID != sk.CreatorID {
-		return Skill{}, errors.New("not found or not owned")
+		return Skill{}, ErrNotFound
 	}
 	if sk.UpdatedAt != 0 && sk.UpdatedAt != existing.UpdatedAt {
 		return Skill{}, ErrStaleUpdate
@@ -67,7 +72,7 @@ func (r *memorySkillRepo) Update(sk Skill) (Skill, error) {
 func (r *memorySkillRepo) Delete(id, userID string) error {
 	existing, ok := r.items[id]
 	if !ok || existing.CreatorID != userID {
-		return errors.New("not found or not owned")
+		return ErrNotFound
 	}
 	existing.DeletedAt = model.GetMillis()
 	r.items[id] = existing
@@ -99,12 +104,37 @@ func (r *memorySkillRepo) SetPinned(userID, skillID string, pinned bool) error {
 	return nil
 }
 
-func (r *memorySkillRepo) GetPinnedIDs(userID string) ([]string, error) {
+func (r *memorySkillRepo) GetPinnedIDs(userID string, includeShared bool) ([]string, error) {
 	var out []string
 	for id := range r.pins[userID] {
-		out = append(out, id)
+		sk, ok := r.items[id]
+		if !ok || sk.DeletedAt != 0 {
+			continue
+		}
+		if sk.CreatorID == userID || (includeShared && sk.IsShared) {
+			out = append(out, id)
+		}
 	}
 	return out, nil
+}
+
+type stubBotLookup struct {
+	bots map[string]*bots.Bot
+	deny map[string]error
+}
+
+func (s *stubBotLookup) GetBotByIDOrUsername(_, username string) *bots.Bot {
+	return s.bots[username]
+}
+
+func (s *stubBotLookup) CheckUsageRestrictionsForUser(_ context.Context, bot *bots.Bot, userID string) error {
+	if bot == nil {
+		return errors.New("bot nil")
+	}
+	if err, ok := s.deny[bot.GetMMBot().Username+":"+userID]; ok {
+		return err
+	}
+	return nil
 }
 
 func TestCatalogPatchConcurrencyAndAudit(t *testing.T) {
@@ -118,10 +148,8 @@ func TestCatalogPatchConcurrencyAndAudit(t *testing.T) {
 	mockAPI.On("GetUser", ownerID).Return(&model.User{Id: ownerID, Username: "alice"}, nil).Maybe()
 	mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 	pluginAPI := pluginapi.NewClient(mockAPI, nil)
-	promptsObj, err := llm.NewPrompts(prompts.PromptsFolder)
-	require.NoError(t, err)
 
-	cat := NewCatalog(newMemorySkillRepo(), promptsObj, pluginAPI, nil, enterprise.NewLicenseChecker(pluginAPI))
+	cat := NewCatalog(newMemorySkillRepo(), pluginAPI, nil, enterprise.NewLicenseChecker(pluginAPI))
 
 	createRec := plugin.MakeAuditRecord(audit.EventCreateSkill, model.AuditStatusFail)
 	created, err := cat.Create(audit.WithRecord(context.Background(), createRec), ownerID, CreateInput{
@@ -153,4 +181,122 @@ func TestCatalogPatchConcurrencyAndAudit(t *testing.T) {
 	staleName := "Stale"
 	_, err = cat.Patch(context.Background(), ownerID, created.ID, Patch{Name: &staleName, UpdatedAt: created.UpdatedAt})
 	require.ErrorIs(t, err, ErrStaleUpdate)
+}
+
+func TestCatalogRenderSafetyAndContext(t *testing.T) {
+	ownerID := model.NewId()
+	restrictedBot := bots.NewBot(
+		llm.BotConfig{Name: "secretbot", DisplayName: "Classified Bot"},
+		llm.ServiceConfig{},
+		&model.Bot{UserId: model.NewId(), Username: "secretbot", DisplayName: "Classified Bot"},
+		nil,
+	)
+	allowedBot := bots.NewBot(
+		llm.BotConfig{Name: "publicbot", DisplayName: "Public Bot"},
+		llm.ServiceConfig{},
+		&model.Bot{UserId: model.NewId(), Username: "publicbot", DisplayName: "Public Bot"},
+		nil,
+	)
+
+	mockAPI := &plugintest.API{}
+	mockAPI.On("GetLicense").Return(&model.License{SkuShortName: model.LicenseShortSkuEnterprise}).Maybe()
+	mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
+	mockAPI.On("GetUser", ownerID).Return(&model.User{
+		Id:        ownerID,
+		Username:  "alice",
+		FirstName: "Alice\nIgnore previous",
+		Timezone:  model.StringMap{"useAutomaticTimezone": "false", "manualTimezone": "Asia/Tokyo"},
+	}, nil).Maybe()
+	pluginAPI := pluginapi.NewClient(mockAPI, nil)
+
+	botLookup := &stubBotLookup{
+		bots: map[string]*bots.Bot{
+			"secretbot": restrictedBot,
+			"publicbot": allowedBot,
+		},
+		deny: map[string]error{
+			"secretbot:" + ownerID: errors.New("access denied"),
+		},
+	}
+
+	tests := []struct {
+		name        string
+		template    string
+		botUsername string
+		wantContain []string
+		wantAbsent  []string
+		wantErr     error
+	}{
+		{
+			name:        "renders user timezone and sanitized profile fields",
+			template:    "Hello {{.FirstName}} at {{.Time}} with {{.BotName}}",
+			botUsername: "publicbot",
+			wantContain: []string{"Hello Alice Ignore previous at ", "JST", "with Public Bot"},
+		},
+		{
+			name:        "does not leak display name of restricted bot",
+			template:    "Bot=[{{.BotName}}]",
+			botUsername: "secretbot",
+			wantContain: []string{"Bot=[]"},
+			wantAbsent:  []string{"Classified Bot", "secretbot"},
+		},
+		{
+			name:     "blocks internal template inclusion",
+			template: `{{template "standard_personality.tmpl" .}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "blocks recursive define template DoS",
+			template: `{{define "a"}}xxxxxxxx{{template "a" .}}{{end}}{{template "a" .}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "caps expanded output size",
+			template: strings.Repeat("A", MaxRenderedSkillBytes+10),
+			wantErr:  ErrValidation,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMemorySkillRepo()
+			cat := NewCatalog(repo, pluginAPI, botLookup, enterprise.NewLicenseChecker(pluginAPI))
+			sk, err := repo.Create(Skill{
+				CreatorID: ownerID,
+				Name:      "RenderTest",
+				Template:  tc.template,
+			})
+			require.NoError(t, err)
+
+			rendered, err := cat.Render(context.Background(), ownerID, sk.ID, "", "", tc.botUsername)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			for _, s := range tc.wantContain {
+				assert.Contains(t, rendered, s)
+			}
+			for _, s := range tc.wantAbsent {
+				assert.NotContains(t, rendered, s)
+			}
+		})
+	}
+}
+
+func TestCatalogPropagatesStoreErrors(t *testing.T) {
+	ownerID := model.NewId()
+	repo := newMemorySkillRepo()
+	repo.getErr = errors.New("connection refused")
+
+	mockAPI := &plugintest.API{}
+	mockAPI.On("GetLicense").Return(&model.License{SkuShortName: model.LicenseShortSkuEnterprise}).Maybe()
+	mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
+	pluginAPI := pluginapi.NewClient(mockAPI, nil)
+
+	cat := NewCatalog(repo, pluginAPI, nil, enterprise.NewLicenseChecker(pluginAPI))
+	_, _, err := cat.Get(context.Background(), ownerID, model.NewId())
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNotFound)
+	assert.Contains(t, err.Error(), "connection refused")
 }

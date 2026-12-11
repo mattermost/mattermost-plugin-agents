@@ -4,10 +4,16 @@
 package skills
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"text/template"
+	"text/template/parse"
+	"time"
+	"unicode"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -16,6 +22,10 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
+
+// MaxRenderedSkillBytes caps the expanded output of a rendered skill template
+// to prevent unbounded memory growth from adversarial templates.
+const MaxRenderedSkillBytes = 64 << 10 // 64 KiB
 
 var (
 	ErrNotFound   = errors.New("skill not found or not accessible")
@@ -31,13 +41,14 @@ type Repository interface {
 	Delete(id, userID string) error
 	ListForUser(userID string, includeShared bool) ([]Skill, error)
 	SetPinned(userID, skillID string, pinned bool) error
-	GetPinnedIDs(userID string) ([]string, error)
+	GetPinnedIDs(userID string, includeShared bool) ([]string, error)
 }
 
-// BotLookup resolves an agent bot by user ID or legacy username.
+// BotLookup resolves an agent bot and checks whether a user may access it.
 // *bots.MMBots implements it directly.
 type BotLookup interface {
 	GetBotByIDOrUsername(botUserID, username string) *bots.Bot
+	CheckUsageRestrictionsForUser(ctx context.Context, bot *bots.Bot, userID string) error
 }
 
 // CreateInput holds fields for creating a skill.
@@ -63,17 +74,15 @@ type Patch struct {
 // template rendering shared by REST routes and in-process MCP tools.
 type Catalog struct {
 	repo           Repository
-	prompts        *llm.Prompts
 	pluginAPI      *pluginapi.Client
 	bots           BotLookup
 	licenseChecker *enterprise.LicenseChecker
 }
 
 // NewCatalog creates a Catalog backed by repo.
-func NewCatalog(repo Repository, prompts *llm.Prompts, pluginAPI *pluginapi.Client, botsLookup BotLookup, licenseChecker *enterprise.LicenseChecker) *Catalog {
+func NewCatalog(repo Repository, pluginAPI *pluginapi.Client, botsLookup BotLookup, licenseChecker *enterprise.LicenseChecker) *Catalog {
 	return &Catalog{
 		repo:           repo,
-		prompts:        prompts,
 		pluginAPI:      pluginAPI,
 		bots:           botsLookup,
 		licenseChecker: licenseChecker,
@@ -95,16 +104,36 @@ func (c *Catalog) requireShared() error {
 	return enterprise.NewLicenseError(enterprise.CapSharedSkills, level)
 }
 
+func (c *Catalog) getVisible(userID, skillID string) (Skill, error) {
+	if c.repo == nil {
+		return Skill{}, errors.New("skills store not configured")
+	}
+	sk, err := c.repo.Get(skillID)
+	if err != nil {
+		return Skill{}, err
+	}
+	if sk.CreatorID != userID {
+		if !sk.IsShared {
+			return Skill{}, ErrNotFound
+		}
+		if licErr := c.requireShared(); licErr != nil {
+			return Skill{}, licErr
+		}
+	}
+	return sk, nil
+}
+
 // List returns skills visible to userID together with their pinned skill IDs.
 func (c *Catalog) List(_ context.Context, userID string) ([]Skill, []string, error) {
 	if c.repo == nil {
 		return nil, nil, errors.New("skills store not configured")
 	}
-	list, err := c.repo.ListForUser(userID, c.allowsShared())
+	includeShared := c.allowsShared()
+	list, err := c.repo.ListForUser(userID, includeShared)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to list skills: %w", err)
 	}
-	pins, err := c.repo.GetPinnedIDs(userID)
+	pins, err := c.repo.GetPinnedIDs(userID, includeShared)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get pinned skills: %w", err)
 	}
@@ -128,7 +157,7 @@ func (c *Catalog) Pins(_ context.Context, userID string) ([]string, error) {
 	if c.repo == nil {
 		return nil, errors.New("skills store not configured")
 	}
-	ids, err := c.repo.GetPinnedIDs(userID)
+	ids, err := c.repo.GetPinnedIDs(userID, c.allowsShared())
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pinned skills: %w", err)
 	}
@@ -137,22 +166,11 @@ func (c *Catalog) Pins(_ context.Context, userID string) ([]string, error) {
 
 // Get returns a visible skill by ID and whether userID has pinned it.
 func (c *Catalog) Get(_ context.Context, userID, skillID string) (Skill, bool, error) {
-	if c.repo == nil {
-		return Skill{}, false, errors.New("skills store not configured")
-	}
-	sk, err := c.repo.Get(skillID)
+	sk, err := c.getVisible(userID, skillID)
 	if err != nil {
-		return Skill{}, false, fmt.Errorf("%w: %w", ErrNotFound, err)
+		return Skill{}, false, err
 	}
-	if sk.CreatorID != userID {
-		if !sk.IsShared {
-			return Skill{}, false, ErrNotFound
-		}
-		if licErr := c.requireShared(); licErr != nil {
-			return Skill{}, false, licErr
-		}
-	}
-	pins, err := c.repo.GetPinnedIDs(userID)
+	pins, err := c.repo.GetPinnedIDs(userID, c.allowsShared())
 	if err != nil {
 		return Skill{}, false, fmt.Errorf("failed to get pinned skills: %w", err)
 	}
@@ -199,7 +217,7 @@ func (c *Catalog) RequireOwnership(skillID, userID string) (Skill, error) {
 	}
 	sk, err := c.repo.Get(skillID)
 	if err != nil {
-		return Skill{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+		return Skill{}, err
 	}
 	if sk.CreatorID != userID {
 		return Skill{}, ErrNotFound
@@ -207,20 +225,11 @@ func (c *Catalog) RequireOwnership(skillID, userID string) (Skill, error) {
 	return sk, nil
 }
 
-// Update replaces a skill owned by userID and returns the committed row.
-func (c *Catalog) Update(ctx context.Context, userID, skillID string, sk Skill) (Skill, error) {
-	rec := audit.RecordFromContext(ctx)
-	audit.AddParam(rec, "skill_id", audit.TruncateID(skillID))
+func (c *Catalog) updateOwned(ctx context.Context, existing, sk Skill) (Skill, error) {
+	audit.AddParam(audit.RecordFromContext(ctx), "is_shared", sk.IsShared)
 
-	existing, err := c.RequireOwnership(skillID, userID)
-	if err != nil {
-		return Skill{}, err
-	}
-
-	audit.AddParam(rec, "is_shared", sk.IsShared)
-
-	sk.ID = skillID
-	sk.CreatorID = userID
+	sk.ID = existing.ID
+	sk.CreatorID = existing.CreatorID
 	if valErr := sk.Validate(); valErr != nil {
 		return Skill{}, fmt.Errorf("%w: %w", ErrValidation, valErr)
 	}
@@ -237,12 +246,22 @@ func (c *Catalog) Update(ctx context.Context, userID, skillID string, sk Skill) 
 	return updated, nil
 }
 
+// Update replaces a skill owned by userID and returns the committed row.
+func (c *Catalog) Update(ctx context.Context, userID, skillID string, sk Skill) (Skill, error) {
+	audit.AddParam(audit.RecordFromContext(ctx), "skill_id", audit.TruncateID(skillID))
+
+	existing, err := c.RequireOwnership(skillID, userID)
+	if err != nil {
+		return Skill{}, err
+	}
+	return c.updateOwned(ctx, existing, sk)
+}
+
 // Patch applies a partial update to a skill owned by userID. When UpdatedAt is
 // omitted, the revision read before patching is used so concurrent edits fail
 // with ErrStaleUpdate rather than silently overwriting omitted fields.
 func (c *Catalog) Patch(ctx context.Context, userID, skillID string, patch Patch) (Skill, error) {
-	rec := audit.RecordFromContext(ctx)
-	audit.AddParam(rec, "skill_id", audit.TruncateID(skillID))
+	audit.AddParam(audit.RecordFromContext(ctx), "skill_id", audit.TruncateID(skillID))
 
 	existing, err := c.RequireOwnership(skillID, userID)
 	if err != nil {
@@ -268,13 +287,12 @@ func (c *Catalog) Patch(ctx context.Context, userID, skillID string, patch Patch
 		proposed.UpdatedAt = existing.UpdatedAt
 	}
 
-	return c.Update(ctx, userID, skillID, proposed)
+	return c.updateOwned(ctx, existing, proposed)
 }
 
 // Delete soft-deletes a skill owned by userID.
 func (c *Catalog) Delete(ctx context.Context, userID, skillID string) error {
-	rec := audit.RecordFromContext(ctx)
-	audit.AddParam(rec, "skill_id", audit.TruncateID(skillID))
+	audit.AddParam(audit.RecordFromContext(ctx), "skill_id", audit.TruncateID(skillID))
 
 	if _, err := c.RequireOwnership(skillID, userID); err != nil {
 		return err
@@ -294,17 +312,8 @@ func (c *Catalog) SetPin(_ context.Context, userID, skillID string, pinned bool)
 		return errors.New("skills store not configured")
 	}
 	if pinned {
-		sk, err := c.repo.Get(skillID)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrNotFound, err)
-		}
-		if sk.CreatorID != userID {
-			if !sk.IsShared {
-				return ErrNotFound
-			}
-			if licErr := c.requireShared(); licErr != nil {
-				return licErr
-			}
+		if _, err := c.getVisible(userID, skillID); err != nil {
+			return err
 		}
 	}
 	if err := c.repo.SetPinned(userID, skillID, pinned); err != nil {
@@ -324,27 +333,18 @@ func (c *Catalog) ResolveRenderBot(botID, botUsername string) (*bots.Bot, error)
 	return c.bots.GetBotByIDOrUsername(botID, botUsername), nil
 }
 
-// Render expands a visible skill's template using whitelisted context variables.
-func (c *Catalog) Render(_ context.Context, userID, skillID, channelID, botID, botUsername string) (string, error) {
-	if c.repo == nil || c.prompts == nil {
-		return "", errors.New("skills rendering is not configured")
-	}
+// Render expands a visible skill's template using whitelisted context variables,
+// in the requesting user's preferred timezone, without exposing internal
+// prompt templates or allowing recursive template expansion.
+func (c *Catalog) Render(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error) {
 	bot, err := c.ResolveRenderBot(botID, botUsername)
 	if err != nil {
 		return "", err
 	}
 
-	sk, err := c.repo.Get(skillID)
+	sk, err := c.getVisible(userID, skillID)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrNotFound, err)
-	}
-	if sk.CreatorID != userID {
-		if !sk.IsShared {
-			return "", ErrNotFound
-		}
-		if licErr := c.requireShared(); licErr != nil {
-			return "", licErr
-		}
+		return "", err
 	}
 
 	llmCtx := llm.NewContext()
@@ -353,7 +353,20 @@ func (c *Catalog) Render(_ context.Context, userID, skillID, channelID, botID, b
 		if userErr != nil {
 			return "", fmt.Errorf("failed to get user: %w", userErr)
 		}
-		llmCtx.RequestingUser = user
+		if user != nil {
+			sanitizedUser := *user
+			sanitizedUser.FirstName = sanitizeProfileField(user.FirstName)
+			sanitizedUser.LastName = sanitizeProfileField(user.LastName)
+			sanitizedUser.Position = sanitizeProfileField(user.Position)
+			sanitizedUser.Nickname = sanitizeProfileField(user.Nickname)
+			llmCtx.RequestingUser = &sanitizedUser
+
+			if tz := user.GetPreferredTimezone(); tz != "" {
+				if loc, locErr := time.LoadLocation(tz); locErr == nil && loc != nil {
+					llmCtx.Time = time.Now().In(loc).Format(time.RFC1123)
+				}
+			}
+		}
 
 		if channelID != "" {
 			if !c.pluginAPI.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
@@ -361,7 +374,10 @@ func (c *Catalog) Render(_ context.Context, userID, skillID, channelID, botID, b
 			}
 			channel, channelErr := c.pluginAPI.Channel.Get(channelID)
 			if channelErr != nil {
-				return "", fmt.Errorf("%w: failed to get channel: %w", ErrValidation, channelErr)
+				if errors.Is(channelErr, pluginapi.ErrNotFound) {
+					return "", fmt.Errorf("%w: failed to get channel: %w", ErrValidation, channelErr)
+				}
+				return "", fmt.Errorf("failed to get channel: %w", channelErr)
 			}
 			llmCtx.Channel = channel
 			if channel.TeamId != "" {
@@ -373,13 +389,90 @@ func (c *Catalog) Render(_ context.Context, userID, skillID, channelID, botID, b
 	}
 
 	if bot != nil && bot.GetMMBot() != nil {
-		llmCtx.BotName = bot.GetMMBot().DisplayName
-		llmCtx.BotUsername = bot.GetMMBot().Username
+		// Only expose the bot's display name if the caller is permitted to use it.
+		if c.bots == nil || c.bots.CheckUsageRestrictionsForUser(ctx, bot, userID) == nil {
+			llmCtx.BotName = bot.GetMMBot().DisplayName
+			llmCtx.BotUsername = bot.GetMMBot().Username
+		}
 	}
 
-	rendered, renderErr := c.prompts.FormatString(sk.Template, llmCtx.SkillVars())
-	if renderErr != nil {
-		return "", fmt.Errorf("failed to render skill: %w", renderErr)
+	return renderSafeTemplate(sk.Template, llmCtx.SkillVars())
+}
+
+// renderSafeTemplate parses and executes a user-authored skill template in an
+// isolated template set (no access to embedded plugin templates), rejecting
+// sub-template definitions/invocations and capping output size.
+func renderSafeTemplate(tmplStr string, vars map[string]string) (string, error) {
+	tmpl, err := template.New("skill").Option("missingkey=zero").Parse(tmplStr)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid skill template: %w", ErrValidation, err)
 	}
-	return rendered, nil
+	if len(tmpl.Templates()) > 1 {
+		return "", fmt.Errorf("%w: skill templates may not define nested templates", ErrValidation)
+	}
+	if tmpl.Tree != nil && hasTemplateCallNode(tmpl.Root) {
+		return "", fmt.Errorf("%w: skill templates may not invoke nested templates", ErrValidation)
+	}
+
+	var buf cappedBuffer
+	buf.limit = MaxRenderedSkillBytes
+	if err := tmpl.Execute(&buf, vars); err != nil {
+		if errors.Is(err, errRenderedOutputTooLarge) {
+			return "", fmt.Errorf("%w: %w", ErrValidation, err)
+		}
+		return "", fmt.Errorf("failed to render skill: %w", err)
+	}
+	return buf.buf.String(), nil
+}
+
+var errRenderedOutputTooLarge = errors.New("rendered skill output exceeds maximum allowed size")
+
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.limit {
+		return 0, errRenderedOutputTooLarge
+	}
+	return b.buf.Write(p)
+}
+
+func hasTemplateCallNode(node parse.Node) bool {
+	if node == nil {
+		return false
+	}
+	switch n := node.(type) {
+	case *parse.TemplateNode:
+		return true
+	case *parse.ListNode:
+		if n == nil {
+			return false
+		}
+		return slices.ContainsFunc(n.Nodes, hasTemplateCallNode)
+	case *parse.IfNode:
+		return hasTemplateCallNode(n.List) || hasTemplateCallNode(n.ElseList)
+	case *parse.RangeNode:
+		return hasTemplateCallNode(n.List) || hasTemplateCallNode(n.ElseList)
+	case *parse.WithNode:
+		return hasTemplateCallNode(n.List) || hasTemplateCallNode(n.ElseList)
+	}
+	return false
+}
+
+func sanitizeProfileField(s string) string {
+	var result strings.Builder
+	result.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			result.WriteRune(' ')
+		case unicode.IsControl(r):
+			continue
+		default:
+			result.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(result.String())
 }

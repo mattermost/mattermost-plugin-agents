@@ -114,3 +114,48 @@ func TestManagerStatusUnknownDeactivateFailureAndVersionBounds(t *testing.T) {
 	assert.Equal(t, botUserID, gotBotID)
 	require.Error(t, deactivateErr)
 }
+
+type okConfigStore struct{ cfg *config.Config }
+
+func (o okConfigStore) GetConfig() (*config.Config, error) { return o.cfg, nil }
+func (o okConfigStore) UpdateConfig(fn func(*config.Config) (config.Config, error)) (config.Config, error) {
+	return fn(o.cfg)
+}
+
+func TestManagerFailClosedNilLicenseAndEmptyPatch(t *testing.T) {
+	adminID := model.NewId()
+	agentID := model.NewId()
+
+	mockAPI := &plugintest.API{}
+	mockAPI.On("HasPermissionTo", adminID, model.PermissionManageSystem).Return(true).Maybe()
+	mockAPI.On("HasPermissionTo", adminID, mock.Anything).Return(false).Maybe()
+	pluginAPI := pluginapi.NewClient(mockAPI, nil)
+
+	agStore := &memoryAgentStore{
+		agents: map[string]*llm.BotConfig{
+			agentID: {ID: agentID, CreatorID: adminID, Name: "helper", DisplayName: "Helper", ServiceID: "svc1"},
+		},
+	}
+
+	mgr := &Manager{
+		ACL:   ACL{PluginAPI: pluginAPI},
+		Store: agStore,
+		ConfigStore: okConfigStore{cfg: &config.Config{
+			Services: []llm.ServiceConfig{{ID: "svc1", Name: "OpenAI", Type: llm.ServiceTypeOpenAI, APIKey: "sk-test", DefaultModel: "gpt-4o"}},
+		}},
+	}
+
+	// Nil LicenseChecker must fail closed to the 1-agent free cap.
+	err := mgr.CheckCreateAllowed(adminID)
+	var licErr *enterprise.LicenseError
+	require.ErrorAs(t, err, &licErr)
+
+	listRes, err := mgr.List(context.Background(), adminID)
+	require.NoError(t, err)
+	assert.True(t, listRes.HasActiveCap)
+	assert.Equal(t, 1, listRes.ActiveCount)
+
+	// Empty Patch must be rejected as ErrValidation.
+	_, err = mgr.Patch(context.Background(), adminID, agentID, Patch{})
+	require.ErrorIs(t, err, ErrValidation)
+}
