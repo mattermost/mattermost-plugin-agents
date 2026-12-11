@@ -246,7 +246,7 @@ func (e *wakeEnv) expectLiveWake(post *model.Post, channel *model.Channel, userI
 	}
 	e.mmClient.On("GetUser", userID).Return(&model.User{Id: userID, Username: "user"}, nil)
 	e.mmClient.On("GetChannel", channel.Id).Return(channel, nil).Once()
-	e.mmClient.On("HasPermissionToChannel", userID, channel.Id, model.PermissionReadChannel).Return(true).Once()
+	e.mmClient.On("HasPermissionToChannel", userID, channel.Id, model.PermissionReadChannelContent).Return(true).Once()
 	e.mmClient.On("CreatePost", mock.Anything).Run(func(args mock.Arguments) {
 		e.wakePost = args.Get(0).(*model.Post)
 		e.wakePost.Id = "wake-post-id"
@@ -484,7 +484,7 @@ func TestResumeConversationDrops(t *testing.T) {
 				env.mmClient.On("GetUser", wakeUserID).Return(tt.user, nil).Once()
 				env.mmClient.On("GetChannel", "dm-channel").Return(channel, nil).Once()
 				if tt.user.DeleteAt == 0 {
-					env.mmClient.On("HasPermissionToChannel", wakeUserID, "dm-channel", model.PermissionReadChannel).Return(tt.canRead).Once()
+					env.mmClient.On("HasPermissionToChannel", wakeUserID, "dm-channel", model.PermissionReadChannelContent).Return(tt.canRead).Once()
 				}
 			}
 

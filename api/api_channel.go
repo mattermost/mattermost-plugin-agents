@@ -15,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/channels"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -27,7 +28,8 @@ const (
 )
 
 // channelReadAuthorizationRequired resolves the :channelid parameter, stores
-// the channel in the request context, and requires PermissionReadChannel. It
+// the channel in the request context, and requires that the user can read the
+// channel's content (mmapi.CanReadChannelContent). It
 // has no bot dependency, so routes using only this middleware keep working
 // when no agents are configured or when the default agent is restricted.
 func (a *API) channelReadAuthorizationRequired(c *gin.Context) {
@@ -41,10 +43,14 @@ func (a *API) channelReadAuthorizationRequired(c *gin.Context) {
 	}
 	c.Set(ContextChannelKey, channel)
 
-	if !a.pluginAPI.User.HasPermissionToChannel(userID, channel.Id, model.PermissionReadChannel) {
+	if !mmapi.CanReadChannelContent(a.channelContentAccess(), userID, channel) {
 		c.AbortWithError(http.StatusForbidden, errors.New("user doesn't have permission to read channel"))
 		return
 	}
+}
+
+func (a *API) channelContentAccess() mmapi.ChannelContentAccess {
+	return mmapi.PluginChannelContentAccess(a.pluginAPI)
 }
 
 func (a *API) channelAuthorizationRequired(c *gin.Context) {

@@ -13,6 +13,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 )
@@ -35,7 +36,12 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 	}
 
 	if conv.ChannelID != nil {
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, *conv.ChannelID, model.PermissionReadChannel) {
+		allowed, permErr := mmapi.CanReadChannelContentByID(a.channelContentAccess(), userID, *conv.ChannelID)
+		if permErr != nil {
+			c.AbortWithError(http.StatusInternalServerError, permErr)
+			return
+		}
+		if !allowed {
 			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
 			return
 		}

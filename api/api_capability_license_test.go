@@ -64,7 +64,7 @@ func setupPostRoute(e *TestEnvironment) {
 		Type:   model.ChannelTypeOpen,
 		TeamId: "teamid",
 	}, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true)
 }
 
 func setupChannelRoute(e *TestEnvironment) {
@@ -74,7 +74,7 @@ func setupChannelRoute(e *TestEnvironment) {
 		Type:   model.ChannelTypeOpen,
 		TeamId: "teamid",
 	}, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true)
 }
 
 func setupAdminRoute(e *TestEnvironment) {

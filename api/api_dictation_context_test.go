@@ -51,7 +51,10 @@ func contextUserID(n int) string {
 // mock registers the plugin API calls channel context makes. Arguments are
 // exact, so a lookup with different paging fails the test.
 func (c contextChannel) mock(e *dictationEnv) {
-	e.mockAPI.On("HasPermissionToChannel", testUserID, contextChannelID, model.PermissionReadChannel).Return(c.canRead).Maybe()
+	e.mockAPI.On("HasPermissionToChannel", testUserID, contextChannelID, model.PermissionReadChannelContent).Return(c.canRead).Maybe()
+	if c.channel != nil {
+		e.mockAPI.On("HasPermissionToTeam", testUserID, c.channel.TeamId, model.PermissionReadPublicChannel).Return(c.canRead).Maybe()
+	}
 	if c.chanErr {
 		e.mockAPI.On("GetChannel", contextChannelID).Return(nil, model.NewAppError("GetChannel", "app.channel.get.app_error", nil, "", http.StatusInternalServerError)).Maybe()
 	} else {
@@ -312,7 +315,7 @@ func TestCreateDictationSessionChannelContext(t *testing.T) {
 			if tt.wantStatus != http.StatusCreated {
 				assert.Zero(t, e.fake.CallCount(), "no call is created")
 				if tt.wantStatus == http.StatusForbidden {
-					e.mockAPI.AssertNotCalled(t, "GetChannel", mock.Anything)
+					e.mockAPI.AssertNotCalled(t, "GetPostsForChannel", mock.Anything, mock.Anything, mock.Anything)
 					e.mockAPI.AssertNotCalled(t, "GetChannelMembers", mock.Anything, mock.Anything, mock.Anything)
 				}
 			} else {

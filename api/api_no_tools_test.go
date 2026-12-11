@@ -316,7 +316,7 @@ func TestHandleThreadAnalysisDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) 
 	e.mockAPI.On("GetPost", "postid").Return(threadPost, nil)
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("GetUser", testUserID).Return(requestingUser, nil)
 	e.mockAPI.On("LogError", "failed to get provider from bot's LLM").Maybe()
 	e.mockAPI.On("LogError", testUserID).Maybe()
@@ -355,7 +355,7 @@ func TestHandleIntervalDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) {
 
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("GetUser", testUserID).Return(requestingUser, nil)
 
 	postList := &model.PostList{
@@ -395,7 +395,7 @@ func TestHandleChannelAnalysisAcceptsNamespacedEmbeddedTools(t *testing.T) {
 
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("GetUser", testUserID).Return(requestingUser, nil)
 
 	request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/analyze", strings.NewReader(`{"analysis_type":"custom","prompt":"summarize this channel"}`))
@@ -429,7 +429,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("GetUser", testUserID).Return(requestingUser, nil)
 
 	postList := &model.PostList{
@@ -511,7 +511,7 @@ func TestChannelAnalysisPostsRecordTheAnalyzedChannel(t *testing.T) {
 
 			e.mockAPI.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen, TeamId: "teamid"}, nil)
 			e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "requester", Locale: "en"}, nil)
 			if tc.setup != nil {
 				tc.setup(mmClient)
@@ -579,7 +579,7 @@ func TestAnalysisFixedTitlesAreSentToTheRequester(t *testing.T) {
 			channel := &model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen, TeamId: "teamid"}
 			e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 			e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "requester", Locale: "en"}, nil)
 			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
 			mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)

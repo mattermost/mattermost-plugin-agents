@@ -59,7 +59,8 @@ func TestHandleRawFileContent(t *testing.T) {
 			name: "no channel permission returns 403",
 			setup: func(m *mocks.MockClient) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(false)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(false)
+				m.EXPECT().GetChannel(channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			request:    RawFileContentRequest{FileID: fileID},
 			wantStatus: http.StatusForbidden,
@@ -70,7 +71,7 @@ func TestHandleRawFileContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, Name: "notes.txt", MimeType: "text/plain", Content: "hello world",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			request:    RawFileContentRequest{FileID: fileID},
 			wantStatus: http.StatusOK,
@@ -201,7 +202,7 @@ func TestPluginCallbackClientsReachRoutes(t *testing.T) {
 	m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 		Id: fileID, ChannelId: channelID, Name: "notes.txt", MimeType: "text/plain", Content: "hello world",
 	}, nil)
-	m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+	m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 	e.api.fileService = files.New(m)
 
 	const pluginPrefix = "/plugins/mattermost-ai"

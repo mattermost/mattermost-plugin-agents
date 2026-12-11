@@ -591,6 +591,7 @@ func TestAnalysisFollowUpRechecksSourceAccess(t *testing.T) {
 			}
 			if tc.unreadable {
 				env.mmClient.unreadableChannels = map[string]bool{policySecretChannel: true}
+				env.mmClient.channels[policySecretChannel] = &model.Channel{Id: policySecretChannel, Type: model.ChannelTypePrivate}
 			}
 			analysisPost := env.seedAnalysis(t, tc.source, !tc.noConversation)
 			if tc.repliedBefore {
@@ -942,7 +943,7 @@ func (env *policyEnv) enableScopedSessions(t *testing.T) *scopedPolicyRecorder {
 	t.Helper()
 	rec := &scopedPolicyRecorder{minter: &scopedTestMinter{}}
 	env.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
-	env.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+	env.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannelContent).Return(true).Maybe()
 	env.mockAPI.On("HasPermissionToTeam", mock.Anything, mock.Anything, model.PermissionReadPublicChannel).Return(true).Maybe()
 	env.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
 	env.mockAPI.On("LogAuditRec", mock.Anything).Run(func(args mock.Arguments) {

@@ -34,8 +34,9 @@ func TestCheckFileChannelRead(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mm := mocks.NewMockClient(t)
-			mm.EXPECT().HasPermissionToChannel(userID, readableID, model.PermissionReadChannel).Return(true).Maybe()
-			mm.EXPECT().HasPermissionToChannel(userID, deniedID, model.PermissionReadChannel).Return(false).Maybe()
+			mm.EXPECT().HasPermissionToChannel(userID, readableID, model.PermissionReadChannelContent).Return(true).Maybe()
+			mm.EXPECT().HasPermissionToChannel(userID, deniedID, model.PermissionReadChannelContent).Return(false).Maybe()
+			mm.EXPECT().GetChannel(deniedID).Return(&model.Channel{Id: deniedID, Type: model.ChannelTypePrivate}, nil).Maybe()
 
 			err := mmapi.CheckFileChannelRead(mm, tt.userID, &model.FileInfo{Id: "file-id", ChannelId: tt.channelID})
 			if tt.wantErr != nil {
@@ -71,7 +72,8 @@ func TestGetReadableFileInfo(t *testing.T) {
 			mm := mocks.NewMockClient(t)
 			mm.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(tt.downloadAllowed)
 			mm.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID}, nil).Maybe()
-			mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(tt.channelReadable).Maybe()
+			mm.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(tt.channelReadable).Maybe()
+			mm.EXPECT().GetChannel(channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil).Maybe()
 
 			info, err := mmapi.GetReadableFileInfo(mm, sessionID, userID, fileID)
 			if tt.wantErr != nil {

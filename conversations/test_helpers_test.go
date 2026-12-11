@@ -79,6 +79,9 @@ type fakeMMClient struct {
 	onKVReserve func(key string)
 	// unreadableChannels are channels HasPermissionToChannel denies.
 	unreadableChannels map[string]bool
+	// contentUnreadableChannels grant read_channel but deny
+	// read_channel_content, like a delegated admin role that is not a member.
+	contentUnreadableChannels map[string]bool
 
 	// logMu guards logErrors and logWarns: background goroutines (e.g. title generation)
 	// may log while the test goroutine reads.
@@ -356,8 +359,20 @@ func (c *fakeMMClient) GetChannelByName(string, string, bool) (*model.Channel, e
 	return nil, errors.New("not implemented")
 }
 
-func (c *fakeMMClient) HasPermissionToChannel(_, channelID string, _ *model.Permission) bool {
-	return !c.unreadableChannels[channelID]
+func (c *fakeMMClient) HasPermissionToChannel(_, channelID string, permission *model.Permission) bool {
+	if c.unreadableChannels[channelID] {
+		return false
+	}
+	if permission.Id == model.PermissionReadChannelContent.Id && c.contentUnreadableChannels[channelID] {
+		return false
+	}
+	return true
+}
+
+// HasPermissionToTeam grants no team-level fallback: readable channels are
+// already granted read_channel_content above.
+func (c *fakeMMClient) HasPermissionToTeam(string, string, *model.Permission) bool {
+	return false
 }
 
 func (c *fakeMMClient) HasPermissionToFileAction(sessionID, _, _ string) bool {

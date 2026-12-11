@@ -150,12 +150,13 @@ func TestHandleRegenerate(t *testing.T) {
 
 	allowThread := func(mm *mocks.MockClient) {
 		mm.On("GetPost", threadID).Return(&model.Post{Id: threadID, ChannelId: threadChannel}, nil)
-		mm.On("HasPermissionToChannel", userID, threadChannel, model.PermissionReadChannel).Return(true)
+		mm.On("HasPermissionToChannel", userID, threadChannel, model.PermissionReadChannelContent).Return(true)
 	}
 	analyzed := func(readable bool) func(mm *mocks.MockClient) {
 		return func(mm *mocks.MockClient) {
-			mm.On("HasPermissionToChannel", userID, analyzedChannel, model.PermissionReadChannel).Return(readable)
+			mm.On("HasPermissionToChannel", userID, analyzedChannel, model.PermissionReadChannelContent).Return(readable)
 			mm.On("GetChannel", analyzedChannel).Return(&model.Channel{Id: analyzedChannel, Type: model.ChannelTypeOpen, TeamId: "team-id"}, nil).Maybe()
+			mm.On("HasPermissionToTeam", userID, "team-id", model.PermissionReadPublicChannel).Return(readable).Maybe()
 		}
 	}
 	threadProps := map[string]any{ThreadIDProp: threadID, AnalysisTypeProp: "summarize_thread"}
@@ -215,7 +216,8 @@ func TestHandleRegenerate(t *testing.T) {
 			postProps:  threadProps,
 			setupMM: func(mm *mocks.MockClient) {
 				mm.On("GetPost", threadID).Return(&model.Post{Id: threadID, ChannelId: threadChannel}, nil)
-				mm.On("HasPermissionToChannel", userID, threadChannel, model.PermissionReadChannel).Return(false)
+				mm.On("HasPermissionToChannel", userID, threadChannel, model.PermissionReadChannelContent).Return(false)
+				mm.On("GetChannel", threadChannel).Return(&model.Channel{Id: threadChannel, Type: model.ChannelTypePrivate}, nil)
 			},
 			wantErrIs: ErrAnalysisSourceUnavailable,
 		},
@@ -531,7 +533,7 @@ func TestHandleRegenerate(t *testing.T) {
 			mm.On("GetPost", analysisRoot.Id).Return(analysisRoot, nil).Maybe()
 			mm.On("GetPost", regenPostID).Return(&model.Post{Id: regenPostID}, nil).Maybe()
 			mm.On("GetPost", threadID).Return(&model.Post{Id: threadID, ChannelId: threadChannel}, nil).Maybe()
-			mm.On("HasPermissionToChannel", userID, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+			mm.On("HasPermissionToChannel", userID, mock.Anything, model.PermissionReadChannelContent).Return(true).Maybe()
 
 			lm := &loadedStateLLM{}
 			botCfg := loadedStateBot(lm).GetConfig()
@@ -814,7 +816,7 @@ func TestRegenerateChannelSummaryWaitsForRunningTool(t *testing.T) {
 		}).Maybe()
 	mm.On("UpdatePost", mock.Anything).Return(nil).Maybe()
 	mm.On("GetPost", regenPostID).Return(&model.Post{Id: regenPostID, UserId: botID}, nil).Maybe()
-	mm.On("HasPermissionToChannel", userID, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+	mm.On("HasPermissionToChannel", userID, mock.Anything, model.PermissionReadChannelContent).Return(true).Maybe()
 	mm.On("GetChannel", analyzedChannel).Return(&model.Channel{Id: analyzedChannel, Type: model.ChannelTypeOpen, TeamId: "team-id"}, nil).Maybe()
 
 	lm := &toolThenTextLLM{toolName: "read_channel"}

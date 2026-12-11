@@ -11,8 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
-	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // ConversationResponse is the JSON shape returned by GET /conversations/{id}.
@@ -82,18 +82,21 @@ func (a *API) handleGetConversation(c *gin.Context) {
 		return
 	}
 
-	// 2. Authorization: channel membership check
+	// 2. Authorization: channel content read check
 	if conv.ChannelID != nil {
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, *conv.ChannelID, model.PermissionReadChannel) {
+		allowed, permErr := mmapi.CanReadChannelContentByID(a.channelContentAccess(), userID, *conv.ChannelID)
+		if permErr != nil {
+			c.AbortWithError(http.StatusInternalServerError, permErr)
+			return
+		}
+		if !allowed {
 			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
 			return
 		}
-	} else {
+	} else if userID != conv.UserID {
 		// Threadless conversation: only the owner can access
-		if userID != conv.UserID {
-			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
-			return
-		}
+		c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
+		return
 	}
 
 	// 3. Load turns

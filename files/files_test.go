@@ -55,7 +55,8 @@ func TestGetContent(t *testing.T) {
 			fileID: fileID,
 			setup: func(m *mocks.MockClient) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(false)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(false)
+				m.EXPECT().GetChannel(channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			expectErr: ErrForbidden,
 		},
@@ -67,7 +68,7 @@ func TestGetContent(t *testing.T) {
 					Id: fileID, ChannelId: channelID, Name: "report.pdf",
 					MimeType: "application/pdf", Content: "  hello world  ",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.True(t, c.HasText)
@@ -87,7 +88,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "abcd", c.Text)
@@ -106,7 +107,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "ij", c.Text)
@@ -124,7 +125,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: longText,
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, MaxReadRunes, c.Returned)
@@ -139,7 +140,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "text/plain", Content: "",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 				m.EXPECT().GetFile(fileID).Return(io.NopCloser(strings.NewReader("raw file bytes")), nil)
 			},
 			assert: func(t *testing.T, c Content) {
@@ -154,7 +155,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/zip", Content: "",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.False(t, c.HasText)
@@ -170,7 +171,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "héllo wörld 日本語",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "héllo", c.Text)
@@ -187,7 +188,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "héllo wörld 日本語",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				// Runes [7,11) of "héllo wörld 日本語" are "örld". A byte-based
@@ -207,7 +208,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "abcdefghij", c.Text)
@@ -224,7 +225,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, 0, c.Offset)
@@ -239,7 +240,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "text/plain", Content: "   \n",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 				m.EXPECT().GetFile(fileID).Return(io.NopCloser(strings.NewReader("real bytes")), nil)
 			},
 			assert: func(t *testing.T, c Content) {
@@ -254,7 +255,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/zip", Content: "   ",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 				// No GetFile expectation: a binary with whitespace-only extracted
 				// content must not trigger a download.
 			},
@@ -361,7 +362,7 @@ func TestGetContentDeniedOnContentRead(t *testing.T) {
 	m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 		Id: fileID, ChannelId: channelID, MimeType: "text/plain", Name: "notes.txt",
 	}, nil)
-	m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+	m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 
 	adminContentRead := false
 	m.EXPECT().GetFile(fileID).

@@ -352,7 +352,13 @@ func (a *API) authorizeArtifact(c *gin.Context) (client mmapi.Client, info *mode
 	}
 
 	// Check access before revealing anything about the file.
-	if !client.HasPermissionToChannel(userID, post.ChannelId, model.PermissionReadChannel) {
+	allowed, err := mmapi.CanReadChannelContentByID(client, userID, post.ChannelId)
+	if err != nil {
+		_ = c.Error(err)
+		c.String(http.StatusNotFound, "not found")
+		return nil, nil, false
+	}
+	if !allowed {
 		c.String(http.StatusNotFound, "not found")
 		return nil, nil, false
 	}

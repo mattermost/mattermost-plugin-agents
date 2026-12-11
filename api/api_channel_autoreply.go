@@ -32,7 +32,7 @@ type ChannelAutoReply struct {
 }
 
 // handleGetChannelAutoReply returns the channel's auto-reply setting. Readable
-// by any channel member (PermissionReadChannel is enforced by the router
+// by anyone who can read the channel's content (enforced by the router
 // middleware), but the ambient instructions are returned only to users who
 // can manage the setting. GET is not license-gated so the
 // current state is always readable; writing an enabled mode is available at

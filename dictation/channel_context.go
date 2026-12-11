@@ -10,6 +10,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/format"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 )
 
 const (
@@ -46,8 +47,14 @@ func NewPluginChannelDirectory(client *pluginapi.Client) ChannelDirectory {
 	return pluginChannelDirectory{client: client}
 }
 
+// CanReadChannel denies, and logs, when the channel can't be looked up.
 func (d pluginChannelDirectory) CanReadChannel(userID, channelID string) bool {
-	return d.client.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel)
+	allowed, err := mmapi.CanReadChannelContentByID(mmapi.PluginChannelContentAccess(d.client), userID, channelID)
+	if err != nil {
+		d.client.Log.Error("Failed to check channel read permission", "channel_id", channelID, "error", err.Error())
+		return false
+	}
+	return allowed
 }
 
 func (d pluginChannelDirectory) GetChannel(channelID string) (*model.Channel, error) {

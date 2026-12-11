@@ -516,7 +516,7 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 
 	// The wake runs unattended with plugin authority, so re-check that the
 	// requester could still start this turn themselves.
-	if user.DeleteAt != 0 || !c.mmClient.HasPermissionToChannel(user.Id, channel.Id, model.PermissionReadChannel) {
+	if user.DeleteAt != 0 || !mmapi.CanReadChannelContent(c.mmClient, user.Id, channel) {
 		return c.dropWake("user no longer authorized", nil, "user_id", user.Id, "channel_id", channel.Id)
 	}
 

@@ -50,7 +50,7 @@ func TestHandleGetArtifact(t *testing.T) {
 	authorized := func(m *mocks.MockClient, info *model.FileInfo, cfg *model.Config) {
 		m.EXPECT().GetFileInfo(fileID).Return(info, nil)
 		m.EXPECT().GetPost(postID).Return(botPost(), nil)
-		m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannel).Return(true)
+		m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 		m.EXPECT().GetConfig().Return(cfg)
 	}
 
@@ -126,7 +126,7 @@ func TestHandleGetArtifact(t *testing.T) {
 				p := botPost()
 				p.UserId = model.NewId()
 				m.EXPECT().GetPost(postID).Return(p, nil)
-				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			wantStatus: http.StatusNotFound,
 		},
@@ -138,7 +138,8 @@ func TestHandleGetArtifact(t *testing.T) {
 				p := botPost()
 				p.UserId = model.NewId()
 				m.EXPECT().GetPost(postID).Return(p, nil)
-				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannel).Return(false)
+				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannelContent).Return(false)
+				m.EXPECT().GetChannel(channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			wantStatus: http.StatusNotFound,
 		},
@@ -148,7 +149,8 @@ func TestHandleGetArtifact(t *testing.T) {
 			setup: func(m *mocks.MockClient) {
 				m.EXPECT().GetFileInfo(fileID).Return(htmlInfo(), nil)
 				m.EXPECT().GetPost(postID).Return(botPost(), nil)
-				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannel).Return(false)
+				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannelContent).Return(false)
+				m.EXPECT().GetChannel(channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			wantStatus: http.StatusNotFound,
 		},
@@ -314,7 +316,7 @@ func TestHandleGetArtifactTopLevel(t *testing.T) {
 			m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
 			m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, PostId: postID, ChannelId: channelID, Name: "a.html", Extension: "html", Size: int64(len(htmlDoc))}, nil)
 			m.EXPECT().GetPost(postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channelID, FileIds: model.StringArray{fileID}}, nil)
-			m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannel).Return(true)
+			m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			if tt.wantServe {
 				m.EXPECT().GetConfig().Return(&model.Config{})
 				m.EXPECT().GetFile(fileID).Return(io.NopCloser(strings.NewReader(htmlDoc)), nil)
@@ -402,7 +404,8 @@ func TestHandleGetArtifactNonceValidation(t *testing.T) {
 				m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, PostId: postID, ChannelId: channelID, Name: "a.html", Extension: "html", Size: int64(len(htmlDoc))}, nil)
 				m.EXPECT().GetPost(postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channelID, FileIds: model.StringArray{fileID}}, nil)
-				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannel).Return(!tt.unauthorized)
+				m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannelContent).Return(!tt.unauthorized)
+				m.EXPECT().GetChannel(channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil).Maybe()
 				m.EXPECT().GetConfig().Return(&model.Config{}).Maybe()
 				m.EXPECT().GetFile(fileID).Return(io.NopCloser(strings.NewReader(htmlDoc)), nil).Maybe()
 				e.api.mmClient = m
@@ -660,7 +663,7 @@ func TestHandleGetArtifactTargetOrigin(t *testing.T) {
 			m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
 			m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, PostId: postID, ChannelId: channelID, Name: "a.html", Extension: "html", Size: int64(len(htmlDoc))}, nil)
 			m.EXPECT().GetPost(postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channelID, FileIds: model.StringArray{fileID}}, nil)
-			m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannel).Return(true)
+			m.EXPECT().HasPermissionToChannel(testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			m.EXPECT().GetConfig().Return(cfg)
 			m.EXPECT().GetFile(fileID).Return(io.NopCloser(strings.NewReader(htmlDoc)), nil)
 			e.api.mmClient = m
