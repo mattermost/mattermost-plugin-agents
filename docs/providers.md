@@ -75,7 +75,7 @@ Bedrock gives access to Anthropic, Amazon, and other models through AWS. For IAM
 | Setting | Notes |
 |---|---|
 | **AWS Region** | Required. For example `us-east-1`. |
-| **Custom Endpoint URL (Optional)** | For VPC endpoints or proxies. Leave blank for the standard endpoint. |
+| **Custom Endpoint URL (Optional)** | Replaces the Bedrock runtime host `bedrock-runtime.REGION.amazonaws.com`, for VPC endpoints, proxies, or regions outside the `amazonaws.com` domain such as AWS ISO regions. Requests use HTTPS, and any path is ignored. **AWS Region** still sets the signing region. Leave blank for the standard endpoint. |
 | **AWS Access Key ID**, **AWS Secret Access Key** | Optional. IAM user credentials. If set, they take precedence over the API key. The Secret Access Key is required when the Access Key ID is set. |
 | **API Key** | Optional. A Bedrock console API key. |
 | **Default model** | A Bedrock model ID, such as `us.anthropic.claude-sonnet-4-6`. |
