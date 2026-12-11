@@ -21,15 +21,15 @@ type CreateSidebarCategoryArgs struct {
 
 // UpdateSidebarCategoryArgs represents arguments for the update_sidebar_category tool.
 type UpdateSidebarCategoryArgs struct {
-	TeamID           string   `json:"team_id" jsonschema:"Team ID,minLength=26,maxLength=26"`
-	CategoryID       string   `json:"category_id" jsonschema:"Sidebar category ID to update,minLength=1"`
-	DisplayName      *string  `json:"display_name,omitempty" jsonschema:"New display name"`
-	Sorting          *string  `json:"sorting,omitempty" jsonschema:"Channel sort order,enum=alpha,enum=recent,enum=manual"`
-	Collapsed        *bool    `json:"collapsed,omitempty" jsonschema:"Whether the category is collapsed"`
-	Muted            *bool    `json:"muted,omitempty" jsonschema:"Whether the category is muted"`
-	ChannelIDs       []string `json:"channel_ids,omitempty" jsonschema:"Full replacement channel ID list (cannot be combined with add_channel_ids or remove_channel_ids)"`
-	AddChannelIDs    []string `json:"add_channel_ids,omitempty" jsonschema:"Channel IDs to add to the category"`
-	RemoveChannelIDs []string `json:"remove_channel_ids,omitempty" jsonschema:"Channel IDs to remove from the category"`
+	TeamID           string    `json:"team_id" jsonschema:"Team ID,minLength=26,maxLength=26"`
+	CategoryID       string    `json:"category_id" jsonschema:"Sidebar category ID to update,minLength=1"`
+	DisplayName      *string   `json:"display_name,omitempty" jsonschema:"New display name"`
+	Sorting          *string   `json:"sorting,omitempty" jsonschema:"Channel sort order,enum=alpha,enum=recent,enum=manual"`
+	Collapsed        *bool     `json:"collapsed,omitempty" jsonschema:"Whether the category is collapsed"`
+	Muted            *bool     `json:"muted,omitempty" jsonschema:"Whether the category is muted"`
+	ChannelIDs       *[]string `json:"channel_ids,omitempty" jsonschema:"Full replacement channel ID list (cannot be combined with add_channel_ids or remove_channel_ids)"`
+	AddChannelIDs    []string  `json:"add_channel_ids,omitempty" jsonschema:"Channel IDs to add to the category"`
+	RemoveChannelIDs []string  `json:"remove_channel_ids,omitempty" jsonschema:"Channel IDs to remove from the category"`
 }
 
 // DeleteSidebarCategoryArgs represents arguments for the delete_sidebar_category tool.
@@ -70,10 +70,8 @@ func (p *MattermostToolProvider) toolCreateSidebarCategory(mcpContext *MCPToolCo
 	if displayName == "" {
 		return "", fmt.Errorf("display_name cannot be empty")
 	}
-	for _, channelID := range args.ChannelIDs {
-		if err := requireID("channel_ids", channelID); err != nil {
-			return "", err
-		}
+	if err := optionalIDs("channel_ids", args.ChannelIDs); err != nil {
+		return "", err
 	}
 	sorting, err := parseSidebarSorting(args.Sorting, true)
 	if err != nil {
@@ -135,20 +133,16 @@ func (p *MattermostToolProvider) toolUpdateSidebarCategory(mcpContext *MCPToolCo
 			return "", err
 		}
 	}
-	for _, channelID := range args.ChannelIDs {
-		if err := requireID("channel_ids", channelID); err != nil {
+	if args.ChannelIDs != nil {
+		if err := optionalIDs("channel_ids", *args.ChannelIDs); err != nil {
 			return "", err
 		}
 	}
-	for _, channelID := range args.AddChannelIDs {
-		if err := requireID("add_channel_ids", channelID); err != nil {
-			return "", err
-		}
+	if err := optionalIDs("add_channel_ids", args.AddChannelIDs); err != nil {
+		return "", err
 	}
-	for _, channelID := range args.RemoveChannelIDs {
-		if err := requireID("remove_channel_ids", channelID); err != nil {
-			return "", err
-		}
+	if err := optionalIDs("remove_channel_ids", args.RemoveChannelIDs); err != nil {
+		return "", err
 	}
 
 	userID, err := p.resolveUserID(mcpContext)
@@ -176,8 +170,8 @@ func (p *MattermostToolProvider) toolUpdateSidebarCategory(mcpContext *MCPToolCo
 
 	switch {
 	case args.ChannelIDs != nil:
-		replaced := make([]string, len(args.ChannelIDs))
-		copy(replaced, args.ChannelIDs)
+		replaced := make([]string, len(*args.ChannelIDs))
+		copy(replaced, *args.ChannelIDs)
 		current.Channels = replaced
 	case len(args.AddChannelIDs) > 0 || len(args.RemoveChannelIDs) > 0:
 		removeSet := make(map[string]bool, len(args.RemoveChannelIDs))

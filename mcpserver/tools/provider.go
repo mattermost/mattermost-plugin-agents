@@ -123,20 +123,16 @@ type MattermostToolProvider struct {
 
 // NewMattermostToolProvider creates a new tool provider.
 // searchService and fileContentService are optional and can be nil when the
-// corresponding capability is unavailable. pluginBackends is optional; when
-// omitted, plugin-backed tools are omitted from the catalog (except legacy list_agents).
+// corresponding capability is unavailable. Pass a zero PluginBackends value
+// when plugin-backed tools should be omitted from the catalog (except legacy
+// list_agents).
 // allowStateChangingTools is a runtime predicate evaluated on each tools/list
 // and tools/call; a nil predicate means state-changing tools are not available.
-func NewMattermostToolProvider(authProvider auth.AuthenticationProvider, logger logger.Logger, config ServerConfig, accessMode AccessMode, searchService SemanticSearchService, fileContentService FileContentService, allowStateChangingTools func() bool, pluginBackends ...PluginBackends) *MattermostToolProvider {
+func NewMattermostToolProvider(authProvider auth.AuthenticationProvider, logger logger.Logger, config ServerConfig, accessMode AccessMode, searchService SemanticSearchService, fileContentService FileContentService, allowStateChangingTools func() bool, pluginBackends PluginBackends) *MattermostToolProvider {
 	// Use internal URL for API communication if provided, otherwise fallback to external URL
 	serverURL := config.GetMMInternalServerURL()
 	if serverURL == "" {
 		serverURL = config.GetMMServerURL()
-	}
-
-	var backends PluginBackends
-	if len(pluginBackends) > 0 {
-		backends = pluginBackends[0]
 	}
 
 	return &MattermostToolProvider{
@@ -148,7 +144,7 @@ func NewMattermostToolProvider(authProvider auth.AuthenticationProvider, logger 
 		trackAIGenerated:        config.GetTrackAIGenerated(),
 		searchService:           searchService,
 		fileContentService:      fileContentService,
-		pluginBackends:          backends,
+		pluginBackends:          pluginBackends,
 		allowStateChangingTools: allowStateChangingTools,
 	}
 }
@@ -321,6 +317,17 @@ func (p *MattermostToolProvider) registerDynamicTool(server *mcp.Server, mcpTool
 	handler := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// Log tool invocation
 		p.logger.Debug("MCP tool called", "tool", mcpTool.Name)
+
+		// Defense in depth: scoped sessions only permit scoped-compatible read tools,
+		// even if a caller invokes tools/call directly without going through tools/list filtering.
+		if runsScoped(ctx) && (!mcpTool.ReadOnly || mcpTool.ScopedUnsupported) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: scopedOutOfScopeMessage},
+				},
+				IsError: true,
+			}, nil
+		}
 
 		// Create MCP context from the authenticated client, passing along any metadata
 		mcpContext, err := p.createMCPToolContext(ctx, req.Params.Meta)

@@ -228,7 +228,6 @@ func writePostPriority(w *strings.Builder, p *model.PostPriority) {
 type PostInfoEntry struct {
 	PostID   string
 	PostInfo *model.PostInfo
-	Priority *model.PostPriority
 }
 
 // WritePostInfo writes a post's channel/team context metadata to the builder.
@@ -246,9 +245,6 @@ func WritePostInfo(w *strings.Builder, entry PostInfoEntry) {
 		} else {
 			fmt.Fprintf(w, "Team ID: %s\n", entry.PostInfo.TeamId)
 		}
-	}
-	if entry.Priority != nil {
-		writePostPriority(w, entry.Priority)
 	}
 	fmt.Fprintf(w, "You are a member of this channel: %t\n", entry.PostInfo.HasJoinedChannel)
 	fmt.Fprintf(w, "You are a member of this team: %t\n", entry.PostInfo.HasJoinedTeam)
@@ -944,12 +940,6 @@ func WriteTeam(w *strings.Builder, entry TeamEntry) {
 	if entry.MemberCount >= 0 {
 		fmt.Fprintf(w, "Member Count: %d\n", entry.MemberCount)
 	}
-}
-
-// WriteTeamInviteID writes a team's regenerated invite token to the builder.
-func WriteTeamInviteID(w *strings.Builder, team *model.Team) {
-	fmt.Fprintf(w, "Regenerated invite ID for team '%s' (ID: %s):\n", team.DisplayName, team.Id)
-	fmt.Fprintf(w, "Invite ID: %s\n", team.InviteId)
 }
 
 // FileDescriptorEntry holds metadata for a file attachment surfaced to the LLM

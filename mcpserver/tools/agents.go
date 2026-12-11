@@ -197,15 +197,6 @@ func botConfigToFormatEntry(cfg *llm.BotConfig) format.AgentDetailEntry {
 	}
 }
 
-func validateOptionalIDSlice(field string, ids []string) error {
-	for _, id := range ids {
-		if err := requireID(field, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // toolListAgents fetches available agents via PluginBackends.Agents when wired,
 // falling back to the legacy /ai_bots endpoint otherwise.
 func (p *MattermostToolProvider) toolListAgents(mcpContext *MCPToolContext, _ ListAgentsArgs) (string, error) {
@@ -287,16 +278,16 @@ func (p *MattermostToolProvider) toolCreateAgent(mcpContext *MCPToolContext, arg
 	if strings.TrimSpace(args.ServiceID) == "" {
 		return "", fmt.Errorf("service_id is required")
 	}
-	if err := validateOptionalIDSlice("channel_ids", args.ChannelIDs); err != nil {
+	if err := optionalIDs("channel_ids", args.ChannelIDs); err != nil {
 		return "", err
 	}
-	if err := validateOptionalIDSlice("user_ids", args.UserIDs); err != nil {
+	if err := optionalIDs("user_ids", args.UserIDs); err != nil {
 		return "", err
 	}
-	if err := validateOptionalIDSlice("team_ids", args.TeamIDs); err != nil {
+	if err := optionalIDs("team_ids", args.TeamIDs); err != nil {
 		return "", err
 	}
-	if err := validateOptionalIDSlice("admin_user_ids", args.AdminUserIDs); err != nil {
+	if err := optionalIDs("admin_user_ids", args.AdminUserIDs); err != nil {
 		return "", err
 	}
 	if p.pluginBackends.Agents == nil {
@@ -343,22 +334,22 @@ func (p *MattermostToolProvider) toolUpdateAgent(mcpContext *MCPToolContext, arg
 		return "", err
 	}
 	if args.ChannelIDs != nil {
-		if err := validateOptionalIDSlice("channel_ids", *args.ChannelIDs); err != nil {
+		if err := optionalIDs("channel_ids", *args.ChannelIDs); err != nil {
 			return "", err
 		}
 	}
 	if args.UserIDs != nil {
-		if err := validateOptionalIDSlice("user_ids", *args.UserIDs); err != nil {
+		if err := optionalIDs("user_ids", *args.UserIDs); err != nil {
 			return "", err
 		}
 	}
 	if args.TeamIDs != nil {
-		if err := validateOptionalIDSlice("team_ids", *args.TeamIDs); err != nil {
+		if err := optionalIDs("team_ids", *args.TeamIDs); err != nil {
 			return "", err
 		}
 	}
 	if args.AdminUserIDs != nil {
-		if err := validateOptionalIDSlice("admin_user_ids", *args.AdminUserIDs); err != nil {
+		if err := optionalIDs("admin_user_ids", *args.AdminUserIDs); err != nil {
 			return "", err
 		}
 	}
