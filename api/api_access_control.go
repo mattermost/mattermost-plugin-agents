@@ -135,20 +135,24 @@ func (a *API) handlePutAgentPolicy(c *gin.Context) {
 		return
 	}
 	userID := c.GetHeader("Mattermost-User-Id")
+	// Identify the target early so 400/404/403 fail records carry it.
+	auditPolicyMutation(c, accesscontrol.ResourceTypeAgent, c.Param("agentid"))
+
+	// The body is read before the agent is loaded so the access check runs
+	// against the agent as it is once the whole request has arrived.
+	policy := bindPolicyBody(c)
+	if policy == nil {
+		return
+	}
 	cfg := a.loadManagedAgent(c)
 	if cfg == nil {
 		return
 	}
-	auditPolicyMutation(c, accesscontrol.ResourceTypeAgent, cfg.ID)
 	if serviceAccountPolicyWriteNeedsAdmin(cfg) && !a.canManageServiceAccounts(userID) {
 		abortAgentRequest(c, http.StatusForbidden, errServiceAccountAuthRequiresAdmin)
 		return
 	}
 	if !policyWritableID(c, cfg.ID) {
-		return
-	}
-	policy := bindPolicyBody(c)
-	if policy == nil {
 		return
 	}
 	saved, err := a.accessChecker.SavePolicy(c.Request.Context(), userID, accesscontrol.ResourceTypeAgent, cfg.ID, cfg.DisplayName, policy)

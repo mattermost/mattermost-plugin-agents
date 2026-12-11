@@ -2990,7 +2990,9 @@ func TestAuditUploadAgentAvatar(t *testing.T) {
 			},
 		},
 		{
-			name: "missing image records a 400 fail carrying the agent identifiers",
+			// The image is read before the agent is loaded, so only the
+			// requested agent ID is known when it is missing.
+			name: "missing image records a 400 fail carrying the agent ID",
 			setup: func(e *TestEnvironment) {
 				mockLicensed(e.mockAPI)
 				seedAgent(e)
@@ -3001,7 +3003,6 @@ func TestAuditUploadAgentAvatar(t *testing.T) {
 				assert.Equal(t, model.AuditStatusFail, rec.Status)
 				assert.Equal(t, http.StatusBadRequest, rec.Error.Code)
 				assert.Equal(t, "agent-1", rec.EventData.Parameters[audit.KeyAgentID])
-				assert.Equal(t, "my-agent", rec.EventData.Parameters[audit.KeyAgentName])
 			},
 		},
 		{

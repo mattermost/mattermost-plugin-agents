@@ -877,7 +877,10 @@ func (m *mockAgentStore) UpdateAgent(cfg *llm.BotConfig, meta store.AgentVersion
 	if !ok || existing.DeleteAt != 0 {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
-	cfg.UpdateAt = time.Now().UnixMilli()
+	if cfg.UpdateAt != existing.UpdateAt {
+		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, store.ErrAgentConflict)
+	}
+	cfg.UpdateAt = max(time.Now().UnixMilli(), existing.UpdateAt+1)
 	m.agents[cfg.ID] = cloneBotConfig(cfg)
 	m.recordVersion(cfg, existing, meta)
 	return nil
@@ -911,7 +914,7 @@ func (m *mockAgentStore) RemapAgentMCPServerOrigins(remaps map[string]string) ([
 		}
 		prev := cloneBotConfig(agent)
 		agent.EnabledMCPTools = remapped
-		agent.UpdateAt = time.Now().UnixMilli()
+		agent.UpdateAt = max(time.Now().UnixMilli(), agent.UpdateAt+1)
 		m.recordVersion(agent, prev, store.SystemAgentVersionMeta())
 		updatedIDs = append(updatedIDs, id)
 	}

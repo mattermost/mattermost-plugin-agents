@@ -185,12 +185,14 @@ func (a *API) handleDeleteAgentVersions(c *gin.Context) {
 
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	if _, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil); !ok {
+	// The body is read before the agent is loaded so the access check runs
+	// against the agent as it is once the whole request has arrived.
+	var req DeleteAgentVersionsRequest
+	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
 
-	var req DeleteAgentVersionsRequest
-	if !bindAgentRequestJSON(c, &req) {
+	if _, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil); !ok {
 		return
 	}
 	audit.AddParam(auditRec(c), "all", req.All)
