@@ -1284,7 +1284,7 @@ func TestBotRequiredRoutesAcceptBotID(t *testing.T) {
 				e.setupTestBot(llm.BotConfig{Name: "permtest"})
 				e.mockAPI.On("GetPost", "postid").Return(&model.Post{ChannelId: "channelid"}, nil).Maybe()
 				e.mockAPI.On("GetChannel", "channelid").Return(&model.Channel{Id: "channelid", Type: model.ChannelTypeOpen, TeamId: "teamid"}, nil).Maybe()
-				e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true).Maybe()
 
 				request := httptest.NewRequest(http.MethodPost, url+tc.query, nil)
 				request.Header.Add("Mattermost-User-ID", testUserID)
@@ -1458,7 +1458,8 @@ func TestPostRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(false)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(false)
+					e.mockAPI.On("HasPermissionToTeam", testUserID, "teamid", model.PermissionReadPublicChannel).Return(false)
 				},
 			},
 			"user not allowed": {
@@ -1474,7 +1475,7 @@ func TestPostRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true)
 				},
 			},
 		} {
@@ -1646,8 +1647,8 @@ func TestEmptyBodyCheckerInApi(t *testing.T) {
 
 			e.mockAPI.On("LogDebug", "Request rejected", "method", http.MethodPost, "path", mock.Anything, "status", http.StatusBadRequest, "error", "request body must be empty")
 			e.mockAPI.On("GetPost", mock.Anything).Return(&model.Post{UserId: testBotUserID}, nil).Maybe()
-			e.mockAPI.On("GetChannel", mock.Anything).Return(&model.Channel{}, nil).Maybe()
-			e.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+			e.mockAPI.On("GetChannel", mock.Anything).Return(&model.Channel{Id: "channelid"}, nil).Maybe()
+			e.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannelContent).Return(true).Maybe()
 			e.mockAPI.On("HasPermissionTo", mock.Anything, model.PermissionManageSystem).Return(true).Maybe()
 
 			e.setBots(bots.NewBot(llm.BotConfig{Name: "thebot"}, llm.ServiceConfig{}, &model.Bot{UserId: testBotUserID, Username: "thebot"}, nil))
@@ -1686,7 +1687,8 @@ func TestChannelRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(false)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(false)
+					e.mockAPI.On("HasPermissionToTeam", testUserID, "teamid", model.PermissionReadPublicChannel).Return(false)
 				},
 			},
 			"test user not allowed": {
@@ -1702,7 +1704,7 @@ func TestChannelRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true)
 				},
 			},
 		} {
@@ -2141,7 +2143,7 @@ func TestToolCallDMAllowedWhenChannelToolCallingDisabled(t *testing.T) {
 				Name: dmChannelName,
 				Type: model.ChannelTypeDirect,
 			}, nil)
-			e.mockAPI.On("HasPermissionToChannel", userID, "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", userID, "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
 			e.mockAPI.On("LogError", mock.Anything).Maybe()
 

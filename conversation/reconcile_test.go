@@ -62,6 +62,12 @@ func (c *reconcileFakeClient) HasPermissionToChannel(_, channelID string, _ *mod
 	return c.readableChan[channelID]
 }
 
+// GetChannel reports every channel as private, so an unreadable channel is
+// denied rather than granted by the public channel fallback.
+func (c *reconcileFakeClient) GetChannel(channelID string) (*model.Channel, error) {
+	return &model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil
+}
+
 func (c *reconcileFakeClient) GetUser(_ string) (*model.User, error) {
 	return nil, pluginapi.ErrNotFound
 }

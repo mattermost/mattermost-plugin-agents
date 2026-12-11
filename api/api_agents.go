@@ -24,6 +24,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
@@ -393,7 +394,7 @@ func (a *API) checkScopedChannelMode(c *gin.Context, userID string, proposed llm
 			abortAgentRequest(c, http.StatusBadRequest, fmt.Errorf("scoped extra channel %s must be an active public or private channel", channelID))
 			return false
 		}
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
+		if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
 			abortAgentRequest(c, http.StatusForbidden, fmt.Errorf("you can only add scoped extra channels you can read; %s is not one", channelID))
 			return false
 		}

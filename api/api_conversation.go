@@ -11,8 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
-	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // ConversationResponse is the JSON shape returned by GET /conversations/{id}.
@@ -67,33 +67,10 @@ type TurnResponse struct {
 // handleGetConversation returns a conversation and its turns with privacy filtering applied.
 func (a *API) handleGetConversation(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	conversationID := c.Param("conversationid")
 
-	// 1. Load conversation. Archiving keeps the Mattermost posts, which
-	// render from their conversation, so archived conversations are served
-	// under the same authorization as active ones.
-	conv, err := a.getReadableConversation(conversationID)
-	if err != nil {
-		if errors.Is(err, store.ErrConversationNotFound) {
-			c.AbortWithError(http.StatusNotFound, fmt.Errorf("conversation not found"))
-			return
-		}
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get conversation: %w", err))
+	conv, ok := a.loadAuthorizedConversation(c)
+	if !ok {
 		return
-	}
-
-	// 2. Authorization: channel membership check
-	if conv.ChannelID != nil {
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, *conv.ChannelID, model.PermissionReadChannel) {
-			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
-			return
-		}
-	} else {
-		// Threadless conversation: only the owner can access
-		if userID != conv.UserID {
-			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
-			return
-		}
 	}
 
 	// 3. Load turns
@@ -153,6 +130,40 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, resp)
+}
+
+// loadAuthorizedConversation loads the :conversationid conversation and
+// enforces that the requesting user can read its channel content (or owns it
+// when threadless), aborting the request on failure.
+func (a *API) loadAuthorizedConversation(c *gin.Context) (*store.Conversation, bool) {
+	userID := c.GetHeader("Mattermost-User-Id")
+	conversationID := c.Param("conversationid")
+
+	conv, err := a.getReadableConversation(conversationID)
+	if err != nil {
+		if errors.Is(err, store.ErrConversationNotFound) {
+			c.AbortWithError(http.StatusNotFound, fmt.Errorf("conversation not found"))
+			return nil, false
+		}
+		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get conversation: %w", err))
+		return nil, false
+	}
+
+	if conv.ChannelID != nil {
+		allowed, permErr := mmapi.CanReadChannelContentByID(mmapi.NewClient(a.pluginAPI), userID, *conv.ChannelID)
+		if permErr != nil {
+			c.AbortWithError(http.StatusInternalServerError, permErr)
+			return nil, false
+		}
+		if !allowed {
+			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
+			return nil, false
+		}
+	} else if userID != conv.UserID {
+		c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
+		return nil, false
+	}
+	return conv, true
 }
 
 // getReadableConversation loads a conversation by ID, archived or not, for a

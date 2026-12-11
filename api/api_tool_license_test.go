@@ -83,7 +83,7 @@ func TestToolDecisionEndpointsNotBlanketLicenseGated(t *testing.T) {
 				Name: dmChannelName,
 				Type: model.ChannelTypeDirect,
 			}, nil)
-			e.mockAPI.On("HasPermissionToChannel", userID, "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", userID, "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
 			e.mockAPI.On("LogError", mock.Anything).Maybe()
 

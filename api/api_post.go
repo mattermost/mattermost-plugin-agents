@@ -73,7 +73,7 @@ func (a *API) readablePost(c *gin.Context) (*model.Post, *model.Channel) {
 	}
 	c.Set(ContextChannelKey, channel)
 
-	if !a.pluginAPI.User.HasPermissionToChannel(c.GetHeader("Mattermost-User-Id"), channel.Id, model.PermissionReadChannel) {
+	if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), c.GetHeader("Mattermost-User-Id"), channel) {
 		c.AbortWithError(http.StatusForbidden, errors.New("user doesn't have permission to read the post's channel"))
 	}
 	return post, channel

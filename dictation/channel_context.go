@@ -10,6 +10,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/format"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 
 // ChannelDirectory reads what channel context needs.
 type ChannelDirectory interface {
-	CanReadChannel(userID, channelID string) bool
+	CanReadChannel(userID, channelID string) (bool, error)
 	GetChannel(channelID string) (*model.Channel, error)
 	// RecentPosts returns the channel's newest posts, newest first in Order.
 	RecentPosts(channelID string, limit int) (*model.PostList, error)
@@ -46,8 +47,8 @@ func NewPluginChannelDirectory(client *pluginapi.Client) ChannelDirectory {
 	return pluginChannelDirectory{client: client}
 }
 
-func (d pluginChannelDirectory) CanReadChannel(userID, channelID string) bool {
-	return d.client.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel)
+func (d pluginChannelDirectory) CanReadChannel(userID, channelID string) (bool, error) {
+	return mmapi.CanReadChannelContentByID(mmapi.NewClient(d.client), userID, channelID)
 }
 
 func (d pluginChannelDirectory) GetChannel(channelID string) (*model.Channel, error) {
@@ -75,7 +76,14 @@ func (d pluginChannelDirectory) ShowFullName() bool {
 // checkChannel denies a user who can't read channelID. Without a channel
 // directory nothing can be checked, so it denies too.
 func (s *Service) checkChannel(userID, channelID string) error {
-	if s.channels == nil || !s.channels.CanReadChannel(userID, channelID) {
+	if s.channels == nil {
+		return fmt.Errorf("%w: channel not readable", ErrAccessDenied)
+	}
+	allowed, err := s.channels.CanReadChannel(userID, channelID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return fmt.Errorf("%w: channel not readable", ErrAccessDenied)
 	}
 	return nil

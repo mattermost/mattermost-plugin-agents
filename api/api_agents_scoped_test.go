@@ -220,7 +220,7 @@ func TestAgentScopedChannelModeSave(t *testing.T) {
 			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
 			e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Return(&model.Bot{}, nil).Maybe()
 			for _, id := range []string{publicID, privateID, dmID, archivedID} {
-				e.mockAPI.On("HasPermissionToChannel", testUserID, id, model.PermissionReadChannel).Return(!slices.Contains(tt.cannotRead, id)).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", testUserID, id, model.PermissionReadChannelContent).Return(!slices.Contains(tt.cannotRead, id)).Maybe()
 			}
 			e.mockAPI.On("GetChannel", publicID).Return(&model.Channel{Id: publicID, Type: model.ChannelTypeOpen}, nil).Maybe()
 			e.mockAPI.On("GetChannel", privateID).Return(&model.Channel{Id: privateID, Type: model.ChannelTypePrivate}, nil).Maybe()
@@ -307,7 +307,7 @@ func TestRestoreAgentVersionKeepsScopedChannelMode(t *testing.T) {
 	mockLicensed(e.mockAPI)
 	enableScopedSessions(t, e)
 	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Maybe()
-	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true).Maybe()
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 	e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil).Maybe()
 
 	original := versionTestAgent()

@@ -240,7 +240,7 @@ func TestHandleStop(t *testing.T) {
 				Type:   model.ChannelTypeOpen,
 				TeamId: "teamid",
 			}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 
 			var body io.Reader
 			if test.setup.body != "" {
@@ -312,7 +312,7 @@ func TestHandleStopLogsClusterPublishErrors(t *testing.T) {
 		Type:   model.ChannelTypeOpen,
 		TeamId: "teamid",
 	}, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 
 	req := httptest.NewRequest(http.MethodPost, "/post/"+postID+"/stop", nil)
 	req.Header.Add("Mattermost-User-ID", testUserID)
@@ -433,7 +433,7 @@ func TestToolApprovalAuditRecords(t *testing.T) {
 				Name: testBotUserID + "__" + testUserID,
 				Type: model.ChannelTypeDirect,
 			}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 
 			req := httptest.NewRequest(http.MethodPost, test.endpoint, strings.NewReader(test.body))
@@ -521,7 +521,7 @@ func TestHandleTranscribeFileDeniedByFilePolicy(t *testing.T) {
 				Type:   model.ChannelTypeOpen,
 				TeamId: "teamid",
 			}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID}, nil)
 
 			mmClient := mocks.NewMockClient(t)
@@ -627,7 +627,7 @@ func TestWaitControlAuthorization(t *testing.T) {
 			post := &model.Post{Id: "postid", UserId: testBotUserID, ChannelId: "channelid"}
 			e.mockAPI.On("GetPost", "postid").Return(post, nil)
 			e.mockAPI.On("GetChannel", "channelid").Return(&model.Channel{Id: "channelid", Type: model.ChannelTypeOpen, TeamId: "teamid"}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("LogError", mock.Anything).Maybe()
 			e.mockAPI.On("LogError", mock.Anything, mock.Anything).Maybe()
 			e.mockAPI.On("KVGet", markerKey).Return(tt.marker, nil)
@@ -748,7 +748,7 @@ func TestPostResumeRoutesUseThePostsAgent(t *testing.T) {
 					Name: postBotUserID + "__" + testUserID,
 					Type: model.ChannelTypeDirect,
 				}, nil)
-				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 
 				var body io.Reader
@@ -866,14 +866,15 @@ func TestRegenerateAnalysisRechecksTheAnalyzedSource(t *testing.T) {
 
 			e.mockAPI.On("GetPost", postID).Return(post, nil)
 			e.mockAPI.On("GetChannel", dmChannel.Id).Return(dmChannel, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannel.Id, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannel.Id, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 			if tc.threadErr != nil {
 				e.mockAPI.On("GetPost", threadID).Return(nil, tc.threadErr)
 			} else {
 				e.mockAPI.On("GetPost", threadID).Return(&model.Post{Id: threadID, ChannelId: threadChannelID}, nil).Maybe()
 			}
-			e.mockAPI.On("HasPermissionToChannel", testUserID, threadChannelID, model.PermissionReadChannel).Return(!tc.threadHidden).Maybe()
+			e.mockAPI.On("HasPermissionToChannel", testUserID, threadChannelID, model.PermissionReadChannelContent).Return(!tc.threadHidden).Maybe()
+			e.mockAPI.On("GetChannel", threadChannelID).Return(&model.Channel{Id: threadChannelID, Type: model.ChannelTypePrivate}, nil).Maybe()
 
 			req := httptest.NewRequest(http.MethodPost, "/post/"+postID+"/regenerate", nil)
 			req.Header.Add("Mattermost-User-Id", testUserID)
@@ -919,7 +920,7 @@ func TestRegenerateWhileStreamingIsConflict(t *testing.T) {
 
 	e.mockAPI.On("GetPost", postID).Return(post, nil)
 	e.mockAPI.On("GetChannel", dmChannel.Id).Return(dmChannel, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannel.Id, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannel.Id, model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 	e.mockAPI.On("GetPost", threadID).Return(&model.Post{Id: threadID, ChannelId: dmChannel.Id}, nil).Maybe()
 
@@ -969,7 +970,7 @@ func TestResumeRoutesAnswerNotFoundForDeletedRoot(t *testing.T) {
 			e.mockAPI.On("GetPost", postID).Return(post, nil)
 			e.mockAPI.On("GetPost", rootID).Return(&model.Post{Id: rootID, DeleteAt: model.GetMillis()}, nil)
 			e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Name: testBotUserID + "__" + testUserID, Type: model.ChannelTypeDirect}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 
 			var body io.Reader
@@ -1059,7 +1060,7 @@ func TestHandleRegenerateRejectsDeletedOrUnreadableInitiatingPost(t *testing.T) 
 			e.mockAPI.On("GetPost", rootID).Return(&model.Post{Id: rootID, UserId: testUserID, ChannelId: channelID, Message: "root question"}, nil)
 			tt.mockU2Post(e)
 			e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Name: testBotUserID + "__" + testUserID, Type: model.ChannelTypeDirect}, nil)
-			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 			e.mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
 			e.mockAPI.On("KVDelete", mock.Anything).Return((*model.AppError)(nil)).Maybe()

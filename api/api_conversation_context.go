@@ -22,25 +22,9 @@ import (
 // call is made; the composition is computed from stored turns.
 func (a *API) handleGetConversationContext(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	conversationID := c.Param("conversationid")
 
-	conv, err := a.getReadableConversation(conversationID)
-	if err != nil {
-		if errors.Is(err, store.ErrConversationNotFound) {
-			c.AbortWithError(http.StatusNotFound, fmt.Errorf("conversation not found"))
-			return
-		}
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get conversation: %w", err))
-		return
-	}
-
-	if conv.ChannelID != nil {
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, *conv.ChannelID, model.PermissionReadChannel) {
-			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
-			return
-		}
-	} else if userID != conv.UserID {
-		c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
+	conv, ok := a.loadAuthorizedConversation(c)
+	if !ok {
 		return
 	}
 

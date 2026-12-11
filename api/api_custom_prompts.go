@@ -14,6 +14,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
@@ -262,13 +263,17 @@ func (a *API) handleRenderCustomPrompt(c *gin.Context) {
 
 	// Add channel context if provided
 	if req.ChannelID != "" {
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, req.ChannelID, model.PermissionReadChannel) {
+		channel, channelErr := a.pluginAPI.Channel.Get(req.ChannelID)
+		if mmapi.IsNotFound(channelErr) {
 			c.AbortWithError(http.StatusForbidden, errors.New("user doesn't have permission to read channel"))
 			return
 		}
-		channel, channelErr := a.pluginAPI.Channel.Get(req.ChannelID)
 		if channelErr != nil {
-			c.AbortWithError(http.StatusBadRequest, fmt.Errorf("failed to get channel: %w", channelErr))
+			c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get channel: %w", channelErr))
+			return
+		}
+		if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
+			c.AbortWithError(http.StatusForbidden, errors.New("user doesn't have permission to read channel"))
 			return
 		}
 		if a.contextBuilder != nil {

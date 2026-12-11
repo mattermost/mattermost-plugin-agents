@@ -99,7 +99,7 @@ func newChannelWakeApprovalEnv(t *testing.T) *channelWakeApprovalEnv {
 	mmClient.On("PublishWebSocketEvent", mock.Anything, mock.Anything, mock.Anything).Maybe().Return()
 	mmClient.On("UpdatePost", mock.Anything).Maybe().Return(nil)
 	mmClient.On("GetChannel", wakeApprovalChannelID).Maybe().Return(env.channel, nil)
-	mmClient.On("HasPermissionToChannel", wakeUserID, wakeApprovalChannelID, model.PermissionReadChannel).Maybe().Return(true)
+	mmClient.On("HasPermissionToChannel", wakeUserID, wakeApprovalChannelID, model.PermissionReadChannelContent).Maybe().Return(true)
 	mmClient.On("GetUser", wakeUserID).Maybe().Return(&model.User{Id: wakeUserID, Username: "alice"}, nil)
 	mmClient.On("GetUser", "bot-id").Maybe().Return(&model.User{Id: "bot-id", Username: "matty", IsBot: true}, nil)
 	mmClient.EXPECT().GetPost(mock.Anything).RunAndReturn(func(id string) (*model.Post, error) {

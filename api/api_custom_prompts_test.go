@@ -323,6 +323,33 @@ func TestCustomPromptRenderVisibility(t *testing.T) {
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 		require.Equal(t, http.StatusNotFound, recorder.Code)
 	})
+
+	t.Run("render with channel requires read_channel_content", func(t *testing.T) {
+		prompt := createTestPrompt(t, cpStore, testUserID, false)
+		e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "testuser"}, nil).Maybe()
+
+		deniedChan := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+		e.mockAPI.On("GetChannel", deniedChan.Id).Return(deniedChan, nil)
+		e.mockAPI.On("HasPermissionToChannel", testUserID, deniedChan.Id, model.PermissionReadChannel).Return(true).Maybe()
+		e.mockAPI.On("HasPermissionToChannel", testUserID, deniedChan.Id, model.PermissionReadChannelContent).Return(false)
+
+		req := httptest.NewRequest(http.MethodPost, "/custom-prompts/"+prompt.ID+"/render", strings.NewReader(`{"channel_id":"`+deniedChan.Id+`"}`))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		recorder := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+		require.Equal(t, http.StatusForbidden, recorder.Code)
+
+		allowedChan := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+		e.mockAPI.On("GetChannel", allowedChan.Id).Return(allowedChan, nil)
+		e.mockAPI.On("HasPermissionToChannel", testUserID, allowedChan.Id, model.PermissionReadChannelContent).Return(true)
+		e.mockAPI.On("GetTeam", allowedChan.TeamId).Return(&model.Team{Id: allowedChan.TeamId, Name: "team"}, nil).Maybe()
+
+		req = httptest.NewRequest(http.MethodPost, "/custom-prompts/"+prompt.ID+"/render", strings.NewReader(`{"channel_id":"`+allowedChan.Id+`"}`))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		recorder = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+		require.Equal(t, http.StatusOK, recorder.Code)
+	})
 }
 
 func TestAuditCustomPrompts(t *testing.T) {

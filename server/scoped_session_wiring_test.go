@@ -126,7 +126,7 @@ func TestScopedRunReadsThroughEmbeddedServer(t *testing.T) {
 	mm.EXPECT().GetTeam(outside.TeamId).Return(closedTeam, nil).Maybe()
 	mm.EXPECT().GetConfig().Return(&model.Config{ComplianceSettings: model.ComplianceSettings{Enable: model.NewPointer(false)}}).Maybe()
 	// The bot is in neither channel: only the scope can make a file readable.
-	mm.EXPECT().HasPermissionToChannel(botID, mock.Anything, model.PermissionReadChannel).Return(false).Maybe()
+	mm.EXPECT().HasPermissionToChannel(botID, mock.Anything, model.PermissionReadChannelContent).Return(false).Maybe()
 	mm.EXPECT().RolesGrantPermission([]string{model.SystemUserRoleId}, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
 
 	reads := &heldFileReads{inner: files.New(mm), entered: make(chan struct{}, 1), results: make(chan error, 4)}
