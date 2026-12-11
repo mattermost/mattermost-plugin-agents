@@ -97,10 +97,10 @@ func (s *Store) Get(id string) (Skill, error) {
 // changed after the caller read it.
 var ErrStaleUpdate = errors.New("skill was changed by another update")
 
-// Update modifies an existing skill. Only the creator can update their skill.
-// A non-zero sk.UpdatedAt makes the update conditional on the stored
-// UpdatedAt still matching it.
-func (s *Store) Update(sk Skill) error {
+// Update modifies an existing skill and returns the committed row. Only the
+// creator can update their skill. A non-zero sk.UpdatedAt makes the update
+// conditional on the stored UpdatedAt still matching it.
+func (s *Store) Update(sk Skill) (Skill, error) {
 	expectedUpdatedAt := sk.UpdatedAt
 
 	query := s.db.Builder().
@@ -113,28 +113,25 @@ func (s *Store) Update(sk Skill) error {
 		Set("UpdatedAt", sq.Expr("GREATEST(?, UpdatedAt + 1)", model.GetMillis())).
 		Where(sq.Eq{"ID": sk.ID}).
 		Where(sq.Eq{"CreatorID": sk.CreatorID}).
-		Where(sq.Eq{"DeletedAt": 0})
+		Where(sq.Eq{"DeletedAt": 0}).
+		Suffix("RETURNING ID, CreatorID, Name, Description, Template, IsShared, CreatedAt, UpdatedAt, DeletedAt")
 	if expectedUpdatedAt != 0 {
 		query = query.Where(sq.Eq{"UpdatedAt": expectedUpdatedAt})
 	}
-	result, err := s.db.ExecBuilder(query)
-	if err != nil {
-		return fmt.Errorf("failed to update skill: %w", err)
+
+	var updated []Skill
+	if err := s.db.DoQuery(&updated, query); err != nil {
+		return Skill{}, fmt.Errorf("failed to update skill: %w", err)
 	}
 
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("failed to check rows affected: %w", err)
-	}
-
-	if rowsAffected == 0 {
+	if len(updated) == 0 {
 		if expectedUpdatedAt != 0 {
-			return ErrStaleUpdate
+			return Skill{}, ErrStaleUpdate
 		}
-		return fmt.Errorf("skill not found or not owned by user")
+		return Skill{}, fmt.Errorf("skill not found or not owned by user")
 	}
 
-	return nil
+	return updated[0], nil
 }
 
 // Delete soft-deletes a skill. Only the creator can delete their skill.

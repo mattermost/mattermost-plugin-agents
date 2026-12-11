@@ -164,7 +164,7 @@ func TestUpdateOnlyByCreator(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := s.Update(Skill{
+			updated, err := s.Update(Skill{
 				ID:        created.ID,
 				CreatorID: tc.userID,
 				Name:      tc.newName,
@@ -175,10 +175,13 @@ func TestUpdateOnlyByCreator(t *testing.T) {
 				require.Contains(t, err.Error(), "not found or not owned")
 			} else {
 				require.NoError(t, err)
+				require.Equal(t, tc.newName, updated.Name)
+				require.Greater(t, updated.UpdatedAt, created.UpdatedAt)
 
 				got, getErr := s.Get(created.ID)
 				require.NoError(t, getErr)
 				require.Equal(t, tc.newName, got.Name)
+				require.Equal(t, updated.UpdatedAt, got.UpdatedAt)
 			}
 		})
 	}
@@ -407,7 +410,7 @@ func TestUpdateNonExistent(t *testing.T) {
 	dbClient := testDB(t)
 	s := NewStore(dbClient)
 
-	err := s.Update(Skill{
+	_, err := s.Update(Skill{
 		ID:        model.NewId(),
 		CreatorID: model.NewId(),
 		Name:      "Ghost",
