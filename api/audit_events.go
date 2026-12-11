@@ -8,6 +8,7 @@ import (
 	"runtime"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 )
 
 // Audit event names for every state-changing operation in the plugin: 38
@@ -32,26 +33,26 @@ const (
 	AuditEventUpdateMCPPluginServer = "updateMCPPluginServer"
 
 	// Agent CRUD.
-	AuditEventCreateAgent       = "createAgent"
-	AuditEventUpdateAgent       = "updateAgent"
-	AuditEventDeleteAgent       = "deleteAgent"
+	AuditEventCreateAgent       = audit.EventCreateAgent
+	AuditEventUpdateAgent       = audit.EventUpdateAgent
+	AuditEventDeleteAgent       = audit.EventDeleteAgent
 	AuditEventUpdateAgentAvatar = "updateAgentAvatar"
 
 	// Agent versioning. Listing and viewing versions are read-only and are not audited.
-	AuditEventRestoreAgentVersion = "restoreAgentVersion"
-	AuditEventDeleteAgentVersions = "deleteAgentVersions"
+	AuditEventRestoreAgentVersion = audit.EventRestoreAgentVersion
+	AuditEventDeleteAgentVersions = audit.EventDeleteAgentVersions
 
 	// Skills.
-	AuditEventCreateSkill = "createSkill"
-	AuditEventUpdateSkill = "updateSkill"
-	AuditEventDeleteSkill = "deleteSkill"
+	AuditEventCreateSkill = audit.EventCreateSkill
+	AuditEventUpdateSkill = audit.EventUpdateSkill
+	AuditEventDeleteSkill = audit.EventDeleteSkill
 
 	// Channel configuration.
-	AuditEventUpdateChannelAutoReply = "updateChannelAutoReply"
+	AuditEventUpdateChannelAutoReply = audit.EventUpdateChannelAutoReply
 
 	// Conversation management by its owner.
-	AuditEventRenameConversation  = "renameConversation"
-	AuditEventArchiveConversation = "archiveConversation"
+	AuditEventRenameConversation  = audit.EventRenameConversation
+	AuditEventArchiveConversation = audit.EventArchiveConversation
 
 	// Credentials: third-party MCP OAuth grant/revocation and per-user tool
 	// provider preferences.

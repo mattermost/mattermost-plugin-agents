@@ -192,7 +192,8 @@ func TestSkillOwnership(t *testing.T) {
 					edited := read
 					edited.Name = "Edited elsewhere"
 					edited.UpdatedAt = 0
-					require.NoError(t, skillsStore.Update(edited))
+					_, updateErr := skillsStore.Update(edited)
+					require.NoError(t, updateErr)
 				}
 
 				body := fmt.Sprintf(`{"name":"Shared","description":"test","template":"hello","is_shared":false,"updated_at":%d}`, read.UpdatedAt)

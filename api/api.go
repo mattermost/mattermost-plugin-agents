@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bifrost"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -156,6 +157,7 @@ type ConversationStore interface {
 	GetTurnByPostID(postID string) (*store.Turn, error)
 	UpdateTurnContent(id string, content json.RawMessage) error
 	GetConversationIncludingArchived(id string) (*store.Conversation, error)
+	GetConversationSummariesForUser(userID string, limit, offset int) ([]store.ConversationSummary, error)
 	GetBotDMConversationSummariesForUser(userID string, limit, offset int) ([]store.ConversationSummary, error)
 	GetBotDMBotIDsForUser(userID string) ([]string, error)
 	RenameConversation(id, title string) (bool, error)
@@ -228,6 +230,10 @@ type API struct {
 	accessChecker         *accesscontrol.Checker
 	mcpRequestLimiter     *mcpRequestLimiter
 	dictationService      *dictation.Service
+	skillsCatalog         *skills.Catalog
+	agentsManager         *agents.Manager
+	autoReplyChannels     *autoreply.Channels
+	convHistory           *conversation.History
 
 	// artifactSecretCache caches the HTML artifact bridge secret after
 	// its first load from the KV store.
@@ -327,6 +333,102 @@ func New(
 // SetConversationService sets the conversation entity service for channel analysis.
 func (a *API) SetConversationService(svc *conversation.Service) {
 	a.convService = svc
+}
+
+// SetSkillsCatalog installs the shared skills.Catalog instance.
+func (a *API) SetSkillsCatalog(c *skills.Catalog) {
+	a.skillsCatalog = c
+}
+
+// SetAgentsManager installs the shared agents.Manager instance.
+func (a *API) SetAgentsManager(m *agents.Manager) {
+	a.agentsManager = m
+}
+
+// SetAutoReplyChannels installs the shared autoreply.Channels instance.
+func (a *API) SetAutoReplyChannels(c *autoreply.Channels) {
+	a.autoReplyChannels = c
+}
+
+// SetConversationHistory installs the shared conversation.History instance.
+func (a *API) SetConversationHistory(h *conversation.History) {
+	a.convHistory = h
+}
+
+func (a *API) acl() agents.ACL {
+	if a.agentsManager != nil {
+		return a.agentsManager.ACL
+	}
+	var settingsFn func() config.SettingsAccess
+	if a.config != nil {
+		settingsFn = a.config.SettingsAccess
+	}
+	return agents.ACL{
+		PluginAPI:      a.pluginAPI,
+		SettingsAccess: settingsFn,
+		AccessChecker:  a.accessChecker,
+	}
+}
+
+func (a *API) skills() *skills.Catalog {
+	if a.skillsCatalog != nil {
+		return a.skillsCatalog
+	}
+	var repo skills.Repository
+	if a.skillsStore != nil {
+		repo = a.skillsStore
+	}
+	var botLookup skills.BotLookup
+	if a.bots != nil {
+		botLookup = a.bots
+	}
+	return skills.NewCatalog(repo, a.prompts, a.pluginAPI, botLookup, a.licenseChecker)
+}
+
+func (a *API) autoReply() *autoreply.Channels {
+	if a.autoReplyChannels != nil {
+		return a.autoReplyChannels
+	}
+	var enableAmbient func() bool
+	if a.config != nil {
+		enableAmbient = a.config.EnableAmbientAutoReply
+	}
+	return autoreply.NewChannels(a.autoReplyStore, a.pluginAPI, a.mmClient, a.licenseChecker, enableAmbient)
+}
+
+func (a *API) history() *conversation.History {
+	if a.convHistory != nil {
+		return a.convHistory
+	}
+	return conversation.NewHistory(a.conversationStore, a.pluginAPI, a.mmClient, a.postBatchGetter(), func(botID string) string {
+		if a.bots == nil {
+			return ""
+		}
+		if bot := a.bots.GetBotByID(botID); bot != nil && bot.GetMMBot() != nil {
+			return bot.GetMMBot().Username
+		}
+		return ""
+	})
+}
+
+func (a *API) agents() *agents.Manager {
+	if a.agentsManager != nil {
+		return a.agentsManager
+	}
+	return &agents.Manager{
+		ACL:                  a.acl(),
+		Store:                a.agentStore,
+		ConfigStore:          a.configStore,
+		ConfigUpdater:        a.configUpdater,
+		Bots:                 a.bots,
+		MMClient:             a.mmClient,
+		LicenseChecker:       a.licenseChecker,
+		ClusterNotifier:      a.clusterNotifier,
+		ClusterAgentNotifier: a.clusterAgentNotifier,
+		ScopedSessionsSupported: func() bool {
+			return a.contextBuilder != nil && a.contextBuilder.ServerSupportsScopedSessions()
+		},
+	}
 }
 
 // clientContextKey holds the server's request context, which ends when the
