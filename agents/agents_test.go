@@ -23,7 +23,8 @@ import (
 )
 
 type memoryAgentStore struct {
-	agents map[string]*llm.BotConfig
+	agents       map[string]*llm.BotConfig
+	beforeUpdate func()
 }
 
 func (s *memoryAgentStore) CreateAgent(cfg *llm.BotConfig, _ store.AgentVersionMeta) error {
@@ -31,18 +32,40 @@ func (s *memoryAgentStore) CreateAgent(cfg *llm.BotConfig, _ store.AgentVersionM
 	s.agents[cfg.ID] = &cp
 	return nil
 }
-func (s *memoryAgentStore) GetAgent(id string) (*llm.BotConfig, error) { return s.agents[id], nil }
+func (s *memoryAgentStore) GetAgent(id string) (*llm.BotConfig, error) {
+	a, ok := s.agents[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *a
+	return &cp, nil
+}
 func (s *memoryAgentStore) ListAgents() ([]*llm.BotConfig, error) {
 	out := make([]*llm.BotConfig, 0, len(s.agents))
 	for _, a := range s.agents {
-		out = append(out, a)
+		cp := *a
+		out = append(out, &cp)
 	}
 	return out, nil
 }
 func (s *memoryAgentStore) ListAgentsByCreator(string) ([]*llm.BotConfig, error) { return nil, nil }
 func (s *memoryAgentStore) CountActiveAgents() (int, error)                      { return len(s.agents), nil }
-func (s *memoryAgentStore) UpdateAgent(cfg *llm.BotConfig, _ store.AgentVersionMeta) error {
+func (s *memoryAgentStore) UpdateAgent(cfg *llm.BotConfig, meta store.AgentVersionMeta) error {
+	if s.beforeUpdate != nil {
+		hook := s.beforeUpdate
+		s.beforeUpdate = nil
+		hook()
+	}
+	existing, ok := s.agents[cfg.ID]
+	if !ok {
+		return errors.New("not found")
+	}
+	if meta.ExpectedUpdateAt != 0 && existing.UpdateAt != meta.ExpectedUpdateAt {
+		return store.ErrAgentStaleUpdate
+	}
 	cp := *cfg
+	cp.UpdateAt = existing.UpdateAt + 1
+	cfg.UpdateAt = cp.UpdateAt
 	s.agents[cfg.ID] = &cp
 	return nil
 }
@@ -158,4 +181,128 @@ func TestManagerFailClosedNilLicenseAndEmptyPatch(t *testing.T) {
 	// Empty Patch must be rejected as ErrValidation.
 	_, err = mgr.Patch(context.Background(), adminID, agentID, Patch{})
 	require.ErrorIs(t, err, ErrValidation)
+}
+
+func TestManagerPatchOptimisticConcurrency(t *testing.T) {
+	adminID := model.NewId()
+	agentID := model.NewId()
+	botUserID := model.NewId()
+
+	newDisplayName := "Helper Renamed"
+	newUsername := "helper_v2"
+
+	tests := []struct {
+		name              string
+		patch             Patch
+		simulateRace      bool
+		wantErr           error
+		wantDisplayName   string
+		wantModel         string
+		wantUsername      string
+		expectRevertPatch bool
+	}{
+		{
+			name:            "uncontended display-name patch preserves existing model",
+			patch:           Patch{DisplayName: &newDisplayName},
+			wantDisplayName: newDisplayName,
+			wantModel:       "model-a",
+			wantUsername:    "helper",
+		},
+		{
+			name:            "contended display-name patch fails with ErrConflict and preserves concurrent model",
+			patch:           Patch{DisplayName: &newDisplayName},
+			simulateRace:    true,
+			wantErr:         ErrConflict,
+			wantDisplayName: "Helper",
+			wantModel:       "model-b",
+			wantUsername:    "helper",
+		},
+		{
+			name:              "contended username patch reverts bot rename before returning ErrConflict",
+			patch:             Patch{Username: &newUsername},
+			simulateRace:      true,
+			wantErr:           ErrConflict,
+			wantDisplayName:   "Helper",
+			wantModel:         "model-b",
+			wantUsername:      "helper",
+			expectRevertPatch: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockAPI := &plugintest.API{}
+			mockAPI.On("GetLicense").Return(&model.License{SkuShortName: model.LicenseShortSkuEnterpriseAdvanced}).Maybe()
+			mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
+			mockAPI.On("HasPermissionTo", adminID, model.PermissionManageSystem).Return(true).Maybe()
+			mockAPI.On("HasPermissionTo", adminID, mock.Anything).Return(false).Maybe()
+			mockAPI.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Maybe()
+			mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+			mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+
+			if tc.patch.Username != nil {
+				mockAPI.On("GetUserByUsername", newUsername).Return(nil, model.NewAppError("GetUserByUsername", "app.user.get_by_username.app_error", nil, "", 404)).Once()
+				mockAPI.On("PatchBot", botUserID, mock.MatchedBy(func(p *model.BotPatch) bool {
+					return p != nil && p.Username != nil && *p.Username == newUsername
+				})).Return(&model.Bot{UserId: botUserID, Username: newUsername}, nil).Once()
+			}
+			if tc.expectRevertPatch {
+				mockAPI.On("PatchBot", botUserID, mock.MatchedBy(func(p *model.BotPatch) bool {
+					return p != nil && p.Username != nil && *p.Username == "helper"
+				})).Return(&model.Bot{UserId: botUserID, Username: "helper"}, nil).Once()
+			}
+			if tc.patch.DisplayName != nil && tc.wantErr == nil {
+				mockAPI.On("PatchBot", botUserID, mock.MatchedBy(func(p *model.BotPatch) bool {
+					return p != nil && p.DisplayName != nil && *p.DisplayName == newDisplayName
+				})).Return(&model.Bot{UserId: botUserID, DisplayName: newDisplayName}, nil).Once()
+			}
+
+			pluginAPI := pluginapi.NewClient(mockAPI, nil)
+			ac := accesscontrol.New(accesscontrol.NewPluginAPIClient(mockAPI), mockAPI, func() map[string]string { return nil }, &pluginAPI.Log)
+
+			agStore := &memoryAgentStore{
+				agents: map[string]*llm.BotConfig{
+					agentID: {
+						ID:          agentID,
+						BotUserID:   botUserID,
+						CreatorID:   adminID,
+						Name:        "helper",
+						DisplayName: "Helper",
+						ServiceID:   "svc1",
+						Model:       "model-a",
+						UpdateAt:    100,
+					},
+				},
+			}
+			if tc.simulateRace {
+				agStore.beforeUpdate = func() {
+					agStore.agents[agentID].Model = "model-b"
+					agStore.agents[agentID].UpdateAt = 200
+				}
+			}
+
+			mgr := &Manager{
+				ACL:   ACL{PluginAPI: pluginAPI, AccessChecker: ac},
+				Store: agStore,
+				ConfigStore: okConfigStore{cfg: &config.Config{
+					Services: []llm.ServiceConfig{{ID: "svc1", Name: "OpenAI", Type: llm.ServiceTypeOpenAI, APIKey: "sk-test", DefaultModel: "gpt-4o"}},
+				}},
+				LicenseChecker: enterprise.NewLicenseChecker(pluginAPI),
+			}
+
+			_, err := mgr.Patch(context.Background(), adminID, agentID, tc.patch)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			stored, getErr := agStore.GetAgent(agentID)
+			require.NoError(t, getErr)
+			assert.Equal(t, tc.wantDisplayName, stored.DisplayName)
+			assert.Equal(t, tc.wantModel, stored.Model)
+			assert.Equal(t, tc.wantUsername, stored.Name)
+			mockAPI.AssertExpectations(t)
+		})
+	}
 }

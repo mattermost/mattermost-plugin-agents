@@ -345,3 +345,44 @@ func TestRefreshSkillsListsCurrentSkills(t *testing.T) {
 	assert.Contains(t, result, builtinSummarizeID)
 	assert.Contains(t, result, "- id: "+added.ID+" | New skill: Use for new things.")
 }
+
+func TestLoadSkillEnforcesSafeTemplateRendering(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+	}{
+		{
+			name:     "blocks internal template inclusion",
+			template: `{{template "standard_personality.tmpl" .}}`,
+		},
+		{
+			name:     "blocks nested define recursion",
+			template: `{{define "a"}}xxxx{{template "a" .}}{{end}}{{template "a" .}}`,
+		},
+		{
+			name:     "blocks output exceeding 64 KiB cap",
+			template: strings.Repeat("x", MaxRenderedSkillBytes+1),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			skill := Skill{
+				ID:          model.NewId(),
+				CreatorID:   requesterID,
+				Name:        "Bad Skill",
+				Description: "Triggers template safety checks.",
+				Template:    tc.template,
+			}
+			provider := newTestProvider(t, &fakeStore{skills: []Skill{skill}}, false)
+			bot := llm.BotConfig{Skills: llm.SkillsConfig{AllowPersonal: true}}
+			llmCtx := newRequestContext(model.ChannelTypeDirect)
+
+			tools, _, err := provider.Tools(bot, llmCtx)
+			require.NoError(t, err)
+			out, err := callTool(t, toolByName(t, tools, LoadSkillToolName), llmCtx, map[string]string{"id": skill.ID})
+			require.NoError(t, err)
+			assert.Contains(t, out, "could not be loaded because its instructions failed to render")
+		})
+	}
+}

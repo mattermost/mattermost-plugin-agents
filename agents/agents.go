@@ -804,6 +804,9 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 	if err := m.Store.UpdateAgent(cfg, meta); err != nil {
 		failed = true
 		revertRename()
+		if errors.Is(err, store.ErrAgentStaleUpdate) {
+			return nil, fmt.Errorf("%w: %w", ErrConflict, err)
+		}
 		return nil, fmt.Errorf("failed to update agent: %w", err)
 	}
 
@@ -934,7 +937,11 @@ func (m *Manager) Patch(ctx context.Context, userID, agentID string, patch Patch
 		input.MaxToolTurns = *patch.MaxToolTurns
 	}
 
-	return m.UpdateLoaded(ctx, userID, cfg, input, store.AgentVersionMeta{ActorID: userID, Source: store.AgentVersionSourceUpdate})
+	return m.UpdateLoaded(ctx, userID, cfg, input, store.AgentVersionMeta{
+		ActorID:          userID,
+		Source:           store.AgentVersionSourceUpdate,
+		ExpectedUpdateAt: cfg.UpdateAt,
+	})
 }
 
 // Delete soft-deletes agentID, clears config references and ABAC policy, and
