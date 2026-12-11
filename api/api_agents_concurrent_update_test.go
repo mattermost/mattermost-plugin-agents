@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -302,8 +305,8 @@ func TestAgentWriteRevokedAfterAuthorization(t *testing.T) {
 	}
 }
 
-// A save that loses to a concurrent rename must not put the bot account back
-// on the name it had before either request.
+// A save that loses to a concurrent rename must leave the bot account on the
+// name the winning save stored.
 func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
 	e := setupAgentTestEnvironment(t)
 	defer e.Cleanup(t)
@@ -313,20 +316,46 @@ func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
 		Return(nil, model.NewAppError("GetUserByUsername", "app.user.missing", nil, "", http.StatusNotFound)).Maybe()
 
 	var mu sync.Mutex
-	var renames []string
-	e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Run(func(args mock.Arguments) {
-		if patch := args.Get(1).(*model.BotPatch); patch.Username != nil {
-			mu.Lock()
-			renames = append(renames, *patch.Username)
-			mu.Unlock()
+	botName := "old-name"
+	currentBot := func() *model.Bot {
+		mu.Lock()
+		defer mu.Unlock()
+		return &model.Bot{UserId: "bot-1", Username: botName, OwnerId: "mattermost-ai"}
+	}
+	e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Return(func(_ string, patch *model.BotPatch) (*model.Bot, *model.AppError) {
+		mu.Lock()
+		if patch.Username != nil {
+			botName = *patch.Username
 		}
-	}).Return(&model.Bot{UserId: "bot-1"}, nil).Maybe()
+		mu.Unlock()
+		return currentBot(), nil
+	}).Maybe()
+	e.mockAPI.On("GetBot", "bot-1", true).Return(func(string, bool) (*model.Bot, *model.AppError) {
+		return currentBot(), nil
+	}).Maybe()
+	e.mockAPI.On("GetBots", mock.AnythingOfType("*model.BotGetOptions")).Return(func(*model.BotGetOptions) ([]*model.Bot, *model.AppError) {
+		return []*model.Bot{currentBot()}, nil
+	}).Maybe()
+	e.mockAPI.On("GetUser", "bot-1").Return(func(string) (*model.User, *model.AppError) {
+		return &model.User{Id: "bot-1", Username: currentBot().Username, IsBot: true, LastPictureUpdate: 1}, nil
+	}).Maybe()
+	e.mockAPI.On("KVSetWithOptions", mock.AnythingOfType("string"), mock.AnythingOfType("[]uint8"), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
+	e.mockAPI.On("KVDelete", mock.AnythingOfType("string")).Return(nil).Maybe()
+
+	botsCfg := &config.Container{}
+	botsCfg.Update(e.api.configStore.(*mockConfigStore).cfg)
+	e.bots = bots.New(e.mockAPI, e.client, enterprise.NewLicenseChecker(e.client), botsCfg, e.agentStore, newPassthroughAccessChecker(), &http.Client{}, nil)
+	e.api.bots = e.bots
+	e.installServiceLLM(&FakeLLM{})
 
 	stored := &llm.BotConfig{
 		ID: concurrentAgentID, CreatorID: testUserID, BotUserID: "bot-1",
 		DisplayName: "Agent", Name: "old-name", ServiceID: "svc-1",
 	}
 	e.agentStore.agents[concurrentAgentID] = stored
+	e.bots.SetBotsForTesting([]*bots.Bot{
+		bots.NewBot(*stored, llm.ServiceConfig{}, currentBot(), nil),
+	})
 
 	gated := &gatedGetAgentStore{
 		mockAgentStore: e.agentStore,
@@ -363,7 +392,7 @@ func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
 	final, err := e.agentStore.GetAgent(concurrentAgentID)
 	require.NoError(t, err)
 	assert.Equal(t, "name-b", final.Name)
-	mu.Lock()
-	defer mu.Unlock()
-	assert.NotContains(t, renames, "old-name", "a lost save must not restore the name from before the concurrent rename")
+	assert.Equal(t, "name-b", currentBot().Username, "the bot account must follow the stored agent")
+	assert.NotNil(t, e.bots.GetBotMentioned("@name-b hi"), "the stored name must keep routing to the agent")
+	assert.Nil(t, e.bots.GetBotMentioned("@name-a hi"), "the lost save's name must not route to the agent")
 }
