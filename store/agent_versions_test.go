@@ -5,6 +5,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -585,10 +586,22 @@ func TestAgentVersionConcurrentUpdates(t *testing.T) {
 	var wg sync.WaitGroup
 	errCh := make(chan error, writers)
 	for i := range writers {
+		// Each writer re-reads and retries when another save lands first, the
+		// way a person reloads after a conflict.
 		wg.Go(func() {
-			cfg := *agent
-			cfg.CustomInstructions = fmt.Sprintf("writer %d", i)
-			errCh <- s.UpdateAgent(&cfg, AgentVersionMeta{Source: AgentVersionSourceUpdate})
+			for {
+				cfg, err := s.GetAgent(agent.ID)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				cfg.CustomInstructions = fmt.Sprintf("writer %d", i)
+				err = s.UpdateAgent(cfg, AgentVersionMeta{Source: AgentVersionSourceUpdate})
+				if !errors.Is(err, ErrAgentConflict) {
+					errCh <- err
+					return
+				}
+			}
 		})
 	}
 	wg.Wait()

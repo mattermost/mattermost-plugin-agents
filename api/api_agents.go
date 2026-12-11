@@ -52,6 +52,10 @@ const WebsocketEventMCPConnectionUpdated = "mcp_connection_updated"
 // remaining payload.
 const MaxAgentRequestBodyBytes = 2 << 20 // 2 MiB
 
+// maxAvatarRequestBodyBytes caps agent avatar upload bodies: the 10 MB image
+// plus room for the multipart framing.
+const maxAvatarRequestBodyBytes = 11 << 20
+
 // agentErrorResponse is the JSON body returned for failed agent requests. The
 // webapp surfaces Error directly to the user, so the message must be
 // human-readable and actionable.
@@ -72,6 +76,8 @@ const (
 	// agentErrorUsernameHeldByDeactivatedBot: a deactivated bot holds the
 	// username; permanently deleting it frees the name.
 	agentErrorUsernameHeldByDeactivatedBot agentErrorCode = "username_held_by_deactivated_bot"
+	// agentErrorAgentModified: the agent changed after the request loaded it.
+	agentErrorAgentModified agentErrorCode = "agent_modified"
 )
 
 // statusForAccessErr: policy denials are 403; saving as attribute-based without ABAC is 400.
@@ -805,6 +811,23 @@ func (a *API) loadManageableAgent(c *gin.Context, agentID, userID, forbiddenMsg 
 	return cfg, true
 }
 
+// abortAgentWriteConflict answers a save rejected because the agent changed
+// after the request loaded it. The request is not reapplied: the caller is
+// re-checked against the current agent and, if still allowed, asked to reload.
+func (a *API) abortAgentWriteConflict(c *gin.Context, agentID, userID string) {
+	current, err := a.agentStore.GetAgent(agentID)
+	switch {
+	case err != nil:
+		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to get agent: %w", err))
+	case current == nil:
+		c.AbortWithStatus(http.StatusNotFound)
+	case !a.canManageAgent(current, userID):
+		abortAgentRequest(c, http.StatusForbidden, errors.New("not authorized to modify this agent"))
+	default:
+		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorAgentModified, errors.New("the agent was changed by someone else while you were saving; reload it and try again"))
+	}
+}
+
 // handleUpdateAgent handles PUT /agents/:agentid (full replace).
 func (a *API) handleUpdateAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
@@ -813,13 +836,15 @@ func (a *API) handleUpdateAgent(c *gin.Context) {
 	// Identify the target early so 404/403 fail records carry it.
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
-	if !ok {
+	// The body is read before the agent is loaded so the access check runs
+	// against the agent as it is once the whole request has arrived.
+	var req UpdateAgentRequest
+	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
 
-	var req UpdateAgentRequest
-	if !bindAgentRequestJSON(c, &req) {
+	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
+	if !ok {
 		return
 	}
 
@@ -927,6 +952,12 @@ func (a *API) updateAgent(c *gin.Context, userID string, cfg *llm.BotConfig, req
 	}
 
 	if err := a.agentStore.UpdateAgent(cfg, meta); err != nil {
+		// After a conflict the stored name may belong to a concurrent save, so
+		// the deferred refresh reconciles the bot with it instead.
+		if errors.Is(err, store.ErrAgentConflict) {
+			a.abortAgentWriteConflict(c, cfg.ID, userID)
+			return nil, false
+		}
 		revertRename()
 		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to update agent: %w", err))
 		return nil, false
@@ -942,6 +973,9 @@ func (a *API) updateAgent(c *gin.Context, userID string, cfg *llm.BotConfig, req
 		auditPolicyMutation(c, accesscontrol.ResourceTypeAgent, cfg.ID)
 
 		if err := a.accessChecker.DeletePolicy(c.Request.Context(), userID, accesscontrol.ResourceTypeAgent, cfg.ID); err != nil && !errors.Is(err, accesscontrol.ErrPolicyNotFound) {
+			// Conditional on this request's own write, so the rollback never
+			// overwrites a save that landed after it.
+			prev.UpdateAt = cfg.UpdateAt
 			if rollbackErr := a.agentStore.UpdateAgent(&prev, store.SystemAgentVersionMeta()); rollbackErr != nil {
 				a.pluginAPI.Log.Error("Failed to rollback agent after access policy deletion failure", "agent_id", cfg.ID, "rollback_error", rollbackErr.Error(), "delete_error", err.Error())
 			} else {
@@ -1019,19 +1053,24 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	// about the image itself is ever recorded.
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
-	if !ok {
-		return
+	// The image is read before the agent is loaded so the access check runs
+	// against the agent as it is once the whole request has arrived. Anyone
+	// can reach this read, so the whole body is capped, not just the image.
+	const maxAvatarSize = 10 << 20 // 10 MB
+	if c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAvatarRequestBodyBytes)
 	}
-
 	file, _, err := c.Request.FormFile("image")
 	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			abortAgentRequest(c, http.StatusRequestEntityTooLarge, errors.New("image file too large (max 10MB)"))
+			return
+		}
 		abortAgentRequest(c, http.StatusBadRequest, fmt.Errorf("missing or invalid image file: %w", err))
 		return
 	}
 	defer file.Close()
 
-	const maxAvatarSize = 10 << 20 // 10 MB
 	limitedReader := io.LimitReader(file, maxAvatarSize+1)
 	imageBytes, err := io.ReadAll(limitedReader)
 	if err != nil {
@@ -1040,6 +1079,11 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	}
 	if len(imageBytes) > maxAvatarSize {
 		abortAgentRequest(c, http.StatusRequestEntityTooLarge, errors.New("image file too large (max 10MB)"))
+		return
+	}
+
+	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
+	if !ok {
 		return
 	}
 

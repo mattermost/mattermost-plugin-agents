@@ -590,7 +590,7 @@ const AgentConfigView = (props: Props) => {
             onSaved(savedAgent);
         } catch (e: any) {
             const message = (typeof e?.message === 'string' ? e.message : '').trim();
-            if (e?.status_code === 409 || (message.includes('username') && (message.includes('taken') || message.includes('conflict')))) {
+            if ((e?.status_code === 409 && e?.server_error_id !== 'agent_modified') || (message.includes('username') && (message.includes('taken') || message.includes('conflict')))) {
                 if (e?.server_error_id === 'username_held_by_deactivated_bot') {
                     setErrors({username: intl.formatMessage({defaultMessage: 'This username belongs to a deactivated bot account. Permanently delete that bot account to make the username available.'})});
                 } else {
