@@ -196,9 +196,9 @@ func LevelFor(config *model.Config, license *model.License) Level {
 	switch license.SkuShortName {
 	case model.LicenseShortSkuEnterpriseAdvanced:
 		return LevelEnterpriseAdvanced
-	case model.LicenseShortSkuEnterprise, model.LicenseShortSkuMattermostEntry, model.LicenseShortSkuE20:
+	case model.LicenseShortSkuEnterprise, model.LicenseShortSkuMattermostEntry, model.LicenseShortSkuE20: //nolint:staticcheck // previously issued E20 licenses must keep Enterprise access
 		return LevelEnterprise
-	case model.LicenseShortSkuProfessional, model.LicenseShortSkuE10:
+	case model.LicenseShortSkuProfessional, model.LicenseShortSkuE10: //nolint:staticcheck // previously issued E10 licenses must keep Professional access
 		return LevelProfessional
 	}
 	if license.Features != nil {
