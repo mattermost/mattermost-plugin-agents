@@ -789,6 +789,8 @@ func (p *MattermostToolProvider) toolArchiveTeam(mcpContext *MCPToolContext, arg
 }
 
 // toolRegenerateTeamInviteID implements the regenerate_team_invite_id tool.
+// The newly rotated invite token is a bearer join credential and is deliberately
+// not returned into LLM context or stored turn history.
 func (p *MattermostToolProvider) toolRegenerateTeamInviteID(mcpContext *MCPToolContext, args RegenerateTeamInviteIDArgs) (string, error) {
 	if err := requireID("team_id", args.TeamID); err != nil {
 		return "", err
@@ -797,9 +799,7 @@ func (p *MattermostToolProvider) toolRegenerateTeamInviteID(mcpContext *MCPToolC
 	if err != nil {
 		return "", fmt.Errorf("error regenerating team invite ID: %w", err)
 	}
-	var result strings.Builder
-	format.WriteTeamInviteID(&result, team)
-	return result.String(), nil
+	return fmt.Sprintf("Successfully regenerated the invite link token for team '%s' (ID: %s). The previous invite link is now invalid; copy the new invite link from Mattermost Team Settings.", team.DisplayName, team.Id), nil
 }
 
 // formatTeamList renders a slice of teams.

@@ -17,6 +17,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/tools"
 	mmapimocks "github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/scopedsession"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -130,7 +131,7 @@ func TestScopedRunReadsThroughEmbeddedServer(t *testing.T) {
 	mm.EXPECT().RolesGrantPermission([]string{model.SystemUserRoleId}, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
 
 	reads := &heldFileReads{inner: files.New(mm), entered: make(chan struct{}, 1), results: make(chan error, 4)}
-	embedded, err := NewEmbeddedMCPServer(pluginAPI, pluginAPI.Log, nil, reads, func() bool { return false })
+	embedded, err := NewEmbeddedMCPServer(pluginAPI, pluginAPI.Log, nil, reads, func() bool { return false }, tools.PluginBackends{})
 	require.NoError(t, err)
 
 	manager := mcp.NewClientManager(mcp.Config{

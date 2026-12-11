@@ -152,7 +152,12 @@ var figmaVettedToolConfigs = autoRunInDMToolConfigs([]string{
 //   - get_file_link mints a public, unauthenticated bypass link for a file.
 //   - list_incoming_webhooks / list_outgoing_webhooks surface webhook IDs and
 //     tokens that are effectively posting credentials.
-//   - list_agents and list_drafts are likewise not seeded.
+//   - list_service_models makes outbound HTTP calls to configured LLM providers
+//     using admin credentials.
+//   - list_agents, get_agent, list_agent_versions, get_agent_version,
+//     list_ai_conversations, get_ai_conversation, render_skill,
+//     get_user_preferences, and list_drafts are likewise not seeded because
+//     they expose private configuration, prompt instructions, or history.
 //
 // GitHub has no seed here, so its tools default to ask. Its read tools,
 // including code scanning, Dependabot, secret scanning, and security advisory
@@ -211,7 +216,6 @@ var mattermostVettedToolConfigs = autoRunInDMToolConfigs([]string{
 	"get_user_channels",
 	"list_cpa_fields",
 	"get_user_cpa_values",
-	"get_user_preferences",
 
 	// Status & presence
 	"get_user_status",
@@ -259,22 +263,9 @@ var mattermostVettedToolConfigs = autoRunInDMToolConfigs([]string{
 	"get_role",
 	"get_channel_moderations",
 
-	// Agents, services & version history
-	"get_agent",
+	// AI services, auto-reply, and skills
 	"list_ai_services",
-	"list_service_models",
-	"list_agent_versions",
-	"get_agent_version",
-
-	// Channel auto-reply
 	"get_channel_autoreply",
-
-	// AI conversations
-	"list_ai_conversations",
-	"get_ai_conversation",
-
-	// Skills
 	"list_skills",
 	"get_skill",
-	"render_skill",
 })

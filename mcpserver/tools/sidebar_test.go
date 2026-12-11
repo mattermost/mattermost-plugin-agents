@@ -51,10 +51,11 @@ func TestSidebarToolsValidation(t *testing.T) {
 			return provider.toolUpdateSidebarCategory(mcpCtx, UpdateSidebarCategoryArgs{TeamID: teamID, CategoryID: "../other"})
 		}, "invalid characters"},
 		{"update conflicting channel args", func() (string, error) {
+			ids := []string{chID}
 			return provider.toolUpdateSidebarCategory(mcpCtx, UpdateSidebarCategoryArgs{
 				TeamID:        teamID,
 				CategoryID:    "cat1",
-				ChannelIDs:    []string{chID},
+				ChannelIDs:    &ids,
 				AddChannelIDs: []string{chID},
 			})
 		}, "cannot be combined"},
@@ -174,7 +175,7 @@ func TestToolUpdateSidebarCategory(t *testing.T) {
 				DisplayName: &newName,
 				Sorting:     &sortRecent,
 				Muted:       &muted,
-				ChannelIDs:  []string{ch3},
+				ChannelIDs:  &[]string{ch3},
 			},
 			wantName:      "Renamed",
 			wantSorting:   model.SidebarCategorySortRecent,
@@ -187,7 +188,7 @@ func TestToolUpdateSidebarCategory(t *testing.T) {
 			args: UpdateSidebarCategoryArgs{
 				TeamID:     teamID,
 				CategoryID: catID,
-				ChannelIDs: []string{},
+				ChannelIDs: &[]string{},
 			},
 			wantName:      "Initial",
 			wantSorting:   model.SidebarCategorySortAlphabetical,

@@ -252,7 +252,8 @@ func TestToolRegenerateTeamInviteID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPost, method)
 	assert.Contains(t, out, "Engineering")
-	assert.Contains(t, out, "freshinvite999")
+	assert.Contains(t, out, teamID)
+	assert.NotContains(t, out, "freshinvite999")
 }
 
 func TestCreateTeamPromotedToProductionAndTeamIconLocalOnly(t *testing.T) {

@@ -209,6 +209,11 @@ func (a *API) delegateToMCPHandler(c *gin.Context, handler http.Handler) {
 	// X-Mattermost-UserID on outbound PluginHTTP calls. userID is trustworthy:
 	// the Mattermost server strips Mattermost-User-Id from external callers.
 	ctx = context.WithValue(ctx, auth.UserIDContextKey, userID)
+	if v, exists := c.Get(pluginContextGinKey); exists {
+		if pc, ok := v.(*plugin.Context); ok && pc != nil {
+			ctx = auth.WithPluginContext(ctx, pc)
+		}
+	}
 	r := c.Request.WithContext(ctx)
 
 	// Delegate to the specified MCP handler

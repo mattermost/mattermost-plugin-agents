@@ -33,9 +33,9 @@ func TestSeedVettedToolConfigs(t *testing.T) {
 			wantCount: 8,
 		},
 		{
-			name:      "Mattermost seeds 84 read tools",
+			name:      "Mattermost seeds 76 read tools",
 			baseURL:   EmbeddedClientKey,
-			wantCount: 84,
+			wantCount: 76,
 		},
 		{
 			name:    "unknown host returns nil",
@@ -108,21 +108,22 @@ func TestSeedVettedToolConfigsSpotChecks(t *testing.T) {
 		requireToolConfig(t, configs, "get_user", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "get_channel_member", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "search_files", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "get_user_preferences", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "get_post_acknowledgements", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "get_group_members", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "list_group_syncables", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "get_agent", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "list_ai_services", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "list_service_models", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "list_agent_versions", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "get_agent_version", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "get_channel_autoreply", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "list_ai_conversations", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "get_ai_conversation", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "list_skills", ToolPolicyAutoRunInDM, true)
 		requireToolConfig(t, configs, "get_skill", ToolPolicyAutoRunInDM, true)
-		requireToolConfig(t, configs, "render_skill", ToolPolicyAutoRunInDM, true)
+		// Sensitive reads and provider-probing reads stay at the runtime default (policy="ask").
+		requireNoToolConfig(t, configs, "list_service_models")
+		requireNoToolConfig(t, configs, "get_user_preferences")
+		requireNoToolConfig(t, configs, "get_agent")
+		requireNoToolConfig(t, configs, "list_agent_versions")
+		requireNoToolConfig(t, configs, "get_agent_version")
+		requireNoToolConfig(t, configs, "list_ai_conversations")
+		requireNoToolConfig(t, configs, "get_ai_conversation")
+		requireNoToolConfig(t, configs, "render_skill")
 		// Write tools are never seeded.
 		requireNoToolConfig(t, configs, "create_post")
 		requireNoToolConfig(t, configs, "update_user")

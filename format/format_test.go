@@ -978,20 +978,11 @@ func TestWritePostPriority(t *testing.T) {
 					Metadata: &model.PostMetadata{Priority: tt.priority},
 				},
 			})
-			var infoBuf strings.Builder
-			WritePostInfo(&infoBuf, PostInfoEntry{
-				PostID:   "post1",
-				PostInfo: &model.PostInfo{ChannelId: "chan1", ChannelType: model.ChannelTypeOpen},
-				Priority: tt.priority,
-			})
-
 			if tt.absent {
 				assert.NotContains(t, postBuf.String(), "Priority:")
-				assert.NotContains(t, infoBuf.String(), "Priority:")
 				return
 			}
 			assert.Contains(t, postBuf.String(), tt.want)
-			assert.Contains(t, infoBuf.String(), tt.want)
 		})
 	}
 }
@@ -1171,14 +1162,4 @@ func TestWriteSidebarCategory(t *testing.T) {
 	assert.Contains(t, out, "Collapsed: true")
 	assert.Contains(t, out, "Muted: true")
 	assert.Contains(t, out, "Channels (2): ch1, ch2")
-}
-
-func TestWriteTeamInviteID(t *testing.T) {
-	var buf strings.Builder
-	WriteTeamInviteID(&buf, &model.Team{
-		Id:          "team1",
-		DisplayName: "Engineering",
-		InviteId:    "newinvite123",
-	})
-	assert.Equal(t, "Regenerated invite ID for team 'Engineering' (ID: team1):\nInvite ID: newinvite123\n", buf.String())
 }

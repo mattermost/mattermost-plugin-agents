@@ -254,9 +254,6 @@ func (p *MattermostToolProvider) toolClearCustomStatus(mcpContext *MCPToolContex
 }
 
 func (p *MattermostToolProvider) userTimezoneLocation(mcpContext *MCPToolContext, userID string) (*time.Location, error) {
-	if mcpContext == nil || mcpContext.Client == nil || userID == "" {
-		return time.UTC, nil
-	}
 	user, _, err := mcpContext.Client.GetUser(mcpContext.Ctx, userID, "")
 	if err != nil {
 		return nil, fmt.Errorf("error fetching user timezone: %w", err)

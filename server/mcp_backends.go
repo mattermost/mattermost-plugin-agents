@@ -20,12 +20,15 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/tools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/scopedsession"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
+
+var errScopedBackendDenied = errors.New("not found, or not accessible in this agent's scope")
 
 func newMCPBackends(
 	pluginAPI *pluginapi.Client,
@@ -47,12 +50,44 @@ type mcpAuditor struct {
 	pluginAPI *pluginapi.Client
 }
 
-func (a mcpAuditor) run(ctx context.Context, event, userID string, fn func(context.Context) error) error {
-	pluginCtx := &plugin.Context{SessionId: auth.SessionIDFromContext(ctx)}
+func checkUnscoped(ctx context.Context) error {
+	scope, err := scopedsession.ScopeFromContext(ctx)
+	if scope != nil || err != nil {
+		return errScopedBackendDenied
+	}
+	return nil
+}
+
+func (a mcpAuditor) run(ctx context.Context, event, userID string, fn func(context.Context) error) (retErr error) {
+	if err := checkUnscoped(ctx); err != nil {
+		return err
+	}
+
+	var pluginCtx *plugin.Context
+	if incoming := auth.PluginContextFromContext(ctx); incoming != nil {
+		cp := *incoming
+		if cp.SessionId == "" {
+			cp.SessionId = auth.SessionIDFromContext(ctx)
+		}
+		pluginCtx = &cp
+	} else {
+		pluginCtx = &plugin.Context{SessionId: auth.SessionIDFromContext(ctx)}
+	}
 	rec := plugin.MakeAuditRecordWithContext(event, model.AuditStatusFail, pluginCtx, userID, "mcp:"+event)
 	if sc := trace.SpanFromContext(ctx).SpanContext(); sc.HasTraceID() {
 		rec.AddMeta(audit.MetaTraceID, sc.TraceID().String())
 	}
+
+	recorded := false
+	defer func() {
+		if r := recover(); r != nil {
+			if a.pluginAPI != nil && !recorded {
+				rec.AddErrorCode(http.StatusInternalServerError)
+				a.pluginAPI.Audit.Record(rec)
+			}
+			panic(r)
+		}
+	}()
 
 	err := fn(audit.WithRecord(ctx, rec))
 	if a.pluginAPI != nil {
@@ -62,8 +97,32 @@ func (a mcpAuditor) run(ctx context.Context, event, userID string, fn func(conte
 			rec.AddErrorCode(auditHTTPStatus(err))
 		}
 		a.pluginAPI.Audit.Record(rec)
+		recorded = true
 	}
-	return err
+	return a.sanitizeError(event, err)
+}
+
+func (a mcpAuditor) sanitizeError(action string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errScopedBackendDenied) {
+		return err
+	}
+	if status := auditHTTPStatus(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		// Strip AppError.DetailedError so internal server diagnostics never reach callers.
+		if appErr, ok := errors.AsType[*model.AppError](err); ok {
+			if appErr.Message != "" {
+				return errors.New(appErr.Message)
+			}
+			return fmt.Errorf("%s failed", action)
+		}
+		return err
+	}
+	if a.pluginAPI != nil {
+		a.pluginAPI.Log.Error("MCP plugin backend error", "action", action, "error", err.Error())
+	}
+	return fmt.Errorf("%s failed due to an internal error", action)
 }
 
 func auditHTTPStatus(err error) int {
@@ -83,7 +142,8 @@ func auditHTTPStatus(err error) int {
 		errors.Is(err, skills.ErrForbidden),
 		errors.Is(err, autoreply.ErrForbidden),
 		errors.Is(err, conversation.ErrForbidden),
-		errors.Is(err, accesscontrol.ErrAccessDenied):
+		errors.Is(err, accesscontrol.ErrAccessDenied),
+		errors.Is(err, errScopedBackendDenied):
 		return http.StatusForbidden
 	case errors.Is(err, agents.ErrNotFound),
 		errors.Is(err, agents.ErrVersionNotFound),
@@ -111,15 +171,25 @@ type mcpAgentBackend struct {
 }
 
 func (b *mcpAgentBackend) ListAgents(ctx context.Context, userID string) ([]agents.ListItem, error) {
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
 	res, err := b.mgr.List(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, b.aud.sanitizeError("list_agents", err)
 	}
 	return res.Items, nil
 }
 
 func (b *mcpAgentBackend) GetAgent(ctx context.Context, userID, agentID string) (*llm.BotConfig, error) {
-	return b.mgr.Get(ctx, userID, agentID)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
+	cfg, err := b.mgr.Get(ctx, userID, agentID)
+	if err != nil {
+		return nil, b.aud.sanitizeError("get_agent", err)
+	}
+	return cfg, nil
 }
 
 func (b *mcpAgentBackend) CreateAgent(ctx context.Context, userID string, input agents.CreateInput) (*llm.BotConfig, error) {
@@ -143,35 +213,70 @@ func (b *mcpAgentBackend) PatchAgent(ctx context.Context, userID, agentID string
 }
 
 func (b *mcpAgentBackend) DeleteAgent(ctx context.Context, userID, agentID string) error {
-	return b.aud.run(ctx, audit.EventDeleteAgent, userID, func(ctx context.Context) error {
+	var partialDeactivationErr error
+	err := b.aud.run(ctx, audit.EventDeleteAgent, userID, func(ctx context.Context) error {
 		botUserID, deactivateErr, err := b.mgr.Delete(ctx, userID, agentID)
 		if err != nil {
 			return err
 		}
 		if deactivateErr != nil {
+			audit.AddParam(audit.RecordFromContext(ctx), "bot_deactivation_failed", true)
 			if b.aud.pluginAPI != nil {
 				b.aud.pluginAPI.Log.Error("Failed to deactivate bot after agent delete", "agent_id", agentID, "bot_user_id", botUserID, "error", deactivateErr.Error())
 			}
-			return fmt.Errorf("agent %s was deleted, but deactivating bot account %s failed: %w", agentID, botUserID, deactivateErr)
+			partialDeactivationErr = fmt.Errorf("agent %s was deleted, but deactivating bot account %s failed", agentID, botUserID)
+			return deactivateErr
 		}
 		return nil
 	})
+	if partialDeactivationErr != nil {
+		return partialDeactivationErr
+	}
+	return err
 }
 
 func (b *mcpAgentBackend) ListProviders(ctx context.Context, userID string) ([]agents.ProviderInfo, error) {
-	return b.mgr.ListProviders(ctx, userID)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
+	providers, err := b.mgr.ListProviders(ctx, userID)
+	if err != nil {
+		return nil, b.aud.sanitizeError("list_ai_services", err)
+	}
+	return providers, nil
 }
 
 func (b *mcpAgentBackend) ListProviderModels(ctx context.Context, userID, serviceID string) ([]llm.ModelInfo, error) {
-	return b.mgr.ListProviderModels(ctx, userID, serviceID)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
+	models, err := b.mgr.ListProviderModels(ctx, userID, serviceID)
+	if err != nil {
+		return nil, b.aud.sanitizeError("list_service_models", err)
+	}
+	return models, nil
 }
 
 func (b *mcpAgentBackend) ListVersions(ctx context.Context, userID, agentID string, before, limit int) (store.AgentVersionPage, error) {
-	return b.mgr.ListVersions(ctx, userID, agentID, before, limit)
+	if err := checkUnscoped(ctx); err != nil {
+		return store.AgentVersionPage{}, err
+	}
+	page, err := b.mgr.ListVersions(ctx, userID, agentID, before, limit)
+	if err != nil {
+		return store.AgentVersionPage{}, b.aud.sanitizeError("list_agent_versions", err)
+	}
+	return page, nil
 }
 
 func (b *mcpAgentBackend) GetVersion(ctx context.Context, userID, agentID string, version int) (*store.AgentVersionDetail, error) {
-	return b.mgr.GetVersion(ctx, userID, agentID, version)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
+	detail, err := b.mgr.GetVersion(ctx, userID, agentID, version)
+	if err != nil {
+		return nil, b.aud.sanitizeError("get_agent_version", err)
+	}
+	return detail, nil
 }
 
 func (b *mcpAgentBackend) RestoreVersion(ctx context.Context, userID, agentID string, version int) (*llm.BotConfig, error) {
@@ -200,7 +305,14 @@ type mcpAutoReplyBackend struct {
 }
 
 func (b *mcpAutoReplyBackend) GetForUser(ctx context.Context, userID, channelID string) (*autoreply.Setting, error) {
-	return b.channels.GetForUser(ctx, userID, channelID)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
+	setting, err := b.channels.GetForUser(ctx, userID, channelID)
+	if err != nil {
+		return nil, b.aud.sanitizeError("get_channel_autoreply", err)
+	}
+	return setting, nil
 }
 
 func (b *mcpAutoReplyBackend) SetForUser(ctx context.Context, userID, channelID string, mode autoreply.Mode, botID, instructions string) (*autoreply.Setting, error) {
@@ -219,11 +331,25 @@ type mcpConversationBackend struct {
 }
 
 func (b *mcpConversationBackend) ListForUser(ctx context.Context, userID string, limit, offset int) ([]store.ConversationSummary, error) {
-	return b.history.ListForUser(ctx, userID, limit, offset)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
+	items, err := b.history.ListForUser(ctx, userID, limit, offset)
+	if err != nil {
+		return nil, b.aud.sanitizeError("list_ai_conversations", err)
+	}
+	return items, nil
 }
 
 func (b *mcpConversationBackend) GetForUser(ctx context.Context, userID, conversationID string) (*conversation.View, error) {
-	return b.history.GetForUser(ctx, userID, conversationID)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, err
+	}
+	view, err := b.history.GetForUser(ctx, userID, conversationID)
+	if err != nil {
+		return nil, b.aud.sanitizeError("get_ai_conversation", err)
+	}
+	return view, nil
 }
 
 func (b *mcpConversationBackend) RenameForUser(ctx context.Context, userID, conversationID, title string) error {
@@ -244,11 +370,25 @@ type mcpSkillBackend struct {
 }
 
 func (b *mcpSkillBackend) List(ctx context.Context, userID string) ([]skills.Skill, []string, error) {
-	return b.catalog.List(ctx, userID)
+	if err := checkUnscoped(ctx); err != nil {
+		return nil, nil, err
+	}
+	list, pins, err := b.catalog.List(ctx, userID)
+	if err != nil {
+		return nil, nil, b.aud.sanitizeError("list_skills", err)
+	}
+	return list, pins, nil
 }
 
 func (b *mcpSkillBackend) Get(ctx context.Context, userID, skillID string) (skills.Skill, bool, error) {
-	return b.catalog.Get(ctx, userID, skillID)
+	if err := checkUnscoped(ctx); err != nil {
+		return skills.Skill{}, false, err
+	}
+	sk, pinned, err := b.catalog.Get(ctx, userID, skillID)
+	if err != nil {
+		return skills.Skill{}, false, b.aud.sanitizeError("get_skill", err)
+	}
+	return sk, pinned, nil
 }
 
 func (b *mcpSkillBackend) Create(ctx context.Context, userID string, input skills.CreateInput) (skills.Skill, error) {
@@ -278,9 +418,19 @@ func (b *mcpSkillBackend) Delete(ctx context.Context, userID, skillID string) er
 }
 
 func (b *mcpSkillBackend) SetPin(ctx context.Context, userID, skillID string, pinned bool) error {
-	return b.catalog.SetPin(ctx, userID, skillID, pinned)
+	if err := checkUnscoped(ctx); err != nil {
+		return err
+	}
+	return b.aud.sanitizeError("set_skill_pin", b.catalog.SetPin(ctx, userID, skillID, pinned))
 }
 
 func (b *mcpSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error) {
-	return b.catalog.Render(ctx, userID, skillID, channelID, botID, botUsername)
+	if err := checkUnscoped(ctx); err != nil {
+		return "", err
+	}
+	rendered, err := b.catalog.Render(ctx, userID, skillID, channelID, botID, botUsername)
+	if err != nil {
+		return "", b.aud.sanitizeError("render_skill", err)
+	}
+	return rendered, nil
 }

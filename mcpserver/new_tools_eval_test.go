@@ -805,10 +805,10 @@ func TestCoreMattermostNewToolsFlowEval(t *testing.T) {
 		suffix := model.NewId()[:6]
 		teamSlug := "release-ops-" + suffix
 		runAgenticFlowEval(e, suite, adminUser, data.team,
-			fmt.Sprintf("Create a new invite-only team called 'Release Ops %s' with URL name '%s', then regenerate its invite link token and tell me the new invite ID.", suffix, teamSlug),
+			fmt.Sprintf("Create a new invite-only team called 'Release Ops %s' with URL name '%s', then regenerate its invite link token so the old invite link is invalidated.", suffix, teamSlug),
 			[]string{
 				"Confirms the invite-only team Release Ops was created",
-				"Confirms the invite token was regenerated and provides the new invite ID",
+				"Confirms the invite link token was regenerated and directs the user to copy the new link from Team Settings",
 			},
 			[][]string{{"create_team"}, {"regenerate_team_invite_id"}},
 		)
