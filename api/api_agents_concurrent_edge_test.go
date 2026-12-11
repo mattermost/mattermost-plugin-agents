@@ -6,6 +6,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -142,6 +145,119 @@ func TestAgentManagementRevokedWhileBodyInFlight(t *testing.T) {
 			recorder := waitForResponse(t, done)
 			assertRejectedAsStale(t, recorder)
 			tt.assertUnchanged(t, e, agentID, before)
+		})
+	}
+}
+
+// conflictingAgentStore loses every write to a concurrent save and answers the
+// lookups that follow with lookup.
+type conflictingAgentStore struct {
+	*mockAgentStore
+	lookup func(inner *mockAgentStore, id string) (*llm.BotConfig, error)
+	loaded bool
+}
+
+func (s *conflictingAgentStore) GetAgent(id string) (*llm.BotConfig, error) {
+	if !s.loaded {
+		s.loaded = true
+		return s.mockAgentStore.GetAgent(id)
+	}
+	return s.lookup(s.mockAgentStore, id)
+}
+
+func (s *conflictingAgentStore) UpdateAgent(*llm.BotConfig, store.AgentVersionMeta) error {
+	return store.ErrAgentConflict
+}
+
+func TestUpdateAgentConflictReportsCurrentState(t *testing.T) {
+	tests := []struct {
+		name           string
+		lookup         func(inner *mockAgentStore, id string) (*llm.BotConfig, error)
+		expectedStatus int
+	}{
+		{
+			name: "agent changed by someone else",
+			lookup: func(inner *mockAgentStore, id string) (*llm.BotConfig, error) {
+				return inner.GetAgent(id)
+			},
+			expectedStatus: http.StatusConflict,
+		},
+		{
+			name: "agent deleted in the meantime",
+			lookup: func(*mockAgentStore, string) (*llm.BotConfig, error) {
+				return nil, nil
+			},
+			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name: "agent cannot be read back",
+			lookup: func(*mockAgentStore, string) (*llm.BotConfig, error) {
+				return nil, errors.New("db down")
+			},
+			expectedStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "caller no longer manages the agent",
+			lookup: func(inner *mockAgentStore, id string) (*llm.BotConfig, error) {
+				cfg, err := inner.GetAgent(id)
+				if cfg != nil {
+					cfg.AdminUserIDs = nil
+				}
+				return cfg, err
+			},
+			expectedStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupConcurrentAgentUpdateEnv(t)
+			defer e.Cleanup(t)
+			e.api.agentStore = &conflictingAgentStore{mockAgentStore: e.agentStore, lookup: tt.lookup}
+
+			snapshot, err := e.agentStore.GetAgent(concurrentAgentID)
+			require.NoError(t, err)
+			body := updateAgentBodyFromStored(snapshot, map[string]any{"customInstructions": staleInstructions})
+			recorder := doRequest(e.api, http.MethodPut, "/agents/"+concurrentAgentID, body, testUserID)
+
+			assert.Equal(t, tt.expectedStatus, recorder.Result().StatusCode, recorder.Body.String())
+			if tt.expectedStatus == http.StatusConflict {
+				assert.Contains(t, recorder.Body.String(), "agent_modified")
+			}
+		})
+	}
+}
+
+func TestUploadAgentAvatarRejectsOversizedBody(t *testing.T) {
+	tests := []struct {
+		name      string
+		imageSize int
+	}{
+		{name: "image over the image limit", imageSize: 10<<20 + 1},
+		{name: "body over the request limit", imageSize: maxAvatarRequestBodyBytes + 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupConcurrentAgentUpdateEnv(t)
+			defer e.Cleanup(t)
+			e.mockAPI.On("SetProfileImage", "bot-1", mock.AnythingOfType("[]uint8")).Return(nil).Maybe()
+
+			var buf bytes.Buffer
+			w := multipart.NewWriter(&buf)
+			fw, err := w.CreateFormFile("image", "avatar.png")
+			require.NoError(t, err)
+			_, err = fw.Write(make([]byte, tt.imageSize))
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+
+			req := httptest.NewRequest(http.MethodPost, "/agents/"+concurrentAgentID+"/avatar", &buf)
+			req.Header.Set("Content-Type", w.FormDataContentType())
+			req.Header.Set("Mattermost-User-Id", testUserID)
+			recorder := waitForResponse(t, serveAsync(e, req))
+
+			assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Result().StatusCode, recorder.Body.String())
+			e.mockAPI.AssertNotCalled(t, "SetProfileImage", mock.Anything, mock.Anything)
 		})
 	}
 }
