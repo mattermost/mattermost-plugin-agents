@@ -21,13 +21,16 @@ type ReadPostArgs struct {
 
 // CreatePostArgs represents arguments for the create_post tool
 type CreatePostArgs struct {
-	ChannelID          string       `json:"channel_id" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
-	ChannelDisplayName string       `json:"channel_display_name" jsonschema:"The display name of the channel (for context verification),minLength=1"`
-	TeamDisplayName    string       `json:"team_display_name,omitempty" jsonschema:"The display name of the channel's team (for context verification). Required for public and private channels; omit for direct and group message channels, which have no team."`
-	Message            string       `json:"message" jsonschema:"The message content,minLength=1"`
-	RootID             string       `json:"root_id,omitempty" jsonschema:"Optional root post ID for replies,minLength=26,maxLength=26"`
-	Attachments        []string     `json:"attachments,omitempty" access:"local" jsonschema:"Optional list of file paths or URLs to attach to the post"`
-	Files              []InlineFile `json:"files,omitempty" jsonschema:"Optional text files to create from inline content and attach to the post (max 10). The file name extension determines the file type."`
+	ChannelID               string       `json:"channel_id" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
+	ChannelDisplayName      string       `json:"channel_display_name" jsonschema:"The display name of the channel (for context verification),minLength=1"`
+	TeamDisplayName         string       `json:"team_display_name,omitempty" jsonschema:"The display name of the channel's team (for context verification). Required for public and private channels; omit for direct and group message channels, which have no team."`
+	Message                 string       `json:"message" jsonschema:"The message content,minLength=1"`
+	RootID                  string       `json:"root_id,omitempty" jsonschema:"Optional root post ID for replies,minLength=26,maxLength=26"`
+	Attachments             []string     `json:"attachments,omitempty" access:"local" jsonschema:"Optional list of file paths or URLs to attach to the post"`
+	Files                   []InlineFile `json:"files,omitempty" jsonschema:"Optional text files to create from inline content and attach to the post (max 10). The file name extension determines the file type."`
+	Priority                string       `json:"priority,omitempty" jsonschema:"Optional message priority label,enum=important,enum=urgent"`
+	RequestedAck            bool         `json:"requested_ack,omitempty" jsonschema:"Request reader acknowledgement on the post"`
+	PersistentNotifications bool         `json:"persistent_notifications,omitempty" jsonschema:"Send repeated notifications until read (requires priority=urgent)"`
 }
 
 // CreatePostAsUserArgs represents arguments for the create_post_as_user tool (dev mode only)
@@ -63,7 +66,7 @@ type GroupMessageArgs struct {
 const (
 	readPostDescription = "Read a specific post and its thread from Mattermost. Parameters: post_id (required), include_thread (boolean, default true). Returns post content, author info, and optionally all replies in the thread. Example: {\"post_id\": \"8xqzn3pfmtbyfkr9hqbw4hheoa\", \"include_thread\": true}"
 
-	createPostDescriptionFmt = "Create a new post in Mattermost. IMPORTANT WORKFLOW: You MUST first call get_channel_info to obtain the channel_id, channel_display_name, and team_display_name (team_display_name only applies to public and private channels; omit it for direct and group message channels, which have no team). Present this context to the user before posting. Then call this tool with all required parameters. This ensures full transparency about where the message will be posted. Parameters: channel_id (required), channel_display_name (required), team_display_name (required unless the channel is a direct or group message), message (required), root_id (optional - for replies), files (optional: create and attach text files inline by providing name + content; the extension sets the file type; max 10)%s. Returns created post details including ID and timestamp. Example: {\"channel_id\": \"h5wqm8kxptbztfgzpaxbsqozah\", \"message\": \"Hello team!\"}"
+	createPostDescriptionFmt = "Create a new post in Mattermost. IMPORTANT WORKFLOW: You MUST first call get_channel_info to obtain the channel_id, channel_display_name, and team_display_name (team_display_name only applies to public and private channels; omit it for direct and group message channels, which have no team). Present this context to the user before posting. Then call this tool with all required parameters. Supports optional priority (important/urgent), requested_ack, persistent_notifications (urgent only), and inline files%s."
 
 	dmDescriptionFmt = "Send a direct message to a user. Provide username to specify the recipient (a user ID is also accepted). If username is omitted, the message is sent to yourself. This is the DEFAULT way to message people — call it multiple times to message multiple people individually. Only use the group_message tool when the user explicitly asks for a group chat. Parameters: message (required), username (optional), files (optional: create and attach text files inline by providing name + content; the extension sets the file type; max 10)%s. Returns confirmation with message ID. Example: {\"message\": \"Hello!\", \"username\": \"john\"}"
 
@@ -97,7 +100,10 @@ func (p *MattermostToolProvider) getPostTools() []MCPTool {
 		mcpTool(p, "pin_post", pinPostDescription, p.toolPinPost),
 		mcpTool(p, "unpin_post", unpinPostDescription, p.toolUnpinPost),
 		mcpTool(p, "save_post", savePostDescription, p.toolSavePost),
+		mcpTool(p, "unsave_post", unsavePostDescription, p.toolUnsavePost),
 		mcpTool(p, "acknowledge_post", acknowledgePostDescription, p.toolAcknowledgePost),
+		mcpTool(p, "unacknowledge_post", unacknowledgePostDescription, p.toolUnacknowledgePost),
+		mcpReadTool(p, "get_post_acknowledgements", getPostAcknowledgementsDescription, p.toolGetPostAcknowledgements),
 	}
 }
 
@@ -238,6 +244,12 @@ func (p *MattermostToolProvider) toolCreatePost(mcpContext *MCPToolContext, args
 	if err := optionalID("root_id", args.RootID); err != nil {
 		return "", err
 	}
+	if args.Priority != "" && args.Priority != "important" && args.Priority != model.PostPriorityUrgent {
+		return "", fmt.Errorf("invalid priority %q (must be important or urgent)", args.Priority)
+	}
+	if args.PersistentNotifications && args.Priority != model.PostPriorityUrgent {
+		return "", fmt.Errorf("persistent_notifications can only be enabled when priority is urgent")
+	}
 
 	// Get client from context
 	client := mcpContext.Client
@@ -288,6 +300,22 @@ func (p *MattermostToolProvider) toolCreatePost(mcpContext *MCPToolContext, args
 		Message:   args.Message,
 		RootId:    args.RootID,
 		FileIds:   fileIDs,
+	}
+	if args.Priority != "" || args.RequestedAck || args.PersistentNotifications {
+		priority := &model.PostPriority{}
+		if args.Priority != "" {
+			pVal := args.Priority
+			priority.Priority = &pVal
+		}
+		if args.RequestedAck {
+			reqAck := true
+			priority.RequestedAck = &reqAck
+		}
+		if args.PersistentNotifications {
+			persist := true
+			priority.PersistentNotifications = &persist
+		}
+		post.Metadata = &model.PostMetadata{Priority: priority}
 	}
 
 	p.stampAIGenerated(post, mcpContext, "")
@@ -542,21 +570,39 @@ type SavePostArgs struct {
 	PostID string `json:"post_id" jsonschema:"The ID of the post to save (flag) for yourself,minLength=26,maxLength=26"`
 }
 
+// UnsavePostArgs represents arguments for the unsave_post tool.
+type UnsavePostArgs struct {
+	PostID string `json:"post_id" jsonschema:"ID of the post to unsave,minLength=26,maxLength=26"`
+}
+
 // AcknowledgePostArgs represents arguments for the acknowledge_post tool.
 type AcknowledgePostArgs struct {
 	PostID string `json:"post_id" jsonschema:"The ID of the post to acknowledge,minLength=26,maxLength=26"`
 }
 
+// UnacknowledgePostArgs represents arguments for the unacknowledge_post tool.
+type UnacknowledgePostArgs struct {
+	PostID string `json:"post_id" jsonschema:"ID of the post to unacknowledge,minLength=26,maxLength=26"`
+}
+
+// GetPostAcknowledgementsArgs represents arguments for the get_post_acknowledgements tool.
+type GetPostAcknowledgementsArgs struct {
+	PostID string `json:"post_id" jsonschema:"ID of the post,minLength=26,maxLength=26"`
+}
+
 const (
-	getPostInfoDescription     = "Get metadata and channel/team context for a single post (without the thread). Parameters: post_id (required). Use read_post to get the full thread content. Returns channel, team, type, and your membership."
-	listPinnedPostsDescription = "List the pinned posts in a channel. Parameters: channel_id (required). Returns each pinned post's author, content, and timestamp."
-	listSavedPostsDescription  = "List your saved (flagged) posts, optionally scoped to a channel or team. Parameters: channel_id (optional), team_id (optional), page, per_page. Returns matching saved posts."
-	updatePostDescription      = "Edit the message text of an existing post. Parameters: post_id (required), message (required). Returns the updated post."
-	deletePostDescription      = "Delete (soft-remove) a post by ID. Parameters: post_id (required). This cannot be undone by the agent."
-	pinPostDescription         = "Pin a post to its channel. Parameters: post_id (required)."
-	unpinPostDescription       = "Unpin a post from its channel. Parameters: post_id (required)."
-	savePostDescription        = "Save (flag) a post for yourself so you can find it later. Parameters: post_id (required)."
-	acknowledgePostDescription = "Add your acknowledgement to a post that requests one. Parameters: post_id (required)."
+	getPostInfoDescription             = "Get metadata and channel/team context for a single post (without the thread). Parameters: post_id (required). Use read_post to get the full thread content. Returns channel, team, type, and your membership."
+	listPinnedPostsDescription         = "List the pinned posts in a channel. Parameters: channel_id (required). Returns each pinned post's author, content, and timestamp."
+	listSavedPostsDescription          = "List your saved (flagged) posts, optionally scoped to a channel or team. Parameters: channel_id (optional), team_id (optional), page, per_page. Returns matching saved posts."
+	updatePostDescription              = "Edit the message text of an existing post. Parameters: post_id (required), message (required). Returns the updated post."
+	deletePostDescription              = "Delete (soft-remove) a post by ID. Parameters: post_id (required). This cannot be undone by the agent."
+	pinPostDescription                 = "Pin a post to its channel. Parameters: post_id (required)."
+	unpinPostDescription               = "Unpin a post from its channel. Parameters: post_id (required)."
+	savePostDescription                = "Save (flag) a post for yourself so you can find it later. Parameters: post_id (required)."
+	unsavePostDescription              = "Remove a post from your saved (flagged) posts."
+	acknowledgePostDescription         = "Add your acknowledgement to a post that requests one. Parameters: post_id (required)."
+	unacknowledgePostDescription       = "Remove your acknowledgement from a post."
+	getPostAcknowledgementsDescription = "Get a post's priority settings and list of users who acknowledged it."
 )
 
 // toolGetPostInfo implements the get_post_info tool.
@@ -724,6 +770,30 @@ func (p *MattermostToolProvider) toolSavePost(mcpContext *MCPToolContext, args S
 	return fmt.Sprintf("Successfully saved post %s", args.PostID), nil
 }
 
+// toolUnsavePost implements the unsave_post tool.
+func (p *MattermostToolProvider) toolUnsavePost(mcpContext *MCPToolContext, args UnsavePostArgs) (string, error) {
+	if err := requireID("post_id", args.PostID); err != nil {
+		return "", err
+	}
+
+	userID, err := p.resolveUserID(mcpContext)
+	if err != nil {
+		return "", err
+	}
+
+	preferences := model.Preferences{{
+		UserId:   userID,
+		Category: model.PreferenceCategoryFlaggedPost,
+		Name:     args.PostID,
+		Value:    "true",
+	}}
+	if _, err := mcpContext.Client.DeletePreferences(mcpContext.Ctx, userID, preferences); err != nil {
+		return "", fmt.Errorf("error unsaving post: %w", err)
+	}
+
+	return fmt.Sprintf("Successfully unsaved post %s", args.PostID), nil
+}
+
 // toolAcknowledgePost implements the acknowledge_post tool.
 func (p *MattermostToolProvider) toolAcknowledgePost(mcpContext *MCPToolContext, args AcknowledgePostArgs) (string, error) {
 	if err := requireID("post_id", args.PostID); err != nil {
@@ -740,6 +810,70 @@ func (p *MattermostToolProvider) toolAcknowledgePost(mcpContext *MCPToolContext,
 	}
 
 	return fmt.Sprintf("Successfully acknowledged post %s", args.PostID), nil
+}
+
+// toolUnacknowledgePost implements the unacknowledge_post tool.
+func (p *MattermostToolProvider) toolUnacknowledgePost(mcpContext *MCPToolContext, args UnacknowledgePostArgs) (string, error) {
+	if err := requireID("post_id", args.PostID); err != nil {
+		return "", err
+	}
+
+	userID, err := p.resolveUserID(mcpContext)
+	if err != nil {
+		return "", err
+	}
+
+	if _, err := mcpContext.Client.UnacknowledgePost(mcpContext.Ctx, args.PostID, userID); err != nil {
+		return "", fmt.Errorf("error removing post acknowledgement: %w", err)
+	}
+
+	return fmt.Sprintf("Successfully removed acknowledgement from post %s", args.PostID), nil
+}
+
+// toolGetPostAcknowledgements implements the get_post_acknowledgements tool.
+func (p *MattermostToolProvider) toolGetPostAcknowledgements(mcpContext *MCPToolContext, args GetPostAcknowledgementsArgs) (string, error) {
+	if err := requireID("post_id", args.PostID); err != nil {
+		return "", err
+	}
+
+	post, _, err := mcpContext.Client.GetPost(mcpContext.Ctx, args.PostID, "")
+	if err != nil {
+		return "", fmt.Errorf("error fetching post: %w", err)
+	}
+
+	var priority *model.PostPriority
+	var acks []*model.PostAcknowledgement
+	if post.Metadata != nil {
+		priority = post.Metadata.Priority
+		acks = post.Metadata.Acknowledgements
+	}
+
+	usernames := make(map[string]string, len(acks))
+	if len(acks) > 0 {
+		seen := make(map[string]bool, len(acks))
+		userIDs := make([]string, 0, len(acks))
+		for _, ack := range acks {
+			if ack != nil && ack.UserId != "" && !seen[ack.UserId] {
+				seen[ack.UserId] = true
+				userIDs = append(userIDs, ack.UserId)
+			}
+		}
+		if len(userIDs) > 0 {
+			if users, _, userErr := mcpContext.Client.GetUsersByIds(mcpContext.Ctx, userIDs); userErr != nil {
+				p.logger.Warn("failed to fetch users for post acknowledgements", "post_id", args.PostID, "error", userErr)
+			} else {
+				for _, user := range users {
+					if user != nil {
+						usernames[user.Id] = user.Username
+					}
+				}
+			}
+		}
+	}
+
+	var result strings.Builder
+	format.WritePostAcknowledgements(&result, args.PostID, priority, acks, usernames)
+	return result.String(), nil
 }
 
 // formatPostListChrono renders a PostList in chronological order with author

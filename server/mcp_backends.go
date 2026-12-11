@@ -1,0 +1,286 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
+	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
+	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/tools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
+)
+
+func newMCPBackends(
+	pluginAPI *pluginapi.Client,
+	agentsMgr *agents.Manager,
+	autoReplyChannels *autoreply.Channels,
+	convHistory *conversation.History,
+	skillsCatalog *skills.Catalog,
+) tools.PluginBackends {
+	aud := mcpAuditor{pluginAPI: pluginAPI}
+	return tools.PluginBackends{
+		Agents:        &mcpAgentBackend{aud: aud, mgr: agentsMgr},
+		AutoReply:     &mcpAutoReplyBackend{aud: aud, channels: autoReplyChannels},
+		Conversations: &mcpConversationBackend{aud: aud, history: convHistory},
+		Skills:        &mcpSkillBackend{aud: aud, catalog: skillsCatalog},
+	}
+}
+
+type mcpAuditor struct {
+	pluginAPI *pluginapi.Client
+}
+
+func (a mcpAuditor) run(ctx context.Context, event, userID string, fn func(context.Context) error) error {
+	pluginCtx := &plugin.Context{SessionId: auth.SessionIDFromContext(ctx)}
+	rec := plugin.MakeAuditRecordWithContext(event, model.AuditStatusFail, pluginCtx, userID, "mcp:"+event)
+	if sc := trace.SpanFromContext(ctx).SpanContext(); sc.HasTraceID() {
+		rec.AddMeta(audit.MetaTraceID, sc.TraceID().String())
+	}
+
+	err := fn(audit.WithRecord(ctx, rec))
+	if a.pluginAPI != nil {
+		if err == nil {
+			rec.Success()
+		} else {
+			rec.AddErrorCode(auditHTTPStatus(err))
+		}
+		a.pluginAPI.Audit.Record(rec)
+	}
+	return err
+}
+
+func auditHTTPStatus(err error) int {
+	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
+		return http.StatusForbidden
+	}
+	var appErr *model.AppError
+	switch {
+	case errors.Is(err, agents.ErrValidation),
+		errors.Is(err, skills.ErrValidation),
+		errors.Is(err, autoreply.ErrValidation),
+		errors.Is(err, autoreply.ErrUnsupportedChannel),
+		errors.Is(err, conversation.ErrInvalidTitle),
+		errors.Is(err, accesscontrol.ErrABACUnavailable):
+		return http.StatusBadRequest
+	case errors.Is(err, agents.ErrForbidden),
+		errors.Is(err, skills.ErrForbidden),
+		errors.Is(err, autoreply.ErrForbidden),
+		errors.Is(err, conversation.ErrForbidden),
+		errors.Is(err, accesscontrol.ErrAccessDenied):
+		return http.StatusForbidden
+	case errors.Is(err, agents.ErrNotFound),
+		errors.Is(err, agents.ErrVersionNotFound),
+		errors.Is(err, skills.ErrNotFound),
+		errors.Is(err, autoreply.ErrChannelNotFound),
+		errors.Is(err, store.ErrConversationNotFound),
+		errors.Is(err, accesscontrol.ErrPolicyNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, agents.ErrConflict),
+		errors.Is(err, agents.ErrUsernameTaken),
+		errors.Is(err, agents.ErrUsernameHeldByDeactivatedBot),
+		errors.Is(err, skills.ErrStaleUpdate),
+		errors.Is(err, autoreply.ErrAmbientDisabled):
+		return http.StatusConflict
+	case errors.As(err, &appErr) && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError:
+		return appErr.StatusCode
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+type mcpAgentBackend struct {
+	aud mcpAuditor
+	mgr *agents.Manager
+}
+
+func (b *mcpAgentBackend) ListAgents(ctx context.Context, userID string) ([]agents.ListItem, error) {
+	res, err := b.mgr.List(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return res.Items, nil
+}
+
+func (b *mcpAgentBackend) GetAgent(ctx context.Context, userID, agentID string) (*llm.BotConfig, error) {
+	return b.mgr.Get(ctx, userID, agentID)
+}
+
+func (b *mcpAgentBackend) CreateAgent(ctx context.Context, userID string, input agents.CreateInput) (*llm.BotConfig, error) {
+	var created *llm.BotConfig
+	err := b.aud.run(ctx, audit.EventCreateAgent, userID, func(ctx context.Context) error {
+		var createErr error
+		created, createErr = b.mgr.Create(ctx, userID, input)
+		return createErr
+	})
+	return created, err
+}
+
+func (b *mcpAgentBackend) PatchAgent(ctx context.Context, userID, agentID string, patch agents.Patch) (*llm.BotConfig, error) {
+	var updated *llm.BotConfig
+	err := b.aud.run(ctx, audit.EventUpdateAgent, userID, func(ctx context.Context) error {
+		var patchErr error
+		updated, patchErr = b.mgr.Patch(ctx, userID, agentID, patch)
+		return patchErr
+	})
+	return updated, err
+}
+
+func (b *mcpAgentBackend) DeleteAgent(ctx context.Context, userID, agentID string) error {
+	return b.aud.run(ctx, audit.EventDeleteAgent, userID, func(ctx context.Context) error {
+		botUserID, deactivateErr, err := b.mgr.Delete(ctx, userID, agentID)
+		if err != nil {
+			return err
+		}
+		if deactivateErr != nil {
+			if b.aud.pluginAPI != nil {
+				b.aud.pluginAPI.Log.Error("Failed to deactivate bot after agent delete", "agent_id", agentID, "bot_user_id", botUserID, "error", deactivateErr.Error())
+			}
+			return fmt.Errorf("agent %s was deleted, but deactivating bot account %s failed: %w", agentID, botUserID, deactivateErr)
+		}
+		return nil
+	})
+}
+
+func (b *mcpAgentBackend) ListProviders(ctx context.Context, userID string) ([]agents.ProviderInfo, error) {
+	return b.mgr.ListProviders(ctx, userID)
+}
+
+func (b *mcpAgentBackend) ListProviderModels(ctx context.Context, userID, serviceID string) ([]llm.ModelInfo, error) {
+	return b.mgr.ListProviderModels(ctx, userID, serviceID)
+}
+
+func (b *mcpAgentBackend) ListVersions(ctx context.Context, userID, agentID string, before, limit int) (store.AgentVersionPage, error) {
+	return b.mgr.ListVersions(ctx, userID, agentID, before, limit)
+}
+
+func (b *mcpAgentBackend) GetVersion(ctx context.Context, userID, agentID string, version int) (*store.AgentVersionDetail, error) {
+	return b.mgr.GetVersion(ctx, userID, agentID, version)
+}
+
+func (b *mcpAgentBackend) RestoreVersion(ctx context.Context, userID, agentID string, version int) (*llm.BotConfig, error) {
+	var restored *llm.BotConfig
+	err := b.aud.run(ctx, audit.EventRestoreAgentVersion, userID, func(ctx context.Context) error {
+		var restoreErr error
+		restored, restoreErr = b.mgr.RestoreVersion(ctx, userID, agentID, version)
+		return restoreErr
+	})
+	return restored, err
+}
+
+func (b *mcpAgentBackend) DeleteVersions(ctx context.Context, userID, agentID string, versions []int, all bool) (int64, error) {
+	var deleted int64
+	err := b.aud.run(ctx, audit.EventDeleteAgentVersions, userID, func(ctx context.Context) error {
+		var delErr error
+		deleted, delErr = b.mgr.DeleteVersions(ctx, userID, agentID, versions, all)
+		return delErr
+	})
+	return deleted, err
+}
+
+type mcpAutoReplyBackend struct {
+	aud      mcpAuditor
+	channels *autoreply.Channels
+}
+
+func (b *mcpAutoReplyBackend) GetForUser(ctx context.Context, userID, channelID string) (*autoreply.Setting, error) {
+	return b.channels.GetForUser(ctx, userID, channelID)
+}
+
+func (b *mcpAutoReplyBackend) SetForUser(ctx context.Context, userID, channelID string, mode autoreply.Mode, botID, instructions string) (*autoreply.Setting, error) {
+	var saved *autoreply.Setting
+	err := b.aud.run(ctx, audit.EventUpdateChannelAutoReply, userID, func(ctx context.Context) error {
+		var setErr error
+		saved, setErr = b.channels.SetForUser(ctx, userID, channelID, mode, botID, instructions)
+		return setErr
+	})
+	return saved, err
+}
+
+type mcpConversationBackend struct {
+	aud     mcpAuditor
+	history *conversation.History
+}
+
+func (b *mcpConversationBackend) ListForUser(ctx context.Context, userID string, limit, offset int) ([]store.ConversationSummary, error) {
+	return b.history.ListForUser(ctx, userID, limit, offset)
+}
+
+func (b *mcpConversationBackend) GetForUser(ctx context.Context, userID, conversationID string) (*conversation.View, error) {
+	return b.history.GetForUser(ctx, userID, conversationID)
+}
+
+func (b *mcpConversationBackend) RenameForUser(ctx context.Context, userID, conversationID, title string) error {
+	return b.aud.run(ctx, audit.EventRenameConversation, userID, func(ctx context.Context) error {
+		return b.history.RenameForUser(ctx, userID, conversationID, title)
+	})
+}
+
+func (b *mcpConversationBackend) ArchiveForUser(ctx context.Context, userID, conversationID string) error {
+	return b.aud.run(ctx, audit.EventArchiveConversation, userID, func(ctx context.Context) error {
+		return b.history.ArchiveForUser(ctx, userID, conversationID)
+	})
+}
+
+type mcpSkillBackend struct {
+	aud     mcpAuditor
+	catalog *skills.Catalog
+}
+
+func (b *mcpSkillBackend) List(ctx context.Context, userID string) ([]skills.Skill, []string, error) {
+	return b.catalog.List(ctx, userID)
+}
+
+func (b *mcpSkillBackend) Get(ctx context.Context, userID, skillID string) (skills.Skill, bool, error) {
+	return b.catalog.Get(ctx, userID, skillID)
+}
+
+func (b *mcpSkillBackend) Create(ctx context.Context, userID string, input skills.CreateInput) (skills.Skill, error) {
+	var created skills.Skill
+	err := b.aud.run(ctx, audit.EventCreateSkill, userID, func(ctx context.Context) error {
+		var createErr error
+		created, createErr = b.catalog.Create(ctx, userID, input)
+		return createErr
+	})
+	return created, err
+}
+
+func (b *mcpSkillBackend) Patch(ctx context.Context, userID, skillID string, patch skills.Patch) (skills.Skill, error) {
+	var updated skills.Skill
+	err := b.aud.run(ctx, audit.EventUpdateSkill, userID, func(ctx context.Context) error {
+		var patchErr error
+		updated, patchErr = b.catalog.Patch(ctx, userID, skillID, patch)
+		return patchErr
+	})
+	return updated, err
+}
+
+func (b *mcpSkillBackend) Delete(ctx context.Context, userID, skillID string) error {
+	return b.aud.run(ctx, audit.EventDeleteSkill, userID, func(ctx context.Context) error {
+		return b.catalog.Delete(ctx, userID, skillID)
+	})
+}
+
+func (b *mcpSkillBackend) SetPin(ctx context.Context, userID, skillID string, pinned bool) error {
+	return b.catalog.SetPin(ctx, userID, skillID, pinned)
+}
+
+func (b *mcpSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error) {
+	return b.catalog.Render(ctx, userID, skillID, channelID, botID, botUsername)
+}

@@ -69,6 +69,27 @@ func TestGroupToolsValidation(t *testing.T) {
 			name := "Not Valid"
 			return provider.toolUpdateGroup(mcpCtx, UpdateGroupArgs{GroupID: model.NewId(), Name: &name})
 		}, "name must be"},
+		{"get_group_members bad id", func() (string, error) {
+			return provider.toolGetGroupMembers(mcpCtx, GetGroupMembersArgs{GroupID: "bad"})
+		}, "must be a valid ID"},
+		{"add_group_members bad group", func() (string, error) {
+			return provider.toolAddGroupMembers(mcpCtx, AddGroupMembersArgs{GroupID: "bad", UserIDs: []string{model.NewId()}})
+		}, "must be a valid ID"},
+		{"add_group_members empty users", func() (string, error) {
+			return provider.toolAddGroupMembers(mcpCtx, AddGroupMembersArgs{GroupID: model.NewId()})
+		}, "cannot be empty"},
+		{"remove_group_members empty users", func() (string, error) {
+			return provider.toolRemoveGroupMembers(mcpCtx, RemoveGroupMembersArgs{GroupID: model.NewId()})
+		}, "cannot be empty"},
+		{"list_group_syncables bad type", func() (string, error) {
+			return provider.toolListGroupSyncables(mcpCtx, ListGroupSyncablesArgs{GroupID: model.NewId(), SyncableType: "org"})
+		}, "invalid syncable_type"},
+		{"link_group_syncable bad syncable id", func() (string, error) {
+			return provider.toolLinkGroupSyncable(mcpCtx, LinkGroupSyncableArgs{GroupID: model.NewId(), SyncableID: "bad", SyncableType: "team"})
+		}, "must be a valid ID"},
+		{"unlink_group_syncable bad type", func() (string, error) {
+			return provider.toolUnlinkGroupSyncable(mcpCtx, UnlinkGroupSyncableArgs{GroupID: model.NewId(), SyncableID: model.NewId(), SyncableType: "bad"})
+		}, "invalid syncable_type"},
 	}
 
 	for _, tt := range tests {
@@ -455,4 +476,262 @@ func TestDeleteGroupTool(t *testing.T) {
 			assert.Contains(t, out, groupID)
 		})
 	}
+}
+
+func TestToolGetGroupMembers(t *testing.T) {
+	groupID := model.NewId()
+	userID := model.NewId()
+
+	tests := []struct {
+		name         string
+		users        []*model.User
+		wantContains []string
+	}{
+		{
+			name:         "returns formatted group members",
+			users:        []*model.User{{Id: userID, Username: "alice", Email: "alice@example.com"}},
+			wantContains: []string{"Found 1 group members (page 1):", "alice"},
+		},
+		{
+			name:         "empty group returns no members found",
+			users:        []*model.User{},
+			wantContains: []string{"no group members (page 1) found"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotGroup, gotPage, gotPerPage string
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/v4/users", func(w http.ResponseWriter, r *http.Request) {
+				gotGroup = r.URL.Query().Get("in_group")
+				gotPage = r.URL.Query().Get("page")
+				gotPerPage = r.URL.Query().Get("per_page")
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(tt.users)
+			})
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+
+			provider := newTestProvider(t, ts.URL)
+			mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+			out, err := provider.toolGetGroupMembers(mcpCtx, GetGroupMembersArgs{GroupID: groupID, Page: 1, PerPage: 25})
+			require.NoError(t, err)
+			assert.Equal(t, groupID, gotGroup)
+			assert.Equal(t, "1", gotPage)
+			assert.Equal(t, "25", gotPerPage)
+			for _, want := range tt.wantContains {
+				assert.Contains(t, out, want)
+			}
+		})
+	}
+}
+
+func TestGroupMemberWriteTools(t *testing.T) {
+	userID := model.NewId()
+
+	tests := []struct {
+		name       string
+		action     string // "add" or "remove"
+		source     model.GroupSource
+		wantMethod string
+		wantErr    string
+		wantText   string
+	}{
+		{
+			name:       "add members to custom group",
+			action:     "add",
+			source:     model.GroupSourceCustom,
+			wantMethod: http.MethodPost,
+			wantText:   "Successfully added 1 user(s) to custom group 'Engineering'",
+		},
+		{
+			name:    "add members refuses ldap group",
+			action:  "add",
+			source:  model.GroupSourceLdap,
+			wantErr: "only custom groups can be modified",
+		},
+		{
+			name:       "remove members from custom group",
+			action:     "remove",
+			source:     model.GroupSourceCustom,
+			wantMethod: http.MethodDelete,
+			wantText:   "Successfully removed 1 user(s) from custom group 'Engineering'",
+		},
+		{
+			name:    "remove members refuses ldap group",
+			action:  "remove",
+			source:  model.GroupSourceLdap,
+			wantErr: "only custom groups can be modified",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			groupID := model.NewId()
+			var gotMethod string
+			var gotBody model.GroupModifyMembers
+
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/v4/groups/"+groupID, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(&model.Group{Id: groupID, DisplayName: "Engineering", Source: tt.source})
+			})
+			mux.HandleFunc("/api/v4/groups/"+groupID+"/members", func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode([]*model.GroupMember{{GroupId: groupID, UserId: userID}})
+			})
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+
+			provider := newTestProvider(t, ts.URL)
+			mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+			var out string
+			var err error
+			if tt.action == "add" {
+				out, err = provider.toolAddGroupMembers(mcpCtx, AddGroupMembersArgs{GroupID: groupID, UserIDs: []string{userID}})
+			} else {
+				out, err = provider.toolRemoveGroupMembers(mcpCtx, RemoveGroupMembersArgs{GroupID: groupID, UserIDs: []string{userID}})
+			}
+
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, gotMethod)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantMethod, gotMethod)
+			assert.Equal(t, []string{userID}, gotBody.UserIds)
+			assert.Contains(t, out, tt.wantText)
+		})
+	}
+}
+
+func TestGroupSyncableTools(t *testing.T) {
+	groupID := model.NewId()
+	teamID := model.NewId()
+	channelID := model.NewId()
+
+	t.Run("list_group_syncables", func(t *testing.T) {
+		tests := []struct {
+			name         string
+			syncableType string
+			pathSuffix   string
+			response     []*model.GroupSyncable
+			wantContains []string
+		}{
+			{
+				name:         "lists synced teams",
+				syncableType: "team",
+				pathSuffix:   "/teams",
+				response: []*model.GroupSyncable{{
+					GroupId:         groupID,
+					SyncableId:      teamID,
+					Type:            model.GroupSyncableTypeTeam,
+					TeamDisplayName: "Core",
+					AutoAdd:         true,
+				}},
+				wantContains: []string{"Found 1 synced team(s):", "Type: Team", teamID, "Auto Add: true"},
+			},
+			{
+				name:         "empty synced channels",
+				syncableType: "channel",
+				pathSuffix:   "/channels",
+				response:     []*model.GroupSyncable{},
+				wantContains: []string{"no synced channels found"},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				mux := http.NewServeMux()
+				mux.HandleFunc("/api/v4/groups/"+groupID+tt.pathSuffix, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(tt.response)
+				})
+				ts := httptest.NewServer(mux)
+				defer ts.Close()
+
+				provider := newTestProvider(t, ts.URL)
+				mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+				out, err := provider.toolListGroupSyncables(mcpCtx, ListGroupSyncablesArgs{
+					GroupID:      groupID,
+					SyncableType: tt.syncableType,
+				})
+				require.NoError(t, err)
+				for _, want := range tt.wantContains {
+					assert.Contains(t, out, want)
+				}
+			})
+		}
+	})
+
+	t.Run("link_group_syncable", func(t *testing.T) {
+		autoAdd := true
+		schemeAdmin := false
+		var gotPatch model.GroupSyncablePatch
+		var gotMethod string
+
+		mux := http.NewServeMux()
+		mux.HandleFunc(fmt.Sprintf("/api/v4/groups/%s/channels/%s/link", groupID, channelID), func(w http.ResponseWriter, r *http.Request) {
+			gotMethod = r.Method
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&gotPatch))
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(&model.GroupSyncable{
+				GroupId:    groupID,
+				SyncableId: channelID,
+				Type:       model.GroupSyncableTypeChannel,
+				AutoAdd:    true,
+			})
+		})
+		ts := httptest.NewServer(mux)
+		defer ts.Close()
+
+		provider := newTestProvider(t, ts.URL)
+		mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+		out, err := provider.toolLinkGroupSyncable(mcpCtx, LinkGroupSyncableArgs{
+			GroupID:      groupID,
+			SyncableID:   channelID,
+			SyncableType: "channel",
+			AutoAdd:      &autoAdd,
+			SchemeAdmin:  &schemeAdmin,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, http.MethodPost, gotMethod)
+		require.NotNil(t, gotPatch.AutoAdd)
+		assert.True(t, *gotPatch.AutoAdd)
+		require.NotNil(t, gotPatch.SchemeAdmin)
+		assert.False(t, *gotPatch.SchemeAdmin)
+		assert.Contains(t, out, "Successfully linked group")
+	})
+
+	t.Run("unlink_group_syncable", func(t *testing.T) {
+		var gotMethod string
+		mux := http.NewServeMux()
+		mux.HandleFunc(fmt.Sprintf("/api/v4/groups/%s/teams/%s/link", groupID, teamID), func(w http.ResponseWriter, r *http.Request) {
+			gotMethod = r.Method
+			w.WriteHeader(http.StatusOK)
+		})
+		ts := httptest.NewServer(mux)
+		defer ts.Close()
+
+		provider := newTestProvider(t, ts.URL)
+		mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context()}
+
+		out, err := provider.toolUnlinkGroupSyncable(mcpCtx, UnlinkGroupSyncableArgs{
+			GroupID:      groupID,
+			SyncableID:   teamID,
+			SyncableType: "team",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, http.MethodDelete, gotMethod)
+		assert.Contains(t, out, "Successfully unlinked group")
+	})
 }

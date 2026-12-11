@@ -36,9 +36,23 @@ type UpdateTeamMemberRolesArgs struct {
 	Admin  bool   `json:"admin" jsonschema:"true to make the member a team admin, false for a regular member"`
 }
 
+// ChannelModerationRuleInput specifies moderation changes for a single channel permission.
+type ChannelModerationRuleInput struct {
+	Name    string `json:"name" jsonschema:"Moderation permission name,enum=create_post,enum=create_reactions,enum=manage_members,enum=channel_mentions"`
+	Members *bool  `json:"members,omitempty" jsonschema:"Allow regular channel members to perform this action"`
+	Guests  *bool  `json:"guests,omitempty" jsonschema:"Allow guest users to perform this action"`
+}
+
+// UpdateChannelModerationsArgs represents arguments for the update_channel_moderations tool.
+type UpdateChannelModerationsArgs struct {
+	ChannelID   string                       `json:"channel_id" jsonschema:"Channel ID,minLength=26,maxLength=26"`
+	Moderations []ChannelModerationRuleInput `json:"moderations" jsonschema:"Moderation rules to update"`
+}
+
 const (
 	getRoleDescription                  = "Get a role definition and its permission set. Parameters: role_id OR role_name (e.g. channel_admin, team_admin, system_user)."
 	getChannelModerationsDescription    = "Get a channel's moderation settings (which actions members and guests may take). Parameters: channel_id (required)."
+	updateChannelModerationsDescription = "Update channel moderation rules controlling which actions members and guests can perform."
 	updateChannelMemberRolesDescription = "Promote or demote a channel member (e.g. channel admin). Parameters: channel_id (required), user_id (required), admin (true/false)."
 	updateTeamMemberRolesDescription    = "Promote or demote a team member (e.g. team admin). Parameters: team_id (required), user_id (required), admin (true/false)."
 )
@@ -48,6 +62,7 @@ func (p *MattermostToolProvider) getRoleTools() []MCPTool {
 	return []MCPTool{
 		mcpReadTool(p, "get_role", getRoleDescription, p.toolGetRole),
 		mcpReadTool(p, "get_channel_moderations", getChannelModerationsDescription, p.toolGetChannelModerations),
+		mcpTool(p, "update_channel_moderations", updateChannelModerationsDescription, p.toolUpdateChannelModerations),
 		mcpTool(p, "update_channel_member_roles", updateChannelMemberRolesDescription, p.toolUpdateChannelMemberRoles),
 		mcpTool(p, "update_team_member_roles", updateTeamMemberRolesDescription, p.toolUpdateTeamMemberRoles),
 	}
@@ -137,4 +152,44 @@ func (p *MattermostToolProvider) toolUpdateTeamMemberRoles(mcpContext *MCPToolCo
 		role = "team admin"
 	}
 	return fmt.Sprintf("Successfully set user %s as %s in team %s", args.UserID, role, args.TeamID), nil
+}
+
+// toolUpdateChannelModerations implements the update_channel_moderations tool.
+func (p *MattermostToolProvider) toolUpdateChannelModerations(mcpContext *MCPToolContext, args UpdateChannelModerationsArgs) (string, error) {
+	if err := requireID("channel_id", args.ChannelID); err != nil {
+		return "", err
+	}
+	if len(args.Moderations) == 0 {
+		return "", fmt.Errorf("moderations cannot be empty")
+	}
+
+	patches := make([]*model.ChannelModerationPatch, 0, len(args.Moderations))
+	for _, item := range args.Moderations {
+		switch item.Name {
+		case "create_post", "create_reactions", "manage_members", "channel_mentions":
+		default:
+			return "", fmt.Errorf("invalid moderation name %q (must be create_post, create_reactions, manage_members, or channel_mentions)", item.Name)
+		}
+		if item.Members == nil && item.Guests == nil {
+			return "", fmt.Errorf("moderation %q must specify at least one of members or guests", item.Name)
+		}
+		name := item.Name
+		patches = append(patches, &model.ChannelModerationPatch{
+			Name: &name,
+			Roles: &model.ChannelModeratedRolesPatch{
+				Members: item.Members,
+				Guests:  item.Guests,
+			},
+		})
+	}
+
+	updated, _, err := mcpContext.Client.PatchChannelModerations(mcpContext.Ctx, args.ChannelID, patches)
+	if err != nil {
+		return "", fmt.Errorf("error updating channel moderations: %w", err)
+	}
+
+	var result strings.Builder
+	fmt.Fprintf(&result, "Successfully updated moderation rules for channel %s.\n", args.ChannelID)
+	format.WriteChannelModerations(&result, updated)
+	return result.String(), nil
 }

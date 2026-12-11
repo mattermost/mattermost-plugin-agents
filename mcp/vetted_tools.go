@@ -163,6 +163,7 @@ var mattermostVettedToolConfigs = autoRunInDMToolConfigs([]string{
 	// Posts & scheduled posts
 	"read_post",
 	"get_post_info",
+	"get_post_acknowledgements",
 	"list_pinned_posts",
 	"list_saved_posts",
 	"list_scheduled_posts",
@@ -210,6 +211,7 @@ var mattermostVettedToolConfigs = autoRunInDMToolConfigs([]string{
 	"get_user_channels",
 	"list_cpa_fields",
 	"get_user_cpa_values",
+	"get_user_preferences",
 
 	// Status & presence
 	"get_user_status",
@@ -250,8 +252,29 @@ var mattermostVettedToolConfigs = autoRunInDMToolConfigs([]string{
 	"get_team_groups",
 	"get_user_groups",
 	"get_users_in_group_channels",
+	"get_group_members",
+	"list_group_syncables",
 
 	// Roles
 	"get_role",
 	"get_channel_moderations",
+
+	// Agents, services & version history
+	"get_agent",
+	"list_ai_services",
+	"list_service_models",
+	"list_agent_versions",
+	"get_agent_version",
+
+	// Channel auto-reply
+	"get_channel_autoreply",
+
+	// AI conversations
+	"list_ai_conversations",
+	"get_ai_conversation",
+
+	// Skills
+	"list_skills",
+	"get_skill",
+	"render_skill",
 })
