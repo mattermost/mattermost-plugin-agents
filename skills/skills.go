@@ -137,7 +137,7 @@ func (p *Provider) available(bot llm.BotConfig, c *llm.Context) ([]resolvedSkill
 			},
 			publicDescription: publicDescription,
 			render: func(c *llm.Context) (string, error) {
-				return p.prompts.FormatString(template, c.SkillVars())
+				return renderSafeTemplate(template, c.SkillVars())
 			},
 		})
 	}

@@ -366,6 +366,9 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	if current == nil {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
+	if meta.ExpectedUpdateAt != 0 && current.UpdateAt != meta.ExpectedUpdateAt {
+		return ErrAgentStaleUpdate
+	}
 
 	latest, latestConfig, _, err := ensureCurrentAgentVersionTx(tx, current)
 	if err != nil {
