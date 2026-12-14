@@ -420,7 +420,6 @@ const PolicyEditorContent = (props: PolicyEditorProps) => {
                 onCancel={() => setShowDeleteConfirm(false)}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={2100}
             />
         </EditorContainer>
     );

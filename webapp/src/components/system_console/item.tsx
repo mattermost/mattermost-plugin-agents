@@ -18,7 +18,7 @@ import {getPortalTarget} from '../../utils/dom';
 
 import {useSettingsReadOnly} from './settings_read_only';
 
-// Portaled menus must stack above the agent config modal overlay (z-index 2000).
+// Portaled menus must stack above plugin modals (compass `--z-modal`).
 export const PORTALED_MENU_Z_INDEX = 10000;
 
 // Matches the compass-ui medium field height so side labels line up with controls.

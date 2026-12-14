@@ -28,7 +28,9 @@ type ShellProps = {
 
     /** Escape handler when it should differ from a backdrop click (defaults to `onBackdropClick`). */
     onEscape?: () => void;
-    zIndex?: number;
+
+    /** Defaults to compass `--z-modal`, which keeps host menus (`--z-index-menu`) above the modal. */
+    zIndex?: number | string;
 };
 
 /**
@@ -36,7 +38,7 @@ type ShellProps = {
  * exit fade) plus the Escape policy callers rely on. Children are expected to render a
  * compass `Modal`, which owns initial focus, Tab trap and focus restore.
  */
-export const AnimatedModalShell = ({show, children, onBackdropClick, onEscape, zIndex = 2000}: ShellProps) => {
+export const AnimatedModalShell = ({show, children, onBackdropClick, onEscape, zIndex}: ShellProps) => {
     const shellId = useId();
 
     const onCloseRef = useRef(onEscape ?? onBackdropClick);

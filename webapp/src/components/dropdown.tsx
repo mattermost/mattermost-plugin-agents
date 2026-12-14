@@ -55,8 +55,8 @@ export function popoverTransformOrigin(placement: Placement): string {
 }
 
 // The host tooltip layer (--z-index-tooltip, 1350) sits below this plugin's
-// modals (2000) and their menus (2100), so a trigger inside a modal would show
-// its tooltip behind the modal. && outranks the host's .tooltipContainer rule.
+// menus (2100), so a trigger inside a menu would show its tooltip behind it.
+// && outranks the host's .tooltipContainer rule.
 export const TooltipAboveModals = styled(WithTooltip)`
     && {
         z-index: 2200;
