@@ -171,11 +171,26 @@ func (c *Conversations) searchToolsContextOption(bot *bots.Bot) llm.ContextOptio
 }
 
 // conversationToolOptions returns the context options every turn of conv
-// needs, so follow-ups, regenerations, and tool approvals keep the tools the
-// conversation started with.
+// needs, so follow-ups, regenerations, and tool approvals keep the tools and
+// plugin context the conversation started with.
 func (c *Conversations) conversationToolOptions(bot *bots.Bot, conv *store.Conversation) []llm.ContextOption {
-	if conv == nil || conv.Operation != llm.OperationSearch {
+	if conv == nil {
 		return nil
 	}
-	return []llm.ContextOption{c.searchToolsContextOption(bot)}
+	var opts []llm.ContextOption
+	if conv.Operation == llm.OperationSearch {
+		opts = append(opts, c.searchToolsContextOption(bot))
+	}
+	if conv.PluginContext != nil {
+		if len(conv.PluginContext.PreloadedMCPTools) > 0 && bot.GetConfig().MCPDynamicToolLoading {
+			opts = append(opts, c.contextBuilder.WithLLMContextPreloadedMCPTools(conv.PluginContext.PreloadedMCPTools))
+		}
+		if conv.PluginContext.SystemPromptAppendix != "" {
+			appendix := conv.PluginContext.SystemPromptAppendix
+			opts = append(opts, func(ctx *llm.Context) {
+				ctx.SystemPromptAppendix = appendix
+			})
+		}
+	}
+	return opts
 }

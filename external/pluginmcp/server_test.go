@@ -383,3 +383,78 @@ func TestServeHTTPEnforcesRequestBodyLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 }
+
+func TestServeHTTP_ExtractsConversationHeadersIntoContext(t *testing.T) {
+	ctx := context.Background()
+
+	type ctxOut struct {
+		RootPostID     string `json:"root_post_id"`
+		ChannelID      string `json:"channel_id"`
+		ConversationID string `json:"conversation_id"`
+		ResponsePostID string `json:"response_post_id"`
+	}
+
+	s := NewServer(nil, Config{
+		PluginID: "com.mattermost.weave",
+		Name:     "Weave",
+		Path:     "/mcp",
+	})
+	AddTool[struct{}, ctxOut](s, &mcp.Tool{
+		Name:        "inspect_ctx",
+		Description: "Returns conversation context values",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, ctxOut, error) {
+		return &mcp.CallToolResult{}, ctxOut{
+			RootPostID:     RootPostIDFromContext(ctx),
+			ChannelID:      ChannelIDFromContext(ctx),
+			ConversationID: ConversationIDFromContext(ctx),
+			ResponsePostID: ResponsePostIDFromContext(ctx),
+		}, nil
+	})
+
+	headers := http.Header{}
+	headers.Set("X-Mattermost-Root-Post-ID", "root_123")
+	headers.Set("X-Mattermost-Channel-ID", "chan_456")
+	headers.Set("X-Mattermost-Conversation-ID", "conv_789")
+	headers.Set("X-Mattermost-Response-Post-ID", "resp_012")
+	ts := newTestServerWithAuthInjection(t, s, headers)
+	session := connectClient(ctx, t, ts.URL)
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "com_mattermost_weave__inspect_ctx",
+		Arguments: map[string]any{},
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	structured, ok := res.StructuredContent.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "root_123", structured["root_post_id"])
+	assert.Equal(t, "chan_456", structured["channel_id"])
+	assert.Equal(t, "conv_789", structured["conversation_id"])
+	assert.Equal(t, "resp_012", structured["response_post_id"])
+
+	// Getters return "" on a plain context.
+	assert.Empty(t, RootPostIDFromContext(context.Background()))
+	assert.Empty(t, ChannelIDFromContext(context.Background()))
+	assert.Empty(t, ConversationIDFromContext(context.Background()))
+	assert.Empty(t, ResponsePostIDFromContext(context.Background()))
+}
+
+func TestNewServer_ForwardsInstructionsViaServerOptions(t *testing.T) {
+	ctx := context.Background()
+	wantInstructions := "Use weave_get_draft first before editing automation drafts."
+
+	s := NewServer(nil, Config{
+		PluginID:     "com.mattermost.weave",
+		Name:         "Weave",
+		Path:         "/mcp",
+		Instructions: wantInstructions,
+	})
+	registerEchoTool(s, "echo")
+
+	ts := newTestServerWithAuthInjection(t, s, nil)
+	session := connectClient(ctx, t, ts.URL)
+
+	initResult := session.InitializeResult()
+	require.NotNil(t, initResult)
+	assert.Equal(t, wantInstructions, initResult.Instructions)
+}

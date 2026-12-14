@@ -234,3 +234,59 @@ func TestPluginHTTPRoundTripper_ForwardsSessionIDPerRequest(t *testing.T) {
 
 	assert.Equal(t, []string{"sess-1", "sess-2", ""}, seen)
 }
+
+func TestPluginHTTPRoundTripper_ForwardsAndClearsConversationHeadersPerRequest(t *testing.T) {
+	mockAPI := mocks.NewMockClient(t)
+	var seen []ConversationHeaders
+	mockAPI.On("PluginHTTP", mock.Anything).
+		Run(func(args mock.Arguments) {
+			req := args.Get(0).(*http.Request)
+			seen = append(seen, ConversationHeaders{
+				RootPostID:     req.Header.Get(MMRootPostIDHeader),
+				ChannelID:      req.Header.Get(MMChannelIDHeader),
+				ConversationID: req.Header.Get(MMConversationIDHeader),
+				ResponsePostID: req.Header.Get(MMResponsePostIDHeader),
+			})
+		}).
+		Return(&http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(nil)), Header: http.Header{}}).
+		Times(3)
+
+	rt := NewPluginHTTPRoundTripper("com.mattermost.weave", "/mcp", mockAPI)
+
+	h1 := ConversationHeaders{
+		RootPostID:     "root-1",
+		ChannelID:      "chan-1",
+		ConversationID: "conv-1",
+		ResponsePostID: "resp-1",
+	}
+	req1, err := http.NewRequestWithContext(WithConversationHeaders(t.Context(), h1), http.MethodPost, "http://placeholder/mcp", nil)
+	require.NoError(t, err)
+	resp1, err := rt.RoundTrip(req1)
+	require.NoError(t, err)
+	require.NoError(t, resp1.Body.Close())
+
+	h2 := ConversationHeaders{
+		RootPostID:     "root-2",
+		ChannelID:      "chan-2",
+		ConversationID: "conv-2",
+		ResponsePostID: "resp-2",
+	}
+	req2, err := http.NewRequestWithContext(WithConversationHeaders(t.Context(), h2), http.MethodPost, "http://placeholder/mcp", nil)
+	require.NoError(t, err)
+	resp2, err := rt.RoundTrip(req2)
+	require.NoError(t, err)
+	require.NoError(t, resp2.Body.Close())
+
+	// A request without conversation headers in ctx must clear any pre-existing headers.
+	req3, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://placeholder/mcp", nil)
+	require.NoError(t, err)
+	req3.Header.Set(MMRootPostIDHeader, "spoofed-root")
+	req3.Header.Set(MMChannelIDHeader, "spoofed-chan")
+	req3.Header.Set(MMConversationIDHeader, "spoofed-conv")
+	req3.Header.Set(MMResponsePostIDHeader, "spoofed-resp")
+	resp3, err := rt.RoundTrip(req3)
+	require.NoError(t, err)
+	require.NoError(t, resp3.Body.Close())
+
+	assert.Equal(t, []ConversationHeaders{h1, h2, {}}, seen)
+}

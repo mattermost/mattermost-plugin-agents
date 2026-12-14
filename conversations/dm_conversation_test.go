@@ -202,6 +202,40 @@ func (s *fakeConvStore) UpdateConversationRootPostID(id string, rootPostID strin
 	return nil
 }
 
+func (s *fakeConvStore) GetConversationByRootPostAndUser(rootPostID, userID string) (*store.Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, conv := range s.conversations {
+		if conv.RootPostID != nil && *conv.RootPostID == rootPostID && conv.UserID == userID && conv.DeleteAt == 0 {
+			cp := *conv
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrConversationNotFound
+}
+
+func (s *fakeConvStore) UpdateConversationPluginContext(id string, pluginContext *store.PluginConversationContext) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv, ok := s.conversations[id]
+	if !ok || conv.DeleteAt != 0 {
+		return store.ErrConversationNotFound
+	}
+	conv.PluginContext = pluginContext
+	return nil
+}
+
+func (s *fakeConvStore) UpdateConversationSystemPrompt(id, systemPrompt string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	conv, ok := s.conversations[id]
+	if !ok {
+		return store.ErrConversationNotFound
+	}
+	conv.SystemPrompt = systemPrompt
+	return nil
+}
+
 func (s *fakeConvStore) CreateTurn(turn *store.Turn) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

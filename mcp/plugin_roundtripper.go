@@ -13,6 +13,37 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// ConversationHeaders carries per-request Mattermost conversation identifiers
+// forwarded by PluginHTTPRoundTripper to plugin-registered MCP servers.
+type ConversationHeaders struct {
+	RootPostID     string
+	ChannelID      string
+	ConversationID string
+	ResponsePostID string
+}
+
+type conversationHeadersKeyType struct{}
+
+var conversationHeadersKey = conversationHeadersKeyType{}
+
+// WithConversationHeaders attaches per-request conversation headers to ctx so
+// PluginHTTPRoundTripper forwards them on plugin MCP tool calls.
+func WithConversationHeaders(ctx context.Context, h ConversationHeaders) context.Context {
+	return context.WithValue(ctx, conversationHeadersKey, h)
+}
+
+// ConversationHeadersFromContext returns the per-request conversation headers
+// attached to ctx, or the zero value if none are set.
+func ConversationHeadersFromContext(ctx context.Context) ConversationHeaders {
+	if ctx == nil {
+		return ConversationHeaders{}
+	}
+	if h, ok := ctx.Value(conversationHeadersKey).(ConversationHeaders); ok {
+		return h
+	}
+	return ConversationHeaders{}
+}
+
 // PluginHTTPRoundTripper routes requests to a source plugin's MCP endpoint via
 // PluginHTTP. Callers layer user headers above it.
 type PluginHTTPRoundTripper struct {
@@ -48,14 +79,26 @@ func (p *PluginHTTPRoundTripper) RoundTrip(req *http.Request) (*http.Response, e
 		basePath = "/" + basePath
 	}
 	r.URL.Path = "/" + p.pluginID + basePath
+	setOrDeleteHeader := func(key, val string) {
+		if val != "" {
+			r.Header.Set(key, val)
+		} else {
+			r.Header.Del(key)
+		}
+	}
+
 	// Forward the live caller's Mattermost session ID per request so pooled
 	// per-user plugin clients evaluate session-scoped policies (e.g. ABAC)
 	// against the active session rather than a stale connect-time session.
-	if sessionID := auth.SessionIDFromContext(req.Context()); sessionID != "" {
-		r.Header.Set(MMSessionIDHeader, sessionID)
-	} else {
-		r.Header.Del(MMSessionIDHeader)
-	}
+	setOrDeleteHeader(MMSessionIDHeader, auth.SessionIDFromContext(req.Context()))
+
+	// Forward per-request conversation identifiers and explicitly clear them
+	// when absent so pooled per-user clients never leak headers across turns.
+	convHeaders := ConversationHeadersFromContext(req.Context())
+	setOrDeleteHeader(MMRootPostIDHeader, convHeaders.RootPostID)
+	setOrDeleteHeader(MMChannelIDHeader, convHeaders.ChannelID)
+	setOrDeleteHeader(MMConversationIDHeader, convHeaders.ConversationID)
+	setOrDeleteHeader(MMResponsePostIDHeader, convHeaders.ResponsePostID)
 
 	// The handoff is unbuffered so a response the caller has stopped waiting for
 	// is closed instead of being left unread in the channel.

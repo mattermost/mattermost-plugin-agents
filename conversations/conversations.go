@@ -115,9 +115,10 @@ func (c *Conversations) SetConversationService(svc *conversation.Service) {
 
 // DMConversationResult is the return value of CreateOrGetDMConversation.
 type DMConversationResult struct {
-	ConversationID string
-	IsNew          bool
-	UserTurnID     string
+	ConversationID      string
+	IsNew               bool
+	UserTurnID          string
+	SkipTitleGeneration bool
 }
 
 // CreateOrGetDMConversation creates or retrieves a conversation for a DM.

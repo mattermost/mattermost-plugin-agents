@@ -807,12 +807,13 @@ func (a *API) handleGetAgents(c *gin.Context) {
 
 		service := bot.GetService()
 		agents = append(agents, bridgeclient.BridgeAgentInfo{
-			ID:          bot.GetMMBot().UserId,
-			DisplayName: bot.GetMMBot().DisplayName,
-			Username:    bot.GetMMBot().Username,
-			ServiceID:   service.ID,
-			ServiceType: service.Type,
-			IsDefault:   defaultBotID != "" && bot.BotUserID() == defaultBotID,
+			ID:                bot.GetMMBot().UserId,
+			DisplayName:       bot.GetMMBot().DisplayName,
+			Username:          bot.GetMMBot().Username,
+			ServiceID:         service.ID,
+			ServiceType:       service.Type,
+			IsDefault:         defaultBotID != "" && bot.BotUserID() == defaultBotID,
+			SupportsPluginMCP: a.supportsPluginMCP(bot),
 		})
 	}
 

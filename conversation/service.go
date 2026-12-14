@@ -46,6 +46,14 @@ type Store interface {
 	// UpdateConversationRootPostID sets the RootPostID on a conversation.
 	// Used when the post ID is only known after post creation (e.g., thread analysis DM posts).
 	UpdateConversationRootPostID(id string, rootPostID string) error
+	// GetConversationByRootPostAndUser looks up the active conversation rooted
+	// at rootPostID for userID.
+	GetConversationByRootPostAndUser(rootPostID, userID string) (*store.Conversation, error)
+	// UpdateConversationPluginContext replaces PluginContext on an active
+	// conversation.
+	UpdateConversationPluginContext(id string, pluginContext *store.PluginConversationContext) error
+	// UpdateConversationSystemPrompt sets SystemPrompt on a conversation.
+	UpdateConversationSystemPrompt(id, systemPrompt string) error
 	// CreateTurn persists a new turn in the store with an explicit sequence.
 	CreateTurn(turn *store.Turn) error
 	// CreateTurnAutoSequence persists a new turn, atomically assigning the next sequence number.
@@ -130,16 +138,18 @@ func (s *Service) SetPostBatchGetter(b PostBatchGetter) {
 
 // CreateConversationParams contains parameters for creating a new conversation.
 type CreateConversationParams struct {
-	UserID       string
-	SessionID    string
-	BotID        string
-	ChannelID    *string // nullable for non-channel conversations
-	RootPostID   *string // nullable for non-thread conversations
-	Operation    string  // e.g., "conversation", "thread_analysis", "search"
-	SystemPrompt string  // already-formatted system prompt text
-	UserMessage  string  // the first user message content
-	UserPostID   *string // nullable: post ID for the user turn, if a post exists
-	FileIDs      []string
+	UserID        string
+	SessionID     string
+	BotID         string
+	ChannelID     *string // nullable for non-channel conversations
+	RootPostID    *string // nullable for non-thread conversations
+	Title         string  // optional initial title (skips background title generation when set)
+	Operation     string  // e.g., "conversation", "thread_analysis", "search"
+	SystemPrompt  string  // already-formatted system prompt text
+	PluginContext *store.PluginConversationContext
+	UserMessage   string  // the first user message content
+	UserPostID    *string // nullable: post ID for the user turn, if a post exists
+	FileIDs       []string
 }
 
 // CreateConversationResult is the return value of CreateConversation.
@@ -154,17 +164,18 @@ func (s *Service) CreateConversation(params CreateConversationParams) (*CreateCo
 	convID := model.NewId()
 
 	conv := &store.Conversation{
-		ID:           convID,
-		UserID:       params.UserID,
-		BotID:        params.BotID,
-		ChannelID:    params.ChannelID,
-		RootPostID:   params.RootPostID,
-		Title:        "",
-		SystemPrompt: params.SystemPrompt,
-		Operation:    params.Operation,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-		DeleteAt:     0,
+		ID:            convID,
+		UserID:        params.UserID,
+		BotID:         params.BotID,
+		ChannelID:     params.ChannelID,
+		RootPostID:    params.RootPostID,
+		Title:         params.Title,
+		SystemPrompt:  params.SystemPrompt,
+		Operation:     params.Operation,
+		PluginContext: params.PluginContext,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		DeleteAt:      0,
 	}
 
 	if err := s.store.CreateConversation(conv); err != nil {
@@ -546,6 +557,22 @@ func (s *Service) UpdateConversationRootPostID(id string, rootPostID string) err
 	return s.store.UpdateConversationRootPostID(id, rootPostID)
 }
 
+// GetConversationByRootPostAndUser retrieves the active conversation rooted at
+// rootPostID for userID.
+func (s *Service) GetConversationByRootPostAndUser(rootPostID, userID string) (*store.Conversation, error) {
+	return s.store.GetConversationByRootPostAndUser(rootPostID, userID)
+}
+
+// UpdateConversationPluginContext replaces PluginContext on an active conversation.
+func (s *Service) UpdateConversationPluginContext(id string, pluginContext *store.PluginConversationContext) error {
+	return s.store.UpdateConversationPluginContext(id, pluginContext)
+}
+
+// UpdateConversationSystemPrompt sets SystemPrompt on a conversation.
+func (s *Service) UpdateConversationSystemPrompt(id, systemPrompt string) error {
+	return s.store.UpdateConversationSystemPrompt(id, systemPrompt)
+}
+
 // UpdateConversationTitle sets a conversation's title and tells its owner.
 func (s *Service) UpdateConversationTitle(id, title string) error {
 	conv, err := s.store.GetConversation(id)
@@ -844,7 +871,7 @@ func AssembleRequest(
 	// System prompt is always first.
 	posts = append(posts, llm.Post{
 		Role:    llm.PostRoleSystem,
-		Message: conv.SystemPrompt,
+		Message: composeSystemPrompt(conv, context),
 	})
 
 	conversionOpts := PostConversionOptions{
@@ -888,6 +915,45 @@ func botUsernameFromContext(ctx *llm.Context) string {
 		return ""
 	}
 	return ctx.BotUsername
+}
+
+// composeSystemPrompt builds the system prompt for a completion request from
+// the conversation's persisted base prompt plus any dynamically loaded MCP
+// server instructions and mutable PluginContext.SystemPromptAppendix.
+func composeSystemPrompt(conv *store.Conversation, ctx *llm.Context) string {
+	base := ""
+	if conv != nil {
+		base = conv.SystemPrompt
+	}
+
+	var parts []string
+	if base != "" {
+		parts = append(parts, base)
+	}
+
+	if ctx != nil {
+		var missingInstructions []string
+		for _, instr := range ctx.LoadedMCPServerInstructions() {
+			if instr != "" && !strings.Contains(base, instr) {
+				missingInstructions = append(missingInstructions, instr)
+			}
+		}
+		if len(missingInstructions) > 0 {
+			parts = append(parts, "MCP server instructions:\n\n"+strings.Join(missingInstructions, "\n\n"))
+		}
+	}
+
+	appendix := ""
+	if conv != nil && conv.PluginContext != nil {
+		appendix = conv.PluginContext.SystemPromptAppendix
+	} else if ctx != nil {
+		appendix = ctx.SystemPromptAppendix
+	}
+	if appendix != "" {
+		parts = append(parts, appendix)
+	}
+
+	return strings.Join(parts, "\n\n")
 }
 
 // attachmentConfigForBot returns the bot's EnableVision and MaxFileSize.
@@ -1450,7 +1516,7 @@ func (s *Service) BuildChannelMentionRequest(
 	// System prompt is always first.
 	posts = append(posts, llm.Post{
 		Role:    llm.PostRoleSystem,
-		Message: conv.SystemPrompt,
+		Message: composeSystemPrompt(conv, context),
 	})
 
 	// Emit any non-post turns that precede all post-linked turns

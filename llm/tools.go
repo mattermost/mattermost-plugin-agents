@@ -45,6 +45,11 @@ type Tool struct {
 	// Empty for built-in (non-MCP) tools. Used for auto-approval decisions.
 	ServerOrigin string
 
+	// ServerInstructions holds the MCP server's initialize-handshake
+	// instructions, surfaced into the LLM context when tools from this server
+	// are loaded.
+	ServerInstructions string
+
 	// ReadOnly marks an embedded Mattermost MCP tool that only retrieves data.
 	// It is only set for the embedded server, whose annotations the plugin
 	// controls; other servers' read-only hints are not trusted.

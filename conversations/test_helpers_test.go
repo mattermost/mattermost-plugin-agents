@@ -60,6 +60,7 @@ type fakeMMClient struct {
 	ephemeralPostUserIDs []string
 	fileInfos            map[string]*model.FileInfo
 	files                map[string][]byte
+	onCreatePost         func(*model.Post)
 	onUpdatePost         func(*model.Post)
 	// wsMu guards websocketEvents: title generation publishes from a
 	// background goroutine.
@@ -109,6 +110,9 @@ func (c *fakeMMClient) GetPostThread(postID string) (*model.PostList, error) {
 func (c *fakeMMClient) CreatePost(post *model.Post) error {
 	if !c.allowCreatePost {
 		return errors.New("not implemented")
+	}
+	if c.onCreatePost != nil {
+		c.onCreatePost(post)
 	}
 	c.createdPosts = append(c.createdPosts, post.Clone())
 	return nil

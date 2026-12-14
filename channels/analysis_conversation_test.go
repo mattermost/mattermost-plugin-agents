@@ -95,6 +95,32 @@ func (s *inMemoryStore) UpdateConversationRootPostID(id string, rootPostID strin
 	return nil
 }
 
+func (s *inMemoryStore) GetConversationByRootPostAndUser(rootPostID, userID string) (*store.Conversation, error) {
+	for _, conv := range s.conversations {
+		if conv.RootPostID != nil && *conv.RootPostID == rootPostID && conv.UserID == userID && conv.DeleteAt == 0 {
+			cp := *conv
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrConversationNotFound
+}
+
+func (s *inMemoryStore) UpdateConversationPluginContext(id string, pluginContext *store.PluginConversationContext) error {
+	conv, ok := s.conversations[id]
+	if !ok || conv.DeleteAt != 0 {
+		return store.ErrConversationNotFound
+	}
+	conv.PluginContext = pluginContext
+	return nil
+}
+
+func (s *inMemoryStore) UpdateConversationSystemPrompt(id, systemPrompt string) error {
+	if conv, ok := s.conversations[id]; ok {
+		conv.SystemPrompt = systemPrompt
+	}
+	return nil
+}
+
 func (s *inMemoryStore) CreateTurn(turn *store.Turn) error {
 	s.turns[turn.ID] = turn
 	s.turnsByConv[turn.ConversationID] = append(s.turnsByConv[turn.ConversationID], turn.ID)

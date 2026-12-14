@@ -58,12 +58,13 @@ type Context struct {
 	RequestingUser *model.User
 
 	// Bot Specific
-	BotName            string
-	BotUsername        string
-	BotUserID          string
-	BotModel           string
-	BotServiceType     string
-	CustomInstructions string
+	BotName              string
+	BotUsername          string
+	BotUserID            string
+	BotModel             string
+	BotServiceType       string
+	CustomInstructions   string
+	SystemPromptAppendix string
 
 	// ToolAuthMode records the identity mode the tool catalog was built with
 	// (ToolAuthModeUser or ToolAuthModeServiceAccount); consumed by token usage attribution.
@@ -322,6 +323,37 @@ func (c *Context) CallableToolsInfo() []ToolInfo {
 	})
 	slices.SortFunc(infos, func(a, b ToolInfo) int { return strings.Compare(a.Name, b.Name) })
 	return infos
+}
+
+// LoadedMCPServerInstructions returns deduplicated server instructions for MCP
+// servers that have at least one callable tool currently loaded in this context.
+func (c *Context) LoadedMCPServerInstructions() []string {
+	if c == nil || c.Tools == nil {
+		return nil
+	}
+	byOrigin := make(map[string]string)
+	for _, tool := range c.Tools.GetTools() {
+		if tool.ServerOrigin == "" || tool.ServerInstructions == "" || c.isToolDisabled(tool.Name) {
+			continue
+		}
+		origin := NormalizeMCPServerOrigin(tool.ServerOrigin)
+		if _, exists := byOrigin[origin]; !exists {
+			byOrigin[origin] = tool.ServerInstructions
+		}
+	}
+	if len(byOrigin) == 0 {
+		return nil
+	}
+	origins := make([]string, 0, len(byOrigin))
+	for origin := range byOrigin {
+		origins = append(origins, origin)
+	}
+	slices.Sort(origins)
+	out := make([]string, 0, len(origins))
+	for _, origin := range origins {
+		out = append(out, byOrigin[origin])
+	}
+	return out
 }
 
 // DisableTools records tools as unavailable in the current context.

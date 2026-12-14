@@ -386,6 +386,12 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	llmBridgeRoute.POST("/mcp/register", a.handleMCPRegister)
 	llmBridgeRoute.POST("/mcp/unregister", a.handleMCPUnregister)
 
+	// Inter-plugin DM bridge routes - inter-plugin only
+	dmBridgeRoute := router.Group("/bridge/dm")
+	dmBridgeRoute.Use(a.interPluginAuthorizationRequired)
+	dmBridgeRoute.POST("/threads", a.handleBridgeCreateDMThread)
+	dmBridgeRoute.PATCH("/threads/:rootPostId/context", a.handleBridgeUpdateDMThreadContext)
+
 	// MCP server endpoints - grouped under /mcp-server/
 	if a.mcpHandlers != nil && a.config.MCP().EnablePluginServer {
 		mcpServerGroup := router.Group("/mcp-server")
@@ -850,6 +856,9 @@ type AIBotInfo struct {
 	// HasChats reports whether the requesting user has a chat with the agent
 	// in their DM, regardless of how many other chats they have.
 	HasChats bool `json:"hasChats"`
+	// SupportsPluginMCP reports whether this agent can invoke tools on
+	// plugin-registered MCP servers (false for scoped/service-account bots).
+	SupportsPluginMCP bool `json:"supports_plugin_mcp"`
 }
 
 type AIBotsResponse struct {
@@ -873,6 +882,20 @@ func (a *API) usesServiceAccountAuth(bot *bots.Bot) bool {
 		return bot.GetConfig().UseServiceAccountAuth
 	}
 	return a.contextBuilder.UsesServiceAccountCatalog(bot)
+}
+
+// supportsPluginMCP reports whether bot can invoke plugin-registered MCP
+// servers. Scoped, service-account, and tool-disabled bots cannot invoke
+// plugin MCP servers (see mcp.ScopedExcludedPluginServer).
+func (a *API) supportsPluginMCP(bot *bots.Bot) bool {
+	if bot == nil {
+		return false
+	}
+	cfg := bot.GetConfig()
+	if a.usesServiceAccountAuth(bot) || cfg.ScopedChannelMode || cfg.DisableTools {
+		return false
+	}
+	return true
 }
 
 // defaultBot returns the configured default agent, nil when it is not
@@ -945,6 +968,7 @@ func (a *API) getAIBotsForUser(ctx context.Context, userID string) ([]AIBotInfo,
 			IsDefault:             isDefault,
 			IsCreator:             botConfig.IsCreator(userID),
 			HasChats:              chatted[bot.GetMMBot().UserId],
+			SupportsPluginMCP:     a.supportsPluginMCP(bot),
 		})
 		if isDefault {
 			last := len(bots) - 1

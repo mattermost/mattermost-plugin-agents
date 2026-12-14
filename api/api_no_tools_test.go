@@ -154,6 +154,32 @@ func (m *mockConvServiceStore) UpdateConversationRootPostID(id string, rootPostI
 	return nil
 }
 
+func (m *mockConvServiceStore) GetConversationByRootPostAndUser(rootPostID, userID string) (*store.Conversation, error) {
+	for _, conv := range m.conversations {
+		if conv.RootPostID != nil && *conv.RootPostID == rootPostID && conv.UserID == userID && conv.DeleteAt == 0 {
+			cp := *conv
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrConversationNotFound
+}
+
+func (m *mockConvServiceStore) UpdateConversationPluginContext(id string, pluginContext *store.PluginConversationContext) error {
+	conv, ok := m.conversations[id]
+	if !ok || conv.DeleteAt != 0 {
+		return store.ErrConversationNotFound
+	}
+	conv.PluginContext = pluginContext
+	return nil
+}
+
+func (m *mockConvServiceStore) UpdateConversationSystemPrompt(id, systemPrompt string) error {
+	if conv, ok := m.conversations[id]; ok {
+		conv.SystemPrompt = systemPrompt
+	}
+	return nil
+}
+
 func (m *mockConvServiceStore) CreateTurn(turn *store.Turn) error {
 	m.turns[turn.ConversationID] = append(m.turns[turn.ConversationID], *turn)
 	return nil
