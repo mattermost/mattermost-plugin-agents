@@ -515,7 +515,13 @@ func (b *Builder) mintScopedRun(ctx stdcontext.Context, c *llm.Context, bot *bot
 	// The scope grants its channel regardless of membership, so the requester
 	// must be able to read it; otherwise a caller-supplied channel (the LLM
 	// Bridge) would read through the bot what the requester cannot.
-	if !mmapi.CanReadChannelContent(mmapi.NewClient(b.pluginAPI), requesterID, c.Channel) {
+	// Re-check by ID so the open-channel fallback sees the channel's live type
+	// at mint time rather than a snapshot fetched earlier in the request.
+	allowed, err := mmapi.CanReadChannelContentByID(mmapi.NewClient(b.pluginAPI), requesterID, c.Channel.Id)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, ErrScopedRequesterCannotReadChannel
 	}
 

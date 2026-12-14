@@ -100,6 +100,8 @@ type scopedTestEnv struct {
 	// requesterCannotReadContent grants read_channel but denies
 	// read_channel_content, like a delegated admin role that is not a member.
 	requesterCannotReadContent bool
+	liveChannel                *model.Channel
+	liveChannelErr             *model.AppError
 	compliance                 bool
 	usersCannotJoin            bool
 }
@@ -120,6 +122,14 @@ func newScopedTestBuilder(t *testing.T, env scopedTestEnv, toolProvider ToolProv
 	mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(!env.usersCannotJoin).Maybe()
 	mockAPI.On("GetLicense").Return(enterprisetest.LicenseFor(env.level)).Maybe()
 	mockAPI.On("GetTeam", mock.Anything).Return(&model.Team{Id: scopedTestTeamID, Name: "acme", DisplayName: "Acme"}, nil).Maybe()
+	switch {
+	case env.liveChannelErr != nil:
+		mockAPI.On("GetChannel", mock.Anything).Return(nil, env.liveChannelErr).Maybe()
+	case env.liveChannel != nil:
+		mockAPI.On("GetChannel", mock.Anything).Return(env.liveChannel, nil).Maybe()
+	default:
+		mockAPI.On("GetChannel", mock.Anything).Return(&model.Channel{TeamId: scopedTestTeamID, Type: model.ChannelTypePrivate}, nil).Maybe()
+	}
 	mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(!env.requesterCannotRead).Maybe()
 	mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannelContent).Return(!env.requesterCannotRead && !env.requesterCannotReadContent).Maybe()
 	mockAPI.On("HasPermissionToTeam", mock.Anything, mock.Anything, model.PermissionReadPublicChannel).Return(true).Maybe()
