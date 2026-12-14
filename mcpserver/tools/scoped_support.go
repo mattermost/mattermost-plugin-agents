@@ -35,6 +35,11 @@ var scopedUnsupportedTools = map[string]struct{}{
 	// files
 	"get_file_link": {},
 
+	// channel artifacts read a library through the plugin, not through the
+	// scoped route allowlist, and take a channel the scope doesn't bind
+	"list_channel_artifacts": {},
+	"get_channel_artifact":   {},
+
 	// teams
 	"get_team_members":      {},
 	"get_team_member":       {},
