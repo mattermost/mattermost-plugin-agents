@@ -91,6 +91,7 @@
   "3hz7GpX/": "Use custom model: {modelName}",
   "3ifr98Ci": "No MCP servers are configured. Ask your system administrator to add MCP servers in the Agents settings.",
   "3jppPYYS": "No team on this server is open to everyone.",
+  "3nPlXiaR": "This agent was changed by someone else while you were editing. Reload it and try again.",
   "3pBQt9Ul": "The server did not list any tools.",
   "3rlNxoaU": "Long-lived token from your North developer page.",
   "3s7XpW99": "The server rejected these auto-reply settings. Check the agent and instructions, then try again.",

@@ -1193,6 +1193,41 @@ describe('AgentConfigView', () => {
         }));
     });
 
+    test('sends updateAt on edit and shows agent_modified as a general error instead of a username conflict', async () => {
+        mockUpdateAgent.mockRejectedValue(Object.assign(
+            new Error('the agent was changed by someone else; reload it and try again'),
+            {status_code: 409, server_error_id: 'agent_modified'},
+        ));
+        const agent = {
+            ...savedAgent,
+            id: 'agent_conflict',
+            name: 'conflictbot',
+            displayName: 'Conflict Bot',
+            updateAt: 4242,
+        };
+
+        render(
+            <IntlProvider locale='en'>
+                <AgentConfigView
+                    mode='edit'
+                    agent={agent}
+                    services={services}
+                    onBack={jest.fn()}
+                    onSaved={jest.fn()}
+                />
+            </IntlProvider>,
+        );
+
+        fireEvent.change(screen.getByLabelText('Display Name'), {target: {value: 'Conflict Bot Edited'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+
+        await waitFor(() => expect(mockUpdateAgent).toHaveBeenCalledWith('agent_conflict', expect.objectContaining({
+            updateAt: 4242,
+        })));
+        expect(await screen.findByText('This agent was changed by someone else while you were editing. Reload it and try again.')).not.toBeNull();
+        expect(screen.queryByText('This username is already taken')).toBeNull();
+    });
+
     // Parent-level soft-lock: Save stays enabled, banner explains the policy, and
     // turning SA off clears the lock. Per-control disabled state is covered by
     // config_tab / access_tab / mcps_tab real-component tests.
@@ -1580,6 +1615,30 @@ describe('AgentConfigView history and export', () => {
         // Baseline was reset too: leaving the editor must not prompt to discard.
         fireEvent.keyDown(document, {key: 'Escape'});
         expect(screen.queryByRole('dialog', {name: 'Discard changes?'})).toBeNull();
+    });
+
+    test('save after restore sends the restored agent updateAt', async () => {
+        const restored: UserAgent = {...existingAgent, displayName: 'Restored Agent', updateAt: 9999};
+        mockRestoreAgentVersion.mockResolvedValue(restored);
+        const mockUpdate = updateAgent as jest.MockedFunction<typeof updateAgent>;
+        mockUpdate.mockResolvedValue({...restored, displayName: 'Edited After Restore', updateAt: 10000});
+
+        renderEdit();
+        const list = await openHistory();
+        fireEvent.click(within(list).getByText('Version 1'));
+        await waitFor(() => expect((screen.getByRole('button', {name: 'Restore this version'}) as HTMLButtonElement).disabled).toBe(false));
+        fireEvent.click(screen.getByRole('button', {name: 'Restore this version'}));
+        const dialog = screen.getByRole('dialog', {name: 'Restore this version?'});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Restore'}));
+        await waitFor(() => expect(mockRestoreAgentVersion).toHaveBeenCalledWith('agent_1', 1));
+
+        await closeHistory();
+        fireEvent.change(screen.getByLabelText('Display Name'), {target: {value: 'Edited After Restore'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+
+        await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith('agent_1', expect.objectContaining({
+            updateAt: 9999,
+        })));
     });
 
     test('Escape closes the history modal without prompting to discard editor changes', async () => {
