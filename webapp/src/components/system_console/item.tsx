@@ -18,9 +18,6 @@ import {getPortalTarget} from '../../utils/dom';
 
 import {useSettingsReadOnly} from './settings_read_only';
 
-// Portaled menus must stack above plugin modals (compass `--z-modal`).
-export const PORTALED_MENU_Z_INDEX = 10000;
-
 // Matches the compass-ui medium field height so side labels line up with controls.
 const FIELD_HEIGHT = '40px';
 
@@ -197,7 +194,6 @@ export const SelectField = (props: SelectFieldProps) => {
                 aria-label={props.ariaLabel}
                 listboxLabel={props.ariaLabel ?? props.placeholder}
                 portalContainer={getPortalTarget()}
-                zIndex={PORTALED_MENU_Z_INDEX}
             />
         </SelectFieldWrapper>
     );
@@ -295,7 +291,6 @@ export const ComboboxItem = (props: ComboboxItemProps) => {
                         clearLabel={intl.formatMessage({defaultMessage: 'Clear {label}'}, {label: props.label})}
                         listboxLabel={props.label}
                         portalContainer={getPortalTarget()}
-                        zIndex={PORTALED_MENU_Z_INDEX}
                     />
                 </FieldControlRow>
                 {props.error && (
