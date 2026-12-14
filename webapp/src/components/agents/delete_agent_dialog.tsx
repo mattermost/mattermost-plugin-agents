@@ -41,7 +41,6 @@ const DeleteAgentDialog = (props: Props) => {
             isDestructive={true}
             confirmPending={props.confirmPending}
             managedAccessibility={true}
-            zIndex={1100}
         />
     );
 };

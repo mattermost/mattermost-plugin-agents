@@ -187,10 +187,6 @@ interface CustomPromptsContentProps {
     children: (props: CustomPromptsContentRenderProps) => React.ReactNode;
 }
 
-// The delete confirmation sits above the host product header on the page, and above the modal (2000)
-// in the modal.
-const CONFIRM_Z_INDEX = {page: 1100, modal: 3000};
-
 const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPromptsContentProps) => {
     const isPage = layout === 'page';
     const intl = useIntl();
@@ -505,7 +501,6 @@ const CustomPromptsContent = ({active, layout = 'modal', children}: CustomPrompt
                 onCancel={() => setDeleteConfirmId(null)}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={CONFIRM_Z_INDEX[layout]}
             />
         </>
     );

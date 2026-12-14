@@ -134,7 +134,6 @@ const MCPRemoteServerList = ({servers, toolsData, onEdit, onDelete}: Props) => {
                 confirmPending={deleting}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={2100}
             />
         </>
     );

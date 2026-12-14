@@ -33,6 +33,12 @@ function renderShell(props: Partial<React.ComponentProps<typeof AnimatedModalShe
 }
 
 describe('AnimatedModalShell', () => {
+    it('leaves the overlay z-index to compass --z-modal so host menus stack above it', () => {
+        renderShell();
+
+        expect(document.querySelector<HTMLElement>('[data-mm-ai-modal-shell]')?.style.zIndex).toBe('');
+    });
+
     it('backdrop press calls onBackdropClick, a press inside the dialog does not', () => {
         const {onBackdropClick} = renderShell();
         const dialog = screen.getByRole('dialog');

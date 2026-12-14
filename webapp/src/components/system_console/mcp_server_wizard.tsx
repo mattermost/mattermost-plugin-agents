@@ -796,7 +796,6 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
         <AnimatedModalShell
             show={true}
             onBackdropClick={requestClose}
-            zIndex={2000}
         >
             <Sheet>
                 <Modal

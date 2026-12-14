@@ -959,7 +959,6 @@ const AgentConfigView = (props: Props) => {
                 onCancel={handleDiscardCancel}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={2100}
             />
             <ConfirmationDialog
                 show={showRenameDialog}
@@ -1003,7 +1002,6 @@ const AgentConfigView = (props: Props) => {
                 onCancel={handleRenameCancel}
                 confirmPending={saving}
                 managedAccessibility={true}
-                zIndex={2100}
             />
         </>
     );
