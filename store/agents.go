@@ -376,7 +376,6 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	if cfg.UpdateAt != current.UpdateAt {
 		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, ErrAgentConflict)
 	}
-	expectedUpdateAt := current.UpdateAt
 
 	latest, latestConfig, _, err := ensureCurrentAgentVersionTx(tx, current)
 	if err != nil {
@@ -384,10 +383,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	}
 
 	// Millisecond timestamps can collide when create and update run in the same ms; ensure UpdateAt advances.
-	now := model.GetMillis()
-	if now <= expectedUpdateAt {
-		now = expectedUpdateAt + 1
-	}
+	now := max(model.GetMillis(), current.UpdateAt+1)
 
 	result, err := tx.Exec(
 		`UPDATE Agents_UserAgents SET
@@ -418,7 +414,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 			ScopedExtraChannelIDs = $25,
 			Skills = $26,
 			UpdateAt = $27
-		WHERE ID = $28 AND DeleteAt = 0 AND UpdateAt = $29`,
+		WHERE ID = $28 AND DeleteAt = 0`,
 		cfg.DisplayName,
 		cfg.Name,
 		cfg.ServiceID,
@@ -447,7 +443,6 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 		marshalSkills(cfg.Skills),
 		now,
 		cfg.ID,
-		expectedUpdateAt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, err)
@@ -458,8 +453,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 		return fmt.Errorf("failed to check rows affected for agent %q: %w", cfg.ID, err)
 	}
 	if rowsAffected == 0 {
-		// The row is locked and was active, so only UpdateAt can mismatch.
-		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, ErrAgentConflict)
+		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
 
 	snapshot := agentVersionSnapshot(cfg)

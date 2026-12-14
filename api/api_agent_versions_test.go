@@ -52,12 +52,11 @@ func TestAgentVersionRoutesRequireManage(t *testing.T) {
 		name   string
 		method string
 		path   string
-		body   any
 	}{
 		{name: "list versions", method: http.MethodGet, path: "/agents/agent-1/versions"},
 		{name: "get version", method: http.MethodGet, path: "/agents/agent-1/versions/1"},
 		{name: "restore version", method: http.MethodPost, path: "/agents/agent-1/versions/1/restore"},
-		{name: "delete versions", method: http.MethodDelete, path: "/agents/agent-1/versions", body: map[string]any{"all": true}},
+		{name: "delete versions", method: http.MethodDelete, path: "/agents/agent-1/versions"},
 	}
 	callers := []struct {
 		name           string
@@ -84,7 +83,7 @@ func TestAgentVersionRoutesRequireManage(t *testing.T) {
 					require.NoError(t, e.agentStore.UpdateAgent(agent, store.AgentVersionMeta{Source: store.AgentVersionSourceUpdate}))
 				}
 
-				recorder := doRequest(e.api, route.method, route.path, route.body, testUserID)
+				recorder := doRequest(e.api, route.method, route.path, nil, testUserID)
 				require.Equal(t, caller.expectedStatus, recorder.Result().StatusCode)
 				assert.NotContains(t, recorder.Body.String(), "secret instructions")
 			})

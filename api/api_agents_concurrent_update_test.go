@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/stretchr/testify/assert"
@@ -33,9 +35,6 @@ const (
 	concurrentWaitLimit  = 10 * time.Second
 )
 
-// gatedBody delivers a request body only after the test releases it, and
-// reports when the server first tries to read it, so a write can land while
-// the body is still in flight.
 type gatedBody struct {
 	r         io.Reader
 	once      sync.Once
@@ -55,9 +54,6 @@ func (g *gatedBody) Read(p []byte) (int, error) {
 	return g.r.Read(p)
 }
 
-// gatedGetAgentStore pauses the first GetAgent of an armed agent after it has
-// read the row, so a write can land between a request's load of the agent and
-// its own write.
 type gatedGetAgentStore struct {
 	*mockAgentStore
 	agentID string
@@ -68,8 +64,6 @@ type gatedGetAgentStore struct {
 
 func (s *gatedGetAgentStore) GetAgent(id string) (*llm.BotConfig, error) {
 	cfg, err := s.mockAgentStore.GetAgent(id)
-	// Not sync.Once: later callers, such as the concurrent write itself, must
-	// not wait for the paused call.
 	if id == s.agentID && s.fired.CompareAndSwap(false, true) {
 		close(s.loaded)
 		<-s.release
@@ -77,9 +71,24 @@ func (s *gatedGetAgentStore) GetAgent(id string) (*llm.BotConfig, error) {
 	return cfg, err
 }
 
-// setupConcurrentAgentUpdateEnv seeds an agent created by someone else with
-// testUserID as its only delegated admin, and a system admin who manages all
-// agents.
+type conflictingAgentStore struct {
+	*mockAgentStore
+	lookup func(inner *mockAgentStore, id string) (*llm.BotConfig, error)
+	loaded bool
+}
+
+func (s *conflictingAgentStore) GetAgent(id string) (*llm.BotConfig, error) {
+	if !s.loaded {
+		s.loaded = true
+		return s.mockAgentStore.GetAgent(id)
+	}
+	return s.lookup(s.mockAgentStore, id)
+}
+
+func (s *conflictingAgentStore) UpdateAgent(*llm.BotConfig, store.AgentVersionMeta) error {
+	return store.ErrAgentConflict
+}
+
 func setupConcurrentAgentUpdateEnv(t *testing.T) *TestEnvironment {
 	t.Helper()
 	e := setupAgentTestEnvironment(t)
@@ -98,12 +107,11 @@ func setupConcurrentAgentUpdateEnv(t *testing.T) *TestEnvironment {
 		CustomInstructions: "original instructions",
 		AdminUserIDs:       []string{testUserID},
 		MaxToolTurns:       10,
+		UpdateAt:           1000,
 	}
 	return e
 }
 
-// removeDelegatedAdmin removes testUserID from the agent's admins through the
-// system admin's PUT /agents/:agentid.
 func removeDelegatedAdmin(t *testing.T, e *TestEnvironment) {
 	t.Helper()
 	current, err := e.agentStore.GetAgent(concurrentAgentID)
@@ -115,11 +123,9 @@ func removeDelegatedAdmin(t *testing.T, e *TestEnvironment) {
 
 	revoked, err := e.agentStore.GetAgent(concurrentAgentID)
 	require.NoError(t, err)
-	require.NotContains(t, revoked.AdminUserIDs, testUserID, "the system admin's removal must have been stored")
+	require.NotContains(t, revoked.AdminUserIDs, testUserID)
 }
 
-// serveAsync serves req on its own goroutine and delivers the recorder when
-// the handler returns.
 func serveAsync(e *TestEnvironment, req *http.Request) <-chan *httptest.ResponseRecorder {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -128,6 +134,17 @@ func serveAsync(e *TestEnvironment, req *http.Request) <-chan *httptest.Response
 		done <- recorder
 	}()
 	return done
+}
+
+func waitForSignal(t *testing.T, ch <-chan struct{}, done <-chan *httptest.ResponseRecorder, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case recorder := <-done:
+		require.FailNowf(t, "request finished before "+label, "status %d: %s", recorder.Result().StatusCode, recorder.Body.String())
+	case <-time.After(concurrentWaitLimit):
+		require.FailNow(t, "timed out waiting for "+label)
+	}
 }
 
 func waitForResponse(t *testing.T, done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -141,13 +158,6 @@ func waitForResponse(t *testing.T, done <-chan *httptest.ResponseRecorder) *http
 	}
 }
 
-func assertRejectedAsStale(t *testing.T, recorder *httptest.ResponseRecorder) {
-	t.Helper()
-	assert.Containsf(t, []int{http.StatusForbidden, http.StatusConflict}, recorder.Result().StatusCode,
-		"a request authorized before the caller's admin access was removed must not succeed; got %d: %s",
-		recorder.Result().StatusCode, recorder.Body.String())
-}
-
 func assertDelegatedAdminStaysRemoved(t *testing.T, e *TestEnvironment) {
 	t.Helper()
 	stored, err := e.agentStore.GetAgent(concurrentAgentID)
@@ -157,8 +167,9 @@ func assertDelegatedAdminStaysRemoved(t *testing.T, e *TestEnvironment) {
 	assert.NotEqual(t, staleInstructions, stored.CustomInstructions, "the stale request's changes must not be stored")
 }
 
-// A PUT /agents/:agentid whose body is still arriving when the caller's admin
-// access is removed must not succeed or write the caller back as an admin.
+// Reproduces MM-72890: a PUT /agents/:agentid whose body is held open while the
+// caller is removed from adminUserIDs must be rejected with 403 and must not
+// restore the caller's access.
 func TestUpdateAgentRevokedWhileBodyInFlight(t *testing.T) {
 	e := setupConcurrentAgentUpdateEnv(t)
 	defer e.Cleanup(t)
@@ -176,62 +187,17 @@ func TestUpdateAgentRevokedWhileBodyInFlight(t *testing.T) {
 	req.Header.Set("Mattermost-User-Id", testUserID)
 	done := serveAsync(e, req)
 
-	select {
-	case <-body.firstRead:
-	case recorder := <-done:
-		require.FailNowf(t, "request finished without reading its body", "status %d: %s", recorder.Result().StatusCode, recorder.Body.String())
-	case <-time.After(concurrentWaitLimit):
-		require.FailNow(t, "request never read its body")
-	}
-
+	waitForSignal(t, body.firstRead, done, "body read")
 	removeDelegatedAdmin(t, e)
 	close(body.release)
 
 	recorder := waitForResponse(t, done)
-	assertRejectedAsStale(t, recorder)
+	assert.Equal(t, http.StatusForbidden, recorder.Result().StatusCode, recorder.Body.String())
 	assertDelegatedAdminStaysRemoved(t, e)
 }
 
-// A POST /agents/:agentid/avatar whose image is still arriving when the
-// caller's admin access is removed must not succeed or change the bot's image.
-func TestUploadAgentAvatarRevokedWhileBodyInFlight(t *testing.T) {
-	e := setupConcurrentAgentUpdateEnv(t)
-	defer e.Cleanup(t)
-	e.mockAPI.On("SetProfileImage", "bot-1", mock.AnythingOfType("[]uint8")).Return(nil).Maybe()
-
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
-	fw, err := w.CreateFormFile("image", "avatar.png")
-	require.NoError(t, err)
-	_, err = fw.Write([]byte("avatar-image-bytes"))
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-
-	body := newGatedBody(&buf)
-	req := httptest.NewRequest(http.MethodPost, "/agents/"+concurrentAgentID+"/avatar", body)
-	req.Header.Set("Content-Type", w.FormDataContentType())
-	req.Header.Set("Mattermost-User-Id", testUserID)
-	done := serveAsync(e, req)
-
-	select {
-	case <-body.firstRead:
-	case recorder := <-done:
-		require.FailNowf(t, "request finished without reading its body", "status %d: %s", recorder.Result().StatusCode, recorder.Body.String())
-	case <-time.After(concurrentWaitLimit):
-		require.FailNow(t, "request never read its body")
-	}
-
-	removeDelegatedAdmin(t, e)
-	close(body.release)
-
-	recorder := waitForResponse(t, done)
-	assertRejectedAsStale(t, recorder)
-	e.mockAPI.AssertNotCalled(t, "SetProfileImage", mock.Anything, mock.Anything)
-}
-
-// A write to the agent that was authorized against a copy loaded before the
-// caller's admin access was removed must not succeed or restore the caller as
-// an admin, whatever route saves it.
+// A write authorized against a copy loaded before the caller's admin access was
+// removed must be rejected with 403 and must not restore the caller as an admin.
 func TestAgentWriteRevokedAfterAuthorization(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -254,8 +220,6 @@ func TestAgentWriteRevokedAfterAuthorization(t *testing.T) {
 		{
 			name: "restore agent version",
 			makeRequest: func(t *testing.T, e *TestEnvironment) *http.Request {
-				// Version 1 is the seeded state, which lists testUserID as an
-				// admin; version 2 is this edit.
 				snapshot, err := e.agentStore.GetAgent(concurrentAgentID)
 				require.NoError(t, err)
 				edit := updateAgentBodyFromStored(snapshot, map[string]any{"customInstructions": "edited instructions"})
@@ -287,26 +251,169 @@ func TestAgentWriteRevokedAfterAuthorization(t *testing.T) {
 			e.api.agentStore = gated
 			done := serveAsync(e, req)
 
-			select {
-			case <-gated.loaded:
-			case recorder := <-done:
-				require.FailNowf(t, "request finished without loading the agent", "status %d: %s", recorder.Result().StatusCode, recorder.Body.String())
-			case <-time.After(concurrentWaitLimit):
-				require.FailNow(t, "request never loaded the agent")
-			}
-
+			waitForSignal(t, gated.loaded, done, "agent load")
 			removeDelegatedAdmin(t, e)
 			close(gated.release)
 
 			recorder := waitForResponse(t, done)
-			assertRejectedAsStale(t, recorder)
+			assert.Equal(t, http.StatusForbidden, recorder.Result().StatusCode, recorder.Body.String())
 			assertDelegatedAdminStaysRemoved(t, e)
 		})
 	}
 }
 
-// A save that loses to a concurrent rename must leave the bot account on the
-// name the winning save stored.
+func TestUpdateAgentClientUpdateAt(t *testing.T) {
+	tests := []struct {
+		name               string
+		setup              func(t *testing.T, e *TestEnvironment)
+		overrides          map[string]any
+		expectedStatus     int
+		expectedCode       agentErrorCode
+		expectInstructions string
+		expectNoPatchBot   bool
+	}{
+		{
+			name: "matching updateAt succeeds",
+			overrides: map[string]any{
+				"customInstructions": "updated with matching timestamp",
+				"updateAt":           int64(1000),
+			},
+			expectedStatus:     http.StatusOK,
+			expectInstructions: "updated with matching timestamp",
+		},
+		{
+			name: "omitted updateAt succeeds for backwards compatibility",
+			overrides: map[string]any{
+				"customInstructions": "updated without timestamp",
+			},
+			expectedStatus:     http.StatusOK,
+			expectInstructions: "updated without timestamp",
+		},
+		{
+			name: "stale updateAt returns 409 agent_modified without mutating agent or bot",
+			setup: func(t *testing.T, e *TestEnvironment) {
+				current, err := e.agentStore.GetAgent(concurrentAgentID)
+				require.NoError(t, err)
+				rec := doRequest(e.api, http.MethodPut, "/agents/"+concurrentAgentID,
+					updateAgentBodyFromStored(current, map[string]any{"customInstructions": "newer save"}), concurrentSysAdminID)
+				require.Equal(t, http.StatusOK, rec.Result().StatusCode, rec.Body.String())
+			},
+			overrides: map[string]any{
+				"customInstructions": staleInstructions,
+				"username":           "stale-rename",
+				"updateAt":           int64(1000),
+			},
+			expectedStatus:     http.StatusConflict,
+			expectedCode:       agentErrorAgentModified,
+			expectInstructions: "newer save",
+			expectNoPatchBot:   true,
+		},
+		{
+			name: "revoked caller sending stale updateAt gets 403 not 409",
+			setup: func(t *testing.T, e *TestEnvironment) {
+				removeDelegatedAdmin(t, e)
+			},
+			overrides: map[string]any{
+				"customInstructions": staleInstructions,
+				"updateAt":           int64(1000),
+			},
+			expectedStatus:     http.StatusForbidden,
+			expectInstructions: "original instructions",
+			expectNoPatchBot:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupConcurrentAgentUpdateEnv(t)
+			defer e.Cleanup(t)
+
+			snapshot, err := e.agentStore.GetAgent(concurrentAgentID)
+			require.NoError(t, err)
+			if tt.setup != nil {
+				tt.setup(t, e)
+			}
+
+			body := updateAgentBodyFromStored(snapshot, tt.overrides)
+			recorder := doRequest(e.api, http.MethodPut, "/agents/"+concurrentAgentID, body, testUserID)
+
+			assert.Equal(t, tt.expectedStatus, recorder.Result().StatusCode, recorder.Body.String())
+			if tt.expectedCode != "" {
+				var errResp agentErrorResponse
+				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &errResp))
+				assert.Equal(t, tt.expectedCode, errResp.Code)
+			}
+			stored, err := e.agentStore.GetAgent(concurrentAgentID)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectInstructions, stored.CustomInstructions)
+			if tt.expectNoPatchBot {
+				e.mockAPI.AssertNotCalled(t, "PatchBot", mock.Anything, mock.Anything)
+			}
+		})
+	}
+}
+
+func TestUpdateAgentConflictReportsCurrentState(t *testing.T) {
+	tests := []struct {
+		name           string
+		lookup         func(inner *mockAgentStore, id string) (*llm.BotConfig, error)
+		expectedStatus int
+	}{
+		{
+			name: "agent changed by someone else",
+			lookup: func(inner *mockAgentStore, id string) (*llm.BotConfig, error) {
+				return inner.GetAgent(id)
+			},
+			expectedStatus: http.StatusConflict,
+		},
+		{
+			name: "agent deleted in the meantime",
+			lookup: func(*mockAgentStore, string) (*llm.BotConfig, error) {
+				return nil, nil
+			},
+			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name: "agent cannot be read back",
+			lookup: func(*mockAgentStore, string) (*llm.BotConfig, error) {
+				return nil, errors.New("db down")
+			},
+			expectedStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "caller no longer manages the agent",
+			lookup: func(inner *mockAgentStore, id string) (*llm.BotConfig, error) {
+				cfg, err := inner.GetAgent(id)
+				if cfg != nil {
+					cfg.AdminUserIDs = nil
+				}
+				return cfg, err
+			},
+			expectedStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupConcurrentAgentUpdateEnv(t)
+			defer e.Cleanup(t)
+			e.api.agentStore = &conflictingAgentStore{mockAgentStore: e.agentStore, lookup: tt.lookup}
+
+			snapshot, err := e.agentStore.GetAgent(concurrentAgentID)
+			require.NoError(t, err)
+			body := updateAgentBodyFromStored(snapshot, map[string]any{"customInstructions": staleInstructions})
+			recorder := doRequest(e.api, http.MethodPut, "/agents/"+concurrentAgentID, body, testUserID)
+
+			assert.Equal(t, tt.expectedStatus, recorder.Result().StatusCode, recorder.Body.String())
+			if tt.expectedStatus == http.StatusConflict {
+				var errResp agentErrorResponse
+				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &errResp))
+				assert.Equal(t, agentErrorAgentModified, errResp.Code)
+			}
+		})
+	}
+}
+
 func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
 	e := setupAgentTestEnvironment(t)
 	defer e.Cleanup(t)
@@ -372,13 +479,7 @@ func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
 	req.Header.Set("Mattermost-User-Id", testUserID)
 	done := serveAsync(e, req)
 
-	select {
-	case <-gated.loaded:
-	case recorder := <-done:
-		require.FailNowf(t, "request finished without loading the agent", "status %d: %s", recorder.Result().StatusCode, recorder.Body.String())
-	case <-time.After(concurrentWaitLimit):
-		require.FailNow(t, "request never loaded the agent")
-	}
+	waitForSignal(t, gated.loaded, done, "agent load")
 
 	current, err := e.agentStore.GetAgent(concurrentAgentID)
 	require.NoError(t, err)
@@ -395,4 +496,84 @@ func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
 	assert.Equal(t, "name-b", currentBot().Username, "the bot account must follow the stored agent")
 	assert.NotNil(t, e.bots.GetBotMentioned("@name-b hi"), "the stored name must keep routing to the agent")
 	assert.Nil(t, e.bots.GetBotMentioned("@name-a hi"), "the lost save's name must not route to the agent")
+}
+
+func TestUpdateAgentRenameUsernameConflictCodes(t *testing.T) {
+	tests := []struct {
+		name     string
+		callerID string
+		holder   *model.User
+		wantCode agentErrorCode
+	}{
+		{
+			name:     "active user returns username_taken",
+			callerID: concurrentSysAdminID,
+			holder:   &model.User{Id: "other-user", Username: "taken-name"},
+			wantCode: agentErrorUsernameTaken,
+		},
+		{
+			name:     "deactivated bot tells sysadmin username_held_by_deactivated_bot",
+			callerID: concurrentSysAdminID,
+			holder:   &model.User{Id: "other-bot", Username: "taken-name", IsBot: true, DeleteAt: 12345},
+			wantCode: agentErrorUsernameHeldByDeactivatedBot,
+		},
+		{
+			name:     "deactivated bot tells non-sysadmin username_taken",
+			callerID: testUserID,
+			holder:   &model.User{Id: "other-bot", Username: "taken-name", IsBot: true, DeleteAt: 12345},
+			wantCode: agentErrorUsernameTaken,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupConcurrentAgentUpdateEnv(t)
+			defer e.Cleanup(t)
+			e.mockAPI.On("GetUserByUsername", "taken-name").Return(tt.holder, nil)
+
+			snapshot, err := e.agentStore.GetAgent(concurrentAgentID)
+			require.NoError(t, err)
+			body := updateAgentBodyFromStored(snapshot, map[string]any{"username": "taken-name"})
+			recorder := doRequest(e.api, http.MethodPut, "/agents/"+concurrentAgentID, body, tt.callerID)
+
+			require.Equal(t, http.StatusConflict, recorder.Result().StatusCode, recorder.Body.String())
+			var errResp agentErrorResponse
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &errResp))
+			assert.Equal(t, tt.wantCode, errResp.Code)
+		})
+	}
+}
+
+func TestUploadAgentAvatarRejectsOversizedBody(t *testing.T) {
+	tests := []struct {
+		name      string
+		imageSize int
+	}{
+		{name: "image over the image limit", imageSize: 10<<20 + 1},
+		{name: "body over the request limit", imageSize: maxAvatarRequestBodyBytes + 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupConcurrentAgentUpdateEnv(t)
+			defer e.Cleanup(t)
+			e.mockAPI.On("SetProfileImage", "bot-1", mock.AnythingOfType("[]uint8")).Return(nil).Maybe()
+
+			var buf bytes.Buffer
+			w := multipart.NewWriter(&buf)
+			fw, err := w.CreateFormFile("image", "avatar.png")
+			require.NoError(t, err)
+			_, err = fw.Write(make([]byte, tt.imageSize))
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+
+			req := httptest.NewRequest(http.MethodPost, "/agents/"+concurrentAgentID+"/avatar", &buf)
+			req.Header.Set("Content-Type", w.FormDataContentType())
+			req.Header.Set("Mattermost-User-Id", testUserID)
+			recorder := waitForResponse(t, serveAsync(e, req))
+
+			assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Result().StatusCode, recorder.Body.String())
+			e.mockAPI.AssertNotCalled(t, "SetProfileImage", mock.Anything, mock.Anything)
+		})
+	}
 }

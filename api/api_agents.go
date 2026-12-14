@@ -41,6 +41,8 @@ var errNoAgentConfigReferences = errors.New("no setting references the agent")
 // tries to save an agent with the service account flag on.
 var errServiceAccountAuthRequiresAdmin = errors.New("only system administrators and people with read and write access to the Agents settings can save an agent with service account authentication enabled; turn the setting off to make other changes")
 
+var errAgentModified = errors.New("the agent was changed by someone else; reload it and try again")
+
 // WebsocketEventBotsInvalidate is the event name for PublishWebSocketEvent (webapp: custom_mattermost-ai_<name>).
 const WebsocketEventBotsInvalidate = "bots_invalidate"
 
@@ -192,10 +194,12 @@ type CreateAgentRequest struct {
 }
 
 // UpdateAgentRequest is the JSON body for PUT /agents/:agentid (full document replace, same shape as create).
-// Omitting username keeps the current one.
+// Omitting username keeps the current one. When updateAt is non-zero, the save
+// succeeds only if the stored agent still has that UpdateAt.
 type UpdateAgentRequest struct {
 	AgentRequestFields
 	Username string `json:"username"`
+	UpdateAt int64  `json:"updateAt"`
 
 	usernameProvided bool
 }
@@ -418,13 +422,17 @@ func applyAgentUpdateRequest(cfg *llm.BotConfig, req UpdateAgentRequest) (displa
 // reports whether it changed it; the account may already carry the name when
 // a concurrent save renamed it first. It writes the abort response and returns
 // ok=false when the rename is rejected.
-func (a *API) renameAgentBot(c *gin.Context, botUserID, username string) (renamed, ok bool) {
+func (a *API) renameAgentBot(c *gin.Context, userID, botUserID, username string) (renamed, ok bool) {
 	existing, err := a.pluginAPI.User.GetByUsername(username)
 	switch {
 	case err == nil && existing.Id == botUserID:
 		return false, true
 	case err == nil:
-		abortAgentRequest(c, http.StatusConflict, fmt.Errorf("username %q is already taken", username))
+		code := agentErrorUsernameTaken
+		if existing.IsBot && existing.DeleteAt != 0 && isSystemAdmin(a.pluginAPI, userID) {
+			code = agentErrorUsernameHeldByDeactivatedBot
+		}
+		abortAgentRequestWithCode(c, http.StatusConflict, code, fmt.Errorf("username %q is already taken", username))
 		return false, false
 	case !errors.Is(err, pluginapi.ErrNotFound):
 		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to check username availability: %w", err))
@@ -653,8 +661,7 @@ func (a *API) handleCreateAgent(c *gin.Context) {
 		Description: "User-created AI agent",
 	}
 	if err := a.pluginAPI.Bot.Create(mmBot); err != nil {
-		var appErr *model.AppError
-		if errors.As(err, &appErr) && (appErr.Id == "app.user.save.username_exists.app_error" || appErr.Id == "app.user.save.email_exists.app_error") {
+		if appErr, ok := errors.AsType[*model.AppError](err); ok && (appErr.Id == "app.user.save.username_exists.app_error" || appErr.Id == "app.user.save.email_exists.app_error") {
 			abortAgentRequestWithCode(c, http.StatusConflict, a.agentUsernameConflictCode(userID, req.Username), fmt.Errorf("username %q is already taken", req.Username))
 			return
 		}
@@ -824,7 +831,7 @@ func (a *API) abortAgentWriteConflict(c *gin.Context, agentID, userID string) {
 	case !a.canManageAgent(current, userID):
 		abortAgentRequest(c, http.StatusForbidden, errors.New("not authorized to modify this agent"))
 	default:
-		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorAgentModified, errors.New("the agent was changed by someone else while you were saving; reload it and try again"))
+		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorAgentModified, errAgentModified)
 	}
 }
 
@@ -836,15 +843,13 @@ func (a *API) handleUpdateAgent(c *gin.Context) {
 	// Identify the target early so 404/403 fail records carry it.
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	// The body is read before the agent is loaded so the access check runs
-	// against the agent as it is once the whole request has arrived.
-	var req UpdateAgentRequest
-	if !bindAgentRequestJSON(c, &req) {
+	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
+	if !ok {
 		return
 	}
 
-	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
-	if !ok {
+	var req UpdateAgentRequest
+	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
 
@@ -860,6 +865,11 @@ func (a *API) handleUpdateAgent(c *gin.Context) {
 // recorded with meta. It writes the abort response and returns false on
 // failure; on success bots are refreshed and the caller writes the response.
 func (a *API) updateAgent(c *gin.Context, userID string, cfg *llm.BotConfig, req UpdateAgentRequest, meta store.AgentVersionMeta) (*llm.BotConfig, bool) {
+	if req.UpdateAt != 0 && req.UpdateAt != cfg.UpdateAt {
+		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorAgentModified, errAgentModified)
+		return nil, false
+	}
+
 	// Shallow copy is safe: applyAgentUpdateRequest replaces slice headers rather than mutating elements.
 	proposed := *cfg
 	displayNameChanged := applyAgentUpdateRequest(&proposed, req)
@@ -926,7 +936,7 @@ func (a *API) updateAgent(c *gin.Context, userID string, cfg *llm.BotConfig, req
 			abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to point settings at the agent before renaming it: %w", err))
 			return nil, false
 		}
-		renamed, ok := a.renameAgentBot(c, cfg.BotUserID, cfg.Name)
+		renamed, ok := a.renameAgentBot(c, userID, cfg.BotUserID, cfg.Name)
 		if !ok {
 			return nil, false
 		}
@@ -936,8 +946,16 @@ func (a *API) updateAgent(c *gin.Context, userID string, cfg *llm.BotConfig, req
 		// them to the stored agent before the error is returned, unless the
 		// rename was fully reverted and they already agree.
 		defer func() {
-			if c.IsAborted() && !renameReverted {
-				_ = a.refreshBotsAndNotify(cfg.ID)
+			if !c.IsAborted() || renameReverted {
+				return
+			}
+			ensureErr := a.refreshBotsAndNotify(cfg.ID)
+			if ensureErr != nil || a.bots == nil {
+				if current, err := a.agentStore.GetAgent(cfg.ID); err == nil && current != nil && current.Name != cfg.Name {
+					if _, err := a.pluginAPI.Bot.Patch(cfg.BotUserID, &model.BotPatch{Username: &current.Name}); err != nil {
+						a.pluginAPI.Log.Error("Failed to reconcile bot username after agent update failure", "agent_id", cfg.ID, "error", err.Error())
+					}
+				}
 			}
 		}()
 		if renamed {
@@ -1053,14 +1071,14 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	// about the image itself is ever recorded.
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	// The image is read before the agent is loaded so the access check runs
-	// against the agent as it is once the whole request has arrived. Anyone
-	// can reach this read, so the whole body is capped, not just the image.
-	const maxAvatarSize = 10 << 20 // 10 MB
-	if c.Request.Body != nil {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAvatarRequestBodyBytes)
+	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
+	if !ok {
+		return
 	}
-	file, _, err := c.Request.FormFile("image")
+
+	const maxAvatarSize = 10 << 20 // 10 MB
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAvatarRequestBodyBytes)
+	file, header, err := c.Request.FormFile("image")
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			abortAgentRequest(c, http.StatusRequestEntityTooLarge, errors.New("image file too large (max 10MB)"))
@@ -1071,6 +1089,11 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	}
 	defer file.Close()
 
+	if header.Size > maxAvatarSize {
+		abortAgentRequest(c, http.StatusRequestEntityTooLarge, errors.New("image file too large (max 10MB)"))
+		return
+	}
+
 	limitedReader := io.LimitReader(file, maxAvatarSize+1)
 	imageBytes, err := io.ReadAll(limitedReader)
 	if err != nil {
@@ -1079,11 +1102,6 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	}
 	if len(imageBytes) > maxAvatarSize {
 		abortAgentRequest(c, http.StatusRequestEntityTooLarge, errors.New("image file too large (max 10MB)"))
-		return
-	}
-
-	cfg, ok := a.loadManageableAgent(c, agentID, userID, "not authorized to modify this agent", nil)
-	if !ok {
 		return
 	}
 
