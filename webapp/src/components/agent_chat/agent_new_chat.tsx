@@ -6,6 +6,7 @@ import {defineMessages, useIntl, type MessageDescriptor} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 import styled, {css, keyframes} from 'styled-components';
 
+import {Button} from '@mattermost/compass-ui/components/button';
 import {UserAvatar} from '@mattermost/compass-ui/components/user-avatar';
 
 import {createPost, getProfilePictureUrl, renderCustomPrompt} from '@/client';
@@ -17,6 +18,7 @@ import {getCustomPrompts, getPinnedPromptIds, isCustomPromptsLoaded, isPinnedPro
 import type {CustomPrompt} from '@/types';
 
 import {CHAT_CONTENT_MAX_WIDTH, HOST_COMPOSER_CONTAINER_CLASS, hostComposerInset} from './agent_chat_host_styles';
+import InterceptedComposer from './intercepted_composer';
 import PinnedSkills from './pinned_skills';
 
 // Greeting pairs for the new-chat state. The titles are the prototype's
@@ -51,14 +53,27 @@ export const NEW_CHAT_GREETINGS: ReadonlyArray<{title: MessageDescriptor; subtit
 const SUBTITLE_EMPHASIS = '72%';
 
 // 'page': the product view's centered 800px column.
-// 'panel': fills a narrow container (the RHS).
+// 'panel': fills a narrow container (the RHS or an embedded side panel).
 export type AgentNewChatLayout = 'page' | 'panel';
+
+export interface AgentNewChatEmptyState {
+    title?: string;
+    subtitle?: string;
+    prompts?: Array<{label: string; prompt: string}>;
+}
 
 interface AgentNewChatProps {
     bot: LLMBot;
     channelId: string;
-    onCreated: (rootId: string) => void;
+    onCreated: (rootId: string, channelId?: string) => void;
     layout: AgentNewChatLayout;
+
+    // Overrides the host AdvancedTextEditor location. Embedded surfaces pass 'CENTER'
+    // even in panel layout so focus and shortcuts do not collide with Mattermost's RHS.
+    composerLocation?: 'CENTER' | 'RHS_COMMENT';
+    hidePinnedSkills?: boolean;
+    emptyState?: AgentNewChatEmptyState;
+    onBeforeSend?: (message: string, botId: string) => Promise<{rootId: string; channelId: string} | null>;
 }
 
 // What the host composer's afterSubmit receives (actions/views/create_comment.tsx
@@ -74,7 +89,16 @@ interface HostSubmitResult {
 // posts a root post to the agent's DM, exactly as the Channels DM composer does
 // (drafts, uploads, slash commands, AI actions included), and its afterSubmit
 // opens the new thread.
-const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) => {
+const AgentNewChat = ({
+    bot,
+    channelId,
+    onCreated,
+    layout,
+    composerLocation,
+    hidePinnedSkills = false,
+    emptyState,
+    onBeforeSend,
+}: AgentNewChatProps) => {
     const intl = useIntl();
     const dispatch = useDispatch();
     const prompts = useSelector(getCustomPrompts);
@@ -83,6 +107,7 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
     const pinsLoaded = useSelector(isPinnedPromptIdsLoaded);
     const [runningId, setRunningId] = useState<string | null>(null);
     const [pinnedSkillError, setPinnedSkillError] = useState<string | null>(null);
+    const [sendError, setSendError] = useState<string | null>(null);
 
     // Set synchronously, so two clicks in the same tick (before a re-render disables the buttons)
     // cannot both start a run. runningId is only for the disabled look.
@@ -103,61 +128,127 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
     // The lists are fetched once and kept fresh by the prompts page and menu, so a new chat only
     // fetches what has not loaded yet (a failed fetch leaves it unloaded, and is not retried here).
     useEffect(() => {
-        if (!promptsLoaded) {
+        if (!hidePinnedSkills && !promptsLoaded) {
             dispatch(fetchCustomPrompts() as any);
         }
-    }, [dispatch, promptsLoaded]);
+    }, [dispatch, hidePinnedSkills, promptsLoaded]);
 
     useEffect(() => {
-        if (!pinsLoaded) {
+        if (!hidePinnedSkills && !pinsLoaded) {
             dispatch(fetchPinnedPromptIds() as any);
         }
-    }, [dispatch, pinsLoaded]);
+    }, [dispatch, hidePinnedSkills, pinsLoaded]);
 
-    const pinned = useMemo(() => pinnedIds.
-        map((id) => prompts.find((p) => p.id === id)).
-        filter((p): p is CustomPrompt => Boolean(p)), [prompts, pinnedIds]);
+    const pinned = useMemo(() => {
+        if (hidePinnedSkills) {
+            return [];
+        }
+        return pinnedIds.
+            map((id) => prompts.find((p) => p.id === id)).
+            filter((p): p is CustomPrompt => Boolean(p));
+    }, [hidePinnedSkills, prompts, pinnedIds]);
+
+    const releaseInFlight = useCallback(() => {
+        inFlight.current = false;
+        if (mounted.current) {
+            setRunningId(null);
+        }
+    }, []);
+
+    const dispatchFirstMessage = useCallback(async (text: string): Promise<'created' | 'cancelled' | 'failed'> => {
+        if (onBeforeSend) {
+            const bound = await onBeforeSend(text, bot.id);
+            if (!bound) {
+                return 'cancelled';
+            }
+            if (bound.rootId) {
+                const chatAlreadyOpened = firstMessageCreated.current || !mounted.current;
+                firstMessageCreated.current = true;
+                if (!chatAlreadyOpened) {
+                    onCreated(bound.rootId, bound.channelId || channelId);
+                }
+                return 'created';
+            }
+            return 'failed';
+        }
+
+        const created = await createPost({channel_id: channelId, message: text, root_id: ''});
+        if (created?.id) {
+            const chatAlreadyOpened = firstMessageCreated.current || !mounted.current;
+            firstMessageCreated.current = true;
+            if (!chatAlreadyOpened) {
+                onCreated(created.id);
+            }
+            return 'created';
+        }
+        return 'failed';
+    }, [onBeforeSend, bot.id, channelId, onCreated]);
 
     // A pinned skill runs on click, as the old pinned buttons did: it posts the rendered prompt as the
     // chat's first message instead of putting it in the composer to edit.
     const runPinnedSkill = useCallback(async (prompt: CustomPrompt) => {
-        if (inFlight.current) {
+        if (inFlight.current || firstMessageCreated.current) {
             return;
         }
         inFlight.current = true;
         setRunningId(prompt.id);
         setPinnedSkillError(null);
-
-        const release = () => {
-            inFlight.current = false;
-            if (mounted.current) {
-                setRunningId(null);
-            }
-        };
+        setSendError(null);
 
         try {
             const {rendered} = await renderCustomPrompt(prompt.id, channelId, bot.id);
             if (firstMessageCreated.current || !mounted.current) {
-                release();
+                releaseInFlight();
                 return;
             }
-            const created = await createPost({channel_id: channelId, message: rendered, root_id: ''});
-            if (created?.id) {
-                const chatAlreadyOpened = firstMessageCreated.current || !mounted.current;
-                firstMessageCreated.current = true;
-                if (!chatAlreadyOpened) {
-                    onCreated(created.id);
-                }
+            const outcome = await dispatchFirstMessage(rendered);
+            if (outcome === 'created') {
+                return;
+            }
+            if (outcome === 'cancelled') {
+                releaseInFlight();
                 return;
             }
         } catch (e) {
             console.error('Failed to run custom prompt:', e); // eslint-disable-line no-console
         }
-        release();
+        releaseInFlight();
         if (mounted.current) {
             setPinnedSkillError(intl.formatMessage({defaultMessage: 'Couldn\'t run that skill. Please try again.'}));
         }
-    }, [channelId, bot.id, onCreated, intl]);
+    }, [channelId, bot.id, dispatchFirstMessage, releaseInFlight, intl]);
+
+    const sendExplicitMessage = useCallback(async (text: string, runKey: string): Promise<boolean> => {
+        if (inFlight.current || firstMessageCreated.current) {
+            return false;
+        }
+        inFlight.current = true;
+        setRunningId(runKey);
+        setPinnedSkillError(null);
+        setSendError(null);
+
+        try {
+            const outcome = await dispatchFirstMessage(text);
+            if (outcome === 'created') {
+                return true;
+            }
+            if (outcome === 'cancelled') {
+                releaseInFlight();
+                return false;
+            }
+        } catch (e) {
+            console.error('Failed to start agent chat:', e); // eslint-disable-line no-console
+        }
+        releaseInFlight();
+        if (mounted.current) {
+            setSendError(intl.formatMessage({defaultMessage: 'Couldn\'t send your message. Please try again.'}));
+        }
+        return false;
+    }, [dispatchFirstMessage, releaseInFlight, intl]);
+
+    const handleInterceptedSend = useCallback((message: string) => (
+        sendExplicitMessage(message, 'composer')
+    ), [sendExplicitMessage]);
 
     const afterSubmit = useCallback((result: HostSubmitResult) => {
         if (result?.created?.id) {
@@ -169,6 +260,12 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
     // One index per mount picks title and subtitle together, so they always
     // match and re-renders don't change them.
     const [greeting] = useState(() => NEW_CHAT_GREETINGS[Math.floor(Math.random() * NEW_CHAT_GREETINGS.length)]);
+    const hasCustomEmptyState = Boolean(emptyState?.title || emptyState?.subtitle);
+    const titleText = emptyState?.title ?? (hasCustomEmptyState ? '' : intl.formatMessage(greeting.title));
+    const subtitleText = emptyState?.subtitle ?? (hasCustomEmptyState ? '' : intl.formatMessage(greeting.subtitle));
+    const starterPrompts = emptyState?.prompts ?? [];
+    const placeholder = intl.formatMessage({defaultMessage: 'Message {name}'}, {name: bot.displayName});
+    const effectiveLocation = composerLocation ?? (layout === 'page' ? 'CENTER' : 'RHS_COMMENT');
 
     return (
         <EmptyChat
@@ -183,11 +280,28 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
                     size='64'
                 />
                 <Greeting>
-                    <EmptyTitle $layout={layout}>{intl.formatMessage(greeting.title)}</EmptyTitle>
-                    <EmptySubtitle>{intl.formatMessage(greeting.subtitle)}</EmptySubtitle>
+                    {titleText && <EmptyTitle $layout={layout}>{titleText}</EmptyTitle>}
+                    {subtitleText && <EmptySubtitle>{subtitleText}</EmptySubtitle>}
                 </Greeting>
             </EmptyIntro>
             <ComposerGroup>
+                {starterPrompts.length > 0 && (
+                    <StarterPromptsGroup
+                        role='group'
+                        aria-label={intl.formatMessage({defaultMessage: 'Suggested prompts'})}
+                        data-testid='agent-chat-starter-prompts'
+                    >
+                        {starterPrompts.map((item, idx) => (
+                            <StarterPromptButton
+                                key={`${item.label}-${idx}`} // eslint-disable-line react/no-array-index-key -- labels may not be unique
+                                disabled={runningId !== null}
+                                onClick={() => sendExplicitMessage(item.prompt, `starter-${idx}`)}
+                            >
+                                {item.label}
+                            </StarterPromptButton>
+                        ))}
+                    </StarterPromptsGroup>
+                )}
                 {pinned.length > 0 && (
                     <PinnedSkills
                         prompts={pinned}
@@ -196,7 +310,14 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
                         onPick={runPinnedSkill}
                     />
                 )}
-                {AdvancedTextEditor && (
+                {sendError && <SendError role='alert'>{sendError}</SendError>}
+                {onBeforeSend ? (
+                    <InterceptedComposer
+                        placeholder={placeholder}
+                        disabled={runningId !== null}
+                        onSend={handleInterceptedSend}
+                    />
+                ) : AdvancedTextEditor && (
                     <Composer
                         className={HOST_COMPOSER_CONTAINER_CLASS}
                         data-testid='agent-chat-new-composer'
@@ -208,10 +329,10 @@ const AgentNewChat = ({bot, channelId, onCreated, layout}: AgentNewChatProps) =>
                     >
                         {/* In the RHS, RHS_COMMENT makes the host treat it as the RHS composer (focus, ids, suggestion list). */}
                         <AdvancedTextEditor
-                            location={layout === 'page' ? 'CENTER' : 'RHS_COMMENT'}
+                            location={effectiveLocation}
                             channelId={channelId}
                             rootId=''
-                            placeholder={intl.formatMessage({defaultMessage: 'Message {name}'}, {name: bot.displayName})}
+                            placeholder={placeholder}
                             afterSubmit={afterSubmit}
 
                             // Host agent mode: hide channel chrome for this composer only.
@@ -291,6 +412,29 @@ const ComposerGroup = styled.div`
     gap: var(--spacing-xs);
     width: 100%;
     margin-top: var(--intro-gap);
+`;
+
+const StarterPromptsGroup = styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    width: 100%;
+`;
+
+const StarterPromptButton = styled(Button).attrs({emphasis: 'dim', size: 'x-small', compact: true})`
+    && {
+        background: rgba(var(--center-channel-color-rgb), 0.04);
+    }
+`;
+
+const SendError = styled.p`
+    margin: 0;
+    font-size: var(--font-size-75);
+    line-height: var(--line-height-75);
+    color: var(--error-text);
+    text-align: center;
 `;
 
 // The host composer fills the column; the column's own padding is its inset, so the host's is

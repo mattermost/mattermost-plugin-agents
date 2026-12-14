@@ -39,12 +39,12 @@ interface AgentChatTitleBarProps {
 
     // The agents a new chat can switch to.
     bots: LLMBot[];
-    onSwitchAgent: (bot: LLMBot) => void;
-    onSelectChat: (rootId: string) => void;
+    onSwitchAgent?: (bot: LLMBot) => void;
+    onSelectChat?: (rootId: string) => void;
 
     // Starts a new chat with this agent.
-    onNewChat: () => void;
-    onViewAll: () => void;
+    onNewChat?: () => void;
+    onViewAll?: () => void;
 
     // Opens every agent's chats. The RHS passes the header Back handler; the title bar offers it
     // on the RHS surface (new chat and open chat).
@@ -55,6 +55,9 @@ interface AgentChatTitleBarProps {
 
     // Before the avatar (the RHS's Back button).
     leading?: React.ReactNode;
+
+    // Renders the title as a level-1 heading. Defaults to true on the page surface.
+    heading?: boolean;
 }
 
 const TEST_IDS: Record<ChatTitleSurface, {menu: string; newChat: string}> = {
@@ -65,7 +68,7 @@ const TEST_IDS: Record<ChatTitleSurface, {menu: string; newChat: string}> = {
 // The title of an agent chat, the same on both surfaces: the agent's avatar, the chat menu opened
 // from the chat's title (the agent's name in a new chat), the agent's name once a chat is open, and at
 // the end the tools button in a new chat or the context usage ring and New chat in an open one.
-const AgentChatTitleBar = ({surface, bot, rootId, inThread = Boolean(rootId), bots, onSwitchAgent, onSelectChat, onNewChat, onViewAll, onShowAllChats, onOpenSettings, leading}: AgentChatTitleBarProps) => {
+const AgentChatTitleBar = ({surface, bot, rootId, inThread = Boolean(rootId), bots, onSwitchAgent, onSelectChat, onNewChat, onViewAll, onShowAllChats, onOpenSettings, leading, heading = surface === 'page'}: AgentChatTitleBarProps) => {
     const conversationId = useConversationIdForThread(rootId);
     const testIds = TEST_IDS[surface];
 
@@ -91,7 +94,7 @@ const AgentChatTitleBar = ({surface, bot, rootId, inThread = Boolean(rootId), bo
                 onViewAll={onViewAll}
 
                 // An open chat belongs to its agent: switching starts from a new chat.
-                {...(inThread ? {} : {agents: {bots, onSwitch: onSwitchAgent}})}
+                {...(!inThread && onSwitchAgent ? {agents: {bots, onSwitch: onSwitchAgent}} : {})}
 
                 // All agent chats is the RHS Back action (new chat and open chat).
                 {...(surface === 'rhs' && onShowAllChats ? {onShowAllChats} : {})}
@@ -103,8 +106,17 @@ const AgentChatTitleBar = ({surface, bot, rootId, inThread = Boolean(rootId), bo
                         expanded={expanded}
                         onClick={onClick}
                         testId={testIds.menu}
-                        heading={surface === 'page'}
+                        heading={heading}
                     />
+                )}
+                renderStaticLabel={(label) => (
+                    <StaticTitle
+                        as={heading ? 'h1' : 'span'}
+                        title={label}
+                        data-testid='agent-chat-static-title'
+                    >
+                        {label}
+                    </StaticTitle>
                 )}
             />
             {rootId && (
@@ -120,10 +132,12 @@ const AgentChatTitleBar = ({surface, bot, rootId, inThread = Boolean(rootId), bo
             {inThread && (
                 <>
                     {conversationId && <ContextUsageIndicator conversationId={conversationId}/>}
-                    <NewChatButton
-                        onClick={onNewChat}
-                        testId={testIds.newChat}
-                    />
+                    {onNewChat && (
+                        <NewChatButton
+                            onClick={onNewChat}
+                            testId={testIds.newChat}
+                        />
+                    )}
                 </>
             )}
         </Actions>
@@ -236,6 +250,21 @@ const RHSContainer = styled.span`
     gap: var(--spacing-xxxs);
     margin-left: calc(-1 * ${HOST_TITLE_INLINE_PADDING} + var(--spacing-m));
     margin-right: calc(-1 * ${HOST_TITLE_INLINE_PADDING} + var(--spacing-xxxs));
+`;
+
+// Static non-interactive title used when the name menu has no actions.
+const StaticTitle = styled.span`
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--center-channel-color);
+    font-family: var(--font-family-heading);
+    font-size: var(--font-size-200);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--line-height-200);
+    text-overflow: ellipsis;
+    white-space: nowrap;
 `;
 
 // Once a chat is open, the agent's name sits to the right of the title's dropdown, outside it:

@@ -263,10 +263,13 @@ export function createAgentThreadsSync(store: {dispatch: Dispatch<UnknownAction>
 export function useAgentThreads(bots: LLMBot[] | null) {
     const store = useStore<GlobalState>();
     const {threads, loading, error} = useSelector<GlobalState, AIThreadsState>(selectAIThreadsState);
+    const shouldLoad = bots === null || bots.length > 0;
 
     useEffect(() => {
-        loadAIThreadsIfNeeded(store);
-    }, [store]);
+        if (shouldLoad) {
+            loadAIThreadsIfNeeded(store);
+        }
+    }, [store, shouldLoad]);
 
     const refresh = useCallback(() => fetchAIThreads(store.dispatch), [store]);
 
@@ -282,7 +285,7 @@ export function useAgentThreads(bots: LLMBot[] | null) {
         threadsByBot,
 
         // Loading until the first response, even before the request starts.
-        loading: loading || (threads === null && !error),
+        loading: shouldLoad && (loading || (threads === null && !error)),
         error,
         refresh,
     };

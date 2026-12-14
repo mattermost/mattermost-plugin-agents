@@ -326,3 +326,159 @@ describe('agent thread list websocket handlers', () => {
         expect(mockGetAIThreads).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('window.MattermostAgentsEmbed lifecycle', () => {
+    beforeEach(() => {
+        jest.resetModules();
+        mockGetAIBots.mockReset();
+        mockGetAIBots.mockResolvedValue({bots: [], searchEnabled: false, allowUnsafeLinks: false});
+        delete window.MattermostAgentsEmbed;
+    });
+
+    afterEach(() => {
+        delete window.MattermostAgentsEmbed;
+    });
+
+    test('publishes frozen v1 embed on initialize, removes it on uninitialize, and dispatches embed-changed on both', async () => {
+        const events: Event[] = [];
+        const listener = (event: Event) => events.push(event);
+        window.addEventListener('mattermost-ai:embed-changed', listener);
+
+        try {
+            window.registerPlugin = jest.fn();
+
+            // eslint-disable-next-line global-require
+            const Plugin = require('./index').default;
+            const plugin = new Plugin();
+            const state = {
+                entities: {
+                    general: {config: {SiteURL: 'http://localhost:8065'}},
+                    users: {currentUserId: 'me'},
+                    preferences: {myPreferences: {}},
+                    i18n: {locale: 'en'},
+                },
+                'plugins-mattermost-ai': {
+                    bots: [{...makeBot('bot1'), supports_plugin_mcp: true}],
+                },
+            };
+
+            await plugin.initialize(makeRegistry(new Map()), makeStore(jest.fn(), 'http://localhost:8065', state));
+
+            expect(window.MattermostAgentsEmbed).toBeDefined();
+            expect(Object.isFrozen(window.MattermostAgentsEmbed)).toBe(true);
+            expect(window.MattermostAgentsEmbed?.version).toBe(1);
+            expect(window.MattermostAgentsEmbed?.getAvailableBots()).toEqual([
+                {id: 'bot1', username: 'bot1', displayName: 'bot1', supportsPluginMCP: true},
+            ]);
+            expect(window.MattermostAgentsEmbed?.getDefaultBotId({requirePluginMCP: true})).toBe('bot1');
+            expect(events).toHaveLength(1);
+
+            plugin.uninitialize();
+
+            expect(window.MattermostAgentsEmbed).toBeUndefined();
+            expect(events).toHaveLength(2);
+        } finally {
+            window.removeEventListener('mattermost-ai:embed-changed', listener);
+        }
+    });
+
+    test('warms bots without optional registry APIs, re-publishes frozen snapshot on bots change, and unsubscribes on uninitialize', async () => {
+        const events: Event[] = [];
+        const listener = (event: Event) => events.push(event);
+        window.addEventListener('mattermost-ai:embed-changed', listener);
+
+        try {
+            window.registerPlugin = jest.fn();
+
+            // eslint-disable-next-line global-require
+            const Plugin = require('./index').default;
+            const plugin = new Plugin();
+
+            let currentState: Record<string, unknown> = {
+                entities: {
+                    general: {config: {SiteURL: 'http://localhost:8065'}},
+                    users: {currentUserId: 'me'},
+                    preferences: {myPreferences: {}},
+                    i18n: {locale: 'en'},
+                },
+                'plugins-mattermost-ai': {
+                    bots: null,
+                },
+            };
+            const listeners = new Set<() => void>();
+            const unsubscribeSpy = jest.fn();
+            const store = {
+                getState: () => currentState,
+                dispatch: jest.fn(),
+                subscribe: jest.fn((fn: () => void) => {
+                    listeners.add(fn);
+                    return () => {
+                        unsubscribeSpy();
+                        listeners.delete(fn);
+                    };
+                }),
+            };
+            const notifyStore = () => listeners.forEach((fn) => fn());
+
+            // Registry without optional channel-settings or DM channel view APIs.
+            const registry = makeRegistry(new Map());
+            delete (registry as Record<string, unknown>).registerChannelSettingsTab;
+
+            await plugin.initialize(registry, store as any);
+
+            // Cold initialize always warms bots regardless of optional registry APIs.
+            expect(mockGetAIBots).toHaveBeenCalledTimes(1);
+
+            const initialEmbed = window.MattermostAgentsEmbed;
+            expect(initialEmbed).toBeDefined();
+            expect(Object.isFrozen(initialEmbed)).toBe(true);
+            expect(initialEmbed?.getAvailableBots()).toEqual([]);
+            expect(initialEmbed?.getDefaultBotId()).toBeNull();
+            expect(events).toHaveLength(1);
+
+            // Unrelated store update (same bots reference) does not re-publish.
+            currentState = {...currentState};
+            notifyStore();
+            expect(window.MattermostAgentsEmbed).toBe(initialEmbed);
+            expect(events).toHaveLength(1);
+
+            // Bots arrive in store -> publishes a fresh frozen snapshot and dispatches event.
+            currentState = {
+                ...currentState,
+                'plugins-mattermost-ai': {
+                    bots: [{...makeBot('bot1'), supports_plugin_mcp: true}],
+                },
+            };
+            notifyStore();
+
+            const updatedEmbed = window.MattermostAgentsEmbed;
+            expect(updatedEmbed).toBeDefined();
+            expect(updatedEmbed).not.toBe(initialEmbed);
+            expect(Object.isFrozen(updatedEmbed)).toBe(true);
+            expect(updatedEmbed?.getAvailableBots()).toEqual([
+                {id: 'bot1', username: 'bot1', displayName: 'bot1', supportsPluginMCP: true},
+            ]);
+            expect(updatedEmbed?.getDefaultBotId({requirePluginMCP: true})).toBe('bot1');
+            expect(events).toHaveLength(2);
+
+            // Uninitialize unsubscribes cleanly; later store updates do not re-publish.
+            plugin.uninitialize();
+            expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
+            expect(listeners.size).toBe(0);
+            expect(window.MattermostAgentsEmbed).toBeUndefined();
+            expect(events).toHaveLength(3);
+
+            currentState = {
+                ...currentState,
+                'plugins-mattermost-ai': {
+                    bots: [{...makeBot('bot2'), supports_plugin_mcp: true}],
+                },
+            };
+            notifyStore();
+            expect(window.MattermostAgentsEmbed).toBeUndefined();
+            expect(events).toHaveLength(3);
+        } finally {
+            window.removeEventListener('mattermost-ai:embed-changed', listener);
+        }
+    });
+});
