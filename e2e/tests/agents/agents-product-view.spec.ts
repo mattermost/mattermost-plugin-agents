@@ -685,6 +685,37 @@ test.describe('Agents product view', () => {
 
         // The editor opens as a modal over the chat, with its tabs.
         await expect(page.getByRole('tab', {name: 'Configuration'})).toBeVisible({timeout: 15000});
+
+        // The modal sits below the host menu layer (--z-index-menu, 1100) so host and portaled
+        // menus opened from the Access tab stack above the modal and stay reachable.
+        await page.getByRole('tab', {name: 'Access'}).click();
+        const stacking = await page.evaluate(() => {
+            const overlay = document.querySelector<HTMLElement>('[data-mm-ai-modal-shell]');
+            const modalZ = overlay ? Number(getComputedStyle(overlay).zIndex) : NaN;
+            const hostMenuZ = Number(getComputedStyle(document.documentElement).getPropertyValue('--z-index-menu').trim());
+            return {modalZ, hostMenuZ};
+        });
+        expect(stacking.modalZ).toBeLessThan(stacking.hostMenuZ);
+
+        // Open the portaled user picker (Agent admins) and verify an option is hit-testable and selectable over the modal.
+        const picker = page.getByRole('combobox', {name: 'Search for people or teams'});
+        await picker.click();
+        const listbox = page.getByRole('listbox', {name: 'Search for people or teams'});
+        const firstOption = listbox.getByRole('option').first();
+        await expect(firstOption).toBeVisible({timeout: 10000});
+
+        await expect.poll(async () => {
+            const box = await firstOption.boundingBox();
+            if (!box) {
+                return false;
+            }
+            return page.evaluate(({x, y}) => {
+                const hit = document.elementFromPoint(x, y);
+                return Boolean(hit?.closest('[role="listbox"]'));
+            }, {x: box.x + (box.width / 2), y: box.y + (box.height / 2)});
+        }, {message: 'portaled menu option is hit-testable above the settings modal', timeout: 10000}).toBe(true);
+
+        await firstOption.click();
     });
 
     test('Skills page: create, edit, pin and delete a skill', async ({page}) => {
