@@ -138,7 +138,7 @@ func TestCapabilityMatrix(t *testing.T) {
 		{CapSemanticSearch, LevelEnterprise},
 		{CapMeetings, LevelEnterprise},
 		{CapMCPServiceAccount, LevelEnterprise},
-		{CapSharedPrompts, LevelEnterprise},
+		{CapSharedSkills, LevelEnterprise},
 		{CapDictation, LevelEnterprise},
 		{CapChannelAutoReply, LevelEnterpriseAdvanced},
 		{CapAttributeBasedAccess, LevelEnterpriseAdvanced},

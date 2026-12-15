@@ -34,15 +34,15 @@ async function setupTestPage(page) {
 }
 
 /**
- * Helper: create a custom prompt via the plugin REST API.
- * Returns the created prompt object (with `id`, etc.).
+ * Helper: create a skill via the plugin REST API.
+ * Returns the created skill object (with `id`, etc.).
  */
-async function createPromptViaAPI(
+async function createSkillViaAPI(
     client: any,
     data: { name: string; description: string; template: string; is_shared: boolean },
 ) {
     const baseUrl = mattermost.url();
-    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/custom-prompts`, {
+    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/skills`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${client.getToken()}`,
@@ -51,39 +51,39 @@ async function createPromptViaAPI(
         body: JSON.stringify(data),
     });
     if (!response.ok) {
-        throw new Error(`createPromptViaAPI failed: ${response.status} ${response.statusText}`);
+        throw new Error(`createSkillViaAPI failed: ${response.status} ${response.statusText}`);
     }
     return response.json();
 }
 
 /**
- * Helper: delete a custom prompt via the plugin REST API.
+ * Helper: delete a skill via the plugin REST API.
  */
-async function deletePromptViaAPI(client: any, promptId: string) {
+async function deleteSkillViaAPI(client: any, skillId: string) {
     const baseUrl = mattermost.url();
-    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/custom-prompts/${promptId}`, {
+    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/skills/${skillId}`, {
         method: 'DELETE',
         headers: {
             Authorization: `Bearer ${client.getToken()}`,
         },
     });
     if (!response.ok) {
-        throw new Error(`deletePromptViaAPI failed: ${response.status} ${response.statusText}`);
+        throw new Error(`deleteSkillViaAPI failed: ${response.status} ${response.statusText}`);
     }
 }
 
 /**
- * Helper: pin or unpin a prompt via the plugin REST API.
+ * Helper: pin or unpin a skill via the plugin REST API.
  */
-async function setPinViaAPI(client: any, promptId: string, pinned: boolean) {
+async function setPinViaAPI(client: any, skillId: string, pinned: boolean) {
     const baseUrl = mattermost.url();
-    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/custom-prompts/pins`, {
+    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/skills/pins`, {
         method: 'PUT',
         headers: {
             Authorization: `Bearer ${client.getToken()}`,
             'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ prompt_id: promptId, pinned }),
+        body: JSON.stringify({ skill_id: skillId, pinned }),
     });
     if (!response.ok) {
         throw new Error(`setPinViaAPI failed: ${response.status} ${response.statusText}`);
@@ -91,28 +91,28 @@ async function setPinViaAPI(client: any, promptId: string, pinned: boolean) {
 }
 
 /**
- * Helper: list all custom prompts via the plugin REST API.
+ * Helper: list all skills via the plugin REST API.
  */
-async function listPromptsViaAPI(client: any) {
+async function listSkillsViaAPI(client: any) {
     const baseUrl = mattermost.url();
-    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/custom-prompts`, {
+    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/skills`, {
         method: 'GET',
         headers: {
             Authorization: `Bearer ${client.getToken()}`,
         },
     });
     if (!response.ok) {
-        throw new Error(`listPromptsViaAPI failed: ${response.status} ${response.statusText}`);
+        throw new Error(`listSkillsViaAPI failed: ${response.status} ${response.statusText}`);
     }
     return response.json();
 }
 
 /**
- * Helper: get pinned prompt IDs via the plugin REST API.
+ * Helper: get pinned skill IDs via the plugin REST API.
  */
 async function getPinsViaAPI(client: any): Promise<string[]> {
     const baseUrl = mattermost.url();
-    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/custom-prompts/pins`, {
+    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/skills/pins`, {
         method: 'GET',
         headers: {
             Authorization: `Bearer ${client.getToken()}`,
@@ -125,16 +125,16 @@ async function getPinsViaAPI(client: any): Promise<string[]> {
 }
 
 /**
- * Helper: render a custom prompt via the plugin REST API.
+ * Helper: render a skill via the plugin REST API.
  */
-async function renderPromptViaAPI(
+async function renderSkillViaAPI(
     client: any,
-    promptId: string,
+    skillId: string,
     channelId = '',
     botId = '',
 ) {
     const baseUrl = mattermost.url();
-    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/custom-prompts/${promptId}/render`, {
+    const response = await fetch(`${baseUrl}/plugins/mattermost-ai/skills/${skillId}/render`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${client.getToken()}`,
@@ -143,31 +143,31 @@ async function renderPromptViaAPI(
         body: JSON.stringify({ channel_id: channelId, bot_id: botId }),
     });
     if (!response.ok) {
-        throw new Error(`renderPromptViaAPI failed: ${response.status} ${response.statusText}`);
+        throw new Error(`renderSkillViaAPI failed: ${response.status} ${response.statusText}`);
     }
     return response.json();
 }
 
 /**
- * Helper: open the Custom Prompts management modal directly. The real
+ * Helper: open the Skills management modal directly. The real
  * formatting-bar menu path is covered by the submenu tests below.
  */
-async function openCustomPromptsModal(page) {
+async function openSkillsModal(page) {
     await page.evaluate(() => {
         const store = (window as any).store || (window as any).__store;
         if (!store?.dispatch) {
             throw new Error('Mattermost Redux store is unavailable');
         }
-        store.dispatch({ type: 'SHOW_CUSTOM_PROMPTS_MODAL', show: true });
+        store.dispatch({ type: 'SHOW_SKILLS_MODAL', show: true });
     });
     await expect(page.getByRole('dialog', {name: 'Skills'})).toBeVisible({ timeout: 10000 });
 }
 
 // ---------------------------------------------------------------------------
-// 1. Custom Prompts Management Modal
+// 1. Skills Management Modal
 // ---------------------------------------------------------------------------
-test.describe('Custom Prompts Management Modal', () => {
-    let createdPromptIds: string[] = [];
+test.describe('Skills Management Modal', () => {
+    let createdSkillIds: string[] = [];
     let userClient: any;
 
     test.beforeAll(async () => {
@@ -175,9 +175,9 @@ test.describe('Custom Prompts Management Modal', () => {
     });
 
     test.afterAll(async () => {
-        for (const id of createdPromptIds) {
+        for (const id of createdSkillIds) {
             try {
-                await deletePromptViaAPI(userClient, id);
+                await deleteSkillViaAPI(userClient, id);
             } catch {
                 // best-effort cleanup
             }
@@ -186,7 +186,7 @@ test.describe('Custom Prompts Management Modal', () => {
 
     test('modal displays title, tabs, search, and create button', async ({ page }) => {
         await setupTestPage(page);
-        await openCustomPromptsModal(page);
+        await openSkillsModal(page);
 
         // Verify modal structure
         await expect(page.getByRole('dialog', {name: 'Skills'})).toBeVisible();
@@ -196,188 +196,188 @@ test.describe('Custom Prompts Management Modal', () => {
         await expect(page.getByRole('button', { name: 'Create new' })).toBeVisible();
     });
 
-    test('can create a new prompt through the modal form', async ({ page }) => {
+    test('can create a new skill through the modal form', async ({ page }) => {
         await setupTestPage(page);
-        await openCustomPromptsModal(page);
+        await openSkillsModal(page);
 
         // Click "Create new" to show the form
         await page.getByRole('button', { name: 'Create new' }).click();
         await expect(page.getByText('New Skill')).toBeVisible();
 
         // Fill the form (default visibility is Private, which is fine for this test)
-        await page.getByPlaceholder('Enter a title for your skill').fill('Modal Test Prompt');
+        await page.getByPlaceholder('Enter a title for your skill').fill('Modal Test Skill');
         await page.getByPlaceholder('Enter a brief description').fill('Created via modal');
         await page.getByPlaceholder('Enter the skill instructions').fill('Hello from modal test');
 
         // Save (use exact match to avoid matching "Saved messages" button in header)
         await page.getByRole('button', { name: 'Save', exact: true }).click();
 
-        // The form should collapse and the prompt should appear in the list
-        await expect(page.getByText('Modal Test Prompt')).toBeVisible({ timeout: 10000 });
+        // The form should collapse and the skill should appear in the list
+        await expect(page.getByText('Modal Test Skill')).toBeVisible({ timeout: 10000 });
 
-        // Record the created prompt for cleanup
-        const prompts = await listPromptsViaAPI(userClient);
-        const created = prompts.find((p: any) => p.name === 'Modal Test Prompt');
+        // Record the created skill for cleanup
+        const skills = await listSkillsViaAPI(userClient);
+        const created = skills.find((s: any) => s.name === 'Modal Test Skill');
         if (created) {
-            createdPromptIds.push(created.id);
+            createdSkillIds.push(created.id);
         }
     });
 
-    test('can edit an existing prompt and verify persistence', async ({ page }) => {
-        // Seed a prompt via API
-        const prompt = await createPromptViaAPI(userClient, {
-            name: 'Editable Prompt',
+    test('can edit an existing skill and verify persistence', async ({ page }) => {
+        // Seed a skill via API
+        const skill = await createSkillViaAPI(userClient, {
+            name: 'Editable Skill',
             description: 'Before edit',
             template: 'Before template',
             is_shared: true,
         });
-        createdPromptIds.push(prompt.id);
+        createdSkillIds.push(skill.id);
 
         await setupTestPage(page);
-        await openCustomPromptsModal(page);
+        await openSkillsModal(page);
 
-        // Open the prompt in the edit view (same shell as New Prompt)
-        await page.getByText('Editable Prompt').click();
+        // Open the skill in the edit view (same shell as New Skill)
+        await page.getByText('Editable Skill').click();
 
         // The form should show pre-filled values
         const titleInput = page.getByPlaceholder('Enter a title for your skill');
-        await expect(titleInput).toHaveValue('Editable Prompt');
+        await expect(titleInput).toHaveValue('Editable Skill');
 
         // Edit the title
-        await titleInput.fill('Edited Prompt Title');
+        await titleInput.fill('Edited Skill Title');
         await page.getByRole('button', { name: 'Save', exact: true }).click();
 
         // The updated name should appear in the list
-        await expect(page.getByText('Edited Prompt Title')).toBeVisible({ timeout: 10000 });
-        await expect(page.getByText('Editable Prompt')).not.toBeVisible();
+        await expect(page.getByText('Edited Skill Title')).toBeVisible({ timeout: 10000 });
+        await expect(page.getByText('Editable Skill')).not.toBeVisible();
 
         // Verify persistence: close and reopen the modal
         // Dispatch close action to dismiss the modal
         await page.evaluate(() => {
             const store = (window as any).store || (window as any).__store;
             if (store?.dispatch) {
-                store.dispatch({type: 'SHOW_CUSTOM_PROMPTS_MODAL', show: false});
+                store.dispatch({type: 'SHOW_SKILLS_MODAL', show: false});
             }
         });
         await expect(page.getByRole('dialog', {name: 'Skills'})).toBeHidden({ timeout: 10000 });
 
         // Reopen
-        await openCustomPromptsModal(page);
-        await expect(page.getByText('Edited Prompt Title')).toBeVisible({ timeout: 10000 });
+        await openSkillsModal(page);
+        await expect(page.getByText('Edited Skill Title')).toBeVisible({ timeout: 10000 });
     });
 
-    test('can search for prompts by name', async ({ page }) => {
-        // Seed two prompts with distinct names
-        const promptA = await createPromptViaAPI(userClient, {
-            name: 'Alpha Search Prompt',
+    test('can search for skills by name', async ({ page }) => {
+        // Seed two skills with distinct names
+        const skillA = await createSkillViaAPI(userClient, {
+            name: 'Alpha Search Skill',
             description: 'First',
             template: 'template alpha',
             is_shared: true,
         });
-        createdPromptIds.push(promptA.id);
+        createdSkillIds.push(skillA.id);
 
-        const promptB = await createPromptViaAPI(userClient, {
-            name: 'Beta Search Prompt',
+        const skillB = await createSkillViaAPI(userClient, {
+            name: 'Beta Search Skill',
             description: 'Second',
             template: 'template beta',
             is_shared: true,
         });
-        createdPromptIds.push(promptB.id);
+        createdSkillIds.push(skillB.id);
 
         await setupTestPage(page);
-        await openCustomPromptsModal(page);
+        await openSkillsModal(page);
 
         // Both should initially be visible
-        await expect(page.getByText('Alpha Search Prompt')).toBeVisible();
-        await expect(page.getByText('Beta Search Prompt')).toBeVisible();
+        await expect(page.getByText('Alpha Search Skill')).toBeVisible();
+        await expect(page.getByText('Beta Search Skill')).toBeVisible();
 
         // Search for Alpha only
         await page.getByPlaceholder('Search skills').fill('Alpha');
-        await expect(page.getByText('Alpha Search Prompt')).toBeVisible();
-        await expect(page.getByText('Beta Search Prompt')).not.toBeVisible();
+        await expect(page.getByText('Alpha Search Skill')).toBeVisible();
+        await expect(page.getByText('Beta Search Skill')).not.toBeVisible();
 
         // Clear search to restore both
         await page.getByPlaceholder('Search skills').fill('');
-        await expect(page.getByText('Beta Search Prompt')).toBeVisible();
+        await expect(page.getByText('Beta Search Skill')).toBeVisible();
     });
 
-    test('can switch between All Prompts and Your Prompts tabs', async ({ page }) => {
-        // Seed a prompt by regularuser
-        const myPrompt = await createPromptViaAPI(userClient, {
-            name: 'My Own Prompt',
+    test('can switch between All Skills and Your Skills tabs', async ({ page }) => {
+        // Seed a skill by regularuser
+        const mySkill = await createSkillViaAPI(userClient, {
+            name: 'My Own Skill',
             description: 'Created by regularuser',
             template: 'my template',
             is_shared: true,
         });
-        createdPromptIds.push(myPrompt.id);
+        createdSkillIds.push(mySkill.id);
 
-        // Seed a prompt by admin (a different user)
+        // Seed a skill by admin (a different user)
         const adminClient = await mattermost.getAdminClient();
-        const adminPrompt = await createPromptViaAPI(adminClient, {
-            name: 'Admin Created Prompt',
+        const adminSkill = await createSkillViaAPI(adminClient, {
+            name: 'Admin Created Skill',
             description: 'Created by admin',
             template: 'admin template',
             is_shared: true,
         });
 
         await setupTestPage(page);
-        await openCustomPromptsModal(page);
+        await openSkillsModal(page);
 
-        // All Prompts tab: both should be visible
-        await expect(page.getByText('My Own Prompt')).toBeVisible();
-        await expect(page.getByText('Admin Created Prompt')).toBeVisible();
+        // All Skills tab: both should be visible
+        await expect(page.getByText('My Own Skill')).toBeVisible();
+        await expect(page.getByText('Admin Created Skill')).toBeVisible();
 
-        // Switch to Your Prompts tab
+        // Switch to Your Skills tab
         await page.getByText('Your Skills').click();
 
-        // Only the current user's prompt should appear
-        await expect(page.getByText('My Own Prompt')).toBeVisible();
-        await expect(page.getByText('Admin Created Prompt')).not.toBeVisible();
+        // Only the current user's skill should appear
+        await expect(page.getByText('My Own Skill')).toBeVisible();
+        await expect(page.getByText('Admin Created Skill')).not.toBeVisible();
 
-        // Switch back to All Prompts
+        // Switch back to All Skills
         await page.getByText('All Skills').click();
-        await expect(page.getByText('Admin Created Prompt')).toBeVisible();
+        await expect(page.getByText('Admin Created Skill')).toBeVisible();
 
-        // Clean up admin prompt
+        // Clean up admin skill
         try {
-            await deletePromptViaAPI(adminClient, adminPrompt.id);
+            await deleteSkillViaAPI(adminClient, adminSkill.id);
         } catch {
             // best-effort
         }
     });
 
-    test('can pin and unpin a prompt via the API and verify state in modal', async ({ page }) => {
-        const prompt = await createPromptViaAPI(userClient, {
-            name: 'Pinnable Prompt',
+    test('can pin and unpin a skill via the API and verify state in modal', async ({ page }) => {
+        const skill = await createSkillViaAPI(userClient, {
+            name: 'Pinnable Skill',
             description: 'For pin test',
             template: 'pin template',
             is_shared: true,
         });
-        createdPromptIds.push(prompt.id);
+        createdSkillIds.push(skill.id);
 
         // Pin via API
-        await setPinViaAPI(userClient, prompt.id, true);
+        await setPinViaAPI(userClient, skill.id, true);
 
         // Verify pinned via API
         const pins = await getPinsViaAPI(userClient);
-        expect(pins).toContain(prompt.id);
+        expect(pins).toContain(skill.id);
 
-        // Open modal and verify the prompt is visible (pinned state reflected)
+        // Open modal and verify the skill is visible (pinned state reflected)
         await setupTestPage(page);
-        await openCustomPromptsModal(page);
-        await expect(page.getByText('Pinnable Prompt')).toBeVisible();
+        await openSkillsModal(page);
+        await expect(page.getByText('Pinnable Skill')).toBeVisible();
 
         // Unpin via API
-        await setPinViaAPI(userClient, prompt.id, false);
+        await setPinViaAPI(userClient, skill.id, false);
 
         // Verify unpinned via API
         const pinsAfter = await getPinsViaAPI(userClient);
-        expect(pinsAfter).not.toContain(prompt.id);
+        expect(pinsAfter).not.toContain(skill.id);
     });
 
     test('empty state shows "No skills found" message', async ({ page }) => {
         await setupTestPage(page);
-        await openCustomPromptsModal(page);
+        await openSkillsModal(page);
 
         // Search for something that doesn't exist
         await page.getByPlaceholder('Search skills').fill('xyznonexistent99999');
@@ -386,34 +386,34 @@ test.describe('Custom Prompts Management Modal', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. Custom Prompts in AI Actions Submenu (formatting bar)
+// 2. Skills in AI Actions Submenu (formatting bar)
 // ---------------------------------------------------------------------------
-test.describe('Custom Prompts in AI Actions Submenu', () => {
+test.describe('Skills in AI Actions Submenu', () => {
     let userClient: any;
-    let createdPromptIds: string[] = [];
+    let createdSkillIds: string[] = [];
 
     test.beforeAll(async () => {
         userClient = await mattermost.getClient(username, password);
     });
 
     test.afterAll(async () => {
-        for (const id of createdPromptIds) {
+        for (const id of createdSkillIds) {
             try {
-                await deletePromptViaAPI(userClient, id);
+                await deleteSkillViaAPI(userClient, id);
             } catch {
                 // best-effort cleanup
             }
         }
     });
 
-    test('prompts appear in the AI actions submenu and insert text on click', async ({ page }) => {
-        const prompt = await createPromptViaAPI(userClient, {
-            name: 'Formatting Bar Prompt',
+    test('skills appear in the AI actions submenu and insert text on click', async ({ page }) => {
+        const skill = await createSkillViaAPI(userClient, {
+            name: 'Formatting Bar Skill',
             description: 'Appears in AI actions',
             template: 'Inserted via formatting bar',
             is_shared: true,
         });
-        createdPromptIds.push(prompt.id);
+        createdSkillIds.push(skill.id);
 
         await setupTestPage(page);
 
@@ -431,13 +431,13 @@ test.describe('Custom Prompts in AI Actions Submenu', () => {
         await aiButton.click();
         await page.getByText('Skills', {exact: true}).hover();
 
-        await expect(page.getByText('Formatting Bar Prompt')).toBeVisible({ timeout: 10000 });
-        await page.getByText('Formatting Bar Prompt').click();
+        await expect(page.getByText('Formatting Bar Skill')).toBeVisible({ timeout: 10000 });
+        await page.getByText('Formatting Bar Skill').click();
 
         await expect(postTextbox).toHaveValue(/Inserted via formatting bar/, { timeout: 10000 });
     });
 
-    test('"Manage prompts" in the submenu opens the management modal', async ({ page }) => {
+    test('"Manage skills" in the submenu opens the management modal', async ({ page }) => {
         await setupTestPage(page);
 
         const postTextbox = page.getByTestId('post_textbox');
@@ -461,23 +461,23 @@ test.describe('Custom Prompts in AI Actions Submenu', () => {
 // ---------------------------------------------------------------------------
 // 3. Pinned skills are offered as buttons in the RHS empty state
 // ---------------------------------------------------------------------------
-test.describe('Pinned prompts in the RHS empty state', () => {
+test.describe('Pinned skills in the RHS empty state', () => {
     let userClient: any;
-    let createdPromptIds: string[] = [];
+    let createdSkillIds: string[] = [];
 
     test.beforeAll(async () => {
         userClient = await mattermost.getClient(username, password);
     });
 
     test.afterAll(async () => {
-        for (const id of createdPromptIds) {
+        for (const id of createdSkillIds) {
             try {
                 await setPinViaAPI(userClient, id, false);
             } catch {
                 // best-effort
             }
             try {
-                await deletePromptViaAPI(userClient, id);
+                await deleteSkillViaAPI(userClient, id);
             } catch {
                 // best-effort
             }
@@ -485,22 +485,22 @@ test.describe('Pinned prompts in the RHS empty state', () => {
     });
 
     test('a pinned skill is a button in the RHS new chat and runs when clicked; an unpinned one is not offered', async ({ page }) => {
-        const pinned = await createPromptViaAPI(userClient, {
+        const pinned = await createSkillViaAPI(userClient, {
             name: 'RHS Pinned Skill',
             description: 'Pinned, so the new chat offers it',
             template: 'Pinned skill template content',
             is_shared: true,
         });
-        createdPromptIds.push(pinned.id);
+        createdSkillIds.push(pinned.id);
         await setPinViaAPI(userClient, pinned.id, true);
 
-        const unpinned = await createPromptViaAPI(userClient, {
-            name: 'RHS Unpinned Prompt',
+        const unpinned = await createSkillViaAPI(userClient, {
+            name: 'RHS Unpinned Skill',
             description: 'Not pinned, so the new chat does not offer it',
             template: 'Unpinned template content',
             is_shared: true,
         });
-        createdPromptIds.push(unpinned.id);
+        createdSkillIds.push(unpinned.id);
 
         const { aiPlugin } = await setupTestPage(page);
         await aiPlugin.openRHS();
@@ -509,9 +509,9 @@ test.describe('Pinned prompts in the RHS empty state', () => {
         const rhs = aiPlugin.getRhsContainer();
         const pinnedSkill = rhs.getByRole('button', { name: 'RHS Pinned Skill' });
         await expect(pinnedSkill).toBeVisible({ timeout: 30000 });
-        await expect(rhs.getByRole('button', { name: 'RHS Unpinned Prompt' })).toHaveCount(0);
+        await expect(rhs.getByRole('button', { name: 'RHS Unpinned Skill' })).toHaveCount(0);
 
-        // Clicking it posts the rendered prompt as the chat's first message.
+        // Clicking it posts the rendered skill as the chat's first message.
         await openAIMock.addCompletionMock(responseTest);
         await pinnedSkill.click();
         await expect(rhs.getByTestId('post-message-text').getByText('Pinned skill template content')).toBeVisible({ timeout: 30000 });
@@ -519,12 +519,12 @@ test.describe('Pinned prompts in the RHS empty state', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. Prompt Visibility (Public / Private)
+// 4. Skill Visibility (Public / Private)
 // ---------------------------------------------------------------------------
-test.describe('Prompt Visibility', () => {
+test.describe('Skill Visibility', () => {
     let regularClient: any;
     let secondClient: any;
-    let createdPromptIds: string[] = [];
+    let createdSkillIds: string[] = [];
 
     test.beforeAll(async () => {
         regularClient = await mattermost.getClient(username, password);
@@ -532,71 +532,71 @@ test.describe('Prompt Visibility', () => {
     });
 
     test.afterAll(async () => {
-        for (const id of createdPromptIds) {
+        for (const id of createdSkillIds) {
             try {
-                await deletePromptViaAPI(regularClient, id);
+                await deleteSkillViaAPI(regularClient, id);
             } catch {
                 // best-effort
             }
         }
     });
 
-    test('private prompt is only visible to its creator', async () => {
-        const prompt = await createPromptViaAPI(regularClient, {
+    test('private skill is only visible to its creator', async () => {
+        const skill = await createSkillViaAPI(regularClient, {
             name: 'Private Vis Test',
             description: 'Only for me',
             template: 'secret',
             is_shared: false,
         });
-        createdPromptIds.push(prompt.id);
+        createdSkillIds.push(skill.id);
 
         // Creator should see it via API
-        const regularPrompts = await listPromptsViaAPI(regularClient);
-        expect(regularPrompts.find((p: any) => p.id === prompt.id)).toBeTruthy();
+        const regularSkills = await listSkillsViaAPI(regularClient);
+        expect(regularSkills.find((s: any) => s.id === skill.id)).toBeTruthy();
 
         // Second user should NOT see it via API
-        const secondPrompts = await listPromptsViaAPI(secondClient);
-        expect(secondPrompts.find((p: any) => p.id === prompt.id)).toBeUndefined();
+        const secondSkills = await listSkillsViaAPI(secondClient);
+        expect(secondSkills.find((s: any) => s.id === skill.id)).toBeUndefined();
     });
 
-    test('public prompt is visible to other users', async () => {
-        const prompt = await createPromptViaAPI(regularClient, {
+    test('public skill is visible to other users', async () => {
+        const skill = await createSkillViaAPI(regularClient, {
             name: 'Public Vis Test',
             description: 'For everyone',
             template: 'public template',
             is_shared: true,
         });
-        createdPromptIds.push(prompt.id);
+        createdSkillIds.push(skill.id);
 
         // Creator should see it
-        const regularPrompts = await listPromptsViaAPI(regularClient);
-        expect(regularPrompts.find((p: any) => p.id === prompt.id)).toBeTruthy();
+        const regularSkills = await listSkillsViaAPI(regularClient);
+        expect(regularSkills.find((s: any) => s.id === skill.id)).toBeTruthy();
 
         // Second user should also see it
-        const secondPrompts = await listPromptsViaAPI(secondClient);
-        expect(secondPrompts.find((p: any) => p.id === prompt.id)).toBeTruthy();
+        const secondSkills = await listSkillsViaAPI(secondClient);
+        expect(secondSkills.find((s: any) => s.id === skill.id)).toBeTruthy();
     });
 
-    test('another user cannot delete someone else\'s prompt', async () => {
-        const prompt = await createPromptViaAPI(regularClient, {
-            name: 'Auth Test Prompt',
+    test('another user cannot delete someone else\'s skill', async () => {
+        const skill = await createSkillViaAPI(regularClient, {
+            name: 'Auth Test Skill',
             description: 'Owned by regularuser',
             template: 'auth template',
             is_shared: true,
         });
-        createdPromptIds.push(prompt.id);
+        createdSkillIds.push(skill.id);
 
         // Second user tries to delete it -- should fail
         const baseUrl = mattermost.url();
-        const response = await fetch(`${baseUrl}/plugins/mattermost-ai/custom-prompts/${prompt.id}`, {
+        const response = await fetch(`${baseUrl}/plugins/mattermost-ai/skills/${skill.id}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${secondClient.getToken()}` },
         });
         expect(response.ok).toBe(false);
 
-        // Verify prompt still exists
-        const prompts = await listPromptsViaAPI(regularClient);
-        expect(prompts.find((p: any) => p.id === prompt.id)).toBeTruthy();
+        // Verify skill still exists
+        const skills = await listSkillsViaAPI(regularClient);
+        expect(skills.find((s: any) => s.id === skill.id)).toBeTruthy();
     });
 });
 
@@ -605,39 +605,39 @@ test.describe('Prompt Visibility', () => {
 // ---------------------------------------------------------------------------
 test.describe('Context Variables', () => {
     let userClient: any;
-    let createdPromptIds: string[] = [];
+    let createdSkillIds: string[] = [];
 
     test.beforeAll(async () => {
         userClient = await mattermost.getClient(username, password);
     });
 
     test.afterAll(async () => {
-        for (const id of createdPromptIds) {
+        for (const id of createdSkillIds) {
             try {
                 await setPinViaAPI(userClient, id, false).catch(() => {});
-                await deletePromptViaAPI(userClient, id);
+                await deleteSkillViaAPI(userClient, id);
             } catch {
                 // best-effort
             }
         }
     });
 
-    test('a custom prompt with a context variable is rendered when picked from the RHS composer\'s AI actions', async ({ page }) => {
-        const prompt = await createPromptViaAPI(userClient, {
+    test('a skill with a context variable is rendered when picked from the RHS composer\'s AI actions', async ({ page }) => {
+        const skill = await createSkillViaAPI(userClient, {
             name: 'Context Pill',
             description: 'Renders username',
             template: 'Greetings {{.Username}}!',
             is_shared: false,
         });
-        createdPromptIds.push(prompt.id);
+        createdSkillIds.push(skill.id);
 
-        // Left unpinned: a pinned prompt is also a button in the new chat, and the prompt
+        // Left unpinned: a pinned skill is also a button in the new chat, and the skill
         // name must match only the AI actions menu item here.
         const { aiPlugin } = await setupTestPage(page);
         await aiPlugin.openRHS();
         await expect(aiPlugin.rhsPostTextarea).toBeEnabled({ timeout: 30000 });
 
-        // The prompts are the host composer's AI action (registerAIActionMenuItemComponent). The
+        // Skills are registered as the host composer's AI action (registerAIActionMenuItemComponent). The
         // AI actions button is only present when the server includes the pluggable AI actions menu.
         const aiButton = aiPlugin.getRhsContainer().locator('#aiActionsMenu');
         if (!await aiButton.isVisible({ timeout: 5000 }).catch(() => false)) {

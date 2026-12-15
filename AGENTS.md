@@ -41,7 +41,7 @@ Most Go packages live at the **repo root**, not under `server/`.
 - `mcp/`, `mcpserver/`, `mmtools/` — MCP client; embedded/HTTP/stdio MCP servers; built-in non-MCP tools (e.g. `create_file`).
 - `format/` — formatting of Mattermost entities for LLM consumption (see Conventions).
 - `accesscontrol/`, `audit/`, `telemetry/` — ABAC checks, server audit logging, and OpenTelemetry tracing.
-- Other top-level feature packages: `bots/`, `channels/`, `threads/`, `meetings/`, `search/`, `embeddings/`, `streaming/`, `toolrunner/`, `websearch/`, `autoreply/`, `skills/`, `customprompts/`, `prompts/`, `files/`.
+- Other top-level feature packages: `bots/`, `channels/`, `threads/`, `meetings/`, `search/`, `embeddings/`, `streaming/`, `toolrunner/`, `websearch/`, `autoreply/`, `skills/`, `prompts/`, `files/`.
 - `webapp/` — React/TypeScript UI bundle (`webapp/src/`).
 - `e2e/` — Playwright + Testcontainers end-to-end tests.
 - `evals/`, `cmd/evalviewer/` — prompt evaluation harness and TUI.
@@ -100,7 +100,7 @@ Every state-changing operation must emit a server audit record:
 
 ## Gotchas
 
-- `postgres/pgvector_test.go` boots its own pgvector container via `testcontainers-go` (`pgvector/pgvector:pg17`); set `PGVECTOR_TEST_DSN` to reuse an existing instance. Packages like `customprompts/`, `autoreply/`, and `api/` accept `PG_ROOT_DSN` for an external Postgres instance.
+- `postgres/pgvector_test.go` boots its own pgvector container via `testcontainers-go` (`pgvector/pgvector:pg17`); set `PGVECTOR_TEST_DSN` to reuse an existing instance. Packages like `skills/`, `autoreply/`, and `api/` accept `PG_ROOT_DSN` for an external Postgres instance.
 - Plugin config is migrated to the plugin DB on activation. For automation, read/write `GET`/`PUT /plugins/mattermost-ai/admin/config` rather than patching the Mattermost server config.
 - A fresh checkout or new `git worktree` does not compile: run `make apply` first to generate `server/manifest.go` (`undefined: manifest` errors otherwise).
 - The repo has four Go modules: root, `loadtest/controller/`, `cmd/evalviewer/`, and `build/releasenotes/`. `make check` (`NESTED_GO_MODULES`) tests/lints/checks `loadtest/controller/` and `build/releasenotes/`; run `cmd/evalviewer/` checks separately (`(cd cmd/evalviewer && go test ./...)`). Run Go version bumps, `go mod tidy`, and `go fix` across all four.

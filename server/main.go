@@ -21,7 +21,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -622,9 +621,9 @@ func (p *Plugin) OnActivate() error {
 		p.licenseChangeListeners = append(p.licenseChangeListeners, handlers.RequestRebuild)
 	}
 
-	customPromptsStore := customprompts.NewStore(dbClient)
-	contextBuilder.SetSkillProvider(skills.NewProvider(customPromptsStore, prompts, func() bool {
-		return licenseChecker.Allows(enterprise.CapSharedPrompts)
+	skillsStore := skills.NewStore(dbClient)
+	contextBuilder.SetSkillProvider(skills.NewProvider(skillsStore, prompts, func() bool {
+		return licenseChecker.Allows(enterprise.CapSharedSkills)
 	}))
 
 	apiService := api.New(
@@ -655,7 +654,7 @@ func (p *Plugin) OnActivate() error {
 		p,
 		p.store,
 		getSearchInitError,
-		customPromptsStore,
+		skillsStore,
 		autoreplyService,
 		accessChecker,
 	)

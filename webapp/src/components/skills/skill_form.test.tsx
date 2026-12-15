@@ -5,9 +5,9 @@ import React from 'react';
 import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {IntlProvider} from 'react-intl';
 
-import {CustomPrompt} from '@/types';
+import {Skill} from '@/types';
 
-import CustomPromptForm from './custom_prompt_form';
+import SkillForm from './skill_form';
 
 jest.mock('react-intl', () => {
     const actual = jest.requireActual('react-intl');
@@ -34,10 +34,10 @@ jest.mock('./context_variables_dropdown', () => ({
     default: () => null,
 }));
 
-const prompt: CustomPrompt = {
-    id: 'p1',
+const skill: Skill = {
+    id: 's1',
     creator_id: 'u1',
-    name: 'My prompt',
+    name: 'My skill',
     description: '',
     template: 'Do the thing',
     is_shared: false,
@@ -46,11 +46,11 @@ const prompt: CustomPrompt = {
     deleted_at: 0,
 };
 
-function renderForm(overrides: Partial<CustomPrompt> = {}) {
+function renderForm(overrides: Partial<Skill> = {}) {
     render(
         <IntlProvider locale='en'>
-            <CustomPromptForm
-                prompt={{...prompt, ...overrides}}
+            <SkillForm
+                skill={{...skill, ...overrides}}
                 onSave={jest.fn()}
                 onDiscard={jest.fn()}
             />
@@ -58,7 +58,7 @@ function renderForm(overrides: Partial<CustomPrompt> = {}) {
     );
 }
 
-describe('CustomPromptForm shared prompts license gating', () => {
+describe('SkillForm shared skills license gating', () => {
     const {useIsLicensedFor} = jest.requireMock('@/license') as {useIsLicensedFor: jest.Mock};
 
     beforeEach(() => {
@@ -71,14 +71,14 @@ describe('CustomPromptForm shared prompts license gating', () => {
         expect(screen.getByText('Private')).not.toBeNull();
     });
 
-    test('hides Public below Enterprise for a private prompt', () => {
+    test('hides Public below Enterprise for a private skill', () => {
         useIsLicensedFor.mockReturnValue(false);
         renderForm({is_shared: false});
         expect(screen.queryByText('Public')).toBeNull();
         expect(screen.getByText('Private')).not.toBeNull();
     });
 
-    test('keeps Public visible for an already shared prompt so it can be turned off', () => {
+    test('keeps Public visible for an already shared skill so it can be turned off', () => {
         useIsLicensedFor.mockReturnValue(false);
         renderForm({is_shared: true});
 
@@ -91,12 +91,12 @@ describe('CustomPromptForm shared prompts license gating', () => {
     });
 });
 
-describe('CustomPromptForm validation', () => {
+describe('SkillForm validation', () => {
     test('blocks saving and reports both required fields when empty', () => {
         const onSave = jest.fn();
         render(
             <IntlProvider locale='en'>
-                <CustomPromptForm
+                <SkillForm
                     onSave={onSave}
                     onDiscard={jest.fn()}
                 />
@@ -117,7 +117,7 @@ describe('CustomPromptForm validation', () => {
         const onSave = jest.fn();
         render(
             <IntlProvider locale='en'>
-                <CustomPromptForm
+                <SkillForm
                     onSave={onSave}
                     onDiscard={jest.fn()}
                 />
