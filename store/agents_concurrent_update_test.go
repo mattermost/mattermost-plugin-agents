@@ -36,7 +36,7 @@ func TestAgentUpdateRejectsStaleSnapshot(t *testing.T) {
 
 	stale.CustomInstructions = "written from a stale copy"
 	err = s.UpdateAgent(stale, AgentVersionMeta{ActorID: "delegate-1", Source: AgentVersionSourceUpdate})
-	assert.ErrorIs(t, err, ErrAgentConflict, "an update based on a superseded UpdateAt must be rejected")
+	assert.ErrorIs(t, err, ErrAgentStaleUpdate, "an update based on a superseded UpdateAt must be rejected")
 
 	fetched, err := s.GetAgent(agent.ID)
 	require.NoError(t, err)

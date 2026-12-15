@@ -86,7 +86,7 @@ func (s *conflictingAgentStore) GetAgent(id string) (*llm.BotConfig, error) {
 }
 
 func (s *conflictingAgentStore) UpdateAgent(*llm.BotConfig, store.AgentVersionMeta) error {
-	return store.ErrAgentConflict
+	return store.ErrAgentStaleUpdate
 }
 
 func setupConcurrentAgentUpdateEnv(t *testing.T) *TestEnvironment {

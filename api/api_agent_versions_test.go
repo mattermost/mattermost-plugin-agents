@@ -12,6 +12,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -458,8 +459,8 @@ func TestRequestFieldsFromConfigRoundTrip(t *testing.T) {
 	}
 
 	var cfg llm.BotConfig
-	want.applyTo(&cfg)
-	assert.Equal(t, want, requestFieldsFromConfig(&cfg), "every request-controlled field must survive a restore")
+	want.ApplyTo(&cfg)
+	assert.Equal(t, want, agents.FieldsFromConfig(&cfg), "every request-controlled field must survive a restore")
 }
 
 // seedAgentWithVersions stores an agent owned by testUserID and saves edits

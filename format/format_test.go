@@ -930,3 +930,236 @@ func TestWriteDraft(t *testing.T) {
 	assert.Contains(t, out, "Last updated: 2023-11-14T22:13:20Z")
 	assert.Contains(t, out, "Message: draft hello")
 }
+
+func TestWritePostPriority(t *testing.T) {
+	urgent := "urgent"
+	important := "important"
+	empty := ""
+	yes := true
+	no := false
+
+	tests := []struct {
+		name     string
+		priority *model.PostPriority
+		want     string
+		absent   bool
+	}{
+		{
+			name:     "urgent with ack and persistent notifications",
+			priority: &model.PostPriority{Priority: &urgent, RequestedAck: &yes, PersistentNotifications: &yes},
+			want:     "Priority: urgent (acknowledgement requested, persistent notifications)\n",
+		},
+		{
+			name:     "important label only",
+			priority: &model.PostPriority{Priority: &important},
+			want:     "Priority: important\n",
+		},
+		{
+			name:     "standard with requested ack only",
+			priority: &model.PostPriority{Priority: &empty, RequestedAck: &yes},
+			want:     "Priority: standard (acknowledgement requested)\n",
+		},
+		{
+			name:     "empty priority emits no Priority line",
+			priority: &model.PostPriority{Priority: &empty, RequestedAck: &no, PersistentNotifications: &no},
+			absent:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var postBuf strings.Builder
+			WritePost(&postBuf, PostEntry{
+				HeaderLabel: "Post 1",
+				Username:    "alice",
+				Post: &model.Post{
+					Id:       "post1",
+					Message:  "Alert",
+					Metadata: &model.PostMetadata{Priority: tt.priority},
+				},
+			})
+			if tt.absent {
+				assert.NotContains(t, postBuf.String(), "Priority:")
+				return
+			}
+			assert.Contains(t, postBuf.String(), tt.want)
+		})
+	}
+}
+
+func TestWritePostAcknowledgements(t *testing.T) {
+	urgent := "urgent"
+	yes := true
+
+	tests := []struct {
+		name      string
+		priority  *model.PostPriority
+		acks      []*model.PostAcknowledgement
+		usernames map[string]string
+		want      []string
+	}{
+		{
+			name:     "with priority and resolved plus fallback users",
+			priority: &model.PostPriority{Priority: &urgent, RequestedAck: &yes},
+			acks: []*model.PostAcknowledgement{
+				{UserId: "u1", AcknowledgedAt: 1704067200000},
+				{UserId: "u2", AcknowledgedAt: 0},
+			},
+			usernames: map[string]string{"u1": "alice"},
+			want: []string{
+				"Acknowledgements for post p1:",
+				"Priority: urgent (acknowledgement requested)",
+				"Acknowledged by (2):",
+				"- alice (2024-01-01T00:00:00Z)",
+				"- u2\n",
+			},
+		},
+		{
+			name: "no acknowledgements",
+			want: []string{
+				"Acknowledgements for post p1:",
+				"Acknowledged by (0): (none)",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf strings.Builder
+			WritePostAcknowledgements(&buf, "p1", tt.priority, tt.acks, tt.usernames)
+			out := buf.String()
+			for _, w := range tt.want {
+				assert.Contains(t, out, w)
+			}
+		})
+	}
+}
+
+func TestWritePreferences(t *testing.T) {
+	tests := []struct {
+		name  string
+		prefs model.Preferences
+		want  string
+	}{
+		{
+			name:  "empty preferences",
+			prefs: nil,
+			want:  "Preferences (0): (none)\n",
+		},
+		{
+			name: "sorted by category then name",
+			prefs: model.Preferences{
+				{Category: "theme", Name: "t1", Value: "{}"},
+				{Category: "display_settings", Name: "z_opt", Value: "true"},
+				{Category: "display_settings", Name: "a_opt", Value: "false"},
+			},
+			want: "Preferences (3):\n- [display_settings] a_opt = false\n- [display_settings] z_opt = true\n- [theme] t1 = {}\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf strings.Builder
+			WritePreferences(&buf, tt.prefs)
+			assert.Equal(t, tt.want, buf.String())
+		})
+	}
+}
+
+func TestCPAFieldSummary(t *testing.T) {
+	tests := []struct {
+		name   string
+		fields []*model.PropertyField
+		want   string
+	}{
+		{name: "empty", fields: nil, want: "(none defined)"},
+		{
+			name: "sorted case-insensitively by name",
+			fields: []*model.PropertyField{
+				{ID: "id2", Name: "Location"},
+				{ID: "id1", Name: "department"},
+			},
+			want: "department (id1), Location (id2)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, CPAFieldSummary(tt.fields))
+		})
+	}
+}
+
+func TestWriteGroupSyncable(t *testing.T) {
+	tests := []struct {
+		name  string
+		entry GroupSyncableEntry
+		want  []string
+	}{
+		{
+			name: "team syncable",
+			entry: GroupSyncableEntry{
+				HeaderLabel: "Syncable 1",
+				Syncable: &model.GroupSyncable{
+					SyncableId:      "team1",
+					Type:            model.GroupSyncableTypeTeam,
+					TeamDisplayName: "Engineering",
+					AutoAdd:         true,
+					SchemeAdmin:     false,
+				},
+			},
+			want: []string{"**Syncable 1**:", "Type: Team", "Syncable ID: team1", "Team: Engineering", "Auto Add: true", "Scheme Admin: false"},
+		},
+		{
+			name: "channel syncable with team info",
+			entry: GroupSyncableEntry{
+				Syncable: &model.GroupSyncable{
+					SyncableId:         "chan1",
+					Type:               model.GroupSyncableTypeChannel,
+					ChannelDisplayName: "Announcements",
+					TeamID:             "team1",
+					TeamDisplayName:    "Engineering",
+					AutoAdd:            false,
+					SchemeAdmin:        true,
+				},
+			},
+			want: []string{"Type: Channel", "Syncable ID: chan1", "Channel: Announcements", "Team: Engineering", "Team ID: team1", "Auto Add: false", "Scheme Admin: true"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf strings.Builder
+			WriteGroupSyncable(&buf, tt.entry)
+			out := buf.String()
+			for _, w := range tt.want {
+				assert.Contains(t, out, w)
+			}
+		})
+	}
+}
+
+func TestWriteSidebarCategory(t *testing.T) {
+	var buf strings.Builder
+	WriteSidebarCategory(&buf, SidebarCategoryEntry{
+		HeaderLabel: "Category 1",
+		Category: &model.SidebarCategoryWithChannels{
+			Id:          "cat1",
+			DisplayName: "Projects",
+			Type:        model.SidebarCategoryCustom,
+			Sorting:     model.SidebarCategorySortAlphabetical,
+			Collapsed:   true,
+			Muted:       true,
+			Channels:    []string{"ch1", "ch2"},
+		},
+	})
+	out := buf.String()
+	assert.Contains(t, out, "**Category 1**:")
+	assert.Contains(t, out, "ID: cat1")
+	assert.Contains(t, out, "Name: Projects")
+	assert.Contains(t, out, "Type: custom")
+	assert.Contains(t, out, "Sorting: alpha")
+	assert.Contains(t, out, "Collapsed: true")
+	assert.Contains(t, out, "Muted: true")
+	assert.Contains(t, out, "Channels (2): ch1, ch2")
+}

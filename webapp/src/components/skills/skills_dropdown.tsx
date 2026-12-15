@@ -11,10 +11,10 @@ import {MenuItem} from '@mattermost/compass-ui/components/menu-item';
 import {PopoverMenuDivider} from '@mattermost/compass-ui/components/popover-menu';
 
 import {menuIcon} from '@/components/menu/menu_parts';
-import {getCustomPrompts, getPinnedPromptIds} from '@/selectors';
-import {fetchCustomPrompts, fetchPinnedPromptIds, ShowCustomPromptsModalHandler} from '@/redux';
-import {renderCustomPrompt} from '@/client';
-import {CustomPrompt} from '@/types';
+import {getSkills, getPinnedSkillIds} from '@/selectors';
+import {fetchSkills, fetchPinnedSkillIds, ShowSkillsModalHandler} from '@/redux';
+import {renderSkill} from '@/client';
+import {Skill} from '@/types';
 import {LLMBot, useBotlist} from '@/bots';
 import {DropdownBotSelector} from '@/components/bot_selector';
 
@@ -47,16 +47,16 @@ interface Props {
     isRHS: boolean;
 }
 
-const CustomPromptsDropdown = ({updateText, channelId}: Props) => {
+const SkillsDropdown = ({updateText, channelId}: Props) => {
     const dispatch = useDispatch();
-    const allPrompts = useSelector(getCustomPrompts);
-    const pinnedIds = useSelector(getPinnedPromptIds);
+    const allSkills = useSelector(getSkills);
+    const pinnedIds = useSelector(getPinnedSkillIds);
 
-    // Pinned prompts (set in Manage prompts) come first.
-    const prompts = useMemo(() => {
+    // Pinned skills (set in Manage skills) come first.
+    const skills = useMemo(() => {
         const pinned = new Set(pinnedIds);
-        return [...allPrompts.filter((p) => pinned.has(p.id)), ...allPrompts.filter((p) => !pinned.has(p.id))];
-    }, [allPrompts, pinnedIds]);
+        return [...allSkills.filter((s) => pinned.has(s.id)), ...allSkills.filter((s) => !pinned.has(s.id))];
+    }, [allSkills, pinnedIds]);
 
     // Selection is backed by the shared selected-agent preference so the
     // "GENERATE WITH:" menu stays in sync with the RHS and all other surfaces.
@@ -66,28 +66,28 @@ const CustomPromptsDropdown = ({updateText, channelId}: Props) => {
     const selectedBot = activeBot;
 
     useEffect(() => {
-        dispatch(fetchCustomPrompts() as any);
-        dispatch(fetchPinnedPromptIds() as any);
+        dispatch(fetchSkills() as any);
+        dispatch(fetchPinnedSkillIds() as any);
     }, [dispatch]);
 
-    const handlePromptClick = useCallback(async (prompt: CustomPrompt) => {
+    const handleSkillClick = useCallback(async (skill: Skill) => {
         dismissMenu();
         try {
             const botUsername = selectedBot?.username;
-            const result = await renderCustomPrompt(prompt.id, channelId, selectedBot?.id);
+            const result = await renderSkill(skill.id, channelId, selectedBot?.id);
             if (!isBotDMChannel && botUsername) {
                 updateText(`@${botUsername} ${result.rendered}`);
             } else {
                 updateText(result.rendered);
             }
         } catch (e) {
-            console.error('Failed to render custom prompt:', e); // eslint-disable-line no-console
+            console.error('Failed to render skill:', e); // eslint-disable-line no-console
         }
     }, [channelId, updateText, selectedBot, isBotDMChannel]);
 
     const handleCreateClick = useCallback(() => {
         dismissMenu();
-        dispatch({type: ShowCustomPromptsModalHandler, show: true});
+        dispatch({type: ShowSkillsModalHandler, show: true});
     }, [dispatch]);
 
     const showBotSelector = !isBotDMChannel && bots.length > 0;
@@ -103,14 +103,14 @@ const CustomPromptsDropdown = ({updateText, channelId}: Props) => {
                     />
                 </AgentSelectorWrapper>
             )}
-            {prompts.length > 0 ? (
-                prompts.map((prompt) => (
+            {skills.length > 0 ? (
+                skills.map((skill) => (
                     <MenuItem
-                        key={prompt.id}
+                        key={skill.id}
                         role='menuitem'
-                        label={prompt.name}
+                        label={skill.name}
                         leadingElement={false}
-                        onClick={() => handlePromptClick(prompt)}
+                        onClick={() => handleSkillClick(skill)}
                     />
                 ))
             ) : (
@@ -133,4 +133,4 @@ const CustomPromptsDropdown = ({updateText, channelId}: Props) => {
     );
 };
 
-export default CustomPromptsDropdown;
+export default SkillsDropdown;

@@ -75,19 +75,20 @@ type EmbeddedServerClient struct {
 
 // Client represents the connection to a single MCP server
 type Client struct {
-	session        *mcp.ClientSession
-	config         ServerConfig
-	toolsMu        sync.RWMutex
-	tools          map[string]*mcp.Tool
-	userID         string
-	log            pluginapi.LogService
-	oauthManager   *OAuthManager
-	httpClient     *http.Client
-	toolsCache     *ToolsCache
-	embeddedClient *EmbeddedServerClient // for reconnection (nil for remote servers)
-	sessionID      string                // session ID for embedded server reconnection
-	connCtx        context.Context       // embedded connection context, reused on reconnection
-	serviceAccount bool                  // auth via static ServiceAccountHeaders; remotes only, oauthManager nil
+	session            *mcp.ClientSession
+	config             ServerConfig
+	toolsMu            sync.RWMutex
+	tools              map[string]*mcp.Tool
+	warnedInvalidTools map[string]struct{}
+	userID             string
+	log                pluginapi.LogService
+	oauthManager       *OAuthManager
+	httpClient         *http.Client
+	toolsCache         *ToolsCache
+	embeddedClient     *EmbeddedServerClient // for reconnection (nil for remote servers)
+	sessionID          string                // session ID for embedded server reconnection
+	connCtx            context.Context       // embedded connection context, reused on reconnection
+	serviceAccount     bool                  // auth via static ServiceAccountHeaders; remotes only, oauthManager nil
 }
 
 // clientParams bundles the dependencies for a remote MCP client connection.
@@ -298,6 +299,7 @@ func (c *Client) adoptSession(ctx context.Context, session *mcp.ClientSession, s
 	c.toolsMu.Lock()
 	c.session = session
 	c.tools = discoveredTools
+	c.warnedInvalidTools = nil
 	c.toolsMu.Unlock()
 
 	for _, tool := range discoveredTools {
@@ -711,6 +713,22 @@ func (c *Client) Tools() map[string]*mcp.Tool {
 	return maps.Clone(c.tools)
 }
 
+// recordInvalidToolSchemaWarn records that an invalid-schema warning was
+// emitted for toolName on this user's client session and reports whether this
+// is the first time it was seen, so repeated catalog builds do not flood logs.
+func (c *Client) recordInvalidToolSchemaWarn(toolName string) bool {
+	c.toolsMu.Lock()
+	defer c.toolsMu.Unlock()
+	if c.warnedInvalidTools == nil {
+		c.warnedInvalidTools = make(map[string]struct{})
+	}
+	if _, seen := c.warnedInvalidTools[toolName]; seen {
+		return false
+	}
+	c.warnedInvalidTools[toolName] = struct{}{}
+	return true
+}
+
 // CallTool calls a tool on this MCP server
 func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]any) (string, error) {
 	return c.CallToolWithMetadata(ctx, toolName, args, nil)
@@ -768,6 +786,7 @@ func (c *Client) callTool(ctx context.Context, toolName string, args map[string]
 				c.toolsMu.Lock()
 				c.session = newClient.session
 				c.tools = newClient.Tools()
+				c.warnedInvalidTools = nil
 				c.toolsMu.Unlock()
 				c.log.Debug("Successfully reconnected to embedded MCP server", "userID", c.userID)
 			} else {

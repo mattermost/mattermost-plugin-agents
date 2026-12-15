@@ -15,13 +15,13 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/api"
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -480,6 +480,36 @@ func (p *Plugin) OnActivate() error {
 	// Embedded MCP is always available after PR #617, even if older configs still
 	// have the legacy toggle stored as false.
 	fileContentService := files.New(mmClient)
+	skillsStore := skills.NewStore(dbClient)
+	skillsCatalog := skills.NewCatalog(skillsStore, pluginAPI, bots, licenseChecker)
+	autoReplyChannels := autoreply.NewChannels(autoreplyService, pluginAPI, mmClient, licenseChecker, p.configuration.EnableAmbientAutoReply)
+	convHistory := conversation.NewHistory(p.store, pluginAPI, mmClient, dbClient, func(botID string) string {
+		if bot := bots.GetBotByID(botID); bot != nil && bot.GetMMBot() != nil {
+			return bot.GetMMBot().Username
+		}
+		return ""
+	})
+	var mcpClientManager *mcp.ClientManager
+	agentsManager := &agents.Manager{
+		ACL: agents.ACL{
+			PluginAPI:      pluginAPI,
+			SettingsAccess: p.configuration.SettingsAccess,
+			AccessChecker:  accessChecker,
+		},
+		Store:                p.store,
+		ConfigStore:          p.store,
+		ConfigUpdater:        &p.configuration,
+		Bots:                 bots,
+		MMClient:             mmClient,
+		LicenseChecker:       licenseChecker,
+		ClusterNotifier:      p,
+		ClusterAgentNotifier: p,
+		ScopedSessionsSupported: func() bool {
+			return mcpClientManager != nil && mcpClientManager.ScopedSessionsAvailable()
+		},
+	}
+	pluginMCPBackends := newMCPBackends(pluginAPI, agentsManager, autoReplyChannels, convHistory, skillsCatalog)
+
 	var (
 		embeddedMu     sync.Mutex
 		embeddedServer *EmbeddedMCPServer
@@ -497,7 +527,7 @@ func (p *Plugin) OnActivate() error {
 		if embeddedServer == nil {
 			created, embeddedErr := NewEmbeddedMCPServer(pluginAPI, pluginAPI.Log, searchService, fileContentService, func() bool {
 				return licenseChecker.Allows(enterprise.CapStateChangingTools)
-			})
+			}, pluginMCPBackends)
 			if embeddedErr != nil {
 				pluginAPI.Log.Error("Failed to create embedded MCP server", "error", embeddedErr)
 				return nil
@@ -519,7 +549,7 @@ func (p *Plugin) OnActivate() error {
 	// Remote and plugin MCP servers are available at Enterprise and above; the
 	// embedded Mattermost server is connected at every level.
 	remoteMCPAllowed := func() bool { return licenseChecker.Allows(enterprise.CapRemoteMCP) }
-	mcpClientManager := mcp.NewClientManager(p.configuration.MCP(), pluginAPI.Log, pluginAPI, mcp.NewOAuthManager(mmClient, oauthCallbackURL, untrustedHTTPClient, serverConfigLookup), ensureEmbeddedMCPServer(), untrustedHTTPClient, mmClient, remoteMCPAllowed, accessChecker)
+	mcpClientManager = mcp.NewClientManager(p.configuration.MCP(), pluginAPI.Log, pluginAPI, mcp.NewOAuthManager(mmClient, oauthCallbackURL, untrustedHTTPClient, serverConfigLookup), ensureEmbeddedMCPServer(), untrustedHTTPClient, mmClient, remoteMCPAllowed, accessChecker)
 	mcpClientManager.SetScopedSessions(newScopedSessionMinter(p.API, &pluginAPI.Log))
 	reinitMCP := func() {
 		mcpClientManager.ReInit(p.configuration.MCP(), ensureEmbeddedMCPServer())
@@ -609,11 +639,22 @@ func (p *Plugin) OnActivate() error {
 	mcpHandlerLogger := NewPluginAPILoggerAdapter(pluginAPI.Log)
 	internalServerURL := deriveInternalServerURL(pluginAPI, *siteURL)
 	pluginServers := licensedPluginServers{registry: mcpClientManager, allowed: remoteMCPAllowed}
-	handlers, err := mcpserver.NewPluginMCPHandlers(*siteURL, internalServerURL, mcpHandlerLogger, pluginServers, mmClient, searchService, fileContentService, func() bool {
-		return licenseChecker.Allows(enterprise.CapStateChangingTools)
-	}, accessChecker, func() string {
-		return p.configuration.MCP().EmbeddedServer.ID
-	})
+	handlers, err := mcpserver.NewPluginMCPHandlers(
+		*siteURL,
+		internalServerURL,
+		mcpHandlerLogger,
+		pluginServers,
+		mmClient,
+		searchService,
+		fileContentService,
+		func() bool {
+			return licenseChecker.Allows(enterprise.CapStateChangingTools)
+		},
+		mcpserver.WithAccessControl(accessChecker, func() string {
+			return p.configuration.MCP().EmbeddedServer.ID
+		}),
+		mcpserver.WithPluginBackends(pluginMCPBackends),
+	)
 	if err != nil {
 		pluginAPI.Log.Error("Failed to create MCP handlers", "error", err)
 	} else {
@@ -622,9 +663,8 @@ func (p *Plugin) OnActivate() error {
 		p.licenseChangeListeners = append(p.licenseChangeListeners, handlers.RequestRebuild)
 	}
 
-	customPromptsStore := customprompts.NewStore(dbClient)
-	contextBuilder.SetSkillProvider(skills.NewProvider(customPromptsStore, prompts, func() bool {
-		return licenseChecker.Allows(enterprise.CapSharedPrompts)
+	contextBuilder.SetSkillProvider(skills.NewProvider(skillsStore, prompts, func() bool {
+		return licenseChecker.Allows(enterprise.CapSharedSkills)
 	}))
 
 	apiService := api.New(
@@ -655,7 +695,7 @@ func (p *Plugin) OnActivate() error {
 		p,
 		p.store,
 		getSearchInitError,
-		customPromptsStore,
+		skillsStore,
 		autoreplyService,
 		accessChecker,
 	)

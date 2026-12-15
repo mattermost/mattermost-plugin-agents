@@ -84,7 +84,7 @@ type BotDropdownProps = {
     bots: LLMBot[]
     activeBot: LLMBot | null
     setActiveBot: (bot: LLMBot) => void
-    container: React.ReactNode
+    container: React.ElementType
     children: React.ReactNode
     testId?: string
     floatingClassName?: string

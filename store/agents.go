@@ -331,18 +331,15 @@ func (s *Store) ListAgentsByCreator(creatorID string) ([]*llm.BotConfig, error) 
 	return agents, nil
 }
 
-// ErrAgentConflict is returned by UpdateAgent when the agent changed after the
-// copy being saved was read.
-var ErrAgentConflict = errors.New("agent was modified concurrently")
-
 // UpdateAgent updates an existing agent's mutable fields and records the
 // result as its next version, with meta, in one transaction. An agent that
 // has no versions yet first gets its pre-update state recorded as version 1,
 // and one whose pre-update state differs from its latest version gets that
 // state recorded as a "system" version first. The caller must supply the full
-// agent struct as read (read-modify-write pattern): cfg.UpdateAt must equal the
-// stored UpdateAt, otherwise nothing is written and ErrAgentConflict is
-// returned. On success cfg.UpdateAt is set to the new, strictly greater value.
+// agent struct as read (read-modify-write pattern): meta.ExpectedUpdateAt
+// (when non-zero) or cfg.UpdateAt must equal the stored UpdateAt, otherwise
+// nothing is written and ErrAgentStaleUpdate is returned. On success
+// cfg.UpdateAt is set to the new, strictly greater value.
 // Does NOT update ID, CreatorID, BotUserID, CreateAt, or DeleteAt.
 func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err error) {
 	if err = validateAgentVersionMeta(meta); err != nil {
@@ -373,8 +370,12 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	if current == nil {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
-	if cfg.UpdateAt != current.UpdateAt {
-		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, ErrAgentConflict)
+	expected := meta.ExpectedUpdateAt
+	if expected == 0 {
+		expected = cfg.UpdateAt
+	}
+	if expected != current.UpdateAt {
+		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, ErrAgentStaleUpdate)
 	}
 
 	latest, latestConfig, _, err := ensureCurrentAgentVersionTx(tx, current)

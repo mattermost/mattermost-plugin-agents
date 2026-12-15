@@ -201,6 +201,7 @@ describe('WebRTCTranscriber', () => {
     test.each([
         {reason: 'duration_limit', want: 'session_time_limit'},
         {reason: 'policy', want: 'session_policy'},
+        {reason: 'transcription_failed', want: 'session_transcription_failed'},
         {reason: 'shutdown', want: 'session_shutdown'},
     ])('the server ending the session ($reason) reports $want and tears down', async ({reason, want}) => {
         const {deps, pc, track} = setup();

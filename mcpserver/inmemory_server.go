@@ -27,7 +27,7 @@ type MattermostInMemoryMCPServer struct {
 // corresponding capability is unavailable.
 // allowStateChangingTools is a runtime predicate evaluated per request; a nil
 // predicate means state-changing tools are not available.
-func NewInMemoryServer(config InMemoryConfig, logger loggerlib.Logger, searchService tools.SemanticSearchService, fileContentService tools.FileContentService, allowStateChangingTools func() bool) (*MattermostInMemoryMCPServer, error) {
+func NewInMemoryServer(config InMemoryConfig, logger loggerlib.Logger, searchService tools.SemanticSearchService, fileContentService tools.FileContentService, allowStateChangingTools func() bool, pluginBackends tools.PluginBackends) (*MattermostInMemoryMCPServer, error) {
 	if config.MMServerURL == "" {
 		return nil, fmt.Errorf("mattermost server URL cannot be empty for in-memory transport")
 	}
@@ -64,7 +64,7 @@ func NewInMemoryServer(config InMemoryConfig, logger loggerlib.Logger, searchSer
 	)
 
 	// Register tools with remote access mode (embedded clients are treated as remote)
-	mattermostServer.registerTools(tools.AccessModeRemote, searchService, fileContentService, allowStateChangingTools)
+	mattermostServer.registerTools(tools.AccessModeRemote, searchService, fileContentService, allowStateChangingTools, pluginBackends)
 
 	logger.Info("Created in-memory MCP server")
 

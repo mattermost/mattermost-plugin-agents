@@ -32,9 +32,10 @@ import {
     getUserMCPTools,
     refreshUserMCPTools,
     normalizeConversationResponse,
-    renderCustomPrompt,
+    renderSkill,
     searchAllChannels,
     setSiteURL,
+    setSkillPin,
     updateChannelAutoReply,
     updateRead,
 } from './client';
@@ -301,10 +302,17 @@ describe('agent selection by bot id', () => {
         expect(url).toBe(`${base}/channel/${WELL_FORMED_ID}/interval${query}`);
     });
 
-    test('renderCustomPrompt sends bot_id and never bot_username', async () => {
-        const [url, options] = await call(() => renderCustomPrompt('prompt1', WELL_FORMED_ID, BOT_ID));
-        expect(url).toBe(`${base}/custom-prompts/prompt1/render`);
+    test('renderSkill sends bot_id and never bot_username', async () => {
+        const [url, options] = await call(() => renderSkill('skill1', WELL_FORMED_ID, BOT_ID));
+        expect(url).toBe(`${base}/skills/skill1/render`);
         expect(JSON.parse(options.body as string)).toEqual({channel_id: WELL_FORMED_ID, bot_id: BOT_ID});
+    });
+
+    test('setSkillPin sends skill_id to /skills/pins', async () => {
+        const [url, options] = await call(() => setSkillPin('skill1', true));
+        expect(url).toBe(`${base}/skills/pins`);
+        expect(options.method).toBe('PUT');
+        expect(JSON.parse(options.body as string)).toEqual({skill_id: 'skill1', pinned: true});
     });
 });
 

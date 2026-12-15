@@ -339,9 +339,9 @@ func (c *Context) isToolDisabled(name string) bool {
 	})
 }
 
-// CustomPromptVars returns a flat map of whitelisted variables for use in
-// user-created custom prompt templates. Only safe, useful fields are exposed.
-func (c *Context) CustomPromptVars() map[string]string {
+// SkillVars returns a flat map of whitelisted variables for use in
+// user-created skill templates. Only safe, useful fields are exposed.
+func (c *Context) SkillVars() map[string]string {
 	vars := map[string]string{
 		"Time":    c.Time,
 		"BotName": c.BotName,

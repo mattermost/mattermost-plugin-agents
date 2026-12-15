@@ -597,7 +597,7 @@ func TestAgentVersionConcurrentUpdates(t *testing.T) {
 				}
 				cfg.CustomInstructions = fmt.Sprintf("writer %d", i)
 				err = s.UpdateAgent(cfg, AgentVersionMeta{Source: AgentVersionSourceUpdate})
-				if !errors.Is(err, ErrAgentConflict) {
+				if !errors.Is(err, ErrAgentStaleUpdate) {
 					errCh <- err
 					return
 				}

@@ -16,8 +16,6 @@ import {getAutocompleteAllUsers, getChannelById, getProfilePictureUrl, getProfil
 
 import {getPortalTarget} from '../utils/dom';
 
-import {PORTALED_MENU_Z_INDEX} from './system_console/item';
-
 const SEARCH_DEBOUNCE_MS = 200;
 
 type AsyncMultiPickerProps = {
@@ -88,7 +86,6 @@ const AsyncMultiPicker = (props: AsyncMultiPickerProps) => {
             selectionsLabel={intl.formatMessage({defaultMessage: 'Selected'})}
             disabled={props.disabled}
             portalContainer={getPortalTarget()}
-            zIndex={PORTALED_MENU_Z_INDEX}
         />
     );
 };

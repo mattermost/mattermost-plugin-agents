@@ -288,7 +288,7 @@ const AgentConfigView = (props: Props) => {
     const canEditServiceAccountAuth = isSystemAdmin || settingsAccess.level === 'write';
     const {supported: abacSupported} = useABACSupport();
     const providerWebSearchLicensed = useIsLicensedFor('provider_web_search');
-    const sharedSkillsLicensed = useIsLicensedFor('shared_prompts');
+    const sharedSkillsLicensed = useIsLicensedFor('shared_skills');
     const currentUserId = useSelector<GlobalState, string>((state) => state.entities.users.currentUserId);
 
     const [activeTab, setActiveTab] = useState<Tab>('config');
@@ -965,7 +965,6 @@ const AgentConfigView = (props: Props) => {
                 onCancel={handleDiscardCancel}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={2100}
             />
             <ConfirmationDialog
                 show={showRenameDialog}
@@ -1009,7 +1008,6 @@ const AgentConfigView = (props: Props) => {
                 onCancel={handleRenameCancel}
                 confirmPending={saving}
                 managedAccessibility={true}
-                zIndex={2100}
             />
         </>
     );

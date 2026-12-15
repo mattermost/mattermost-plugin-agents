@@ -497,6 +497,7 @@ describe('DictationButton', () => {
     test.each([
         {reason: 'session_time_limit', message: 'Dictation stopped at its time limit. Start it again to keep going.'},
         {reason: 'session_policy', message: 'Dictation stopped because its session settings were changed. Start it again.'},
+        {reason: 'session_transcription_failed', message: 'Dictation stopped because the speech service couldn\'t transcribe your speech. Ask your System Admin to check the transcription model or deployment name.'},
         {reason: 'session_shutdown', message: 'Dictation stopped because the Agents plugin restarted. Start it again.'},
     ] as const)('the server ending the session ($reason) explains why and keeps the text', async ({reason, message}) => {
         const {transports, draft} = renderButton({message: '', channelId: 'c1'});

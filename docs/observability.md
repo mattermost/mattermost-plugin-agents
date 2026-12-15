@@ -97,7 +97,7 @@ One user message produces one `agent run` trace.
 
 The agent's own reply posts don't start a trace.
 
-A dictation session start has `dictation.create_call` (creating the OpenAI session, with `agents.llm.provider` and `agents.llm.model`) and `dictation.attach_sideband` (the plugin's control connection) under the `POST /dictation/session` request span. Every hangup, whether the user, a policy, the duration cap or shutdown ended the session, has a `dictation.hangup_call` span. Failed OpenAI requests record only the HTTP status and error type and code, never the error message or session content.
+A dictation session start has `dictation.create_call` (creating the OpenAI or Azure OpenAI session, including the Azure session token, with `agents.llm.provider` and `agents.llm.model`) and `dictation.attach_sideband` (the plugin's control connection) under the `POST /dictation/session` request span. Every hangup, whether the user, a policy, the duration cap or shutdown ended the session, has a `dictation.hangup_call` span. Failed provider requests record only the HTTP status and error type and code, never the error message or session content.
 
 ### Span attributes
 
@@ -127,7 +127,7 @@ Agents sends a server audit record for every state-changing operation except pin
 - Configuration saves.
 - Reindex, cancel, catch up, and rebuild actions, and the MCP tool cache clear.
 - Agent create, update, delete, avatar, version restore, and version deletion.
-- Skill (custom prompt) create, update, and delete.
+- Skill create, update, and delete.
 - Channel auto-reply changes.
 - Conversation renames and the wait controls (check now, cancel).
 - MCP OAuth start, callback, and disconnect, and per-user tool preferences.
