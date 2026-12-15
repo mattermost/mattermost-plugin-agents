@@ -465,7 +465,10 @@ describe('window.MattermostAgentsEmbed lifecycle', () => {
             expect(events).toHaveLength(2);
 
             // Active embed context is cleared on uninitialize.
-            registerActiveEmbedContext('dm-bot1', {
+            const composer = document.createElement('textarea');
+            document.body.append(composer);
+            composer.focus();
+            registerActiveEmbedContext(composer, 'dm-bot1', {
                 pluginId: 'weave',
                 resourceType: 'automation_draft',
                 resourceId: 'draft-1',
@@ -482,6 +485,7 @@ describe('window.MattermostAgentsEmbed lifecycle', () => {
 
             const afterUninitPost = {channel_id: 'dm-bot1', root_id: '', message: 'hi'};
             expect(applyEmbedContextToPost(afterUninitPost).post).toBe(afterUninitPost);
+            composer.remove();
 
             currentState = {
                 ...currentState,

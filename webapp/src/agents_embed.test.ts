@@ -122,11 +122,30 @@ describe('createAgentsEmbed', () => {
             expect(embed.getAvailableBots()).toEqual([
                 {id: 'explicit-true', username: 'agent-explicit-true', displayName: 'Agent explicit-true', supportsPluginMCP: true},
                 {id: 'explicit-false', username: 'agent-explicit-false', displayName: 'Agent explicit-false', supportsPluginMCP: false},
-                {id: 'legacy-regular', username: 'agent-legacy-regular', displayName: 'Agent legacy-regular', supportsPluginMCP: true},
+                {id: 'legacy-regular', username: 'agent-legacy-regular', displayName: 'Agent legacy-regular', supportsPluginMCP: false},
                 {id: 'legacy-sa', username: 'agent-legacy-sa', displayName: 'Agent legacy-sa', supportsPluginMCP: false},
                 {id: 'explicit-override', username: 'agent-explicit-override', displayName: 'Agent explicit-override', supportsPluginMCP: true},
             ]);
         });
+    });
+
+    test('filters the picker and default by the requesting plugin origin', () => {
+        const embed = createAgentsEmbed(makeStore([
+            makeBot('playbooks', {
+                supports_plugin_mcp: true,
+                enabledMCPTools: [{server_origin: 'plugin://playbooks', tool_name: 'list'}],
+            }),
+            makeBot('weave', {
+                supports_plugin_mcp: true,
+                enabledMCPTools: [{server_origin: 'plugin://weave', tool_name: 'edit'}],
+            }),
+            makeBot('all', {supports_plugin_mcp: true, autoEnableNewMCPTools: true}),
+            makeBot('disabled', {supports_plugin_mcp: false, autoEnableNewMCPTools: true}),
+        ], 'playbooks'));
+
+        expect(embed.getAvailableBots({pluginId: 'weave'}).map((bot) => bot.id)).toEqual(['weave', 'all']);
+        expect(embed.getDefaultBotId({pluginId: 'weave'})).toBe('weave');
+        expect(embed.getDefaultBotId({pluginId: 'playbooks'})).toBe('playbooks');
     });
 
     describe('getDefaultBotId', () => {
@@ -171,11 +190,15 @@ describe('createAgentsEmbed', () => {
 });
 
 describe('applyEmbedContextToPost', () => {
+    const composer = document.createElement('textarea');
     beforeEach(() => {
         clearActiveEmbedContexts();
+        document.body.append(composer);
+        composer.focus();
     });
 
     afterEach(() => {
+        composer.remove();
         clearActiveEmbedContexts();
     });
 
@@ -204,7 +227,7 @@ describe('applyEmbedContextToPost', () => {
     });
 
     test('attaches agents_embed_context only to root posts in the registered DM channel', () => {
-        const unregister = registerActiveEmbedContext('dm-bot1', {
+        const unregister = registerActiveEmbedContext(composer, 'dm-bot1', {
             pluginId: 'com.mattermost.weave',
             resourceType: 'automation_draft',
             resourceId: 'draft-42',
@@ -237,19 +260,27 @@ describe('applyEmbedContextToPost', () => {
         expect(applyEmbedContextToPost(rootPost).post).toBe(rootPost);
     });
 
-    test('handles overlapping registrations without clobbering newer mounts', () => {
-        const unregisterA = registerActiveEmbedContext('dm-bot1', {
+    test('uses the focused composer, not mount order, for two resources in one DM', () => {
+        const other = document.createElement('textarea');
+        document.body.append(other);
+        const unregisterA = registerActiveEmbedContext(composer, 'dm-bot1', {
             pluginId: 'weave',
             resourceType: 'automation_draft',
             resourceId: 'draft-a',
         });
-        const unregisterB = registerActiveEmbedContext('dm-bot1', {
+        const unregisterB = registerActiveEmbedContext(other, 'dm-bot1', {
             pluginId: 'weave',
             resourceType: 'automation_draft',
             resourceId: 'draft-b',
         });
 
-        // Unregistering A leaves B active.
+        const post = {channel_id: 'dm-bot1', root_id: '', message: 'hi'};
+        const first = applyEmbedContextToPost(post).post;
+        expect(first.props?.[AGENTS_EMBED_CONTEXT_PROP]).toMatchObject({resource_id: 'draft-a'});
+        composer.blur();
+        expect(applyEmbedContextToPost(post).post).toBe(post);
+        other.focus();
+        expect(applyEmbedContextToPost(first).post).toBe(first);
         unregisterA();
         const result = applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'hi'});
         expect(result.post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toEqual({
@@ -259,6 +290,7 @@ describe('applyEmbedContextToPost', () => {
         });
 
         unregisterB();
+        other.remove();
         const afterAll = {channel_id: 'dm-bot1', root_id: '', message: 'hi'};
         expect(applyEmbedContextToPost(afterAll).post).toBe(afterAll);
     });

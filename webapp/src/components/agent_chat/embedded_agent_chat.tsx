@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {useIntl} from 'react-intl';
 import styled from 'styled-components';
 
@@ -10,7 +10,6 @@ import {Spinner} from '@mattermost/compass-ui/components/spinner';
 
 import {
     AGENTS_EMBED_CONTEXT_PROP,
-    registerActiveEmbedContext,
     toEmbedContextProp,
     type EmbeddedAgentChatProps,
 } from '@/agents_embed';
@@ -49,9 +48,34 @@ const isolateThreadFocus = (e: React.FocusEvent) => {
 // hosts (e.g. Weave, Playbooks). Avoids AgentDMChannelView's channel-route and
 // global RHS side effects, and uses CENTER composer location so focus and
 // keyboard shortcuts do not collide with Mattermost's RHS.
-const EmbeddedAgentChat = ({
+const EmbeddedAgentChat = (props: EmbeddedAgentChatProps) => {
+    const {context, botId, rootId} = props;
+    const {bots, activeBot} = useBotlist();
+    const bot = botId ? bots?.find((b) => b.id === botId) ?? null : activeBot;
+    const session = JSON.stringify([context?.pluginId, context?.resourceType, context?.resourceId, bot?.id, rootId || '']);
+    const initialMessageSentRef = useRef(Boolean(rootId));
+    return (
+        <ChatSession
+            key={session}
+            {...props}
+            bots={bots}
+            bot={bot}
+            initialMessageSentRef={initialMessageSentRef}
+        />
+    );
+};
+
+interface ChatSessionProps extends EmbeddedAgentChatProps {
+    bots: LLMBot[] | null;
+    bot: LLMBot | null;
+    initialMessageSentRef: React.RefObject<boolean>;
+}
+
+const ChatSession = ({
     layout,
-    botId,
+    bots,
+    bot,
+    initialMessageSentRef,
     rootId,
     context,
     initialMessage,
@@ -60,18 +84,13 @@ const EmbeddedAgentChat = ({
     onThreadCreated,
     onGeneratingChange,
     onBotChange,
-}: EmbeddedAgentChatProps) => {
+}: ChatSessionProps) => {
     const intl = useIntl();
-    const {bots, activeBot} = useBotlist();
-    const bot = useMemo(
-        () => (botId ? (bots?.find((b) => b.id === botId) ?? null) : activeBot),
-        [bots, botId, activeBot],
-    );
     const resolvedBotId = bot?.id ?? '';
     const dm = useAgentDMChannel(bot);
     const refreshThreads = useRefreshAgentThreads();
-    const [validThread, setValidThread] = useState<{botId: string; rootId: string} | null>(null);
-    const [createdThread, setCreatedThread] = useState<{botId: string; rootId: string} | null>(null);
+    const [validRootId, setValidRootId] = useState<string | null>(null);
+    const [effectiveRootId, setEffectiveRootId] = useState(rootId || '');
     const [sendingInitialMessage, setSendingInitialMessage] = useState(false);
     const [initialSendError, setInitialSendError] = useState<string | null>(null);
 
@@ -82,25 +101,6 @@ const EmbeddedAgentChat = ({
             mountedRef.current = false;
         };
     }, []);
-
-    // Clear internally created thread if the consumer explicitly updates rootId
-    // or switches bots.
-    useEffect(() => {
-        setCreatedThread(null);
-    }, [rootId, resolvedBotId]);
-
-    const effectiveRootId = rootId || (createdThread?.botId === resolvedBotId ? createdThread.rootId : '');
-
-    useEffect(() => {
-        setValidThread(null);
-    }, [resolvedBotId, effectiveRootId]);
-
-    const handleValidated = useCallback((validatedRootId: string | null) => {
-        setValidThread(validatedRootId && resolvedBotId ? {botId: resolvedBotId, rootId: validatedRootId} : null);
-    }, [resolvedBotId]);
-
-    const onThreadCreatedRef = useRef(onThreadCreated);
-    onThreadCreatedRef.current = onThreadCreated;
 
     const onGeneratingChangeRef = useRef(onGeneratingChange);
     onGeneratingChangeRef.current = onGeneratingChange;
@@ -118,40 +118,24 @@ const EmbeddedAgentChat = ({
         }
     }, []);
 
-    // Register this embed's resource reference for the messageWillBePosted hook
-    // while showing the new-chat composer in a ready DM channel.
-    const unregisterContextRef = useRef<(() => void) | null>(null);
-    useEffect(() => {
-        let unregister: (() => void) | null = null;
-        if (dm.status === 'ready' && dm.channelId && !effectiveRootId && context) {
-            unregister = registerActiveEmbedContext(dm.channelId, context);
-            unregisterContextRef.current = unregister;
-        }
-        return () => {
-            unregister?.();
-            if (unregister && unregisterContextRef.current === unregister) {
-                unregisterContextRef.current = null;
-            }
-        };
-    }, [dm.status, dm.channelId, effectiveRootId, context]);
-
     const handleSwitchAgent = useCallback((other: LLMBot) => {
         onBotChange?.(other.id);
     }, [onBotChange]);
 
-    const handleCreated = useCallback((newRootId: string, createdChannelId?: string) => {
-        unregisterContextRef.current?.();
-        unregisterContextRef.current = null;
+    const handleCreated = useCallback((newRootId: string) => {
+        if (!mountedRef.current) {
+            return;
+        }
+        setEffectiveRootId(newRootId);
         refreshThreads();
-        onThreadCreatedRef.current?.({
+        onThreadCreated?.({
             rootId: newRootId,
-            channelId: createdChannelId || dm.channelId,
+            channelId: dm.channelId,
             botId: resolvedBotId,
         });
-    }, [refreshThreads, dm.channelId, resolvedBotId]);
+    }, [refreshThreads, dm.channelId, resolvedBotId, onThreadCreated]);
 
     // Send initialMessage at most once per component instance when no rootId is set.
-    const initialMessageSentRef = useRef(false);
     useEffect(() => {
         if (
             initialMessageSentRef.current ||
@@ -167,10 +151,8 @@ const EmbeddedAgentChat = ({
         setSendingInitialMessage(true);
         setInitialSendError(null);
 
-        const targetChannelId = dm.channelId;
-        const targetBotId = bot.id;
         const postPayload: Record<string, unknown> = {
-            channel_id: targetChannelId,
+            channel_id: dm.channelId,
             message: initialMessage,
             root_id: '',
         };
@@ -186,15 +168,7 @@ const EmbeddedAgentChat = ({
             }
             setSendingInitialMessage(false);
             if (created?.id) {
-                unregisterContextRef.current?.();
-                unregisterContextRef.current = null;
-                setCreatedThread({botId: targetBotId, rootId: created.id});
-                refreshThreads();
-                onThreadCreatedRef.current?.({
-                    rootId: created.id,
-                    channelId: targetChannelId,
-                    botId: targetBotId,
-                });
+                handleCreated(created.id);
             } else {
                 setInitialSendError(intl.formatMessage({defaultMessage: 'Couldn\'t send your message. Please try again.'}));
             }
@@ -205,7 +179,7 @@ const EmbeddedAgentChat = ({
                 setInitialSendError(intl.formatMessage({defaultMessage: 'Couldn\'t send your message. Please try again.'}));
             }
         });
-    }, [initialMessage, effectiveRootId, bot, dm.status, dm.channelId, context, refreshThreads, intl]);
+    }, [initialMessageSentRef, initialMessage, effectiveRootId, bot, dm.status, dm.channelId, context, handleCreated, intl]);
 
     if (!bots) {
         return (
@@ -240,22 +214,14 @@ const EmbeddedAgentChat = ({
         body = <ChatSetupStatus/>;
     } else if (effectiveRootId) {
         body = (
-            // eslint-disable-next-line agents/no-static-element-interactions -- keyboard/focus isolation boundary, not an interactive control
-            <ThreadIsolationBoundary
-                data-testid='embedded-agent-chat-thread-boundary'
-                onKeyDown={isolateThreadKeyboard}
-                onKeyUp={isolateThreadKeyboard}
-                onFocus={isolateThreadFocus}
-            >
-                <AgentValidatedThread
-                    key={`${resolvedBotId}:${effectiveRootId}`}
-                    layout={layout}
-                    channelId={dm.channelId}
-                    rootId={effectiveRootId}
-                    agentName={bot.displayName}
-                    onValidated={handleValidated}
-                />
-            </ThreadIsolationBoundary>
+            <AgentValidatedThread
+                key={`${resolvedBotId}:${effectiveRootId}`}
+                layout={layout}
+                channelId={dm.channelId}
+                rootId={effectiveRootId}
+                agentName={bot.displayName}
+                onValidated={setValidRootId}
+            />
         );
     } else {
         body = (
@@ -273,12 +239,7 @@ const EmbeddedAgentChat = ({
         );
     }
 
-    const validatedRootId = (
-        dm.status === 'ready' &&
-        effectiveRootId &&
-        validThread?.botId === resolvedBotId &&
-        validThread.rootId === effectiveRootId
-    ) ? effectiveRootId : '';
+    const validatedRootId = dm.status === 'ready' && validRootId === effectiveRootId ? effectiveRootId : '';
 
     return (
         <ChatPane
@@ -300,7 +261,15 @@ const EmbeddedAgentChat = ({
                 testId='embedded-agent-chat-file-drop-zone'
                 overlayType='center'
             >
-                {body}
+                {/* eslint-disable-next-line agents/no-static-element-interactions -- isolate both composers from host shortcuts */}
+                <ThreadIsolationBoundary
+                    data-testid='embedded-agent-chat-thread-boundary'
+                    onKeyDown={isolateThreadKeyboard}
+                    onKeyUp={isolateThreadKeyboard}
+                    onFocus={isolateThreadFocus}
+                >
+                    {body}
+                </ThreadIsolationBoundary>
             </AgentChatDropZone>
         </ChatPane>
     );

@@ -4,7 +4,17 @@ Call the agents and LLM services configured in Agents from another Mattermost pl
 
 The client reference, with code for streaming, multi-turn requests, tool allowlists, and structured output, is in the [bridge client README](https://github.com/mattermost/mattermost-plugin-agents/blob/master/public/bridgeclient/README.md). The package `github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient` is part of the plugin's root Go module. Treat its exported API as stable.
 
-## How it works
+## Embed an agent chat in a plugin
+
+To show a real DM thread alongside a resource in your webapp, use `window.MattermostAgentsEmbed` instead of creating a server-side completion. Check for `version === 1` and listen for `mattermost-ai:embed-changed` on `window` to refresh agent choices or hide the panel when Agents unloads.
+
+Render `EmbeddedAgentChat` with `layout="panel"`, `botId`, and a `context` containing `pluginId`, `resourceType`, `resourceId`, and an optional `label`. If the chat needs your plugin's tools, use `getAvailableBots({pluginId})` for the picker and `getDefaultBotId({pluginId})` for the initial selection. These filter by agent configuration; they don't guarantee access to a particular tool.
+
+The first message creates a new DM root post. Agents opens the thread automatically. To resume it later, save the `rootId`, `channelId`, and `botId` from `onThreadCreated` for the current user and resource. Pass the saved `rootId` and matching `botId` when reopening. Never reuse the root for another agent or resource.
+
+For **New chat**, clear the saved selection in the panel and give the component a new React `key`. Keep earlier threads if you want to offer history. Only pass `initialMessage` for a new, user-requested send: remounting with that prop and no `rootId` sends it again.
+
+## How the server bridge works
 
 The bridge is available only to other plugins, and to the server itself through `NewClientFromApp`. The Mattermost Server sets the `Mattermost-Plugin-ID` header on inter-plugin requests, and the bridge rejects requests without it. Browsers and external clients can't reach it.
 

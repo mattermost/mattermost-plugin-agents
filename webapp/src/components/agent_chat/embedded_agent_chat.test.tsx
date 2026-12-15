@@ -205,6 +205,7 @@ describe('EmbeddedAgentChat', () => {
         jest.clearAllMocks();
         clearGeneratingPosts();
         clearActiveEmbedContexts();
+        mockGetPost.mockImplementation(async (id: string) => ({id, channel_id: 'dm-bot1', root_id: ''}));
         mockGetAIThreads.mockResolvedValue([]);
         mockUpdateRead.mockResolvedValue({});
         mockGetRolesByNames.mockResolvedValue([]);
@@ -243,6 +244,7 @@ describe('EmbeddedAgentChat', () => {
                 channelId: 'dm-bot1',
                 botId: 'bot1',
             });
+            expect(await screen.findByTestId('thread-viewer')).toBeTruthy();
 
             // No URL navigation and no AgentDMChannelView / global RHS side effects.
             expect(pushSpy).not.toHaveBeenCalled();
@@ -250,6 +252,37 @@ describe('EmbeddedAgentChat', () => {
         } finally {
             window.WebappUtils = originalWebappUtils;
         }
+    });
+
+    test('opens manual sends without a host callback and isolates draft text and threads per resource', async () => {
+        const {store} = makeStore({bots: [makeBot('bot1')]});
+        const {rerender} = renderEmbed(store, {context: sampleContext});
+        await screen.findByTestId('host-advanced-text-editor');
+        const first = lastAdvancedTextEditorProps();
+        act(() => first.afterSubmit?.({created: {id: 'root-a'}}));
+        await screen.findByTestId('thread-viewer');
+        expect(mockThreadViewerProps).toHaveBeenLastCalledWith(expect.objectContaining({rootPostId: 'root-a'}));
+
+        rerender({context: {...sampleContext, resourceId: 'draft-b'}});
+        await screen.findByTestId('host-advanced-text-editor');
+        expect(lastAdvancedTextEditorProps().storageKey).not.toBe(first.storageKey);
+        expect(screen.queryByTestId('thread-viewer')).toBeNull();
+    });
+
+    test('a delayed initial send cannot bind a different resource', async () => {
+        const {store} = makeStore({bots: [makeBot('bot1')]});
+        let finish!: (post: {id: string}) => void;
+        mockCreatePost.mockReturnValueOnce(new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const onThreadCreated = jest.fn();
+        const {rerender} = renderEmbed(store, {context: sampleContext, initialMessage: 'first'});
+        await waitFor(() => expect(mockCreatePost).toHaveBeenCalledTimes(1));
+        rerender({context: {...sampleContext, resourceId: 'draft-b'}, initialMessage: '', onThreadCreated});
+        await screen.findByTestId('host-advanced-text-editor');
+        await act(async () => finish({id: 'root-a'}));
+        expect(onThreadCreated).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('thread-viewer')).toBeNull();
     });
 
     test('defaults to the active bot when botId is omitted', async () => {
@@ -301,6 +334,7 @@ describe('EmbeddedAgentChat', () => {
 
         const {rerender, unmount} = renderEmbed(store, {context: sampleContext});
         await screen.findByTestId('host-advanced-text-editor');
+        screen.getByLabelText('Upload files').focus();
 
         // Root post in this embed's DM channel gets agents_embed_context.
         const dmRoot = applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'help'});
@@ -328,6 +362,7 @@ describe('EmbeddedAgentChat', () => {
         // Returning to unbound re-registers it, and unmounting cleans it up.
         rerender({context: sampleContext});
         await screen.findByTestId('host-advanced-text-editor');
+        screen.getByLabelText('Upload files').focus();
         expect(applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'again'}).post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toBeDefined();
 
         unmount();
@@ -341,6 +376,7 @@ describe('EmbeddedAgentChat', () => {
 
         renderEmbed(store, {context: sampleContext, onThreadCreated});
         await screen.findByTestId('host-advanced-text-editor');
+        screen.getByLabelText('Upload files').focus();
 
         expect(applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'first'}).post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toBeDefined();
 
@@ -356,6 +392,7 @@ describe('EmbeddedAgentChat', () => {
 
         const subsequentPost = {channel_id: 'dm-bot1', root_id: '', message: 'second'};
         expect(applyEmbedContextToPost(subsequentPost).post).toBe(subsequentPost);
+        await screen.findByTestId('thread-viewer');
     });
 
     test('sends initialMessage once with agents_embed_context, transitions to thread, and calls onThreadCreated (StrictMode safe)', async () => {
@@ -500,6 +537,8 @@ describe('EmbeddedAgentChat', () => {
             channelId: 'dm-bot1',
             botId: 'bot1',
         });
+        await screen.findByTestId('thread-viewer');
+        expect(mockThreadViewerProps).toHaveBeenLastCalledWith(expect.objectContaining({rootPostId: 'starter-root'}));
     });
 
     test('respects chrome.hideTitleBar', async () => {
@@ -616,7 +655,10 @@ describe('EmbeddedAgentChat', () => {
         expect(onBotChange).toHaveBeenCalledWith('bot2');
     });
 
-    test('isolates bound-thread composer keyboard shortcuts and focus from ancestor hosts', async () => {
+    test.each([
+        {rootId: '', target: 'host-advanced-text-editor'},
+        {rootId: 'r1', target: 'thread-viewer-composer'},
+    ])('isolates keyboard shortcuts and focus from ancestor hosts for $target', async ({rootId, target}) => {
         const {store} = makeStore({
             bots: [makeBot('bot1')],
             posts: {r1: {id: 'r1', channel_id: 'dm-bot1', root_id: ''}},
@@ -635,21 +677,23 @@ describe('EmbeddedAgentChat', () => {
                 <Provider store={store}>
                     <EmbeddedAgentChat
                         botId='bot1'
-                        rootId='r1'
+                        rootId={rootId}
                         layout='panel'
                     />
                 </Provider>
             </div>,
         );
 
-        const composer = await screen.findByTestId('thread-viewer-composer');
+        const composer = await screen.findByTestId(target);
         fireEvent.focus(composer);
         fireEvent.keyDown(composer, {key: 'Backspace'});
         fireEvent.keyUp(composer, {key: 'Backspace'});
         fireEvent.keyDown(composer, {key: 'Delete'});
         fireEvent.keyDown(composer, {key: 'a'});
 
-        expect(mockThreadComposerKeyDown).toHaveBeenCalledTimes(3);
+        if (rootId) {
+            expect(mockThreadComposerKeyDown).toHaveBeenCalledTimes(3);
+        }
         expect(ancestorKeyDown).not.toHaveBeenCalled();
         expect(ancestorKeyUp).not.toHaveBeenCalled();
         expect(ancestorFocus).not.toHaveBeenCalled();

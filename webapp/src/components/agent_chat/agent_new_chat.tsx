@@ -9,7 +9,7 @@ import styled, {css, keyframes} from 'styled-components';
 import {Button} from '@mattermost/compass-ui/components/button';
 import {UserAvatar} from '@mattermost/compass-ui/components/user-avatar';
 
-import {AGENTS_EMBED_CONTEXT_PROP, toEmbedContextProp, type AgentsResourceRef} from '@/agents_embed';
+import {AGENTS_EMBED_CONTEXT_PROP, registerActiveEmbedContext, toEmbedContextProp, type AgentsResourceRef} from '@/agents_embed';
 import {createPost, getProfilePictureUrl, renderCustomPrompt} from '@/client';
 import type {LLMBot} from '@/bots';
 import {AdvancedTextEditor} from '@/mm_webapp';
@@ -65,7 +65,7 @@ export interface AgentNewChatEmptyState {
 interface AgentNewChatProps {
     bot: LLMBot;
     channelId: string;
-    onCreated: (rootId: string, channelId?: string) => void;
+    onCreated: (rootId: string) => void;
     layout: AgentNewChatLayout;
 
     // Overrides the host AdvancedTextEditor location. Embedded surfaces pass 'CENTER'
@@ -108,6 +108,11 @@ const AgentNewChat = ({
     const [runningId, setRunningId] = useState<string | null>(null);
     const [pinnedSkillError, setPinnedSkillError] = useState<string | null>(null);
     const [sendError, setSendError] = useState<string | null>(initialError);
+    const composer = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const unregister = composer.current && context && registerActiveEmbedContext(composer.current, channelId, context);
+        return () => unregister?.();
+    }, [channelId, context]);
 
     useEffect(() => {
         if (initialError) {
@@ -236,7 +241,7 @@ const AgentNewChat = ({
     }, [dispatchFirstMessage, releaseInFlight, intl]);
 
     const afterSubmit = useCallback((result: HostSubmitResult) => {
-        if (result?.created?.id) {
+        if (result?.created?.id && mounted.current && !firstMessageCreated.current) {
             firstMessageCreated.current = true;
             onCreated(result.created.id);
         }
@@ -298,6 +303,7 @@ const AgentNewChat = ({
                 {sendError && <SendError role='alert'>{sendError}</SendError>}
                 {AdvancedTextEditor && (
                     <Composer
+                        ref={composer}
                         className={HOST_COMPOSER_CONTAINER_CLASS}
                         data-testid='agent-chat-new-composer'
 
@@ -311,6 +317,7 @@ const AgentNewChat = ({
                             location={effectiveLocation}
                             channelId={channelId}
                             rootId=''
+                            {...(context ? {storageKey: `agents-embed:${channelId}:${context.pluginId}:${context.resourceType}:${context.resourceId}`} : {})}
                             placeholder={placeholder}
                             afterSubmit={afterSubmit}
 

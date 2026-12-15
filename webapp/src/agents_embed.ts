@@ -9,6 +9,7 @@ import {GlobalState} from '@mattermost/types/store';
 import {getSelectedAgentId, resolveActiveBot, type LLMBot} from '@/bots';
 import EmbeddedAgentChat from '@/components/agent_chat/embedded_agent_chat';
 import manifest from '@/manifest';
+import {pluginIDFromServerOrigin} from '@/utils/tool_names';
 
 export const AGENTS_EMBED_EVENT = 'mattermost-ai:embed-changed';
 export const AGENTS_EMBED_CONTEXT_PROP = 'agents_embed_context';
@@ -53,11 +54,16 @@ export interface EmbeddedAgentChatProps {
     onBotChange?: (botId: string) => void;
 }
 
+interface BotSelection {
+    requirePluginMCP?: boolean;
+    pluginId?: string;
+}
+
 export interface AgentsEmbedV1 {
     readonly version: 1;
     readonly EmbeddedAgentChat: React.ComponentType<EmbeddedAgentChatProps>;
-    readonly getAvailableBots: () => AgentsEmbedBotSummary[];
-    readonly getDefaultBotId: (opts?: {requirePluginMCP?: boolean}) => string | null;
+    readonly getAvailableBots: (opts?: BotSelection) => AgentsEmbedBotSummary[];
+    readonly getDefaultBotId: (opts?: BotSelection) => string | null;
 }
 
 declare global {
@@ -69,15 +75,12 @@ declare global {
 type WebappStore = Store<GlobalState, UnknownAction>;
 
 interface ActiveEmbedEntry {
-    token: symbol;
     channelId: string;
     context: AgentsResourceRef;
 }
 
-// Tracks mounted embedded new-chat views that carry a resource reference, keyed
-// by registration token so overlapping mounts/unmounts (e.g. React StrictMode)
-// never clobber each other.
-const activeEmbedContexts: ActiveEmbedEntry[] = [];
+// A DM channel is shared by every new chat with the same agent.
+const activeEmbedContexts = new Map<HTMLElement, ActiveEmbedEntry>();
 
 export const toEmbedContextProp = (ref: AgentsResourceRef): AgentsEmbedContextProp => {
     const prop: AgentsEmbedContextProp = {
@@ -91,34 +94,29 @@ export const toEmbedContextProp = (ref: AgentsResourceRef): AgentsEmbedContextPr
     return prop;
 };
 
-export const registerActiveEmbedContext = (channelId: string, context: AgentsResourceRef): (() => void) => {
-    const token = Symbol('agents-embed-context');
-    activeEmbedContexts.push({token, channelId, context});
+export const registerActiveEmbedContext = (composer: HTMLElement, channelId: string, context: AgentsResourceRef): (() => void) => {
+    activeEmbedContexts.set(composer, {channelId, context});
     return () => {
-        const idx = activeEmbedContexts.findIndex((entry) => entry.token === token);
-        if (idx !== -1) {
-            activeEmbedContexts.splice(idx, 1);
-        }
+        activeEmbedContexts.delete(composer);
     };
 };
 
-export const getActiveEmbedContext = (channelId: string): AgentsResourceRef | null => {
-    for (let i = activeEmbedContexts.length - 1; i >= 0; i--) {
-        if (activeEmbedContexts[i].channelId === channelId) {
-            return activeEmbedContexts[i].context;
+const getActiveEmbedContext = (channelId: string): AgentsResourceRef | null => {
+    for (const [composer, entry] of activeEmbedContexts) {
+        if (entry.channelId === channelId && composer.contains(document.activeElement)) {
+            return entry.context;
         }
     }
     return null;
 };
 
 export const clearActiveEmbedContexts = (): void => {
-    activeEmbedContexts.length = 0;
+    activeEmbedContexts.clear();
 };
 
-// messageWillBePosted hook: attaches agents_embed_context to root posts sent in
-// the DM channel of a currently mounted embedded new-chat view.
+// The host hook supplies only a post, not the originating editor.
 export const applyEmbedContextToPost = <T extends {channel_id?: string; root_id?: string; props?: Record<string, unknown>}>(post: T): {post: T & {props?: Record<string, unknown>}} => {
-    if (!post || !post.channel_id || post.root_id) {
+    if (!post || !post.channel_id || post.root_id || post.props?.[AGENTS_EMBED_CONTEXT_PROP]) {
         return {post};
     }
     const context = getActiveEmbedContext(post.channel_id);
@@ -136,22 +134,23 @@ export const applyEmbedContextToPost = <T extends {channel_id?: string; root_id?
     };
 };
 
-const botSupportsPluginMCP = (bot: LLMBot): boolean => {
-    if (typeof bot.supports_plugin_mcp === 'boolean') {
-        return bot.supports_plugin_mcp;
-    }
-    return bot.useServiceAccountAuth !== true;
-};
+const botSupportsPluginMCP = (bot: LLMBot): boolean => bot.supports_plugin_mcp === true;
 
-const readStoreBots = (store: WebappStore): LLMBot[] => {
+const readStoreBots = (store: WebappStore, opts?: BotSelection): LLMBot[] => {
     const state = store.getState() as unknown as Record<string, {bots?: LLMBot[] | null} | undefined>;
-    const bots = state[`plugins-${manifest.id}`]?.bots;
-    return Array.isArray(bots) ? bots : [];
+    const bots = state[`plugins-${manifest.id}`]?.bots ?? [];
+    if (!opts?.pluginId && !opts?.requirePluginMCP) {
+        return bots;
+    }
+    return bots.filter((bot) => botSupportsPluginMCP(bot) && (
+        !opts.pluginId || bot.autoEnableNewMCPTools ||
+        bot.enabledMCPTools?.some((tool) => pluginIDFromServerOrigin(tool.server_origin) === opts.pluginId)
+    ));
 };
 
 export const createAgentsEmbed = (store: WebappStore): AgentsEmbedV1 => {
-    const getAvailableBots = (): AgentsEmbedBotSummary[] => {
-        return readStoreBots(store).map((bot) => ({
+    const getAvailableBots = (opts?: BotSelection): AgentsEmbedBotSummary[] => {
+        return readStoreBots(store, opts).map((bot) => ({
             id: bot.id,
             username: bot.username,
             displayName: bot.displayName,
@@ -159,9 +158,8 @@ export const createAgentsEmbed = (store: WebappStore): AgentsEmbedV1 => {
         }));
     };
 
-    const getDefaultBotId = (opts?: {requirePluginMCP?: boolean}): string | null => {
-        const bots = readStoreBots(store);
-        const eligible = opts?.requirePluginMCP ? bots.filter(botSupportsPluginMCP) : bots;
+    const getDefaultBotId = (opts?: BotSelection): string | null => {
+        const eligible = readStoreBots(store, opts);
         if (eligible.length === 0) {
             return null;
         }
