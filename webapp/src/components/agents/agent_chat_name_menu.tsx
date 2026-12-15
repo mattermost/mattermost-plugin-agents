@@ -47,11 +47,11 @@ interface AgentChatNameMenuProps {
 
     // Present only when the current user may edit this agent.
     onOpenSettings?: () => void;
-    onSelectChat?: (rootId: string) => void;
+    onSelectChat: (rootId: string) => void;
 
     // Starts a new chat with this agent; also where archiving the open chat lands.
-    onNewChat?: () => void;
-    onViewAll?: () => void;
+    onNewChat: () => void;
+    onViewAll: () => void;
 
     // Opens every agent's chats. Omitted outside the RHS title menu.
     onShowAllChats?: () => void;
@@ -62,9 +62,6 @@ interface AgentChatNameMenuProps {
 
     // The surface draws its own title button; this menu opens from it.
     renderTrigger: (trigger: NameMenuTrigger) => React.JSX.Element;
-
-    // Rendered when the menu has no items, so the title stays static and non-interactive.
-    renderStaticLabel?: (label: string) => React.JSX.Element;
 }
 
 type Submenu = {kind: 'chats' | 'agents'; focus: boolean};
@@ -72,7 +69,7 @@ type Submenu = {kind: 'chats' | 'agents'; focus: boolean};
 // The agent chat's name menu: recent chats, the chat actions (new, rename, archive), switching
 // agents where offered, and the way to the agent pages. Shared by the Agents product header and the
 // RHS title, with the rename and archive dialogs it opens.
-const AgentChatNameMenu = ({bot, rootId, onOpenSettings, onSelectChat, onNewChat, onViewAll, onShowAllChats, agents, renderTrigger, renderStaticLabel}: AgentChatNameMenuProps) => {
+const AgentChatNameMenu = ({bot, rootId, onOpenSettings, onSelectChat, onNewChat, onViewAll, onShowAllChats, agents, renderTrigger}: AgentChatNameMenuProps) => {
     const intl = useIntl();
     const [nameMenuOpen, setNameMenuOpen] = useState(false);
     const nameMenu = useMenuTransition(nameMenuOpen);
@@ -86,10 +83,8 @@ const AgentChatNameMenu = ({bot, rootId, onOpenSettings, onSelectChat, onNewChat
     }, []);
     const chatActions = useChatActions();
 
-    // This agent's DM chats, the same stored list the sidebar shows. Skip loading when
-    // neither the recent-chats submenu nor an open thread needs them.
-    const needsThreads = Boolean(onSelectChat || rootId);
-    const botList = useMemo(() => (needsThreads ? [bot] : []), [bot, needsThreads]);
+    // This agent's DM chats, the same stored list the sidebar shows.
+    const botList = useMemo(() => [bot], [bot]);
     const {threadsByBot} = useAgentThreads(botList);
     const chats = threadsByBot[bot.id] ?? [];
 
@@ -114,18 +109,6 @@ const AgentChatNameMenu = ({bot, rootId, onOpenSettings, onSelectChat, onNewChat
     const allChatsLabel = intl.formatMessage({defaultMessage: 'All agent chats'});
     const switchable = agents && agents.bots.length > 1 ? agents : null;
     const agentsLabel = intl.formatMessage({defaultMessage: 'Switch agent'});
-    const hasMenuItems = Boolean(
-        (onSelectChat && chats.length > 0) ||
-        switchable ||
-        onShowAllChats ||
-        rootId ||
-        onOpenSettings ||
-        onViewAll,
-    );
-
-    if (!hasMenuItems) {
-        return renderStaticLabel ? renderStaticLabel(nameLabel) : <span>{nameLabel}</span>;
-    }
 
     // Every item closes the whole menu; the submenu rows open their child instead.
     const closing = (action: () => void) => () => {
@@ -160,7 +143,7 @@ const AgentChatNameMenu = ({bot, rootId, onOpenSettings, onSelectChat, onNewChat
                     aria-label={nameMenuLabel}
                     onKeyDown={handleMenuNavigation}
                 >
-                    {((onSelectChat && chats.length > 0) || switchable || onShowAllChats) && (
+                    {(chats.length > 0 || switchable || onShowAllChats) && (
                         <>
                             <PopoverMenuGroup>
                                 {switchable && (
@@ -185,7 +168,7 @@ const AgentChatNameMenu = ({bot, rootId, onOpenSettings, onSelectChat, onNewChat
                                         />
                                     </Submenu>
                                 )}
-                                {onSelectChat && chats.length > 0 && (
+                                {chats.length > 0 && (
                                     <Submenu
                                         label={chatsLabel}
                                         icon={<MessageOutlineIcon/>}
@@ -225,56 +208,48 @@ const AgentChatNameMenu = ({bot, rootId, onOpenSettings, onSelectChat, onNewChat
                                     />
                                 )}
                             </PopoverMenuGroup>
-                            {(rootId || onOpenSettings || onViewAll) && <PopoverMenuDivider/>}
+                            <PopoverMenuDivider/>
                         </>
                     )}
                     {rootId && (
                         <>
                             <PopoverMenuGroup>
-                                {onNewChat && (
-                                    <IconMenuItem
-                                        icon={<MessagePlusOutlineIcon/>}
-                                        label={newChatLabel}
-                                        onClick={closing(onNewChat)}
-                                    />
-                                )}
+                                <IconMenuItem
+                                    icon={<MessagePlusOutlineIcon/>}
+                                    label={newChatLabel}
+                                    onClick={closing(onNewChat)}
+                                />
                                 <IconMenuItem
                                     icon={<PencilOutlineIcon/>}
                                     label={intl.formatMessage({defaultMessage: 'Rename chat'})}
                                     disabled={!hasChat}
                                     onClick={closing(() => chatActions.startRename({conversationId, title: currentTitle}))}
                                 />
-                                {onNewChat && (
-                                    <IconMenuItem
-                                        icon={<ArchiveOutlineIcon/>}
-                                        label={intl.formatMessage({defaultMessage: 'Archive chat'})}
-                                        destructive={true}
-                                        disabled={!hasChat}
-                                        onClick={closing(() => chatActions.startArchive({conversationId, title: currentTitle}, onNewChat))}
-                                    />
-                                )}
+                                <IconMenuItem
+                                    icon={<ArchiveOutlineIcon/>}
+                                    label={intl.formatMessage({defaultMessage: 'Archive chat'})}
+                                    destructive={true}
+                                    disabled={!hasChat}
+                                    onClick={closing(() => chatActions.startArchive({conversationId, title: currentTitle}, onNewChat))}
+                                />
                             </PopoverMenuGroup>
-                            {(onOpenSettings || onViewAll) && <PopoverMenuDivider/>}
+                            <PopoverMenuDivider/>
                         </>
                     )}
-                    {(onOpenSettings || onViewAll) && (
-                        <PopoverMenuGroup>
-                            {onOpenSettings && (
-                                <IconMenuItem
-                                    icon={<SettingsOutlineIcon/>}
-                                    label={intl.formatMessage({defaultMessage: 'Agent settings'})}
-                                    onClick={closing(onOpenSettings)}
-                                />
-                            )}
-                            {onViewAll && (
-                                <IconMenuItem
-                                    icon={<AccountMultipleOutlineIcon/>}
-                                    label={intl.formatMessage({defaultMessage: 'View all agents'})}
-                                    onClick={closing(onViewAll)}
-                                />
-                            )}
-                        </PopoverMenuGroup>
-                    )}
+                    <PopoverMenuGroup>
+                        {onOpenSettings && (
+                            <IconMenuItem
+                                icon={<SettingsOutlineIcon/>}
+                                label={intl.formatMessage({defaultMessage: 'Agent settings'})}
+                                onClick={closing(onOpenSettings)}
+                            />
+                        )}
+                        <IconMenuItem
+                            icon={<AccountMultipleOutlineIcon/>}
+                            label={intl.formatMessage({defaultMessage: 'View all agents'})}
+                            onClick={closing(onViewAll)}
+                        />
+                    </PopoverMenuGroup>
                 </PopoverMenu>
             </Dropdown>
             <ChatActionsDialogs actions={chatActions}/>

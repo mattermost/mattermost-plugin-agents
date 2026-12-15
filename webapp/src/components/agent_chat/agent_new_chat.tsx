@@ -9,6 +9,7 @@ import styled, {css, keyframes} from 'styled-components';
 import {Button} from '@mattermost/compass-ui/components/button';
 import {UserAvatar} from '@mattermost/compass-ui/components/user-avatar';
 
+import {AGENTS_EMBED_CONTEXT_PROP, toEmbedContextProp, type AgentsResourceRef} from '@/agents_embed';
 import {createPost, getProfilePictureUrl, renderCustomPrompt} from '@/client';
 import type {LLMBot} from '@/bots';
 import {AdvancedTextEditor} from '@/mm_webapp';
@@ -18,7 +19,6 @@ import {getCustomPrompts, getPinnedPromptIds, isCustomPromptsLoaded, isPinnedPro
 import type {CustomPrompt} from '@/types';
 
 import {CHAT_CONTENT_MAX_WIDTH, HOST_COMPOSER_CONTAINER_CLASS, hostComposerInset} from './agent_chat_host_styles';
-import InterceptedComposer from './intercepted_composer';
 import PinnedSkills from './pinned_skills';
 
 // Greeting pairs for the new-chat state. The titles are the prototype's
@@ -71,9 +71,9 @@ interface AgentNewChatProps {
     // Overrides the host AdvancedTextEditor location. Embedded surfaces pass 'CENTER'
     // even in panel layout so focus and shortcuts do not collide with Mattermost's RHS.
     composerLocation?: 'CENTER' | 'RHS_COMMENT';
-    hidePinnedSkills?: boolean;
     emptyState?: AgentNewChatEmptyState;
-    onBeforeSend?: (message: string, botId: string) => Promise<{rootId: string; channelId: string} | null>;
+    context?: AgentsResourceRef;
+    initialError?: string | null;
 }
 
 // What the host composer's afterSubmit receives (actions/views/create_comment.tsx
@@ -95,9 +95,9 @@ const AgentNewChat = ({
     onCreated,
     layout,
     composerLocation,
-    hidePinnedSkills = false,
     emptyState,
-    onBeforeSend,
+    context,
+    initialError = null,
 }: AgentNewChatProps) => {
     const intl = useIntl();
     const dispatch = useDispatch();
@@ -107,7 +107,13 @@ const AgentNewChat = ({
     const pinsLoaded = useSelector(isPinnedPromptIdsLoaded);
     const [runningId, setRunningId] = useState<string | null>(null);
     const [pinnedSkillError, setPinnedSkillError] = useState<string | null>(null);
-    const [sendError, setSendError] = useState<string | null>(null);
+    const [sendError, setSendError] = useState<string | null>(initialError);
+
+    useEffect(() => {
+        if (initialError) {
+            setSendError(initialError);
+        }
+    }, [initialError]);
 
     // Set synchronously, so two clicks in the same tick (before a re-render disables the buttons)
     // cannot both start a run. runningId is only for the disabled look.
@@ -128,25 +134,22 @@ const AgentNewChat = ({
     // The lists are fetched once and kept fresh by the prompts page and menu, so a new chat only
     // fetches what has not loaded yet (a failed fetch leaves it unloaded, and is not retried here).
     useEffect(() => {
-        if (!hidePinnedSkills && !promptsLoaded) {
+        if (!promptsLoaded) {
             dispatch(fetchCustomPrompts() as any);
         }
-    }, [dispatch, hidePinnedSkills, promptsLoaded]);
+    }, [dispatch, promptsLoaded]);
 
     useEffect(() => {
-        if (!hidePinnedSkills && !pinsLoaded) {
+        if (!pinsLoaded) {
             dispatch(fetchPinnedPromptIds() as any);
         }
-    }, [dispatch, hidePinnedSkills, pinsLoaded]);
+    }, [dispatch, pinsLoaded]);
 
-    const pinned = useMemo(() => {
-        if (hidePinnedSkills) {
-            return [];
-        }
-        return pinnedIds.
+    const pinned = useMemo(() => (
+        pinnedIds.
             map((id) => prompts.find((p) => p.id === id)).
-            filter((p): p is CustomPrompt => Boolean(p));
-    }, [hidePinnedSkills, prompts, pinnedIds]);
+            filter((p): p is CustomPrompt => Boolean(p))
+    ), [prompts, pinnedIds]);
 
     const releaseInFlight = useCallback(() => {
         inFlight.current = false;
@@ -155,24 +158,18 @@ const AgentNewChat = ({
         }
     }, []);
 
-    const dispatchFirstMessage = useCallback(async (text: string): Promise<'created' | 'cancelled' | 'failed'> => {
-        if (onBeforeSend) {
-            const bound = await onBeforeSend(text, bot.id);
-            if (!bound) {
-                return 'cancelled';
-            }
-            if (bound.rootId) {
-                const chatAlreadyOpened = firstMessageCreated.current || !mounted.current;
-                firstMessageCreated.current = true;
-                if (!chatAlreadyOpened) {
-                    onCreated(bound.rootId, bound.channelId || channelId);
-                }
-                return 'created';
-            }
-            return 'failed';
+    const dispatchFirstMessage = useCallback(async (text: string): Promise<'created' | 'failed'> => {
+        const postPayload: Record<string, unknown> = {
+            channel_id: channelId,
+            message: text,
+            root_id: '',
+        };
+        if (context) {
+            postPayload.props = {
+                [AGENTS_EMBED_CONTEXT_PROP]: toEmbedContextProp(context),
+            };
         }
-
-        const created = await createPost({channel_id: channelId, message: text, root_id: ''});
+        const created = await createPost(postPayload);
         if (created?.id) {
             const chatAlreadyOpened = firstMessageCreated.current || !mounted.current;
             firstMessageCreated.current = true;
@@ -182,7 +179,7 @@ const AgentNewChat = ({
             return 'created';
         }
         return 'failed';
-    }, [onBeforeSend, bot.id, channelId, onCreated]);
+    }, [channelId, context, onCreated]);
 
     // A pinned skill runs on click, as the old pinned buttons did: it posts the rendered prompt as the
     // chat's first message instead of putting it in the composer to edit.
@@ -203,10 +200,6 @@ const AgentNewChat = ({
             }
             const outcome = await dispatchFirstMessage(rendered);
             if (outcome === 'created') {
-                return;
-            }
-            if (outcome === 'cancelled') {
-                releaseInFlight();
                 return;
             }
         } catch (e) {
@@ -232,10 +225,6 @@ const AgentNewChat = ({
             if (outcome === 'created') {
                 return true;
             }
-            if (outcome === 'cancelled') {
-                releaseInFlight();
-                return false;
-            }
         } catch (e) {
             console.error('Failed to start agent chat:', e); // eslint-disable-line no-console
         }
@@ -245,10 +234,6 @@ const AgentNewChat = ({
         }
         return false;
     }, [dispatchFirstMessage, releaseInFlight, intl]);
-
-    const handleInterceptedSend = useCallback((message: string) => (
-        sendExplicitMessage(message, 'composer')
-    ), [sendExplicitMessage]);
 
     const afterSubmit = useCallback((result: HostSubmitResult) => {
         if (result?.created?.id) {
@@ -311,13 +296,7 @@ const AgentNewChat = ({
                     />
                 )}
                 {sendError && <SendError role='alert'>{sendError}</SendError>}
-                {onBeforeSend ? (
-                    <InterceptedComposer
-                        placeholder={placeholder}
-                        disabled={runningId !== null}
-                        onSend={handleInterceptedSend}
-                    />
-                ) : AdvancedTextEditor && (
+                {AdvancedTextEditor && (
                     <Composer
                         className={HOST_COMPOSER_CONTAINER_CLASS}
                         data-testid='agent-chat-new-composer'

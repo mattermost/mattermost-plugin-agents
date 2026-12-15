@@ -7,7 +7,15 @@ import {LLMBot} from '@/bots';
 import {ChannelAccessLevel, UserAccessLevel} from '@/components/system_console/bot';
 import manifest from '@/manifest';
 
-import {AGENTS_EMBED_EVENT, createAgentsEmbed} from './agents_embed';
+import {
+    AGENTS_EMBED_CONTEXT_PROP,
+    AGENTS_EMBED_EVENT,
+    applyEmbedContextToPost,
+    clearActiveEmbedContexts,
+    createAgentsEmbed,
+    registerActiveEmbedContext,
+    toEmbedContextProp,
+} from './agents_embed';
 
 jest.mock('@/mm_webapp', () => ({
     AdvancedTextEditor: null,
@@ -70,6 +78,29 @@ describe('createAgentsEmbed', () => {
         expect(typeof embed.EmbeddedAgentChat).toBe('function');
         expect(typeof embed.getAvailableBots).toBe('function');
         expect(typeof embed.getDefaultBotId).toBe('function');
+    });
+
+    test('reads bots dynamically from the store without rebuilding the embed object', () => {
+        let currentBots: LLMBot[] | null = null;
+        const store = {
+            getState: () => ({
+                [pluginKey]: {bots: currentBots},
+                entities: {
+                    users: {currentUserId: 'me'},
+                    preferences: {myPreferences: {}},
+                },
+            }),
+        } as any;
+
+        const embed = createAgentsEmbed(store);
+        expect(embed.getAvailableBots()).toEqual([]);
+        expect(embed.getDefaultBotId()).toBeNull();
+
+        currentBots = [makeBot('bot1', {supports_plugin_mcp: true})];
+        expect(embed.getAvailableBots()).toEqual([
+            {id: 'bot1', username: 'agent-bot1', displayName: 'Agent bot1', supportsPluginMCP: true},
+        ]);
+        expect(embed.getDefaultBotId({requirePluginMCP: true})).toBe('bot1');
     });
 
     describe('getAvailableBots', () => {
@@ -136,5 +167,99 @@ describe('createAgentsEmbed', () => {
             ];
             expect(createAgentsEmbed(makeStore(bots, 'sa1')).getDefaultBotId({requirePluginMCP: true})).toBeNull();
         });
+    });
+});
+
+describe('applyEmbedContextToPost', () => {
+    beforeEach(() => {
+        clearActiveEmbedContexts();
+    });
+
+    afterEach(() => {
+        clearActiveEmbedContexts();
+    });
+
+    test('serializes AgentsResourceRef with snake_case keys and omits undefined label', () => {
+        expect(toEmbedContextProp({
+            pluginId: 'playbooks',
+            resourceType: 'playbook_run',
+            resourceId: 'run-123',
+            label: 'Outage 123',
+        })).toEqual({
+            plugin_id: 'playbooks',
+            resource_type: 'playbook_run',
+            resource_id: 'run-123',
+            label: 'Outage 123',
+        });
+
+        expect(toEmbedContextProp({
+            pluginId: 'playbooks',
+            resourceType: 'playbook_run',
+            resourceId: 'run-123',
+        })).toEqual({
+            plugin_id: 'playbooks',
+            resource_type: 'playbook_run',
+            resource_id: 'run-123',
+        });
+    });
+
+    test('attaches agents_embed_context only to root posts in the registered DM channel', () => {
+        const unregister = registerActiveEmbedContext('dm-bot1', {
+            pluginId: 'com.mattermost.weave',
+            resourceType: 'automation_draft',
+            resourceId: 'draft-42',
+            label: 'Daily standup',
+        });
+
+        // Root post in active embed DM channel -> prop attached, existing props preserved.
+        const rootPost = {channel_id: 'dm-bot1', root_id: '', message: 'hello', props: {existing: true}};
+        const rootResult = applyEmbedContextToPost(rootPost);
+        expect(rootResult.post.props).toEqual({
+            existing: true,
+            [AGENTS_EMBED_CONTEXT_PROP]: {
+                plugin_id: 'com.mattermost.weave',
+                resource_type: 'automation_draft',
+                resource_id: 'draft-42',
+                label: 'Daily standup',
+            },
+        });
+
+        // Reply in active embed DM channel -> unchanged.
+        const replyPost = {channel_id: 'dm-bot1', root_id: 'root-1', message: 'follow-up', props: {existing: true}};
+        expect(applyEmbedContextToPost(replyPost).post).toBe(replyPost);
+
+        // Root post in another channel -> unchanged.
+        const otherChannelPost = {channel_id: 'dm-other', root_id: '', message: 'hello'};
+        expect(applyEmbedContextToPost(otherChannelPost).post).toBe(otherChannelPost);
+
+        // After unregistering -> unchanged.
+        unregister();
+        expect(applyEmbedContextToPost(rootPost).post).toBe(rootPost);
+    });
+
+    test('handles overlapping registrations without clobbering newer mounts', () => {
+        const unregisterA = registerActiveEmbedContext('dm-bot1', {
+            pluginId: 'weave',
+            resourceType: 'automation_draft',
+            resourceId: 'draft-a',
+        });
+        const unregisterB = registerActiveEmbedContext('dm-bot1', {
+            pluginId: 'weave',
+            resourceType: 'automation_draft',
+            resourceId: 'draft-b',
+        });
+
+        // Unregistering A leaves B active.
+        unregisterA();
+        const result = applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'hi'});
+        expect(result.post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toEqual({
+            plugin_id: 'weave',
+            resource_type: 'automation_draft',
+            resource_id: 'draft-b',
+        });
+
+        unregisterB();
+        const afterAll = {channel_id: 'dm-bot1', root_id: '', message: 'hi'};
+        expect(applyEmbedContextToPost(afterAll).post).toBe(afterAll);
     });
 });

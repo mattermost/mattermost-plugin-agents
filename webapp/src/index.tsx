@@ -62,7 +62,12 @@ import AgentsPage, {AGENTS_ROUTE} from './components/agents/agents_page';
 import AgentDMChannelView from './components/agents/agent_dm_channel_view';
 import AgentDMSidebarChats from './components/agents/agent_dm_sidebar_chats';
 import {isAgentDMChannel} from './agent_dm_view';
-import {AGENTS_EMBED_EVENT, createAgentsEmbed} from './agents_embed';
+import {
+    AGENTS_EMBED_EVENT,
+    applyEmbedContextToPost,
+    clearActiveEmbedContexts,
+    createAgentsEmbed,
+} from './agents_embed';
 import IconAI from './components/assets/icon_ai';
 import {licenseAllows} from './license';
 import DictationButton from './components/dictation/dictation_button';
@@ -417,13 +422,15 @@ export default class Plugin {
         // see agent availability on cold loads regardless of optional registry APIs.
         refreshRuntimeBotsCache();
 
-        // Publish the versioned cross-plugin embed contract (e.g. for Weave) and
-        // re-publish a fresh frozen snapshot whenever the store's bots list changes.
-        const publishAgentsEmbed = () => {
-            window.MattermostAgentsEmbed = Object.freeze(createAgentsEmbed(store));
-            window.dispatchEvent(new CustomEvent(AGENTS_EMBED_EVENT));
-        };
-        publishAgentsEmbed();
+        if (registry.registerMessageWillBePostedHook) {
+            registry.registerMessageWillBePostedHook(applyEmbedContextToPost);
+        }
+
+        // Publish the versioned cross-plugin embed contract once; getAvailableBots
+        // and getDefaultBotId read the store dynamically, so bot-list changes only
+        // need to dispatch the change event.
+        window.MattermostAgentsEmbed = createAgentsEmbed(store);
+        window.dispatchEvent(new CustomEvent(AGENTS_EMBED_EVENT));
 
         this.unsubscribeEmbedStore?.();
         const pluginStateKey = `plugins-${manifest.id}`;
@@ -433,7 +440,7 @@ export default class Plugin {
             const nextBots = readBotsRef();
             if (nextBots !== lastBots) {
                 lastBots = nextBots;
-                publishAgentsEmbed();
+                window.dispatchEvent(new CustomEvent(AGENTS_EMBED_EVENT));
             }
         }) ?? null;
     }
@@ -441,6 +448,7 @@ export default class Plugin {
     public uninitialize() {
         this.unsubscribeEmbedStore?.();
         this.unsubscribeEmbedStore = null;
+        clearActiveEmbedContexts();
         delete window.MattermostAgentsEmbed;
         window.dispatchEvent(new CustomEvent(AGENTS_EMBED_EVENT));
     }

@@ -6,7 +6,13 @@ import {Provider} from 'react-redux';
 import {createStore} from 'redux';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 
-import type {EmbeddedAgentChatProps} from '@/agents_embed';
+import {
+    AGENTS_EMBED_CONTEXT_PROP,
+    applyEmbedContextToPost,
+    clearActiveEmbedContexts,
+    type AgentsResourceRef,
+    type EmbeddedAgentChatProps,
+} from '@/agents_embed';
 import {BotsHandler, aiThreads} from '@/redux';
 import manifest from '@/manifest';
 
@@ -25,6 +31,8 @@ const mockGetChannelMember = jest.fn();
 const mockGetRolesByNames = jest.fn();
 const mockGetAIThreads = jest.fn();
 const mockRenderCustomPrompt = jest.fn();
+const mockGetConversation = jest.fn();
+const mockRenameConversation = jest.fn();
 
 jest.mock('@/client', () => ({
     getBotDirectChannel: (...args: unknown[]) => mockGetBotDirectChannel(...args),
@@ -32,8 +40,9 @@ jest.mock('@/client', () => ({
     createPost: (...args: unknown[]) => mockCreatePost(...args),
     updateRead: (...args: unknown[]) => mockUpdateRead(...args),
     getProfilePictureUrl: (id: string) => `/users/${id}/image`,
-    getConversation: jest.fn(() => new Promise(() => null)),
-    renameConversation: jest.fn(),
+    getProfilesByIds: jest.fn(() => Promise.resolve([])),
+    getConversation: (...args: unknown[]) => mockGetConversation(...args),
+    renameConversation: (...args: unknown[]) => mockRenameConversation(...args),
     archiveConversation: jest.fn(),
     getAIBots: jest.fn(),
     getAIThreads: (...args: unknown[]) => mockGetAIThreads(...args),
@@ -46,6 +55,11 @@ jest.mock('@/client', () => ({
         getChannelMember: (...args: unknown[]) => mockGetChannelMember(...args),
         getRolesByNames: (...args: unknown[]) => mockGetRolesByNames(...args),
     },
+}));
+
+jest.mock('@/components/rhs/context_usage_indicator', () => ({
+    __esModule: true,
+    default: ({conversationId}: {conversationId: string}) => <span data-testid='context-usage'>{conversationId}</span>,
 }));
 
 const mockThreadViewerProps = jest.fn();
@@ -89,7 +103,7 @@ jest.mock('react-intl', () => {
 
 const pluginKey = `plugins-${manifest.id}`;
 
-const makeBot = (id: string, dmChannelID = `dm-${id}`) => ({
+const makeBot = (id: string, dmChannelID = `dm-${id}`, overrides: Record<string, unknown> = {}) => ({
     id,
     displayName: `Agent ${id}`,
     username: id,
@@ -101,38 +115,25 @@ const makeBot = (id: string, dmChannelID = `dm-${id}`) => ({
     userIDs: [],
     enabledMCPTools: [],
     autoEnableNewMCPTools: false,
-});
-
-const makePrompt = (id: string) => ({
-    id,
-    name: `Skill ${id}`,
-    description: '',
-    template: '',
-    creator_id: 'me',
-    is_shared: false,
-    created_at: 0,
-    updated_at: 0,
-    deleted_at: 0,
+    ...overrides,
 });
 
 interface StateOptions {
     bots: ReturnType<typeof makeBot>[];
     loadedChannels?: string[];
     posts?: Record<string, {id: string; channel_id: string; root_id: string; user_id?: string; reply_count?: number; props?: Record<string, unknown>}>;
-    customPrompts?: ReturnType<typeof makePrompt>[];
-    pinnedPromptIds?: string[];
+    postsInThread?: Record<string, string[]>;
 }
 
 const makeStore = ({
     bots,
     loadedChannels = ['dm-bot1'],
     posts = {},
-    customPrompts = [],
-    pinnedPromptIds = [],
+    postsInThread = {},
 }: StateOptions) => {
     const dispatchedActions: Array<{type: string}> = [];
     const initial = {
-        [pluginKey]: {bots, customPrompts, pinnedPromptIds},
+        [pluginKey]: {bots, customPrompts: [], pinnedPromptIds: []},
         entities: {
             users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
             teams: {currentTeamId: 'team1', myMembers: {team1: {team_id: 'team1'}}},
@@ -141,7 +142,7 @@ const makeStore = ({
                 myMembers: Object.fromEntries(loadedChannels.map((c) => [c, {channel_id: c, roles: 'channel_user'}])),
             },
             roles: {roles: {channel_user: {name: 'channel_user'}, system_user: {name: 'system_user', permissions: []}}},
-            posts: {posts, postsInThread: {}},
+            posts: {posts, postsInThread},
             preferences: {myPreferences: {}},
             general: {config: {}, license: {}},
         },
@@ -190,15 +191,28 @@ const renderEmbed = (
     return {...utils, rerender};
 };
 
+const sampleContext: AgentsResourceRef = {
+    pluginId: 'com.mattermost.weave',
+    resourceType: 'automation_draft',
+    resourceId: 'draft-123',
+    label: 'Daily standup',
+};
+
 describe('EmbeddedAgentChat', () => {
     usePinnedSkillsLayoutMock();
 
     beforeEach(() => {
         jest.clearAllMocks();
         clearGeneratingPosts();
+        clearActiveEmbedContexts();
         mockGetAIThreads.mockResolvedValue([]);
         mockUpdateRead.mockResolvedValue({});
         mockGetRolesByNames.mockResolvedValue([]);
+        mockGetConversation.mockImplementation(() => new Promise(() => null));
+    });
+
+    afterEach(() => {
+        clearActiveEmbedContexts();
     });
 
     test('renders unbound panel chat using CENTER composer location (no RHS collision) and reports onThreadCreated', async () => {
@@ -238,6 +252,25 @@ describe('EmbeddedAgentChat', () => {
         }
     });
 
+    test('defaults to the active bot when botId is omitted', async () => {
+        const {store} = makeStore({
+            bots: [makeBot('bot1'), makeBot('bot2', 'dm-bot2', {isDefault: true})],
+            loadedChannels: ['dm-bot1', 'dm-bot2'],
+        });
+
+        render(
+            <Provider store={store}>
+                <EmbeddedAgentChat layout='panel'/>
+            </Provider>,
+        );
+
+        await screen.findByTestId('host-advanced-text-editor');
+        expect(lastAdvancedTextEditorProps()).toEqual(expect.objectContaining({
+            channelId: 'dm-bot2',
+        }));
+        expect(screen.getByTestId('agent-chat-static-title').textContent).toBe('Agent bot2');
+    });
+
     test('renders bound thread with AgentChatThreadView (isThreadView: true) when rootId is provided', async () => {
         const {store} = makeStore({
             bots: [makeBot('bot1')],
@@ -260,73 +293,179 @@ describe('EmbeddedAgentChat', () => {
         expect(screen.queryByRole('button', {name: 'View all agents'})).toBeNull();
     });
 
-    test('intercepts first send via onBeforeSend on unbound chat instead of posting directly', async () => {
+    test('registers context for messageWillBePosted on root posts in the active embed DM channel and cleans up', async () => {
+        const {store} = makeStore({
+            bots: [makeBot('bot1')],
+            posts: {r1: {id: 'r1', channel_id: 'dm-bot1', root_id: ''}},
+        });
+
+        const {rerender, unmount} = renderEmbed(store, {context: sampleContext});
+        await screen.findByTestId('host-advanced-text-editor');
+
+        // Root post in this embed's DM channel gets agents_embed_context.
+        const dmRoot = applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'help'});
+        expect(dmRoot.post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toEqual({
+            plugin_id: 'com.mattermost.weave',
+            resource_type: 'automation_draft',
+            resource_id: 'draft-123',
+            label: 'Daily standup',
+        });
+
+        // Reply in the same DM channel does NOT get agents_embed_context.
+        const dmReply = {channel_id: 'dm-bot1', root_id: 'existing-root', message: 'reply'};
+        expect(applyEmbedContextToPost(dmReply).post).toBe(dmReply);
+
+        // Root post in another channel does NOT get agents_embed_context.
+        const otherRoot = {channel_id: 'dm-other', root_id: '', message: 'other'};
+        expect(applyEmbedContextToPost(otherRoot).post).toBe(otherRoot);
+
+        // Transitioning to a bound thread cleans up the active context.
+        rerender({context: sampleContext, rootId: 'r1'});
+        await screen.findByTestId('thread-viewer');
+        const afterBind = {channel_id: 'dm-bot1', root_id: '', message: 'new'};
+        expect(applyEmbedContextToPost(afterBind).post).toBe(afterBind);
+
+        // Returning to unbound re-registers it, and unmounting cleans it up.
+        rerender({context: sampleContext});
+        await screen.findByTestId('host-advanced-text-editor');
+        expect(applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'again'}).post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toBeDefined();
+
+        unmount();
+        const afterUnmount = {channel_id: 'dm-bot1', root_id: '', message: 'after'};
+        expect(applyEmbedContextToPost(afterUnmount).post).toBe(afterUnmount);
+    });
+
+    test('cleans up active context registration immediately when afterSubmit creates a thread', async () => {
         const {store} = makeStore({bots: [makeBot('bot1')]});
-        const onBeforeSend = jest.fn().mockResolvedValue({rootId: 'bound-root', channelId: 'dm-bot1'});
         const onThreadCreated = jest.fn();
 
-        renderEmbed(store, {onBeforeSend, onThreadCreated});
-        const input = await screen.findByLabelText('Message Agent bot1');
+        renderEmbed(store, {context: sampleContext, onThreadCreated});
+        await screen.findByTestId('host-advanced-text-editor');
 
-        // Host AdvancedTextEditor is not mounted when onBeforeSend intercepts the first send.
-        expect(screen.queryByTestId('host-advanced-text-editor')).toBeNull();
+        expect(applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'first'}).post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toBeDefined();
 
-        fireEvent.change(input, {target: {value: 'Build a daily standup automation'}});
-        fireEvent.keyDown(input, {key: 'Enter', shiftKey: false});
+        act(() => {
+            lastAdvancedTextEditorProps().afterSubmit?.({created: {id: 'root-created'}});
+        });
 
-        await waitFor(() => expect(onBeforeSend).toHaveBeenCalledWith('Build a daily standup automation', 'bot1'));
-        expect(mockCreatePost).not.toHaveBeenCalled();
         expect(onThreadCreated).toHaveBeenCalledWith({
-            rootId: 'bound-root',
+            rootId: 'root-created',
             channelId: 'dm-bot1',
             botId: 'bot1',
         });
+
+        const subsequentPost = {channel_id: 'dm-bot1', root_id: '', message: 'second'};
+        expect(applyEmbedContextToPost(subsequentPost).post).toBe(subsequentPost);
     });
 
-    test('keeps draft and does not call onThreadCreated when onBeforeSend returns null', async () => {
+    test('sends initialMessage once with agents_embed_context, transitions to thread, and calls onThreadCreated (StrictMode safe)', async () => {
         const {store} = makeStore({bots: [makeBot('bot1')]});
-        const onBeforeSend = jest.fn().mockResolvedValue(null);
+        mockCreatePost.mockResolvedValue({id: 'init-root', channel_id: 'dm-bot1', root_id: ''});
+        mockGetPost.mockResolvedValue({id: 'init-root', channel_id: 'dm-bot1', root_id: '', reply_count: 0});
         const onThreadCreated = jest.fn();
 
-        renderEmbed(store, {onBeforeSend, onThreadCreated});
-        const input = await screen.findByLabelText<HTMLTextAreaElement>('Message Agent bot1');
+        const {rerender} = render(
+            <React.StrictMode>
+                <Provider store={store}>
+                    <EmbeddedAgentChat
+                        botId='bot1'
+                        layout='panel'
+                        context={sampleContext}
+                        initialMessage='Draft a daily standup automation'
+                        onThreadCreated={onThreadCreated}
+                    />
+                </Provider>
+            </React.StrictMode>,
+        );
 
-        fireEvent.change(input, {target: {value: 'Draft text'}});
-        fireEvent.click(screen.getByRole('button', {name: 'Send message'}));
+        await waitFor(() => expect(onThreadCreated).toHaveBeenCalledTimes(1));
+        expect(mockCreatePost).toHaveBeenCalledTimes(1);
+        expect(mockCreatePost).toHaveBeenCalledWith({
+            channel_id: 'dm-bot1',
+            message: 'Draft a daily standup automation',
+            root_id: '',
+            props: {
+                [AGENTS_EMBED_CONTEXT_PROP]: {
+                    plugin_id: 'com.mattermost.weave',
+                    resource_type: 'automation_draft',
+                    resource_id: 'draft-123',
+                    label: 'Daily standup',
+                },
+            },
+        });
+        expect(onThreadCreated).toHaveBeenCalledWith({
+            rootId: 'init-root',
+            channelId: 'dm-bot1',
+            botId: 'bot1',
+        });
 
-        await waitFor(() => expect(onBeforeSend).toHaveBeenCalledWith('Draft text', 'bot1'));
-        expect(onThreadCreated).not.toHaveBeenCalled();
-        expect(input.value).toBe('Draft text');
-        expect(screen.queryByRole('alert')).toBeNull();
+        // Transitions to the created thread automatically.
+        expect(await screen.findByTestId('thread-viewer')).toBeTruthy();
+        expect(mockThreadViewerProps).toHaveBeenLastCalledWith(expect.objectContaining({
+            rootPostId: 'init-root',
+            isThreadView: true,
+        }));
+
+        // Re-rendering with the same initialMessage does not send a duplicate post.
+        rerender(
+            <React.StrictMode>
+                <Provider store={store}>
+                    <EmbeddedAgentChat
+                        botId='bot1'
+                        layout='panel'
+                        context={sampleContext}
+                        initialMessage='Draft a daily standup automation'
+                        onThreadCreated={onThreadCreated}
+                    />
+                </Provider>
+            </React.StrictMode>,
+        );
+        expect(mockCreatePost).toHaveBeenCalledTimes(1);
     });
 
-    test('shows error alert and preserves draft when onBeforeSend rejects', async () => {
+    test('does not send initialMessage when rootId is already provided', async () => {
+        const {store} = makeStore({
+            bots: [makeBot('bot1')],
+            posts: {r1: {id: 'r1', channel_id: 'dm-bot1', root_id: ''}},
+        });
+
+        renderEmbed(store, {
+            rootId: 'r1',
+            initialMessage: 'Should not be sent',
+            context: sampleContext,
+        });
+
+        expect(await screen.findByTestId('thread-viewer')).toBeTruthy();
+        expect(mockCreatePost).not.toHaveBeenCalled();
+    });
+
+    test('falls back to new-chat view with error alert when initialMessage createPost rejects', async () => {
         const consoleError = jest.spyOn(console, 'error').mockImplementation(() => null);
         const {store} = makeStore({bots: [makeBot('bot1')]});
-        const onBeforeSend = jest.fn().mockRejectedValue(new Error('network'));
+        mockCreatePost.mockRejectedValue(new Error('network'));
         const onThreadCreated = jest.fn();
 
         try {
-            renderEmbed(store, {onBeforeSend, onThreadCreated});
-            const input = await screen.findByLabelText<HTMLTextAreaElement>('Message Agent bot1');
-
-            fireEvent.change(input, {target: {value: 'Keep my prompt'}});
-            fireEvent.click(screen.getByRole('button', {name: 'Send message'}));
+            renderEmbed(store, {
+                initialMessage: 'Start automation',
+                onThreadCreated,
+            });
 
             expect(await screen.findByRole('alert')).toBeTruthy();
+            expect(screen.getByTestId('host-advanced-text-editor')).toBeTruthy();
             expect(onThreadCreated).not.toHaveBeenCalled();
-            expect(input.value).toBe('Keep my prompt');
         } finally {
             consoleError.mockRestore();
         }
     });
 
-    test('supports custom emptyState title, subtitle, and starter prompts with onBeforeSend', async () => {
+    test('supports custom emptyState title, subtitle, and starter prompts with context attached', async () => {
         const {store} = makeStore({bots: [makeBot('bot1')]});
-        const onBeforeSend = jest.fn().mockResolvedValue({rootId: 'starter-root', channelId: 'dm-bot1'});
+        mockCreatePost.mockResolvedValue({id: 'starter-root'});
         const onThreadCreated = jest.fn();
 
         renderEmbed(store, {
+            context: sampleContext,
             emptyState: {
                 title: 'Automation Assistant',
                 subtitle: 'Describe what you want to automate.',
@@ -334,7 +473,6 @@ describe('EmbeddedAgentChat', () => {
                     {label: 'Daily digest', prompt: 'Summarize channel messages every morning'},
                 ],
             },
-            onBeforeSend,
             onThreadCreated,
         });
 
@@ -344,7 +482,19 @@ describe('EmbeddedAgentChat', () => {
 
         fireEvent.click(screen.getByRole('button', {name: 'Daily digest'}));
 
-        await waitFor(() => expect(onBeforeSend).toHaveBeenCalledWith('Summarize channel messages every morning', 'bot1'));
+        await waitFor(() => expect(mockCreatePost).toHaveBeenCalledWith({
+            channel_id: 'dm-bot1',
+            message: 'Summarize channel messages every morning',
+            root_id: '',
+            props: {
+                [AGENTS_EMBED_CONTEXT_PROP]: {
+                    plugin_id: 'com.mattermost.weave',
+                    resource_type: 'automation_draft',
+                    resource_id: 'draft-123',
+                    label: 'Daily standup',
+                },
+            },
+        }));
         expect(onThreadCreated).toHaveBeenCalledWith({
             rootId: 'starter-root',
             channelId: 'dm-bot1',
@@ -352,28 +502,65 @@ describe('EmbeddedAgentChat', () => {
         });
     });
 
-    test('respects chrome.hideTitleBar and chrome.hidePinnedSkills', async () => {
+    test('respects chrome.hideTitleBar', async () => {
         const {store} = makeStore({
             bots: [makeBot('bot1'), makeBot('bot2', 'dm-bot2')],
-            customPrompts: [makePrompt('p1')],
-            pinnedPromptIds: ['p1'],
         });
 
         const {rerender} = renderEmbed(store, {
-            chrome: {hideTitleBar: true, hidePinnedSkills: true},
+            chrome: {hideTitleBar: true},
             onBotChange: jest.fn(),
         });
         await screen.findByTestId('host-advanced-text-editor');
-
         expect(screen.queryByTestId('agent-chat-menu-button')).toBeNull();
-        expect(screen.queryByTestId('agent-chat-pinned-skills')).toBeNull();
 
         rerender({
-            chrome: {hideTitleBar: false, hidePinnedSkills: false},
+            chrome: {hideTitleBar: false},
             onBotChange: jest.fn(),
         });
         expect(screen.getByTestId('agent-chat-menu-button')).toBeTruthy();
-        expect(screen.getByTestId('agent-chat-pinned-skills')).toBeTruthy();
+        expect(mockGetAIThreads).not.toHaveBeenCalled();
+    });
+
+    test('surface=embed title bar shows avatar, name, context ring, and rename only in open thread', async () => {
+        const conversationId = 'c'.repeat(26);
+        mockGetConversation.mockResolvedValue({id: conversationId, title: 'Draft helper', turns: []});
+        mockRenameConversation.mockResolvedValue({});
+        const {store} = makeStore({
+            bots: [makeBot('bot1'), makeBot('bot2', 'dm-bot2')],
+            posts: {
+                r1: {id: 'r1', channel_id: 'dm-bot1', root_id: '', user_id: 'me'},
+                reply1: {id: 'reply1', channel_id: 'dm-bot1', root_id: 'r1', user_id: 'bot1', props: {conversation_id: conversationId}},
+            },
+            postsInThread: {r1: ['reply1']},
+        });
+
+        renderEmbed(store, {rootId: 'r1', layout: 'panel', onBotChange: jest.fn()});
+        await screen.findByTestId('thread-viewer');
+
+        // Avatar, title dropdown, agent name, and context usage ring are present.
+        expect(document.querySelector('header img[src="/users/bot1/image"]')).toBeTruthy();
+        expect(await screen.findByTestId('agent-chat-agent-name')).toBeTruthy();
+        expect((await screen.findByTestId('context-usage')).textContent).toBe(conversationId);
+
+        // No New chat button or Tools button on the embed surface.
+        expect(screen.queryByTestId('agent-chat-new-chat-button')).toBeNull();
+        expect(screen.queryByText('Tools')).toBeNull();
+
+        // Title menu contains ONLY Rename chat.
+        fireEvent.click(screen.getByTestId('agent-chat-menu-button'));
+        const items = screen.getAllByRole('menuitem').map((item) => item.textContent);
+        expect(items).toEqual(['Rename chat']);
+
+        // Renaming saves and updates the title without calling getAIThreads.
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Rename chat'}));
+        const input = await screen.findByLabelText('Chat name') as HTMLInputElement;
+        fireEvent.change(input, {target: {value: 'Renamed embed chat'}});
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+        });
+        expect(mockRenameConversation).toHaveBeenCalledWith(conversationId, 'Renamed embed chat');
+        expect(screen.getByTestId('agent-chat-menu-button').textContent).toBe('Renamed embed chat');
         expect(mockGetAIThreads).not.toHaveBeenCalled();
     });
 
@@ -382,7 +569,7 @@ describe('EmbeddedAgentChat', () => {
             bots: [makeBot('bot1'), makeBot('bot2', 'dm-bot2')],
         });
 
-        // Omitted onBotChange -> static non-h1 label in panel layout, no menu button, no getAIThreads call.
+        // Omitted onBotChange -> static non-h1 label in panel layout, no menu button, no Tools button, no getAIThreads call.
         const {rerender, unmount} = renderEmbed(multiBotStore, {layout: 'panel'});
         await screen.findByTestId('host-advanced-text-editor');
 
@@ -390,6 +577,7 @@ describe('EmbeddedAgentChat', () => {
         expect(panelStaticTitle.tagName).toBe('SPAN');
         expect(panelStaticTitle.textContent).toBe('Agent bot1');
         expect(screen.queryByTestId('agent-chat-menu-button')).toBeNull();
+        expect(screen.queryByText('Tools')).toBeNull();
         expect(screen.queryByRole('heading', {level: 1})).toBeNull();
         expect(mockGetAIThreads).not.toHaveBeenCalled();
 
@@ -426,54 +614,6 @@ describe('EmbeddedAgentChat', () => {
         fireEvent.click(screen.getByRole('menuitem', {name: 'Agent bot2'}));
 
         expect(onBotChange).toHaveBeenCalledWith('bot2');
-    });
-
-    test('starter prompt posts directly via createPost when onBeforeSend is omitted', async () => {
-        const {store} = makeStore({bots: [makeBot('bot1')]});
-        mockCreatePost.mockResolvedValue({id: 'direct-root'});
-        const onThreadCreated = jest.fn();
-
-        renderEmbed(store, {
-            emptyState: {
-                prompts: [{label: 'Quick check', prompt: 'Check today\'s alerts'}],
-            },
-            onThreadCreated,
-        });
-
-        await screen.findByTestId('agent-chat-starter-prompts');
-        fireEvent.click(screen.getByRole('button', {name: 'Quick check'}));
-
-        await waitFor(() => expect(mockCreatePost).toHaveBeenCalledWith({
-            channel_id: 'dm-bot1',
-            message: 'Check today\'s alerts',
-            root_id: '',
-        }));
-        expect(onThreadCreated).toHaveBeenCalledWith({
-            rootId: 'direct-root',
-            channelId: 'dm-bot1',
-            botId: 'bot1',
-        });
-    });
-
-    test('starter prompt shows error alert when onBeforeSend resolves with empty rootId', async () => {
-        const {store} = makeStore({bots: [makeBot('bot1')]});
-        const onBeforeSend = jest.fn().mockResolvedValue({rootId: '', channelId: ''});
-        const onThreadCreated = jest.fn();
-
-        renderEmbed(store, {
-            emptyState: {
-                prompts: [{label: 'Empty bind', prompt: 'Try empty bind'}],
-            },
-            onBeforeSend,
-            onThreadCreated,
-        });
-
-        await screen.findByTestId('agent-chat-starter-prompts');
-        fireEvent.click(screen.getByRole('button', {name: 'Empty bind'}));
-
-        expect(await screen.findByRole('alert')).toBeTruthy();
-        expect(onBeforeSend).toHaveBeenCalledWith('Try empty bind', 'bot1');
-        expect(onThreadCreated).not.toHaveBeenCalled();
     });
 
     test('isolates bound-thread composer keyboard shortcuts and focus from ancestor hosts', async () => {

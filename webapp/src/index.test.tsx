@@ -79,6 +79,7 @@ function makeRegistry(websocketHandlers: WebSocketHandlers, extra: Record<string
         registerChannelSettingsTab: jest.fn(),
         registerGlobalComponent: jest.fn(),
         registerPostEditorActionComponent: jest.fn(),
+        registerMessageWillBePostedHook: jest.fn(),
         registerWebSocketEventHandler: (event: string, handler: (msg: unknown) => void) => {
             websocketHandlers.set(event, handler);
         },
@@ -382,7 +383,7 @@ describe('window.MattermostAgentsEmbed lifecycle', () => {
         }
     });
 
-    test('warms bots without optional registry APIs, re-publishes frozen snapshot on bots change, and unsubscribes on uninitialize', async () => {
+    test('warms bots without optional registry APIs, publishes embed once, fires embed-changed on bots change, and unsubscribes on uninitialize', async () => {
         const events: Event[] = [];
         const listener = (event: Event) => events.push(event);
         window.addEventListener('mattermost-ai:embed-changed', listener);
@@ -392,6 +393,8 @@ describe('window.MattermostAgentsEmbed lifecycle', () => {
 
             // eslint-disable-next-line global-require
             const Plugin = require('./index').default;
+            // eslint-disable-next-line global-require
+            const {AGENTS_EMBED_CONTEXT_PROP, applyEmbedContextToPost, registerActiveEmbedContext} = require('./agents_embed');
             const plugin = new Plugin();
 
             let currentState: Record<string, unknown> = {
@@ -426,8 +429,10 @@ describe('window.MattermostAgentsEmbed lifecycle', () => {
 
             await plugin.initialize(registry, store as any);
 
-            // Cold initialize always warms bots regardless of optional registry APIs.
+            // Cold initialize always warms bots regardless of optional registry APIs,
+            // and registers the messageWillBePosted hook for embed context.
             expect(mockGetAIBots).toHaveBeenCalledTimes(1);
+            expect(registry.registerMessageWillBePostedHook).toHaveBeenCalledWith(applyEmbedContextToPost);
 
             const initialEmbed = window.MattermostAgentsEmbed;
             expect(initialEmbed).toBeDefined();
@@ -436,13 +441,14 @@ describe('window.MattermostAgentsEmbed lifecycle', () => {
             expect(initialEmbed?.getDefaultBotId()).toBeNull();
             expect(events).toHaveLength(1);
 
-            // Unrelated store update (same bots reference) does not re-publish.
+            // Unrelated store update (same bots reference) does not fire embed-changed.
             currentState = {...currentState};
             notifyStore();
             expect(window.MattermostAgentsEmbed).toBe(initialEmbed);
             expect(events).toHaveLength(1);
 
-            // Bots arrive in store -> publishes a fresh frozen snapshot and dispatches event.
+            // Bots arrive in store -> keeps the same frozen object reference, reads updated
+            // bots dynamically, and dispatches embed-changed.
             currentState = {
                 ...currentState,
                 'plugins-mattermost-ai': {
@@ -451,22 +457,31 @@ describe('window.MattermostAgentsEmbed lifecycle', () => {
             };
             notifyStore();
 
-            const updatedEmbed = window.MattermostAgentsEmbed;
-            expect(updatedEmbed).toBeDefined();
-            expect(updatedEmbed).not.toBe(initialEmbed);
-            expect(Object.isFrozen(updatedEmbed)).toBe(true);
-            expect(updatedEmbed?.getAvailableBots()).toEqual([
+            expect(window.MattermostAgentsEmbed).toBe(initialEmbed);
+            expect(window.MattermostAgentsEmbed?.getAvailableBots()).toEqual([
                 {id: 'bot1', username: 'bot1', displayName: 'bot1', supportsPluginMCP: true},
             ]);
-            expect(updatedEmbed?.getDefaultBotId({requirePluginMCP: true})).toBe('bot1');
+            expect(window.MattermostAgentsEmbed?.getDefaultBotId({requirePluginMCP: true})).toBe('bot1');
             expect(events).toHaveLength(2);
 
-            // Uninitialize unsubscribes cleanly; later store updates do not re-publish.
+            // Active embed context is cleared on uninitialize.
+            registerActiveEmbedContext('dm-bot1', {
+                pluginId: 'weave',
+                resourceType: 'automation_draft',
+                resourceId: 'draft-1',
+            });
+            const beforeUninit = applyEmbedContextToPost({channel_id: 'dm-bot1', root_id: '', message: 'hi'});
+            expect(beforeUninit.post.props?.[AGENTS_EMBED_CONTEXT_PROP]).toBeDefined();
+
+            // Uninitialize unsubscribes cleanly; later store updates do not fire events.
             plugin.uninitialize();
             expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
             expect(listeners.size).toBe(0);
             expect(window.MattermostAgentsEmbed).toBeUndefined();
             expect(events).toHaveLength(3);
+
+            const afterUninitPost = {channel_id: 'dm-bot1', root_id: '', message: 'hi'};
+            expect(applyEmbedContextToPost(afterUninitPost).post).toBe(afterUninitPost);
 
             currentState = {
                 ...currentState,

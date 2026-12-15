@@ -8,8 +8,14 @@ import styled from 'styled-components';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 
-import type {EmbeddedAgentChatProps} from '@/agents_embed';
+import {
+    AGENTS_EMBED_CONTEXT_PROP,
+    registerActiveEmbedContext,
+    toEmbedContextProp,
+    type EmbeddedAgentChatProps,
+} from '@/agents_embed';
 import {useBotlist, type LLMBot} from '@/bots';
+import {createPost} from '@/client';
 import AgentChatTitleBar from '@/components/agents/agent_chat_title_bar';
 import {useAgentDMChannel} from '@/components/agents/use_agent_dm_channel';
 import {useRefreshAgentThreads} from '@/hooks/use_agent_threads';
@@ -40,38 +46,65 @@ const isolateThreadFocus = (e: React.FocusEvent) => {
 };
 
 // Embeddable Agents chat surface extracted from AgentChatPage for cross-plugin
-// hosts (e.g. Weave). Avoids AgentDMChannelView's channel-route and global RHS
-// side effects, and uses CENTER composer location so focus and keyboard
-// shortcuts do not collide with Mattermost's RHS.
+// hosts (e.g. Weave, Playbooks). Avoids AgentDMChannelView's channel-route and
+// global RHS side effects, and uses CENTER composer location so focus and
+// keyboard shortcuts do not collide with Mattermost's RHS.
 const EmbeddedAgentChat = ({
+    layout,
     botId,
     rootId,
-    layout,
+    context,
+    initialMessage,
     chrome,
     emptyState,
-    onBotChange,
     onThreadCreated,
     onGeneratingChange,
-    onBeforeSend,
+    onBotChange,
 }: EmbeddedAgentChatProps) => {
     const intl = useIntl();
-    const {bots} = useBotlist();
-    const bot = useMemo(() => bots?.find((b) => b.id === botId) ?? null, [bots, botId]);
+    const {bots, activeBot} = useBotlist();
+    const bot = useMemo(
+        () => (botId ? (bots?.find((b) => b.id === botId) ?? null) : activeBot),
+        [bots, botId, activeBot],
+    );
+    const resolvedBotId = bot?.id ?? '';
     const dm = useAgentDMChannel(bot);
     const refreshThreads = useRefreshAgentThreads();
     const [validThread, setValidThread] = useState<{botId: string; rootId: string} | null>(null);
+    const [createdThread, setCreatedThread] = useState<{botId: string; rootId: string} | null>(null);
+    const [sendingInitialMessage, setSendingInitialMessage] = useState(false);
+    const [initialSendError, setInitialSendError] = useState<string | null>(null);
+
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
+    // Clear internally created thread if the consumer explicitly updates rootId
+    // or switches bots.
+    useEffect(() => {
+        setCreatedThread(null);
+    }, [rootId, resolvedBotId]);
+
+    const effectiveRootId = rootId || (createdThread?.botId === resolvedBotId ? createdThread.rootId : '');
 
     useEffect(() => {
         setValidThread(null);
-    }, [botId, rootId]);
+    }, [resolvedBotId, effectiveRootId]);
 
     const handleValidated = useCallback((validatedRootId: string | null) => {
-        setValidThread(validatedRootId ? {botId, rootId: validatedRootId} : null);
-    }, [botId]);
+        setValidThread(validatedRootId && resolvedBotId ? {botId: resolvedBotId, rootId: validatedRootId} : null);
+    }, [resolvedBotId]);
+
+    const onThreadCreatedRef = useRef(onThreadCreated);
+    onThreadCreatedRef.current = onThreadCreated;
 
     const onGeneratingChangeRef = useRef(onGeneratingChange);
     onGeneratingChangeRef.current = onGeneratingChange;
-    const generating = useIsThreadGenerating(rootId ?? '');
+    const generating = useIsThreadGenerating(effectiveRootId ?? '');
     const generatingRef = useRef(generating);
     generatingRef.current = generating;
 
@@ -85,18 +118,94 @@ const EmbeddedAgentChat = ({
         }
     }, []);
 
+    // Register this embed's resource reference for the messageWillBePosted hook
+    // while showing the new-chat composer in a ready DM channel.
+    const unregisterContextRef = useRef<(() => void) | null>(null);
+    useEffect(() => {
+        let unregister: (() => void) | null = null;
+        if (dm.status === 'ready' && dm.channelId && !effectiveRootId && context) {
+            unregister = registerActiveEmbedContext(dm.channelId, context);
+            unregisterContextRef.current = unregister;
+        }
+        return () => {
+            unregister?.();
+            if (unregister && unregisterContextRef.current === unregister) {
+                unregisterContextRef.current = null;
+            }
+        };
+    }, [dm.status, dm.channelId, effectiveRootId, context]);
+
     const handleSwitchAgent = useCallback((other: LLMBot) => {
         onBotChange?.(other.id);
     }, [onBotChange]);
 
     const handleCreated = useCallback((newRootId: string, createdChannelId?: string) => {
+        unregisterContextRef.current?.();
+        unregisterContextRef.current = null;
         refreshThreads();
-        onThreadCreated?.({
+        onThreadCreatedRef.current?.({
             rootId: newRootId,
             channelId: createdChannelId || dm.channelId,
-            botId,
+            botId: resolvedBotId,
         });
-    }, [refreshThreads, onThreadCreated, dm.channelId, botId]);
+    }, [refreshThreads, dm.channelId, resolvedBotId]);
+
+    // Send initialMessage at most once per component instance when no rootId is set.
+    const initialMessageSentRef = useRef(false);
+    useEffect(() => {
+        if (
+            initialMessageSentRef.current ||
+            !initialMessage?.trim() ||
+            effectiveRootId ||
+            !bot ||
+            dm.status !== 'ready' ||
+            !dm.channelId
+        ) {
+            return;
+        }
+        initialMessageSentRef.current = true;
+        setSendingInitialMessage(true);
+        setInitialSendError(null);
+
+        const targetChannelId = dm.channelId;
+        const targetBotId = bot.id;
+        const postPayload: Record<string, unknown> = {
+            channel_id: targetChannelId,
+            message: initialMessage,
+            root_id: '',
+        };
+        if (context) {
+            postPayload.props = {
+                [AGENTS_EMBED_CONTEXT_PROP]: toEmbedContextProp(context),
+            };
+        }
+
+        createPost(postPayload).then((created) => {
+            if (!mountedRef.current) {
+                return;
+            }
+            setSendingInitialMessage(false);
+            if (created?.id) {
+                unregisterContextRef.current?.();
+                unregisterContextRef.current = null;
+                setCreatedThread({botId: targetBotId, rootId: created.id});
+                refreshThreads();
+                onThreadCreatedRef.current?.({
+                    rootId: created.id,
+                    channelId: targetChannelId,
+                    botId: targetBotId,
+                });
+            } else {
+                setInitialSendError(intl.formatMessage({defaultMessage: 'Couldn\'t send your message. Please try again.'}));
+            }
+        }).catch((error: unknown) => {
+            console.error('Failed to send initial agent chat message:', error); // eslint-disable-line no-console
+            if (mountedRef.current) {
+                setSendingInitialMessage(false);
+                setInitialSendError(intl.formatMessage({defaultMessage: 'Couldn\'t send your message. Please try again.'}));
+            }
+        });
+    }, [initialMessage, effectiveRootId, bot, dm.status, dm.channelId, context, refreshThreads, intl]);
 
     if (!bots) {
         return (
@@ -127,9 +236,9 @@ const EmbeddedAgentChat = ({
                 />
             </CenteredState>
         );
-    } else if (dm.status === 'loading') {
+    } else if (dm.status === 'loading' || sendingInitialMessage) {
         body = <ChatSetupStatus/>;
-    } else if (rootId) {
+    } else if (effectiveRootId) {
         body = (
             // eslint-disable-next-line agents/no-static-element-interactions -- keyboard/focus isolation boundary, not an interactive control
             <ThreadIsolationBoundary
@@ -139,10 +248,10 @@ const EmbeddedAgentChat = ({
                 onFocus={isolateThreadFocus}
             >
                 <AgentValidatedThread
-                    key={`${botId}:${rootId}`}
+                    key={`${resolvedBotId}:${effectiveRootId}`}
                     layout={layout}
                     channelId={dm.channelId}
-                    rootId={rootId}
+                    rootId={effectiveRootId}
                     agentName={bot.displayName}
                     onValidated={handleValidated}
                 />
@@ -156,9 +265,9 @@ const EmbeddedAgentChat = ({
                 composerLocation='CENTER'
                 bot={bot}
                 channelId={dm.channelId}
-                hidePinnedSkills={chrome?.hidePinnedSkills}
                 emptyState={emptyState}
-                onBeforeSend={onBeforeSend}
+                context={context}
+                initialError={initialSendError}
                 onCreated={handleCreated}
             />
         );
@@ -166,10 +275,10 @@ const EmbeddedAgentChat = ({
 
     const validatedRootId = (
         dm.status === 'ready' &&
-        rootId &&
-        validThread?.botId === botId &&
-        validThread.rootId === rootId
-    ) ? rootId : '';
+        effectiveRootId &&
+        validThread?.botId === resolvedBotId &&
+        validThread.rootId === effectiveRootId
+    ) ? effectiveRootId : '';
 
     return (
         <ChatPane
@@ -178,11 +287,11 @@ const EmbeddedAgentChat = ({
         >
             {!chrome?.hideTitleBar && (
                 <AgentChatTitleBar
-                    surface='page'
+                    surface='embed'
                     heading={layout === 'page'}
                     bot={bot}
                     rootId={validatedRootId}
-                    inThread={Boolean(rootId)}
+                    inThread={Boolean(effectiveRootId)}
                     bots={bots}
                     {...(onBotChange ? {onSwitchAgent: handleSwitchAgent} : {})}
                 />
