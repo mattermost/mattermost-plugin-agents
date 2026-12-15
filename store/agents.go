@@ -335,8 +335,12 @@ func (s *Store) ListAgentsByCreator(creatorID string) ([]*llm.BotConfig, error) 
 // result as its next version, with meta, in one transaction. An agent that
 // has no versions yet first gets its pre-update state recorded as version 1,
 // and one whose pre-update state differs from its latest version gets that
-// state recorded as a "system" version first. It sets UpdateAt automatically. The caller must supply the full agent struct
-// (read-modify-write pattern). Does NOT update ID, CreatorID, BotUserID, CreateAt, or DeleteAt.
+// state recorded as a "system" version first. The caller must supply the full
+// agent struct as read (read-modify-write pattern): meta.ExpectedUpdateAt
+// (when non-zero) or cfg.UpdateAt must equal the stored UpdateAt, otherwise
+// nothing is written and ErrAgentStaleUpdate is returned. On success
+// cfg.UpdateAt is set to the new, strictly greater value.
+// Does NOT update ID, CreatorID, BotUserID, CreateAt, or DeleteAt.
 func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err error) {
 	if err = validateAgentVersionMeta(meta); err != nil {
 		return err
@@ -366,8 +370,12 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	if current == nil {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
-	if meta.ExpectedUpdateAt != 0 && current.UpdateAt != meta.ExpectedUpdateAt {
-		return ErrAgentStaleUpdate
+	expected := meta.ExpectedUpdateAt
+	if expected == 0 {
+		expected = cfg.UpdateAt
+	}
+	if expected != current.UpdateAt {
+		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, ErrAgentStaleUpdate)
 	}
 
 	latest, latestConfig, _, err := ensureCurrentAgentVersionTx(tx, current)
@@ -376,11 +384,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	}
 
 	// Millisecond timestamps can collide when create and update run in the same ms; ensure UpdateAt advances.
-	now := model.GetMillis()
-	if floor := max(cfg.UpdateAt, current.UpdateAt); now <= floor {
-		now = floor + 1
-	}
-	cfg.UpdateAt = now
+	now := max(model.GetMillis(), current.UpdateAt+1)
 
 	result, err := tx.Exec(
 		`UPDATE Agents_UserAgents SET
@@ -438,7 +442,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 		cfg.ScopedChannelMode,
 		marshalJSONSlice(cfg.ScopedExtraChannelIDs),
 		marshalSkills(cfg.Skills),
-		cfg.UpdateAt,
+		now,
 		cfg.ID,
 	)
 	if err != nil {
@@ -464,6 +468,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 		return fmt.Errorf("failed to commit agent update: %w", err)
 	}
 
+	cfg.UpdateAt = now
 	return nil
 }
 

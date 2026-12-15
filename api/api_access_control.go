@@ -23,15 +23,16 @@ import (
 // route, never trusted from the body.
 
 func abortPolicyRequest(c *gin.Context, err error) {
-	var appErr *model.AppError
 	switch {
 	case errors.Is(err, accesscontrol.ErrPolicyNotFound):
 		abortAgentRequest(c, http.StatusNotFound, err)
 	case errors.Is(err, accesscontrol.ErrAccessDenied):
 		abortAgentRequest(c, http.StatusForbidden, err)
-	case errors.As(err, &appErr) && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError:
-		abortAgentRequest(c, appErr.StatusCode, err)
 	default:
+		if appErr, ok := errors.AsType[*model.AppError](err); ok && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError {
+			abortAgentRequest(c, appErr.StatusCode, err)
+			return
+		}
 		abortAgentRequest(c, http.StatusInternalServerError, err)
 	}
 }
@@ -68,22 +69,9 @@ func validPolicyResourceType(t string) bool {
 	return false
 }
 
-func bindCappedJSONBody(c *gin.Context, out any) bool {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxAgentRequestBodyBytes)
-	if err := c.ShouldBindJSON(out); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			abortAgentRequest(c, http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", err))
-			return false
-		}
-		abortAgentRequest(c, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
-		return false
-	}
-	return true
-}
-
 func bindPolicyBody(c *gin.Context) *model.AccessControlPolicy {
 	var policy model.AccessControlPolicy
-	if !bindCappedJSONBody(c, &policy) {
+	if !bindAgentRequestJSON(c, &policy) {
 		return nil
 	}
 	return &policy
@@ -398,7 +386,7 @@ type celExpressionRequest struct {
 
 func (a *API) bindCELExpressionRequest(c *gin.Context) *celExpressionRequest {
 	var req celExpressionRequest
-	if !bindCappedJSONBody(c, &req) {
+	if !bindAgentRequestJSON(c, &req) {
 		return nil
 	}
 	if !validPolicyResourceType(req.ResourceType) {
@@ -436,7 +424,7 @@ type celTestRequest struct {
 func (a *API) handleCELTest(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	var req celTestRequest
-	if !bindCappedJSONBody(c, &req) {
+	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
 	if !validPolicyResourceType(req.ResourceType) {

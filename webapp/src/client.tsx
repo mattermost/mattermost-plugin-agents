@@ -1446,7 +1446,7 @@ export async function updateAgent(id: string, agent: UpdateAgentRequest): Promis
     }
 
     throw new ClientError(Client4.url, {
-        message: await readAgentErrorMessage(response),
+        ...(await readAgentError(response)),
         status_code: response.status,
         url,
     });

@@ -35,6 +35,7 @@ var (
 	ErrForbidden                       = errors.New("forbidden")
 	ErrValidation                      = errors.New("invalid agent configuration")
 	ErrConflict                        = errors.New("conflict")
+	ErrAgentModified                   = errors.New("the agent was changed by someone else; reload it and try again")
 	ErrInvalidUsername                 = errors.New("invalid username: must start with a lowercase letter and contain only lowercase letters, numbers, dots, hyphens, or underscores")
 	ErrUsernameTaken                   = errors.New("username is already taken")
 	ErrUsernameHeldByDeactivatedBot    = errors.New("username is held by a deactivated bot")
@@ -180,10 +181,12 @@ type CreateInput struct {
 }
 
 // UpdateInput holds the full-replace payload for updating an AI agent.
-// Omitting username keeps the current username.
+// Omitting username keeps the current username. When updateAt is non-zero,
+// the save succeeds only if the stored agent still has that UpdateAt.
 type UpdateInput struct {
 	Fields
 	Username string `json:"username"`
+	UpdateAt int64  `json:"updateAt"`
 
 	usernameProvided bool
 }
@@ -435,13 +438,16 @@ func (m *Manager) checkScopedChannelMode(userID string, proposed llm.BotConfig, 
 	return nil
 }
 
-func (m *Manager) renameBot(botUserID, username string) (bool, error) {
+func (m *Manager) renameBot(userID, botUserID, username string) (bool, error) {
 	existing, err := m.ACL.PluginAPI.User.GetByUsername(username)
 	switch {
 	case err == nil && existing.Id == botUserID:
 		return false, nil
 	case err == nil:
-		return false, fmt.Errorf("%w: username %q is already taken", ErrConflict, username)
+		if existing.IsBot && existing.DeleteAt != 0 && m.ACL.IsSystemAdmin(userID) {
+			return false, fmt.Errorf("%w: username %q is already taken", ErrUsernameHeldByDeactivatedBot, username)
+		}
+		return false, fmt.Errorf("%w: username %q is already taken", ErrUsernameTaken, username)
 	case !errors.Is(err, pluginapi.ErrNotFound):
 		return false, fmt.Errorf("failed to check username availability: %w", err)
 	}
@@ -693,8 +699,7 @@ func (m *Manager) CreatePrechecked(ctx context.Context, userID string, input Cre
 		Description: "User-created AI agent",
 	}
 	if err := m.ACL.PluginAPI.Bot.Create(mmBot); err != nil {
-		var appErr *model.AppError
-		if errors.As(err, &appErr) && (appErr.Id == "app.user.save.username_exists.app_error" || appErr.Id == "app.user.save.email_exists.app_error") {
+		if appErr, ok := errors.AsType[*model.AppError](err); ok && (appErr.Id == "app.user.save.username_exists.app_error" || appErr.Id == "app.user.save.email_exists.app_error") {
 			return nil, m.usernameConflictError(userID, input.Username)
 		}
 		return nil, fmt.Errorf("failed to create bot account: %w", err)
@@ -723,9 +728,27 @@ func buildConfigForCreate(input CreateInput, userID, botUserID string) *llm.BotC
 	return cfg
 }
 
+func (m *Manager) staleUpdateError(agentID, userID string) error {
+	current, err := m.Store.GetAgent(agentID)
+	switch {
+	case err != nil:
+		return fmt.Errorf("failed to get agent: %w", err)
+	case current == nil:
+		return ErrNotFound
+	case !m.ACL.CanManage(current, userID):
+		return fmt.Errorf("%w: not authorized to modify this agent", ErrForbidden)
+	default:
+		return fmt.Errorf("%w: %w", ErrConflict, ErrAgentModified)
+	}
+}
+
 // UpdateLoaded updates an already-loaded manageable agent (avoiding a second
 // store lookup when the caller authorized before reading the request body).
 func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotConfig, input UpdateInput, meta store.AgentVersionMeta) (*llm.BotConfig, error) {
+	if input.UpdateAt != 0 && input.UpdateAt != cfg.UpdateAt {
+		return nil, fmt.Errorf("%w: %w", ErrConflict, ErrAgentModified)
+	}
+
 	rec := audit.RecordFromContext(ctx)
 	proposed := *cfg
 	displayNameChanged := proposed.DisplayName != input.DisplayName
@@ -782,7 +805,7 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 		if err := m.bindConfigReferences(cfg.BotUserID, prev.Name); err != nil {
 			return nil, fmt.Errorf("failed to point settings at the agent before renaming it: %w", err)
 		}
-		renamed, renameErr := m.renameBot(cfg.BotUserID, cfg.Name)
+		renamed, renameErr := m.renameBot(userID, cfg.BotUserID, cfg.Name)
 		if renameErr != nil {
 			return nil, renameErr
 		}
@@ -823,7 +846,7 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 		failed = true
 		if errors.Is(err, store.ErrAgentStaleUpdate) {
 			reconcileStaleRename()
-			return nil, fmt.Errorf("%w: %w", ErrConflict, err)
+			return nil, m.staleUpdateError(cfg.ID, userID)
 		}
 		revertRename()
 		return nil, fmt.Errorf("failed to update agent: %w", err)
@@ -836,6 +859,7 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 
 		if err := m.ACL.AccessChecker.DeletePolicy(ctx, userID, accesscontrol.ResourceTypeAgent, cfg.ID); err != nil && !errors.Is(err, accesscontrol.ErrPolicyNotFound) {
 			failed = true
+			prev.UpdateAt = cfg.UpdateAt
 			if rollbackErr := m.Store.UpdateAgent(&prev, store.SystemAgentVersionMeta()); rollbackErr != nil {
 				m.logError("Failed to rollback agent after access policy deletion failure", "agent_id", cfg.ID, "rollback_error", rollbackErr.Error(), "delete_error", err.Error())
 				if !usernameChanged {

@@ -197,6 +197,7 @@ export type UpdateAgentRequest = {
     thinkingBudget?: number;
     maxToolTurns?: number;
     skills: SkillsConfig;
+    updateAt?: number;
 }
 
 // ServiceInfo matches api.ServiceInfo in Go (safe subset, no secrets).

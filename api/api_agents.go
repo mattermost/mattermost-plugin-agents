@@ -30,6 +30,10 @@ const WebsocketEventMCPConnectionUpdated = "mcp_connection_updated"
 // MaxAgentRequestBodyBytes caps agent create/update JSON bodies.
 const MaxAgentRequestBodyBytes = 2 << 20 // 2 MiB
 
+// maxAvatarRequestBodyBytes caps agent avatar upload bodies: the 10 MB image
+// plus room for the multipart framing.
+const maxAvatarRequestBodyBytes = 11 << 20
+
 // AgentActiveCountHeader is returned on GET /agents when agents are capped so the
 // webapp can gate creation against the server-wide combined pool.
 const AgentActiveCountHeader = "X-Agent-Active-Count"
@@ -44,6 +48,7 @@ type agentErrorCode string
 const (
 	agentErrorUsernameTaken                agentErrorCode = "username_taken"
 	agentErrorUsernameHeldByDeactivatedBot agentErrorCode = "username_held_by_deactivated_bot"
+	agentErrorAgentModified                agentErrorCode = "agent_modified"
 )
 
 // AgentRequestFields, CreateAgentRequest, UpdateAgentRequest, and ServiceInfo
@@ -77,12 +82,13 @@ func abortAgentDomainError(c *gin.Context, err error) {
 		abortNotLicensed(c, err)
 		return
 	}
-	var appErr *model.AppError
 	switch {
 	case errors.Is(err, agents.ErrUsernameHeldByDeactivatedBot):
 		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorUsernameHeldByDeactivatedBot, err)
 	case errors.Is(err, agents.ErrUsernameTaken):
 		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorUsernameTaken, err)
+	case errors.Is(err, agents.ErrAgentModified):
+		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorAgentModified, err)
 	case errors.Is(err, agents.ErrConflict):
 		abortAgentRequest(c, http.StatusConflict, err)
 	case errors.Is(err, agents.ErrNotFound):
@@ -93,9 +99,11 @@ func abortAgentDomainError(c *gin.Context, err error) {
 		abortAgentRequest(c, http.StatusForbidden, err)
 	case errors.Is(err, agents.ErrValidation), errors.Is(err, accesscontrol.ErrABACUnavailable):
 		abortAgentRequest(c, http.StatusBadRequest, err)
-	case errors.As(err, &appErr) && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError:
-		abortAgentRequest(c, appErr.StatusCode, err)
 	default:
+		if appErr, ok := errors.AsType[*model.AppError](err); ok && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError {
+			abortAgentRequest(c, appErr.StatusCode, err)
+			return
+		}
 		abortAgentRequest(c, http.StatusInternalServerError, err)
 	}
 }
@@ -235,14 +243,24 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 		return
 	}
 
-	file, _, err := c.Request.FormFile("image")
+	const maxAvatarSize = 10 << 20 // 10 MB
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAvatarRequestBodyBytes)
+	file, header, err := c.Request.FormFile("image")
 	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			abortAgentRequest(c, http.StatusRequestEntityTooLarge, errors.New("image file too large (max 10MB)"))
+			return
+		}
 		abortAgentRequest(c, http.StatusBadRequest, fmt.Errorf("missing or invalid image file: %w", err))
 		return
 	}
 	defer file.Close()
 
-	const maxAvatarSize = 10 << 20 // 10 MB
+	if header.Size > maxAvatarSize {
+		abortAgentRequest(c, http.StatusRequestEntityTooLarge, errors.New("image file too large (max 10MB)"))
+		return
+	}
+
 	limitedReader := io.LimitReader(file, maxAvatarSize+1)
 	imageBytes, err := io.ReadAll(limitedReader)
 	if err != nil {
