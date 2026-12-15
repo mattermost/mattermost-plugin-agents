@@ -60,6 +60,7 @@ type Client interface {
 	PluginHTTP(req *http.Request) *http.Response
 	LogDebug(msg string, keyValuePairs ...any)
 	GetChannelByName(teamID, name string, includeDeleted bool) (*model.Channel, error)
+	HasPermissionToTeam(userID, teamID string, permission *model.Permission) bool
 	HasPermissionToChannel(userID, channelID string, permission *model.Permission) bool
 	HasPermissionToFileAction(sessionID, fileID, action string) bool
 	GetFileInfo(fileID string) (*model.FileInfo, error)

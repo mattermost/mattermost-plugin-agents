@@ -45,7 +45,7 @@ func TestChannelsGetAndSetPermissionBeforeExistence(t *testing.T) {
 		wantErrIs error
 	}{
 		{
-			name:      "no read permission returns forbidden without calling GetChannel",
+			name:      "no read permission on private channel returns forbidden",
 			canRead:   false,
 			wantErrIs: ErrForbidden,
 		},
@@ -65,9 +65,11 @@ func TestChannelsGetAndSetPermissionBeforeExistence(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mockAPI := &plugintest.API{}
-			mockAPI.On("HasPermissionToChannel", userID, channelID, model.PermissionReadChannel).Return(tc.canRead)
+			mockAPI.On("HasPermissionToChannel", userID, channelID, model.PermissionReadChannelContent).Return(tc.canRead)
 			if tc.canRead {
 				mockAPI.On("GetChannel", channelID).Return(nil, tc.getErr)
+			} else {
+				mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			}
 			pluginAPI := pluginapi.NewClient(mockAPI, nil)
 			ch := NewChannels(&memoryChannelStore{items: map[string]*Setting{}}, pluginAPI, nil, nil, nil)

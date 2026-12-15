@@ -83,7 +83,7 @@ func TestHandleGetConversation(t *testing.T) {
 					}), Sequence: 4},
 				}
 				e.mockAPI.On("GetPost", postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channelID, Message: ""}, nil).Maybe()
-				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -114,7 +114,7 @@ func TestHandleGetConversation(t *testing.T) {
 					{ID: "turn-3", ConversationID: "conv-dm-owner", Role: "tool_result", Content: unsharedToolResultBlocks, Sequence: 3},
 				}
 				e.mockAPI.On("GetPost", postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: dmChannelID, Message: "Let me check the weather."}, nil).Maybe()
-				e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -156,7 +156,7 @@ func TestHandleGetConversation(t *testing.T) {
 					{ID: "turn-1", ConversationID: "conv-chan-owner", Role: "user", Content: textOnlyBlocks, Sequence: 1},
 					{ID: "turn-2", ConversationID: "conv-chan-owner", Role: "assistant", Content: unsharedToolBlocks, Sequence: 2},
 				}
-				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -189,7 +189,7 @@ func TestHandleGetConversation(t *testing.T) {
 					{ID: "turn-2", ConversationID: "conv-chan-nonowner", Role: "assistant", Content: unsharedToolBlocks, Sequence: 2},
 					{ID: "turn-3", ConversationID: "conv-chan-nonowner", Role: "tool_result", Content: unsharedToolResultBlocks, Sequence: 3},
 				}
-				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -237,7 +237,7 @@ func TestHandleGetConversation(t *testing.T) {
 					{ID: "turn-1", ConversationID: "conv-chan-shared", Role: "assistant", Content: sharedToolBlocks, Sequence: 1},
 					{ID: "turn-2", ConversationID: "conv-chan-shared", Role: "tool_result", Content: sharedToolResultBlocks, Sequence: 2},
 				}
-				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -273,7 +273,8 @@ func TestHandleGetConversation(t *testing.T) {
 					Title:     "No Access",
 					Operation: "conversation",
 				}
-				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannel).Return(false)
+				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannelContent).Return(false)
+				e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			expectedStatus: http.StatusForbidden,
 		},
@@ -294,7 +295,7 @@ func TestHandleGetConversation(t *testing.T) {
 				e.conversationStore.turns["conv-archived-owner"] = []store.Turn{
 					{ID: "turn-1", ConversationID: "conv-archived-owner", Role: "assistant", Content: unsharedToolBlocks, Sequence: 1},
 				}
-				e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, dmChannelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -323,7 +324,7 @@ func TestHandleGetConversation(t *testing.T) {
 				e.conversationStore.turns["conv-archived-member"] = []store.Turn{
 					{ID: "turn-1", ConversationID: "conv-archived-member", Role: "assistant", Content: unsharedToolBlocks, Sequence: 1},
 				}
-				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -349,7 +350,8 @@ func TestHandleGetConversation(t *testing.T) {
 					Operation: "conversation",
 					DeleteAt:  1700000000000,
 				}
-				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannel).Return(false)
+				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannelContent).Return(false)
+				e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			expectedStatus: http.StatusForbidden,
 		},
@@ -385,7 +387,7 @@ func TestHandleGetConversation(t *testing.T) {
 				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
 					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textOnlyBlocks, Sequence: 1},
 				}
-				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 				e.mockRootPost(rootPostID, rootPostDeleted)
 			},
 			expectedStatus: http.StatusNotFound,
@@ -407,7 +409,7 @@ func TestHandleGetConversation(t *testing.T) {
 				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
 					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textOnlyBlocks, Sequence: 1},
 				}
-				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 				e.mockRootPost(rootPostID, rootPostDeleted)
 			},
 			expectedStatus: http.StatusNotFound,
@@ -429,7 +431,7 @@ func TestHandleGetConversation(t *testing.T) {
 				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
 					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textOnlyBlocks, Sequence: 1},
 				}
-				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 				e.mockRootPost(rootPostID, rootPostDeleted)
 			},
 			expectedStatus: http.StatusNotFound,
@@ -451,7 +453,7 @@ func TestHandleGetConversation(t *testing.T) {
 				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
 					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textOnlyBlocks, Sequence: 1},
 				}
-				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 				e.mockRootPost(rootPostID, rootPostSoftDeleted)
 			},
 			expectedStatus: http.StatusNotFound,
@@ -473,7 +475,7 @@ func TestHandleGetConversation(t *testing.T) {
 				e.conversationStore.turns["conv-deleted-root"] = []store.Turn{
 					{ID: "turn-1", ConversationID: "conv-deleted-root", Role: "user", Content: textOnlyBlocks, Sequence: 1},
 				}
-				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", mock.Anything, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 				e.mockRootPost(rootPostID, rootPostLookupFails)
 			},
 			expectedStatus: http.StatusInternalServerError,
@@ -547,7 +549,7 @@ func TestHandleGetConversation(t *testing.T) {
 					Title:     "Empty",
 					Operation: "conversation",
 				}
-				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -579,7 +581,7 @@ func TestHandleGetConversation(t *testing.T) {
 					{ID: "turn-2", ConversationID: "conv-json-shape", PostID: &postID, Role: "assistant", Content: textOnlyBlocks, TokensIn: 1500, TokensOut: 200, Sequence: 2},
 				}
 				e.mockAPI.On("GetPost", postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channelID, Message: "What is the weather in NYC?"}, nil).Maybe()
-				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 				e.mockRootPost(rootPostID, rootPostLive)
 			},
 			expectedStatus: http.StatusOK,
@@ -645,7 +647,7 @@ func TestHandleGetConversation(t *testing.T) {
 					{ID: "turn-3", ConversationID: "conv-run-post", RunPostID: &postID, Role: "assistant", Content: textOnlyBlocks, Sequence: 3},
 				}
 				e.mockAPI.On("GetPost", postID).Return(&model.Post{Id: postID, UserId: testBotUserID, ChannelId: channelID, Message: ""}, nil).Maybe()
-				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, resp *http.Response) {
@@ -812,7 +814,7 @@ func armAnchoredConversation(e *TestEnvironment, requesterID string, userPost *m
 		Message:   storedAssistantTurnText,
 	}, nil).Maybe()
 	allowAnyPostLookup(e.mockAPI)
-	e.mockAPI.On("HasPermissionToChannel", requesterID, testChannelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", requesterID, testChannelID, model.PermissionReadChannelContent).Return(true)
 }
 
 // setupEdgeTurn stores a channel-bound conversation owned by testUserID whose
@@ -850,7 +852,7 @@ func setupEdgeTurn(t *testing.T, e *TestEnvironment, blocks []conversation.Conte
 		e.mockAPI.On("GetPost", edgeAnchorPostID).Return(anchored, nil).Maybe()
 	}
 	allowAnyPostLookup(e.mockAPI)
-	e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testOtherUserID, channelID, model.PermissionReadChannelContent).Return(true)
 }
 
 // edgeAnchorPost builds the post the edge conversation's turn is anchored to,
@@ -1079,7 +1081,7 @@ func TestGetConversationTurnTextReflectsAnchoredPost(t *testing.T) {
 			setup: func(t *testing.T, e *TestEnvironment) {
 				seedUnanchoredConversation(t, e, "conv-no-anchor")
 				allowAnyPostLookup(e.mockAPI)
-				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, testChannelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testOtherUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 			},
 			validate: func(t *testing.T, body []byte) {
 				assert.Equal(t, storedUserTurnText, turnTextByRole(t, body, "user"))
@@ -1972,7 +1974,8 @@ func TestGetConversationDoesNotServeTextRemovedFromPosts(t *testing.T) {
 				e.setupTestBot(llm.BotConfig{Name: tt.agent, DisplayName: tt.agent})
 			}
 			tt.setup(t, e)
-			e.mockAPI.On("HasPermissionToChannel", tt.userID, testChannelID, model.PermissionReadChannel).Return(tt.member)
+			e.mockAPI.On("HasPermissionToChannel", tt.userID, testChannelID, model.PermissionReadChannelContent).Return(tt.member)
+			e.mockAPI.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypePrivate}, nil).Maybe()
 
 			status, body := getConversationResponse(t, e, tt.conversationID, tt.userID)
 			require.Equal(t, tt.status, status)
@@ -2032,7 +2035,7 @@ func TestGetConversationOwnerKeepsUnsharedToolsWhenAnchoredPostChanges(t *testin
 		ChannelId: channelID,
 		Message:   editedReplacement,
 	}, nil).Maybe()
-	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
 
 	status, body := getConversationResponse(t, e, "conv-owner-tools", testUserID)
 	require.Equal(t, http.StatusOK, status)

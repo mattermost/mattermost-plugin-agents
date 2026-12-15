@@ -91,7 +91,7 @@ func setupChannelAnalysisAPIForChannel(t *testing.T, channel *model.Channel) (*T
 	e.bots.SetBotsForTesting([]*bots.Bot{bot})
 
 	e.mockAPI.On("GetChannel", channel.Id).Return(channel, nil)
-	e.mockAPI.On("HasPermissionToChannel", testUserID, channel.Id, model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channel.Id, model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "requester", Locale: "en"}, nil).Maybe()
 	e.mockAPI.On("GetUser", testBotUserID).Return(&model.User{Id: testBotUserID, Username: "matty", IsBot: true}, nil).Maybe()
 

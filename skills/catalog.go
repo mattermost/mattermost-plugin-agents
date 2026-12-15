@@ -19,6 +19,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
@@ -369,15 +370,15 @@ func (c *Catalog) Render(ctx context.Context, userID, skillID, channelID, botID,
 		}
 
 		if channelID != "" {
-			if !c.pluginAPI.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
+			channel, channelErr := c.pluginAPI.Channel.Get(channelID)
+			if mmapi.IsNotFound(channelErr) {
 				return "", fmt.Errorf("%w: user doesn't have permission to read channel", ErrForbidden)
 			}
-			channel, channelErr := c.pluginAPI.Channel.Get(channelID)
 			if channelErr != nil {
-				if errors.Is(channelErr, pluginapi.ErrNotFound) {
-					return "", fmt.Errorf("%w: failed to get channel: %w", ErrValidation, channelErr)
-				}
 				return "", fmt.Errorf("failed to get channel: %w", channelErr)
+			}
+			if !mmapi.CanReadChannelContent(mmapi.NewClient(c.pluginAPI), userID, channel) {
+				return "", fmt.Errorf("%w: user doesn't have permission to read channel", ErrForbidden)
 			}
 			llmCtx.Channel = channel
 			if channel.TeamId != "" {

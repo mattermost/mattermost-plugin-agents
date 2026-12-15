@@ -106,7 +106,8 @@ func TestHandleRunSearch(t *testing.T) {
 		{
 			name: "user cannot read channel",
 			setup: func(_ *testing.T, e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", testUserID, searchTestChannelID, model.PermissionReadChannel).Return(false)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, searchTestChannelID, model.PermissionReadChannelContent).Return(false)
+				e.mockAPI.On("GetChannel", searchTestChannelID).Return(&model.Channel{Id: searchTestChannelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			requestBody:    SearchRequest{Query: "test query", ChannelID: searchTestChannelID},
 			expectedStatus: http.StatusForbidden,
@@ -116,7 +117,7 @@ func TestHandleRunSearch(t *testing.T) {
 			setup: func(t *testing.T, e *TestEnvironment) {
 				e.mockAPI.On("HasPermissionToTeam", testUserID, searchTestTeamID, model.PermissionViewTeam).Return(true)
 				e.mockAPI.On("GetTeam", searchTestTeamID).Return(&model.Team{Id: searchTestTeamID, Name: "team"}, nil)
-				e.mockAPI.On("HasPermissionToChannel", testUserID, searchTestChannelID, model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, searchTestChannelID, model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("GetChannel", searchTestChannelID).Return(&model.Channel{Id: searchTestChannelID}, nil)
 				e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID}, nil)
 

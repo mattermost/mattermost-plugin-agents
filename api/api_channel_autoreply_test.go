@@ -72,7 +72,7 @@ func TestGetChannelAutoReply(t *testing.T) {
 		{
 			name: "unset channel returns off with empty bot",
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			expectedBody:   `{"bot_id":"","mode":"off"}`,
@@ -80,7 +80,7 @@ func TestGetChannelAutoReply(t *testing.T) {
 		{
 			name: "existing setting is echoed",
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.autoReplyStore.settings["channelid"] = &autoreply.Setting{
 					ChannelID: "channelid",
 					BotID:     testBotUserID,
@@ -93,7 +93,7 @@ func TestGetChannelAutoReply(t *testing.T) {
 		{
 			name: "ambient setting hides instructions from members who cannot manage it",
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(false)
 				e.autoReplyStore.settings["channelid"] = &autoreply.Setting{
 					ChannelID:    "channelid",
@@ -108,7 +108,7 @@ func TestGetChannelAutoReply(t *testing.T) {
 		{
 			name: "ambient setting echoes instructions to channel managers",
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 				e.autoReplyStore.settings["channelid"] = &autoreply.Setting{
 					ChannelID:    "channelid",
@@ -123,7 +123,7 @@ func TestGetChannelAutoReply(t *testing.T) {
 		{
 			name: "store error returns 500",
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.autoReplyStore.getErr = errors.New("db unavailable")
 			},
 			expectedStatus: http.StatusInternalServerError,
@@ -131,14 +131,15 @@ func TestGetChannelAutoReply(t *testing.T) {
 		{
 			name: "no read permission returns 403",
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(false)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(false)
+				e.mockAPI.On("HasPermissionToTeam", "userid", "teamid", model.PermissionReadPublicChannel).Return(false)
 			},
 			expectedStatus: http.StatusForbidden,
 		},
 		{
 			name: "unlicensed server can still read",
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.OverrideLicense(&model.License{})
 			},
 			expectedStatus: http.StatusOK,
@@ -178,7 +179,7 @@ func TestGetChannelAutoReplyRedactsAmbientConfigInPrivateChannels(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			e := setupChannelAutoReplyTest(t, model.ChannelTypePrivate)
 			defer e.Cleanup(t)
-			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePrivateChannelProperties).Return(tc.canManage)
 			e.autoReplyStore.settings["channelid"] = &autoreply.Setting{
 				ChannelID:    "channelid",
@@ -210,7 +211,7 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "open channel with manage public properties permission saves",
 			channelType: model.ChannelTypeOpen,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			},
 			expectedStatus: http.StatusOK,
@@ -220,7 +221,7 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "open channel without manage public properties permission is forbidden",
 			channelType: model.ChannelTypeOpen,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(false)
 			},
 			expectedStatus: http.StatusForbidden,
@@ -229,7 +230,7 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "private channel with manage private properties permission saves",
 			channelType: model.ChannelTypePrivate,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePrivateChannelProperties).Return(true)
 			},
 			expectedStatus: http.StatusOK,
@@ -239,7 +240,7 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "private channel without manage private properties permission is forbidden",
 			channelType: model.ChannelTypePrivate,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePrivateChannelProperties).Return(false)
 			},
 			expectedStatus: http.StatusForbidden,
@@ -248,7 +249,7 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "direct message channel is rejected",
 			channelType: model.ChannelTypeDirect,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusBadRequest,
 		},
@@ -256,7 +257,7 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "group message channel is rejected",
 			channelType: model.ChannelTypeGroup,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusBadRequest,
 		},
@@ -264,7 +265,7 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "unlicensed server is forbidden",
 			channelType: model.ChannelTypeOpen,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true).Maybe()
 				e.OverrideLicense(&model.License{})
 			},
@@ -274,7 +275,8 @@ func TestPutChannelAutoReplyPermissionMatrix(t *testing.T) {
 			name:        "no read permission is forbidden by middleware",
 			channelType: model.ChannelTypeOpen,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(false)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(false)
+				e.mockAPI.On("HasPermissionToTeam", "userid", "teamid", model.PermissionReadPublicChannel).Return(false)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true).Maybe()
 			},
 			expectedStatus: http.StatusForbidden,
@@ -373,7 +375,7 @@ func TestPutChannelAutoReplyValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 			defer e.Cleanup(t)
-			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			if tc.storeSetup != nil {
 				tc.storeSetup(e.autoReplyStore)
@@ -434,7 +436,7 @@ func TestChannelAutoReplyIndependentOfDefaultBot(t *testing.T) {
 			method: http.MethodGet,
 			envSetup: func(e *TestEnvironment) {
 				e.setBots(restrictedDefaultBot(), permittedBot())
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			expectedBody:   `{"bot_id":"","mode":"off"}`,
@@ -445,7 +447,7 @@ func TestChannelAutoReplyIndependentOfDefaultBot(t *testing.T) {
 			body:   fmt.Sprintf(`{"bot_id":%q,"mode":"root_posts"}`, testBotUserID),
 			envSetup: func(e *TestEnvironment) {
 				e.setBots(restrictedDefaultBot(), permittedBot())
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			},
 			expectedStatus: http.StatusOK,
@@ -456,7 +458,7 @@ func TestChannelAutoReplyIndependentOfDefaultBot(t *testing.T) {
 			method: http.MethodGet,
 			envSetup: func(e *TestEnvironment) {
 				e.setBots()
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			expectedBody:   `{"bot_id":"","mode":"off"}`,
@@ -467,7 +469,7 @@ func TestChannelAutoReplyIndependentOfDefaultBot(t *testing.T) {
 			body:   `{"bot_id":"","mode":"off"}`,
 			envSetup: func(e *TestEnvironment) {
 				e.setBots()
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			},
 			expectedStatus: http.StatusOK,
@@ -529,7 +531,7 @@ func TestPutChannelAutoReplyUnlicensed(t *testing.T) {
 			e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 			defer e.Cleanup(t)
 			e.OverrideLicense(&model.License{})
-			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			// Simulate a setting written while the server was still licensed.
 			e.autoReplyStore.settings["channelid"] = &autoreply.Setting{
@@ -571,7 +573,7 @@ func TestPutChannelAutoReplyAmbientKillSwitch(t *testing.T) {
 			e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 			defer e.Cleanup(t)
 			e.config.enableAmbientAutoReply = tc.enabled
-			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 
 			body := fmt.Sprintf(`{"bot_id":%q,"mode":%q,"instructions":"only billing"}`, testBotUserID, tc.mode)
@@ -596,7 +598,7 @@ func TestPutChannelAutoReplyByLevel(t *testing.T) {
 			e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 			defer e.Cleanup(t)
 			e.OverrideLicense(enterprisetest.LicenseFor(level))
-			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 
 			resp := e.doChannelAutoReplyRequest(t, http.MethodPut, enablingBody)
@@ -615,7 +617,7 @@ func TestPutChannelAutoReplyByLevel(t *testing.T) {
 				e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 				defer e.Cleanup(t)
 				e.OverrideLicense(enterprisetest.LicenseFor(level))
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 
 				resp := e.doChannelAutoReplyRequest(t, http.MethodPut, `{"bot_id":"","mode":"off"}`)
@@ -628,7 +630,7 @@ func TestPutChannelAutoReplyByLevel(t *testing.T) {
 		e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 		defer e.Cleanup(t)
 		e.api.licenseChecker = nil
-		e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+		e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 		e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 
 		resp := e.doChannelAutoReplyRequest(t, http.MethodPut, enablingBody)
@@ -640,7 +642,7 @@ func TestPutChannelAutoReplyPersistsAndPublishes(t *testing.T) {
 	e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 	defer e.Cleanup(t)
 	e.config.enableAmbientAutoReply = true
-	e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 
 	type wsEvent struct {
@@ -757,7 +759,7 @@ func TestChannelAutoReplyAuditRecords(t *testing.T) {
 			method: http.MethodPut,
 			body:   putBody,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			},
 			expectedStatus: http.StatusOK,
@@ -777,7 +779,7 @@ func TestChannelAutoReplyAuditRecords(t *testing.T) {
 			method: http.MethodPut,
 			body:   `{"bot_id":"","mode":"off"}`,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			},
 			expectedStatus: http.StatusOK,
@@ -794,7 +796,7 @@ func TestChannelAutoReplyAuditRecords(t *testing.T) {
 			method: http.MethodPut,
 			body:   putBody,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(false)
 			},
 			expectedStatus: http.StatusForbidden,
@@ -811,7 +813,7 @@ func TestChannelAutoReplyAuditRecords(t *testing.T) {
 			name:   "read emits no audit record",
 			method: http.MethodGet,
 			envSetup: func(e *TestEnvironment) {
-				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+				e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			},
 			expectedStatus: http.StatusOK,
 			validate: func(t *testing.T, records []*model.AuditRecord) {
@@ -840,7 +842,7 @@ func TestChannelAutoReplyAuditOmitsAmbientConfig(t *testing.T) {
 	e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 	defer e.Cleanup(t)
 	e.config.enableAmbientAutoReply = true
-	e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+	e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 	e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 	records := e.CaptureAuditRecords()
 
@@ -879,7 +881,7 @@ func TestPutChannelAutoReplyRealService(t *testing.T) {
 			e := setupChannelAutoReplyTest(t, model.ChannelTypeOpen)
 			defer e.Cleanup(t)
 			e.config.enableAmbientAutoReply = true
-			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			autoReplyStore := autoreply.NewStore(dbClient)
 			require.NoError(t, autoReplyStore.Delete("channelid"))

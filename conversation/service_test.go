@@ -2415,7 +2415,7 @@ func setupTestServiceWithClient(
 			"HasPermissionToChannel",
 			mock.Anything,
 			attachmentTestChannelID,
-			model.PermissionReadChannel,
+			model.PermissionReadChannelContent,
 		).Return(true).Maybe()
 	}
 

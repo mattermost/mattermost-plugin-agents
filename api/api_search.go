@@ -15,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -77,13 +78,17 @@ func (a *API) handleRunSearch(c *gin.Context) {
 			c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid channel ID"))
 			return
 		}
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, req.ChannelID, model.PermissionReadChannel) {
+		channel, err := a.pluginAPI.Channel.Get(req.ChannelID)
+		if mmapi.IsNotFound(err) {
 			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to read the channel"))
 			return
 		}
-		channel, err := a.pluginAPI.Channel.Get(req.ChannelID)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get channel: %w", err))
+			return
+		}
+		if !mmapi.CanReadChannelContent(mmapi.NewClient(a.pluginAPI), userID, channel) {
+			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to read the channel"))
 			return
 		}
 		searchReq.Channel = channel

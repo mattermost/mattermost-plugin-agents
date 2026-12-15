@@ -399,12 +399,12 @@ func (c *Conversations) regenerateChannelAnalysis(
 	if analyzedChannelID == "" {
 		return nil, nil, errors.New("post missing analyzed channel")
 	}
-	if !c.mmClient.HasPermissionToChannel(user.Id, analyzedChannelID, model.PermissionReadChannel) {
-		return nil, nil, errors.New("user doesn't have permission to read the analyzed channel")
-	}
 	analyzedChannel, err := c.mmClient.GetChannel(analyzedChannelID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not get analyzed channel: %w", err)
+	}
+	if !mmapi.CanReadChannelContent(c.mmClient, user.Id, analyzedChannel) {
+		return nil, nil, errors.New("user doesn't have permission to read the analyzed channel")
 	}
 	if err = c.bots.CheckUsageRestrictionsForChannel(bot, analyzedChannel); err != nil {
 		return nil, nil, err

@@ -24,23 +24,16 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
 
-	conv, err := a.getReadableConversation(conversationID)
+	conv, err := a.history().GetAuthorizedForUser(userID, conversationID)
 	if err != nil {
-		if errors.Is(err, store.ErrConversationNotFound) {
-			c.AbortWithError(http.StatusNotFound, fmt.Errorf("conversation not found"))
-			return
+		switch {
+		case errors.Is(err, store.ErrConversationNotFound):
+			c.AbortWithError(http.StatusNotFound, errors.New("conversation not found"))
+		case errors.Is(err, conversation.ErrForbidden):
+			c.AbortWithError(http.StatusForbidden, err)
+		default:
+			c.AbortWithError(http.StatusInternalServerError, err)
 		}
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get conversation: %w", err))
-		return
-	}
-
-	if conv.ChannelID != nil {
-		if !a.pluginAPI.User.HasPermissionToChannel(userID, *conv.ChannelID, model.PermissionReadChannel) {
-			c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
-			return
-		}
-	} else if userID != conv.UserID {
-		c.AbortWithError(http.StatusForbidden, fmt.Errorf("user doesn't have permission to this conversation"))
 		return
 	}
 

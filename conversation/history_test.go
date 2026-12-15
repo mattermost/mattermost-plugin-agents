@@ -39,8 +39,9 @@ func TestHistoryListForUserPaginatesPastRevokedChannels(t *testing.T) {
 	allowedChan := model.NewId()
 
 	mockAPI := &plugintest.API{}
-	mockAPI.On("HasPermissionToChannel", userID, revokedChan, model.PermissionReadChannel).Return(false)
-	mockAPI.On("HasPermissionToChannel", userID, allowedChan, model.PermissionReadChannel).Return(true)
+	mockAPI.On("HasPermissionToChannel", userID, revokedChan, model.PermissionReadChannelContent).Return(false)
+	mockAPI.On("GetChannel", revokedChan).Return(&model.Channel{Id: revokedChan, Type: model.ChannelTypePrivate}, nil)
+	mockAPI.On("HasPermissionToChannel", userID, allowedChan, model.PermissionReadChannelContent).Return(true)
 	pluginAPI := pluginapi.NewClient(mockAPI, nil)
 
 	all := make([]store.ConversationSummary, 0, 57)

@@ -322,7 +322,11 @@ func (c *Conversations) getSourcePost(postID string) (*model.Post, error) {
 }
 
 func (c *Conversations) checkSourceChannel(userID, channelID string) error {
-	if !c.mmClient.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
+	allowed, err := mmapi.CanReadChannelContentByID(c.mmClient, userID, channelID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return ErrAnalysisSourceUnavailable
 	}
 	return nil

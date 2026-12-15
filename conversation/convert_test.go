@@ -810,7 +810,7 @@ func TestBlocksToPost_LazyResolvesAttachments(t *testing.T) {
 			}
 
 			mmClient := mmapimocks.NewMockClient(t)
-			mmClient.On("HasPermissionToChannel", convertTestUserID, convertTestChannelID, model.PermissionReadChannel).Return(true).Maybe()
+			mmClient.On("HasPermissionToChannel", convertTestUserID, convertTestChannelID, model.PermissionReadChannelContent).Return(true).Maybe()
 			if tt.setup != nil {
 				tt.setup(mmClient)
 			}
@@ -910,8 +910,9 @@ func TestBlocksToPost_RequiresFileChannelReadAccess(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mmClient := mmapimocks.NewMockClient(t)
 			mmClient.On("GetFileInfo", tt.block.FileID).Return(tt.fileInfo, tt.fileInfoErr)
-			mmClient.On("HasPermissionToChannel", convertTestUserID, readableChannelID, model.PermissionReadChannel).Return(true).Maybe()
-			mmClient.On("HasPermissionToChannel", convertTestUserID, unreadableChannelID, model.PermissionReadChannel).Return(false).Maybe()
+			mmClient.On("HasPermissionToChannel", convertTestUserID, readableChannelID, model.PermissionReadChannelContent).Return(true).Maybe()
+			mmClient.On("HasPermissionToChannel", convertTestUserID, unreadableChannelID, model.PermissionReadChannelContent).Return(false).Maybe()
+			mmClient.On("GetChannel", unreadableChannelID).Return(&model.Channel{Id: unreadableChannelID, Type: model.ChannelTypePrivate}, nil).Maybe()
 			if tt.wantInlined || tt.wantImage {
 				mmClient.On("GetFile", tt.block.FileID).Return(newFakeReadCloser("SECRET"), nil)
 			}

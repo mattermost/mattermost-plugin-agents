@@ -431,7 +431,7 @@ func (m *Manager) checkScopedChannelMode(userID string, proposed llm.BotConfig, 
 		if channel.DeleteAt != 0 || (channel.Type != model.ChannelTypeOpen && channel.Type != model.ChannelTypePrivate) {
 			return fmt.Errorf("%w: scoped extra channel %s must be an active public or private channel", ErrValidation, channelID)
 		}
-		if !m.ACL.PluginAPI.User.HasPermissionToChannel(userID, channelID, model.PermissionReadChannel) {
+		if !mmapi.CanReadChannelContent(mmapi.NewClient(m.ACL.PluginAPI), userID, channel) {
 			return fmt.Errorf("%w: you can only add scoped extra channels you can read; %s is not one", ErrForbidden, channelID)
 		}
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
@@ -147,7 +148,7 @@ func TestBridgeScopedAgentCompletion(t *testing.T) {
 			e.mockAPI.On("GetChannel", publicChannel.Id).Return(publicChannel, nil).Maybe()
 			e.mockAPI.On("GetChannel", dmChannel.Id).Return(dmChannel, nil).Maybe()
 			e.mockAPI.On("GetChannel", unreadableChannel.Id).Return(unreadableChannel, nil).Maybe()
-			e.mockAPI.On("HasPermissionToChannel", testUserID, unreadableChannel.Id, model.PermissionReadChannel).Return(false).Maybe()
+			e.mockAPI.On("HasPermissionToChannel", testUserID, unreadableChannel.Id, model.PermissionReadChannelContent).Return(false).Maybe()
 			e.mockAPI.On("GetTeam", mock.Anything).Return(&model.Team{Id: publicChannel.TeamId}, nil).Maybe()
 			e.mockAPI.On("HasPermissionToChannel", testUserID, mock.Anything, mock.Anything).Return(true).Maybe()
 			e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
@@ -460,7 +461,7 @@ func TestBridgeScopedAgentInactiveModeIgnoresRequesterRestriction(t *testing.T) 
 			defer e.Cleanup(t)
 			e.mockAPI.On("GetChannel", channel.Id).Return(channel, nil).Maybe()
 			e.mockAPI.On("HasPermissionToTeam", testUserID, channel.TeamId, model.PermissionReadPublicChannel).Return(false).Maybe()
-			e.mockAPI.On("HasPermissionToChannel", testUserID, channel.Id, model.PermissionReadChannel).Return(true).Maybe()
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channel.Id, model.PermissionReadChannelContent).Return(true).Maybe()
 			e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 			e.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
 
@@ -492,6 +493,90 @@ func TestBridgeScopedAgentInactiveModeIgnoresRequesterRestriction(t *testing.T) 
 			require.Error(t, err)
 			assert.Equal(t, tt.wantStatus, status)
 			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestBridgeScopedAgentRevalidatesChannelAtMintTime(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	tests := []struct {
+		name          string
+		flipToPrivate bool
+		wantErr       bool
+		wantMinted    int
+	}{
+		{name: "channel stays open during file fetch", flipToPrivate: false, wantErr: false, wantMinted: 1},
+		{name: "channel becomes private during file fetch", flipToPrivate: true, wantErr: true, wantMinted: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := SetupTestEnvironment(t)
+			defer e.Cleanup(t)
+
+			channelID := model.NewId()
+			teamID := model.NewId()
+			fileID := model.NewId()
+			var becamePrivate atomic.Bool
+
+			e.mockAPI.On("GetChannel", channelID).Return(func(string) *model.Channel {
+				chType := model.ChannelTypeOpen
+				if becamePrivate.Load() {
+					chType = model.ChannelTypePrivate
+				}
+				return &model.Channel{Id: channelID, TeamId: teamID, Type: chType}
+			}, (*model.AppError)(nil)).Maybe()
+			e.mockAPI.On("GetFileInfo", fileID).Run(func(mock.Arguments) {
+				if tt.flipToPrivate {
+					becamePrivate.Store(true)
+				}
+			}).Return(&model.FileInfo{Id: fileID, MimeType: "text/plain", Size: 10}, nil).Once()
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(false).Maybe()
+			e.mockAPI.On("HasPermissionToTeam", testUserID, teamID, model.PermissionReadPublicChannel).Return(true).Maybe()
+			e.mockAPI.On("GetTeam", mock.Anything).Return(&model.Team{Id: teamID}, nil).Maybe()
+			e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+			e.mockAPI.On("RolesGrantPermission", mock.Anything, model.PermissionJoinPublicTeams.Id).Return(true).Maybe()
+
+			minter := &scopedBridgeMinter{}
+			manager := mcp.NewClientManager(mcp.Config{IdleTimeoutMinutes: 30}, e.client.Log, e.client, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
+			t.Cleanup(manager.Close)
+			manager.SetScopedSessions(minter)
+			catalog := &scopedBridgeCatalog{ClientManager: manager}
+			e.api.mmClient = mmapi.NewClient(e.client)
+			e.api.contextBuilder = llmcontext.NewLLMContextBuilder(e.client, &testLLMContextToolProvider{}, catalog, scopedBridgeConfig{channelToolCalling: true})
+
+			e.setupTestBot(llm.BotConfig{
+				Name:                  "testbot",
+				DisplayName:           "Test Bot",
+				UserAccessLevel:       llm.UserAccessLevelAll,
+				ChannelAccessLevel:    llm.ChannelAccessLevelAll,
+				UseServiceAccountAuth: true,
+				ScopedChannelMode:     true,
+				EnabledMCPTools:       []llm.EnabledMCPTool{{ServerOrigin: scopedBridgeOrigin, ToolName: "get_issue"}},
+			})
+			fakeLLM := NewFakeLLM("done")
+			for _, bot := range e.bots.GetAllBots() {
+				bot.SetLLMForTest(fakeLLM)
+			}
+
+			req := bridgeclient.CompletionRequest{
+				Posts:        []bridgeclient.Post{{Role: "user", Message: "Find the issue", FileIDs: []string{fileID}}},
+				UserID:       testUserID,
+				ChannelID:    channelID,
+				AllowedTools: []string{"jira__get_issue"},
+			}
+			_, err := e.CreateBridgeClient().AgentCompletion(testBotUserID, req)
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Len(t, minter.minted, tt.wantMinted)
+			if tt.wantMinted > 0 {
+				assert.Equal(t, minter.minted, minter.revoked)
+			}
 		})
 	}
 }

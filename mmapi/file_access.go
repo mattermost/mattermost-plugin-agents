@@ -21,7 +21,11 @@ func CheckFileChannelRead(mm Client, userID string, fileInfo *model.FileInfo) er
 	if userID == "" || fileInfo == nil || fileInfo.ChannelId == "" {
 		return ErrFileChannelForbidden
 	}
-	if !mm.HasPermissionToChannel(userID, fileInfo.ChannelId, model.PermissionReadChannel) {
+	allowed, err := CanReadChannelContentByID(mm, userID, fileInfo.ChannelId)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return ErrFileChannelForbidden
 	}
 	return nil

@@ -324,6 +324,35 @@ func TestSkillRenderVisibility(t *testing.T) {
 		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
 		require.Equal(t, http.StatusNotFound, recorder.Code)
 	})
+
+	t.Run("render with channel requires read_channel_content", func(t *testing.T) {
+		skill := createTestSkill(t, skillsStore, testUserID, false)
+		e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "testuser"}, nil).Maybe()
+
+		tests := []struct {
+			name        string
+			readContent bool
+			wantStatus  int
+		}{
+			{name: "delegated admin with read_channel only is denied", readContent: false, wantStatus: http.StatusForbidden},
+			{name: "channel member with read_channel_content is allowed", readContent: true, wantStatus: http.StatusOK},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				ch := &model.Channel{Id: model.NewId(), TeamId: model.NewId(), Type: model.ChannelTypePrivate}
+				e.mockAPI.On("GetChannel", ch.Id).Return(ch, nil)
+				e.mockAPI.On("HasPermissionToChannel", testUserID, ch.Id, model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", testUserID, ch.Id, model.PermissionReadChannelContent).Return(tc.readContent)
+				e.mockAPI.On("GetTeam", ch.TeamId).Return(&model.Team{Id: ch.TeamId, Name: "team"}, nil).Maybe()
+
+				req := httptest.NewRequest(http.MethodPost, "/skills/"+skill.ID+"/render", strings.NewReader(`{"channel_id":"`+ch.Id+`"}`))
+				req.Header.Set("Mattermost-User-Id", testUserID)
+				recorder := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+				require.Equal(t, tc.wantStatus, recorder.Code)
+			})
+		}
+	})
 }
 
 func TestSkillPinValidationAndCompatibility(t *testing.T) {

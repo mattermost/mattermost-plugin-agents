@@ -143,7 +143,13 @@ func (h *History) ListForUser(_ stdcontext.Context, userID string, limit, offset
 				chID := *sum.ChannelID
 				allowed, cached := channelAllowed[chID]
 				if !cached {
-					allowed = h.pluginAPI != nil && h.pluginAPI.User.HasPermissionToChannel(userID, chID, model.PermissionReadChannel)
+					if h.pluginAPI != nil {
+						var permErr error
+						allowed, permErr = mmapi.CanReadChannelContentByID(mmapi.NewClient(h.pluginAPI), userID, chID)
+						if permErr != nil {
+							return nil, permErr
+						}
+					}
 					channelAllowed[chID] = allowed
 				}
 				if !allowed {
@@ -169,20 +175,38 @@ func (h *History) ListForUser(_ stdcontext.Context, userID string, limit, offset
 	return result, nil
 }
 
-// GetForUser loads a conversation and its privacy-filtered, post-reconciled
-// turns for userID.
-func (h *History) GetForUser(_ stdcontext.Context, userID, conversationID string) (*View, error) {
+// GetAuthorizedForUser loads a conversation and enforces that userID may read
+// its channel's content (or owns it when threadless).
+func (h *History) GetAuthorizedForUser(userID, conversationID string) (*store.Conversation, error) {
 	conv, err := h.GetReadable(conversationID)
 	if err != nil {
 		return nil, err
 	}
 
 	if conv.ChannelID != nil {
-		if h.pluginAPI == nil || !h.pluginAPI.User.HasPermissionToChannel(userID, *conv.ChannelID, model.PermissionReadChannel) {
+		if h.pluginAPI == nil {
+			return nil, ErrForbidden
+		}
+		allowed, permErr := mmapi.CanReadChannelContentByID(mmapi.NewClient(h.pluginAPI), userID, *conv.ChannelID)
+		if permErr != nil {
+			return nil, permErr
+		}
+		if !allowed {
 			return nil, ErrForbidden
 		}
 	} else if userID != conv.UserID {
 		return nil, ErrForbidden
+	}
+
+	return conv, nil
+}
+
+// GetForUser loads a conversation and its privacy-filtered, post-reconciled
+// turns for userID.
+func (h *History) GetForUser(_ stdcontext.Context, userID, conversationID string) (*View, error) {
+	conv, err := h.GetAuthorizedForUser(userID, conversationID)
+	if err != nil {
+		return nil, err
 	}
 
 	turns, err := h.store.GetTurnsForConversation(conv.ID)

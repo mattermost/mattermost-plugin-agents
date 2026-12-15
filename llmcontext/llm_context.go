@@ -16,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/scopedsession"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -514,7 +515,13 @@ func (b *Builder) mintScopedRun(ctx stdcontext.Context, c *llm.Context, bot *bot
 	// The scope grants its channel regardless of membership, so the requester
 	// must be able to read it; otherwise a caller-supplied channel (the LLM
 	// Bridge) would read through the bot what the requester cannot.
-	if !b.pluginAPI.User.HasPermissionToChannel(requesterID, c.Channel.Id, model.PermissionReadChannel) {
+	// Re-check by ID so the open-channel fallback sees the channel's live type
+	// at mint time rather than a snapshot fetched earlier in the request.
+	allowed, err := mmapi.CanReadChannelContentByID(mmapi.NewClient(b.pluginAPI), requesterID, c.Channel.Id)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, ErrScopedRequesterCannotReadChannel
 	}
 

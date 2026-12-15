@@ -125,10 +125,6 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-func (a *API) getReadableConversation(id string) (*store.Conversation, error) {
-	return a.history().GetReadable(id)
-}
-
 func (a *API) checkRootPost(conv *store.Conversation) error {
 	return a.history().CheckRootPost(conv)
 }

@@ -115,6 +115,7 @@ func TestDMReplyInArchivedAnalysisThread(t *testing.T) {
 			env.mmClient.posts[policyThreadPostID] = &model.Post{Id: policyThreadPostID, ChannelId: policySecretChannel, UserId: autoReplyOtherUserID, Message: "secret plans"}
 			if tc.unreadable {
 				env.mmClient.unreadableChannels = map[string]bool{policySecretChannel: true}
+				env.mmClient.channels[policySecretChannel] = &model.Channel{Id: policySecretChannel, Type: model.ChannelTypePrivate}
 			}
 			analysisPost := env.seedAnalysis(t, analyzedThread, true)
 			convID, _ := analysisPost.GetProp(streaming.ConversationIDProp).(string)
