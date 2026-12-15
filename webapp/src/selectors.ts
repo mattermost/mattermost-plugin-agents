@@ -4,14 +4,14 @@
 import {GlobalState} from '@mattermost/types/store';
 
 import manifest from './manifest';
-import {CustomPrompt} from './types';
+import {Skill} from './types';
 import {LinkPolicy, PLAIN_TEXT_LINK_POLICY} from './utils/link_allowlist';
 
 // Both start null (unloaded); the selectors below default them to shared empty arrays.
 interface PluginState {
-    customPrompts: CustomPrompt[] | null;
-    pinnedPromptIds: string[] | null;
-    showCustomPromptsModal: boolean;
+    skills: Skill[] | null;
+    pinnedSkillIds: string[] | null;
+    showSkillsModal: boolean;
     linkPolicy: LinkPolicy;
     htmlArtifactsEnabled?: boolean;
     scopedSessionsSupported?: boolean | null;
@@ -22,24 +22,24 @@ type AppState = GlobalState & {
 };
 
 // Stable references so useSelector doesn't re-render on every store update while unloaded.
-const EMPTY_CUSTOM_PROMPTS: readonly CustomPrompt[] = Object.freeze([]);
-const EMPTY_PINNED_PROMPT_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_SKILLS: readonly Skill[] = Object.freeze([]);
+const EMPTY_PINNED_SKILL_IDS: readonly string[] = Object.freeze([]);
 
-export const getCustomPrompts = (state: AppState): readonly CustomPrompt[] =>
-    state[`plugins-${manifest.id}`]?.customPrompts ?? EMPTY_CUSTOM_PROMPTS;
+export const getSkills = (state: AppState): readonly Skill[] =>
+    state[`plugins-${manifest.id}`]?.skills ?? EMPTY_SKILLS;
 
-export const getPinnedPromptIds = (state: AppState): readonly string[] =>
-    state[`plugins-${manifest.id}`]?.pinnedPromptIds ?? EMPTY_PINNED_PROMPT_IDS;
+export const getPinnedSkillIds = (state: AppState): readonly string[] =>
+    state[`plugins-${manifest.id}`]?.pinnedSkillIds ?? EMPTY_PINNED_SKILL_IDS;
 
-// Whether the prompts and the pins have been fetched at least once (a failed fetch leaves them unloaded).
-export const isCustomPromptsLoaded = (state: AppState): boolean =>
-    Boolean(state[`plugins-${manifest.id}`]?.customPrompts);
+// Whether the skills and the pins have been fetched at least once (a failed fetch leaves them unloaded).
+export const isSkillsLoaded = (state: AppState): boolean =>
+    Boolean(state[`plugins-${manifest.id}`]?.skills);
 
-export const isPinnedPromptIdsLoaded = (state: AppState): boolean =>
-    Boolean(state[`plugins-${manifest.id}`]?.pinnedPromptIds);
+export const isPinnedSkillIdsLoaded = (state: AppState): boolean =>
+    Boolean(state[`plugins-${manifest.id}`]?.pinnedSkillIds);
 
-export const getShowCustomPromptsModal = (state: AppState): boolean =>
-    state[`plugins-${manifest.id}`]?.showCustomPromptsModal ?? false;
+export const getShowSkillsModal = (state: AppState): boolean =>
+    state[`plugins-${manifest.id}`]?.showSkillsModal ?? false;
 
 export const getLinkPolicy = (state: AppState): LinkPolicy =>
     state[`plugins-${manifest.id}`]?.linkPolicy ?? PLAIN_TEXT_LINK_POLICY;

@@ -22,8 +22,8 @@ interface ConfirmationDialogProps {
     /** Disables buttons (e.g. while a request is in flight). */
     confirmPending?: boolean;
 
-    /** Higher z-index for stacking over other modals (e.g. 1100 over agent config). */
-    zIndex?: number;
+    /** Defaults to compass `--z-confirm-modal`, so it stacks over a modal opened from the same view. */
+    zIndex?: number | string;
 
     /**
      * When true, focuses the primary action on open. (Escape, Tab trap, focus restore and
@@ -48,7 +48,7 @@ const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
     onCancel,
     isDestructive = false,
     confirmPending = false,
-    zIndex = 1000,
+    zIndex = 'var(--z-confirm-modal)',
     managedAccessibility = false,
     show = true,
 }) => {

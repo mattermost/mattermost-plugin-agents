@@ -58,7 +58,6 @@ const AgentSettingsModal = ({show, agent, services, onClose, onSaved, onRestored
             show={show}
             onBackdropClick={requestClose}
             onEscape={requestClose}
-            zIndex={2000}
         >
             <Sheet>
                 <AgentConfigView

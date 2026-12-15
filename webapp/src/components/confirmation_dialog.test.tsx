@@ -36,6 +36,12 @@ function renderDialog(props: Partial<React.ComponentProps<typeof ConfirmationDia
 }
 
 describe('ConfirmationDialog', () => {
+    it('stacks at compass --z-confirm-modal by default', () => {
+        renderDialog();
+
+        expect(document.querySelector<HTMLElement>('[data-mm-ai-modal-shell]')?.style.zIndex).toBe('var(--z-confirm-modal)');
+    });
+
     it.each([
         {name: 'primary confirm', isDestructive: false},
         {name: 'destructive confirm', isDestructive: true},

@@ -550,7 +550,6 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
                 show={show}
                 onBackdropClick={onClose}
                 onEscape={handleEscape}
-                zIndex={2000}
             >
                 <Sheet>
                     <HistoryModal
@@ -619,7 +618,6 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
                 onCancel={() => setConfirmOpen(false)}
                 confirmPending={restoring}
                 managedAccessibility={true}
-                zIndex={2100}
             />
             <ConfirmationDialog
                 show={pendingDelete !== null}
@@ -642,7 +640,6 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
                 confirmPending={deleting}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={2100}
             />
         </>
     );

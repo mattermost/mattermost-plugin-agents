@@ -22,9 +22,18 @@ import (
 // call is made; the composition is computed from stored turns.
 func (a *API) handleGetConversationContext(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
+	conversationID := c.Param("conversationid")
 
-	conv, ok := a.loadAuthorizedConversation(c)
-	if !ok {
+	conv, err := a.history().GetAuthorizedForUser(userID, conversationID)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrConversationNotFound):
+			c.AbortWithError(http.StatusNotFound, errors.New("conversation not found"))
+		case errors.Is(err, conversation.ErrForbidden):
+			c.AbortWithError(http.StatusForbidden, err)
+		default:
+			c.AbortWithError(http.StatusInternalServerError, err)
+		}
 		return
 	}
 

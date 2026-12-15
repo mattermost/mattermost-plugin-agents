@@ -7,7 +7,7 @@ import {BaseWebSocketMessage} from '@mattermost/client';
 // events are described with the open-ended base shape instead.
 export type PluginWebSocketMessage<T> = BaseWebSocketMessage<string, T>;
 
-export interface CustomPrompt {
+export interface Skill {
     id: string;
     creator_id: string;
     name: string;

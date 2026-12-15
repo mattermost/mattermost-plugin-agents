@@ -42,9 +42,12 @@ export const defaultDictationConfig: DictationConfig = {
 // gpt-4o-mini-transcribe, whisper-1), so only the live model is suggested.
 const MODEL_SUGGESTIONS = [DEFAULT_DICTATION_MODEL];
 
-// Service types that can mint a browser transcription session. Azure joins
-// once its WebRTC transcription path is verified.
-const DICTATION_SERVICE_TYPES = ['openai'];
+// Service types the server can create transcription sessions with.
+const DICTATION_SERVICE_TYPES = ['openai', 'azure'];
+
+// Mirrors llm.RealtimeTranscriptionModels: an Azure deployment must be named
+// after one of these so the server knows how to configure its sessions.
+const KNOWN_TRANSCRIPTION_MODELS = ['gpt-live-transcribe', 'gpt-realtime-whisper', 'gpt-transcribe', 'gpt-4o-transcribe', 'gpt-4o-mini-transcribe'];
 
 // dictationServices lists the saved services dictation can use. A service
 // added on this page has no ID until the configuration is saved.
@@ -79,14 +82,18 @@ export function validateDictationConfig(config: DictationConfig, services: LLMSe
     if (!config.serviceID) {
         errors.serviceID = intl.formatMessage({defaultMessage: 'Select the service that transcribes dictation.'});
     } else if (!service) {
-        errors.serviceID = intl.formatMessage({defaultMessage: 'The selected service no longer exists or is not an OpenAI service. Select another one.'});
+        errors.serviceID = intl.formatMessage({defaultMessage: 'The selected service no longer exists or is not an OpenAI or Azure service. Select another one.'});
     } else if (!service.apiKey) {
         errors.serviceID = intl.formatMessage({defaultMessage: 'The selected service has no API key. Add one under AI Services.'});
+    } else if (service.type === 'azure' && !service.apiURL.trim()) {
+        errors.serviceID = intl.formatMessage({defaultMessage: 'The selected Azure service has no API URL. Set it to the resource endpoint under AI Services.'});
     } else if (service.apiURL && !isPlainAPIURL(service.apiURL)) {
         errors.serviceID = intl.formatMessage({defaultMessage: 'The selected service\'s API URL must have only a scheme, host and path, with no credentials, query or fragment.'});
     }
     if (!config.model.trim()) {
         errors.model = intl.formatMessage({defaultMessage: 'Enter the transcription model.'});
+    } else if (service?.type === 'azure' && !KNOWN_TRANSCRIPTION_MODELS.some((m) => config.model.startsWith(m))) {
+        errors.model = intl.formatMessage({defaultMessage: 'Name the Azure deployment after its model, such as gpt-live-transcribe, so dictation can configure its sessions.'});
     }
     return errors;
 }
@@ -144,8 +151,8 @@ const DictationPanel = ({value, services, errors, saveError, onChange}: Props) =
                 {eligible.length === 0 ? (
                     <SectionNotice
                         type='info'
-                        title={intl.formatMessage({defaultMessage: 'No OpenAI service is available for dictation'})}
-                        description={unsavedEligible ? intl.formatMessage({defaultMessage: 'Save the configuration to use the OpenAI service you added.'}) : intl.formatMessage({defaultMessage: 'Add an OpenAI service under AI Services and save. It doesn\'t need an agent.'})}
+                        title={intl.formatMessage({defaultMessage: 'No OpenAI or Azure service is available for dictation'})}
+                        description={unsavedEligible ? intl.formatMessage({defaultMessage: 'Save the configuration to use the service you added.'}) : intl.formatMessage({defaultMessage: 'Add an OpenAI or Azure service under AI Services and save. It doesn\'t need an agent.'})}
                     />
                 ) : (
                     <SelectionItem
@@ -155,7 +162,7 @@ const DictationPanel = ({value, services, errors, saveError, onChange}: Props) =
                         onChange={(serviceID) => update({serviceID})}
                         disabled={!value.enabled}
                         error={errors.serviceID}
-                        helptext={intl.formatMessage({defaultMessage: 'Dictation uses this service independently of the services your agents use. Only OpenAI services are supported.'})}
+                        helptext={intl.formatMessage({defaultMessage: 'Dictation uses this service independently of the services your agents use. Only OpenAI and Azure services are supported.'})}
                     />
                 )}
                 <ComboboxItem
@@ -165,7 +172,7 @@ const DictationPanel = ({value, services, errors, saveError, onChange}: Props) =
                     onChange={(model) => update({model})}
                     isClearable={false}
                     error={errors.model}
-                    helptext={intl.formatMessage({defaultMessage: 'The OpenAI transcription model. gpt-live-transcribe shows text while the user speaks.'})}
+                    helptext={intl.formatMessage({defaultMessage: 'The OpenAI transcription model, or for an Azure service the name of its deployment, which must start with the model name, such as gpt-live-transcribe. gpt-live-transcribe shows text while the user speaks.'})}
                 />
                 <TextItem
                     label={intl.formatMessage({defaultMessage: 'Language'})}
