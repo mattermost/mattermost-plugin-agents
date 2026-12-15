@@ -17,6 +17,7 @@ import (
 	mcppkg "github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	loggerlib "github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/logger"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/tools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost/server/public/model"
 
@@ -202,7 +203,7 @@ func TestNewPluginMCPHandlers_IteratesRegistry(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
 
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	require.NotNil(t, h.MCPHandler)
@@ -232,7 +233,7 @@ func TestNewPluginMCPHandlers_SkipsPluginToolConflictingWithNativeTool(t *testin
 
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -279,7 +280,7 @@ func TestNewPluginMCPHandlers_FiltersToolsByPolicy(t *testing.T) {
 
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -326,7 +327,7 @@ func TestNewPluginMCPHandlers_PolicyIsPerPluginServer(t *testing.T) {
 
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -349,7 +350,7 @@ func TestRebuildExternalServer_PicksUpNewRegistrations(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
 
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -379,7 +380,7 @@ func TestRebuildExternalServer_RemovesUnregistered(t *testing.T) {
 	}}
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -400,7 +401,7 @@ func TestRebuildExternalServer_SkipsTimedOutPluginAndKeepsHealthyPlugins(t *test
 	mockAPI := newHangingAndHealthyPluginForwarder(t, "com.example.hung", healthy, nil)
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	// The healthy plugin shares this deadline, so it must be far above its
@@ -427,7 +428,7 @@ func TestRebuildExternalServer_DoesNotBlockExternalRequestsWhileDiscovering(t *t
 	mockAPI := newHangingAndHealthyPluginForwarder(t, "com.example.hung", nil, startedHungRequest)
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.proxyDiscoveryTimeout = 100 * time.Millisecond
@@ -487,7 +488,7 @@ func TestPluginMCPHandlers_CloseCancelsInFlightDiscovery(t *testing.T) {
 	}}
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	h.proxyDiscoveryTimeout = time.Minute
 
@@ -517,7 +518,7 @@ func TestPluginMCPHandlers_CloseCancelsInFlightDiscovery(t *testing.T) {
 func TestPluginMCPHandlers_CloseIsIdempotent(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 
 	closed := make(chan struct{})
@@ -556,7 +557,7 @@ func TestPluginMCPHandlers_RefusesToolCallsDisabledBeforeRebuild(t *testing.T) {
 			reg := &stubRegistry{servers: []mcppkg.PluginServerConfig{enabled}}
 			logger, err := loggerlib.CreateDefaultLogger()
 			require.NoError(t, err)
-			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, newPluginHTTPForwarder(t, target), nil, nil, allowAllStateChangingTools, nil, nil)
+			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, newPluginHTTPForwarder(t, target), nil, nil, allowAllStateChangingTools)
 			require.NoError(t, err)
 			t.Cleanup(h.Close)
 
@@ -582,11 +583,57 @@ func TestPluginMCPHandlers_RefusesToolCallsDisabledBeforeRebuild(t *testing.T) {
 func TestNewPluginMCPHandlers_NilRegistryIsNoOp(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, nil, nil)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	require.NotNil(t, h.MCPHandler)
 	_ = listToolNames(t, h)
+}
+
+func TestNewPluginMCPHandlers_WithPluginBackends(t *testing.T) {
+	logger, err := loggerlib.CreateDefaultLogger()
+	require.NoError(t, err)
+
+	populated := tools.PluginBackends{
+		Agents:        struct{ tools.AgentBackend }{},
+		AutoReply:     struct{ tools.AutoReplyBackend }{},
+		Conversations: struct{ tools.ConversationBackend }{},
+		Skills:        struct{ tools.SkillBackend }{},
+	}
+
+	tests := []struct {
+		name      string
+		opts      []PluginHandlerOption
+		wantTools []string
+		omitTools []string
+	}{
+		{
+			name:      "populated backends registers plugin-backed tools",
+			opts:      []PluginHandlerOption{WithPluginBackends(populated)},
+			wantTools: []string{"get_agent", "set_channel_autoreply", "list_ai_conversations", "list_skills"},
+		},
+		{
+			name:      "empty backends omits plugin-backed tools",
+			opts:      []PluginHandlerOption{WithPluginBackends(tools.PluginBackends{})},
+			wantTools: []string{"list_agents"},
+			omitTools: []string{"get_agent", "set_channel_autoreply", "list_ai_conversations", "list_skills"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, hErr := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, tt.opts...)
+			require.NoError(t, hErr)
+			t.Cleanup(h.Close)
+			names := listToolNames(t, h)
+			for _, want := range tt.wantTools {
+				require.Contains(t, names, want)
+			}
+			for _, omit := range tt.omitTools {
+				require.NotContains(t, names, omit)
+			}
+		})
+	}
 }
 
 type stubMCPAccessChecker struct {
@@ -691,9 +738,9 @@ func TestPluginMCPHandlers_AccessFilter(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, tc.checker, func() string {
+			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, WithAccessControl(tc.checker, func() string {
 				return tc.embeddedID
-			})
+			}))
 			require.NoError(t, err)
 			t.Cleanup(h.Close)
 

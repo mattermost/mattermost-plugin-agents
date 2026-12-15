@@ -26,12 +26,6 @@ Create a new user account for testing scenarios.
   - **Note**: File paths only work with Claude Code; Claude Desktop cannot access local files
   - **File Path Format**: Use relative paths like `avatar.jpg` (files are accessed from the `mcpserver/data/` directory)
 
-#### `create_team`
-Create a new team.
-- **Parameters:** `name`, `display_name`, `type` (O for open, I for invite only), `description` (optional), `team_icon` (optional): File path or URL to set as team icon (supports .jpeg, .jpg, .png, .gif)
-  - **Note**: File paths only work with Claude Code; Claude Desktop cannot access local files
-  - **File Path Format**: Use relative paths like `team-logo.png` (files are accessed from the `mcpserver/data/` directory)
-
 #### `create_post_as_user`
 Create a post as a specific user using username/password login. Simply provide the username and password of created users.
 
@@ -199,7 +193,7 @@ mattermost-plugin-agents/
 - **`create_post`**: Attach files to posts using the `attachments` parameter
 - **`create_post_as_user`**: Attach files when posting as specific users  
 - **`create_user`**: Set profile images using the `profile_image` parameter (dev mode)
-- **`create_team`**: Set team icons using the `team_icon` parameter (dev mode)
+- **`create_team`**: Set team icons using the `team_icon` parameter (local access only)
 
 ### File Management
 
