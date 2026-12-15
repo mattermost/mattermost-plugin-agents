@@ -62,6 +62,12 @@ import AgentsPage, {AGENTS_ROUTE} from './components/agents/agents_page';
 import AgentDMChannelView from './components/agents/agent_dm_channel_view';
 import AgentDMSidebarChats from './components/agents/agent_dm_sidebar_chats';
 import {isAgentDMChannel} from './agent_dm_view';
+import {
+    AGENTS_EMBED_EVENT,
+    applyEmbedContextToPost,
+    clearActiveEmbedContexts,
+    createAgentsEmbed,
+} from './agents_embed';
 import IconAI from './components/assets/icon_ai';
 import {licenseAllows} from './license';
 import DictationButton from './components/dictation/dictation_button';
@@ -148,6 +154,7 @@ const ChannelHeaderIcon = () => {
 export default class Plugin {
     postEventListener: PostEventListener = new PostEventListener();
     private store: WebappStore | null = null;
+    private unsubscribeEmbedStore: (() => void) | null = null;
     // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/no-empty-function
     public async initialize(registry: any, store: WebappStore) {
         setupRedux(registry, store);
@@ -295,10 +302,6 @@ export default class Plugin {
                     );
                 },
             );
-
-            // Warm the runtime bots cache so the synchronous shouldRender can
-            // see agent availability before any AI surface has been opened.
-            fetchAndStoreBots(store.dispatch).catch(() => { /* best effort */ });
         }
 
         if (rhs) {
@@ -373,11 +376,6 @@ export default class Plugin {
         if (registry.registerChannelViewComponent && registry.registerSidebarChannelChildrenComponent) {
             registry.registerChannelViewComponent({matcher: isAgentDMChannel, component: AgentDMChannelView});
             registry.registerSidebarChannelChildrenComponent({matcher: isAgentDMChannel, component: AgentDMSidebarChats});
-
-            // The matchers read the bots list: load it before the first agent DM opens.
-            if (!registry.registerChannelSettingsTab) {
-                fetchAndStoreBots(store.dispatch).catch(() => { /* best effort */ });
-            }
         }
 
         if (registry.registerSearchComponents) {
@@ -418,6 +416,41 @@ export default class Plugin {
                 component: CustomPromptsDropdown,
             });
         }
+
+        // Always warm the runtime bots cache once on initialize so synchronous
+        // readers (channel settings, agent DM matchers, cross-plugin embed hosts)
+        // see agent availability on cold loads regardless of optional registry APIs.
+        refreshRuntimeBotsCache();
+
+        if (registry.registerMessageWillBePostedHook) {
+            registry.registerMessageWillBePostedHook(applyEmbedContextToPost);
+        }
+
+        // Publish the versioned cross-plugin embed contract once; getAvailableBots
+        // and getDefaultBotId read the store dynamically, so bot-list changes only
+        // need to dispatch the change event.
+        window.MattermostAgentsEmbed = createAgentsEmbed(store);
+        window.dispatchEvent(new CustomEvent(AGENTS_EMBED_EVENT));
+
+        this.unsubscribeEmbedStore?.();
+        const pluginStateKey = `plugins-${manifest.id}`;
+        const readBotsRef = () => (store.getState() as unknown as Record<string, {bots?: unknown} | undefined>)[pluginStateKey]?.bots;
+        let lastBots = readBotsRef();
+        this.unsubscribeEmbedStore = store.subscribe(() => {
+            const nextBots = readBotsRef();
+            if (nextBots !== lastBots) {
+                lastBots = nextBots;
+                window.dispatchEvent(new CustomEvent(AGENTS_EMBED_EVENT));
+            }
+        }) ?? null;
+    }
+
+    public uninitialize() {
+        this.unsubscribeEmbedStore?.();
+        this.unsubscribeEmbedStore = null;
+        clearActiveEmbedContexts();
+        delete window.MattermostAgentsEmbed;
+        window.dispatchEvent(new CustomEvent(AGENTS_EMBED_EVENT));
     }
 
     private async blockFastBotNotifications(

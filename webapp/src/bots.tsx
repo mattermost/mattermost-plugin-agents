@@ -37,6 +37,10 @@ export interface LLMBot {
     // Optional so the UI degrades to the non-SA UX when the server predates the field.
     useServiceAccountAuth?: boolean;
 
+    // Whether the bot can invoke plugin-hosted MCP tools (false for scoped/service-account bots).
+    // Optional: older servers omit it.
+    supports_plugin_mcp?: boolean;
+
     // isDefault marks the system-wide default agent. Optional: older servers
     // omit it, in which case we fall back to list ordering.
     isDefault?: boolean;

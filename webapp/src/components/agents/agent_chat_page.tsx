@@ -3,22 +3,18 @@
 
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {useIntl} from 'react-intl';
-import {useDispatch, useStore} from 'react-redux';
+import {useDispatch} from 'react-redux';
 import styled from 'styled-components';
 
-import {GlobalState} from '@mattermost/types/store';
-import {Button} from '@mattermost/compass-ui/components/button';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 
-import {getPost} from '@/client';
 import {fetchAndStoreBots, useBotlist} from '@/bots';
-import {useMarkAgentThreadRead} from '@/hooks/use_agent_thread_read';
 import {useRefreshAgentThreads} from '@/hooks/use_agent_threads';
 
 import AgentChatDropZone from '../agent_chat/agent_chat_drop_zone';
-import AgentChatThreadView, {isThreadViewerAvailable} from '../agent_chat/agent_chat_thread_view';
 import AgentNewChat from '../agent_chat/agent_new_chat';
+import AgentValidatedThread from '../agent_chat/agent_validated_thread';
 import ChatSetupStatus from '../agent_chat/chat_setup_status';
 
 import AgentChatTitleBar from './agent_chat_title_bar';
@@ -102,8 +98,9 @@ const AgentChatPage = ({botId, dmChannelId, rootId, toChat, toAll}: AgentChatPag
         body = <ChatSetupStatus/>;
     } else if (rootId) {
         body = (
-            <AgentThread
+            <AgentValidatedThread
                 key={rootId}
+                layout='page'
                 channelId={dm.channelId}
                 rootId={rootId}
                 agentName={bot.displayName}
@@ -172,92 +169,6 @@ const LoadingState = () => (
         <Spinner size='20'/>
     </CenteredState>
 );
-
-type ThreadCheck = 'loading' | 'valid' | 'invalid' | 'error';
-
-interface AgentThreadProps {
-    channelId: string;
-    rootId: string;
-    agentName: string;
-    onNewChat: () => void;
-    toAll: () => void;
-    onValidated: (rootId: string | null) => void;
-}
-
-// Renders one thread, but only after confirming the root post is a root post in
-// this agent's DM channel. Fails closed on mismatch and on lookup errors.
-const AgentThread = ({channelId, rootId, agentName, onNewChat, toAll, onValidated}: AgentThreadProps) => {
-    const intl = useIntl();
-    const store = useStore<GlobalState>();
-    const [check, setCheck] = useState<ThreadCheck>('loading');
-    const [fetchedReplyCount, setFetchedReplyCount] = useState(0);
-
-    useEffect(() => {
-        let current = true;
-        const isRootInChannel = (post: {channel_id: string; root_id?: string}) => post.channel_id === channelId && !post.root_id;
-
-        // After a submit the host has already put the new post in the store.
-        const cached = store.getState().entities.posts.posts[rootId];
-        setFetchedReplyCount(0);
-        if (cached) {
-            setCheck(isRootInChannel(cached) ? 'valid' : 'invalid');
-        } else {
-            setCheck('loading');
-            getPost(rootId).then((post) => {
-                if (current) {
-                    setFetchedReplyCount(post.reply_count ?? 0);
-                    setCheck(isRootInChannel(post) ? 'valid' : 'invalid');
-                }
-            }).catch((error: unknown) => {
-                if (current) {
-                    console.error('Failed to load agent thread root post:', error); // eslint-disable-line no-console
-                    setCheck('error');
-                }
-            });
-        }
-        return () => {
-            current = false;
-        };
-    }, [channelId, rootId, store]);
-
-    useEffect(() => {
-        onValidated(check === 'valid' ? rootId : null);
-    }, [check, rootId, onValidated]);
-
-    useMarkAgentThreadRead(rootId, check === 'valid', fetchedReplyCount);
-
-    if (check === 'loading') {
-        return <LoadingState/>;
-    }
-    if (check !== 'valid' || !isThreadViewerAvailable) {
-        return (
-            <CenteredState>
-                <EmptyState
-                    title={intl.formatMessage({defaultMessage: 'Couldn\'t open this chat'})}
-                    description={check === 'invalid' ? intl.formatMessage({defaultMessage: 'This chat doesn\'t belong to this agent, or it no longer exists.'}) : intl.formatMessage({defaultMessage: 'Something went wrong while loading this chat. Please try again later.'})}
-                    action={{children: intl.formatMessage({defaultMessage: 'Start a new chat'}), onClick: onNewChat}}
-                />
-                <Button
-                    emphasis='tertiary'
-                    size='small'
-                    onClick={toAll}
-                >
-                    {intl.formatMessage({defaultMessage: 'View all agents'})}
-                </Button>
-            </CenteredState>
-        );
-    }
-
-    return (
-        <AgentChatThreadView
-            layout='page'
-            testId='agent-chat-thread'
-            rootId={rootId}
-            agentName={agentName}
-            isThreadView={true}
-        />
-    );
-};
 
 // Definite height, no own scroll: the host ThreadViewer brings its own scroller.
 const ChatPane = styled.section`
