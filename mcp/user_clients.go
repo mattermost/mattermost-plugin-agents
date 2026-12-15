@@ -727,6 +727,22 @@ func collectToolsFromSnapshots(userID string, log pluginapi.LogService, snapshot
 		slices.Sort(toolNames)
 		for _, toolName := range toolNames {
 			tool := clientTools[toolName]
+			if invalidKey, invalid := findInvalidToolSchemaPropertyKey(tool.InputSchema); invalid {
+				if client.recordInvalidToolSchemaWarn(toolName) {
+					log.Warn("Skipping MCP tool with invalid input schema property key",
+						"userID", userID,
+						"serverID", serverID,
+						"tool", toolName,
+						"invalidKey", invalidKey)
+				} else {
+					log.Debug("Skipping MCP tool with invalid input schema property key",
+						"userID", userID,
+						"serverID", serverID,
+						"tool", toolName,
+						"invalidKey", invalidKey)
+				}
+				continue
+			}
 			runtimeToolName := llm.NamespaceMCPToolName(serverSlug, toolName)
 			if existingServerID, exists := seenTools[runtimeToolName]; exists {
 				log.Warn("Namespaced MCP tool name conflict detected",

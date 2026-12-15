@@ -925,7 +925,11 @@ func (b *MMBots) newProviderClient(serviceConfig llm.ServiceConfig, fallbackServ
 		return &providerClient{model: loadtest.NewMockLLM(profile), shutdown: func() {}}, nil
 	}
 
-	serviceClient, err := bifrost.NewServiceClient(serviceConfig, fallbackServices)
+	var clientOpts []bifrost.ServiceClientOption
+	if b.pluginAPI != nil {
+		clientOpts = append(clientOpts, bifrost.WithErrorLogger(b.pluginAPI.Log.Error))
+	}
+	serviceClient, err := bifrost.NewServiceClient(serviceConfig, fallbackServices, clientOpts...)
 	if err != nil {
 		if b.pluginAPI != nil {
 			b.pluginAPI.Log.Error("Failed to create Bifrost client for service", "service_id", serviceConfig.ID, "service_type", serviceConfig.Type)

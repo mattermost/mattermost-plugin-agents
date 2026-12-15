@@ -144,6 +144,11 @@ type Config struct {
 	// Fallbacks is the ordered list of providers Bifrost tries sequentially
 	// when the primary provider fails.
 	Fallbacks []FallbackEntry
+
+	// ErrorLogger receives structured server-side diagnostic logs (such as
+	// resolving a provider-rejected tool index back to its tool name). When
+	// nil, diagnostics fall back to Bifrost's own sanitizing logger.
+	ErrorLogger func(msg string, keyValuePairs ...any)
 }
 
 // FallbackEntry holds the settings for a single fallback in the chain.
@@ -266,7 +271,7 @@ func New(cfg Config) (*LLM, error) {
 		})
 	}
 
-	client, err := newBifrostClient(account, redactKeys...)
+	client, err := newBifrostClientWithErrorLogger(account, cfg.ErrorLogger, redactKeys...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize Bifrost client: %w", err)
 	}
