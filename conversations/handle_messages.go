@@ -565,7 +565,7 @@ func (c *Conversations) streamDMConversation(
 	}
 	runHandedOff = true
 
-	if convResult.IsNew && !convResult.SkipTitleGeneration {
+	if convResult.IsNew {
 		titleCtx := telemetry.DetachContext(ctx)
 		go func() {
 			if titleErr := c.convService.GenerateTitle(titleCtx, convResult.ConversationID, bot.LLM(), post.Message, llmContext); titleErr != nil {

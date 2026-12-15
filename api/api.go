@@ -386,11 +386,6 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	llmBridgeRoute.POST("/mcp/register", a.handleMCPRegister)
 	llmBridgeRoute.POST("/mcp/unregister", a.handleMCPUnregister)
 
-	// Inter-plugin DM bridge routes - inter-plugin only
-	dmBridgeRoute := router.Group("/bridge/dm")
-	dmBridgeRoute.Use(a.interPluginAuthorizationRequired)
-	dmBridgeRoute.POST("/threads", a.handleBridgeCreateDMThread)
-
 	// MCP server endpoints - grouped under /mcp-server/
 	if a.mcpHandlers != nil && a.config.MCP().EnablePluginServer {
 		mcpServerGroup := router.Group("/mcp-server")
@@ -855,8 +850,7 @@ type AIBotInfo struct {
 	// HasChats reports whether the requesting user has a chat with the agent
 	// in their DM, regardless of how many other chats they have.
 	HasChats bool `json:"hasChats"`
-	// SupportsPluginMCP reports whether this agent can invoke tools on
-	// plugin-registered MCP servers (false for scoped/service-account bots).
+	// SupportsPluginMCP reports whether license and agent policy permit plugin MCP tools.
 	SupportsPluginMCP bool `json:"supports_plugin_mcp"`
 }
 
@@ -883,18 +877,24 @@ func (a *API) usesServiceAccountAuth(bot *bots.Bot) bool {
 	return a.contextBuilder.UsesServiceAccountCatalog(bot)
 }
 
-// supportsPluginMCP reports whether bot can invoke plugin-registered MCP
-// servers. Scoped, service-account, and tool-disabled bots cannot invoke
-// plugin MCP servers (see mcp.ScopedExcludedPluginServer).
+// This is a capability hint, not a check of a specific server or user's access.
 func (a *API) supportsPluginMCP(bot *bots.Bot) bool {
-	if bot == nil {
+	if bot == nil || !a.licenseChecker.Allows(enterprise.CapRemoteMCP) {
 		return false
 	}
 	cfg := bot.GetConfig()
 	if a.usesServiceAccountAuth(bot) || cfg.ScopedChannelMode || cfg.DisableTools {
 		return false
 	}
-	return true
+	if cfg.AutoEnableNewMCPTools {
+		return true
+	}
+	for _, tool := range cfg.EnabledMCPTools {
+		if tool.ToolName != "" && mcp.ServerKind(tool.ServerOrigin) == mcp.ServerKindPlugin {
+			return true
+		}
+	}
+	return false
 }
 
 // defaultBot returns the configured default agent, nil when it is not

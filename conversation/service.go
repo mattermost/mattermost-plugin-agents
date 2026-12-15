@@ -135,7 +135,6 @@ type CreateConversationParams struct {
 	BotID        string
 	ChannelID    *string // nullable for non-channel conversations
 	RootPostID   *string // nullable for non-thread conversations
-	Title        string  // optional initial title (skips background title generation when set)
 	Operation    string  // e.g., "conversation", "thread_analysis", "search"
 	SystemPrompt string  // already-formatted system prompt text
 	UserMessage  string  // the first user message content
@@ -160,7 +159,7 @@ func (s *Service) CreateConversation(params CreateConversationParams) (*CreateCo
 		BotID:        params.BotID,
 		ChannelID:    params.ChannelID,
 		RootPostID:   params.RootPostID,
-		Title:        params.Title,
+		Title:        "",
 		SystemPrompt: params.SystemPrompt,
 		Operation:    params.Operation,
 		CreatedAt:    now,

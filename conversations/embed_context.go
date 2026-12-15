@@ -26,13 +26,7 @@ var (
 	embedResourceIDRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
-// ValidateEmbedContextFormat validates and normalizes the syntax of an
-// EmbedContext reference. It does not check whether plugin_id is currently
-// registered or enabled.
-func ValidateEmbedContextFormat(ref *llm.EmbedContext) (*llm.EmbedContext, error) {
-	if ref == nil {
-		return nil, fmt.Errorf("embed context is nil")
-	}
+func validateEmbedContextFormat(ref *llm.EmbedContext) (*llm.EmbedContext, error) {
 	if strings.TrimSpace(ref.PluginID) == "" {
 		return nil, fmt.Errorf("plugin_id is required")
 	}
@@ -45,7 +39,7 @@ func ValidateEmbedContextFormat(ref *llm.EmbedContext) (*llm.EmbedContext, error
 
 	cleanedLabel := stripEmbedControlChars(ref.Label)
 	if utf8.RuneCountInString(cleanedLabel) > maxEmbedLabelRunes {
-		return nil, fmt.Errorf("label exceeds %d characters", maxEmbedLabelRunes)
+		cleanedLabel = string([]rune(cleanedLabel)[:maxEmbedLabelRunes])
 	}
 
 	return &llm.EmbedContext{
@@ -103,18 +97,6 @@ func parseEmbedContextProp(raw any) (*llm.EmbedContext, error) {
 	}
 }
 
-func embedContextPropMap(ref *llm.EmbedContext) map[string]any {
-	m := map[string]any{
-		"plugin_id":     ref.PluginID,
-		"resource_type": ref.ResourceType,
-		"resource_id":   ref.ResourceID,
-	}
-	if ref.Label != "" {
-		m["label"] = ref.Label
-	}
-	return m
-}
-
 func (c *Conversations) lookupEnabledPluginMCPServer(pluginID string) (mcp.PluginServerConfig, bool) {
 	if c.contextBuilder == nil || pluginID == "" {
 		return mcp.PluginServerConfig{}, false
@@ -153,7 +135,7 @@ func (c *Conversations) extractEmbedContext(post *model.Post) *llm.EmbedContext 
 		return nil
 	}
 
-	ref, err := ValidateEmbedContextFormat(parsed)
+	ref, err := validateEmbedContextFormat(parsed)
 	if err != nil {
 		if c.mmClient != nil {
 			c.mmClient.LogDebug("Ignoring invalid agents_embed_context prop", "post_id", post.Id, "error", err.Error())

@@ -88,7 +88,7 @@ func TestEmbedContext_DMRootPostValidationAndPromptRendering(t *testing.T) {
 		assert.Contains(t, conv.SystemPrompt, `The user started this chat from com.mattermost.weave while viewing automation_draft `+"`drf_42`"+`. Use its tools to look it up when relevant.`)
 	})
 
-	t.Run("accepts label of exactly 100 runes after stripping control chars", func(t *testing.T) {
+	t.Run("preserves the reference and truncates the cleaned label to 100 runes", func(t *testing.T) {
 		env := newEnv(t)
 		label100 := strings.Repeat("é", 100)
 		post := &model.Post{
@@ -101,14 +101,14 @@ func TestEmbedContext_DMRootPostValidationAndPromptRendering(t *testing.T) {
 			"plugin_id":     playbooksID,
 			"resource_type": "playbook_run",
 			"resource_id":   "run1",
-			"label":         "\n\t" + label100 + "\r\n",
+			"label":         "\n\t" + label100 + "extra\r\n",
 		})
 
 		res, err := env.conversations.CreateOrGetDMConversation(env.botID, env.user, env.channel, post, &llm.Context{})
 		require.NoError(t, err)
 		conv, err := env.convService.GetConversation(res.ConversationID)
 		require.NoError(t, err)
-		assert.Contains(t, conv.SystemPrompt, "The user started this chat from Playbooks")
+		assert.Contains(t, conv.SystemPrompt, "Playbooks while viewing playbook_run `run1` (\""+label100+"\")")
 	})
 
 	t.Run("ignores invalid references", func(t *testing.T) {
@@ -151,10 +151,6 @@ func TestEmbedContext_DMRootPostValidationAndPromptRendering(t *testing.T) {
 			{
 				name: "invalid resource_id too long",
 				prop: map[string]any{"plugin_id": playbooksID, "resource_type": "playbook_run", "resource_id": strings.Repeat("x", 65)},
-			},
-			{
-				name: "label exceeds 100 runes",
-				prop: map[string]any{"plugin_id": playbooksID, "resource_type": "playbook_run", "resource_id": "id1", "label": strings.Repeat("a", 101)},
 			},
 			{
 				name: "non-string field in prop map",

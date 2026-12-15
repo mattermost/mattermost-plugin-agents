@@ -115,10 +115,9 @@ func (c *Conversations) SetConversationService(svc *conversation.Service) {
 
 // DMConversationResult is the return value of CreateOrGetDMConversation.
 type DMConversationResult struct {
-	ConversationID      string
-	IsNew               bool
-	UserTurnID          string
-	SkipTitleGeneration bool
+	ConversationID string
+	IsNew          bool
+	UserTurnID     string
 }
 
 // CreateOrGetDMConversation creates or retrieves a conversation for a DM.
@@ -156,9 +155,7 @@ func (c *Conversations) createOrGetDMConversation(
 		llmCtx.Channel = channel
 	}
 
-	if post.RootId == "" && llmCtx.EmbedContext == nil {
-		llmCtx.EmbedContext = c.extractEmbedContext(post)
-	}
+	llmCtx.EmbedContext = c.extractEmbedContext(post)
 
 	systemPrompt := ""
 	if c.prompts != nil {
