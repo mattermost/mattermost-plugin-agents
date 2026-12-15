@@ -1,2 +1,0 @@
-ALTER TABLE LLM_Conversations
-    ADD COLUMN IF NOT EXISTS PluginContext JSONB;

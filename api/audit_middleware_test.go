@@ -262,7 +262,6 @@ func TestAuditRegistryAllRoutesEmit(t *testing.T) {
 		{event: AuditEventRegisterMCPPluginServer, method: http.MethodPost, path: "/bridge/v1/mcp/register", bridge: true},
 		{event: AuditEventUnregisterMCPPluginServer, method: http.MethodPost, path: "/bridge/v1/mcp/unregister", bridge: true},
 		{event: AuditEventBridgeCreateDMThread, method: http.MethodPost, path: "/bridge/dm/threads", bridge: true},
-		{event: AuditEventBridgeUpdateDMThreadContext, method: http.MethodPatch, path: "/bridge/dm/threads/rootpostid/context", bridge: true},
 		{event: AuditEventToolCallApproval, method: http.MethodPost, path: "/post/postid/tool_call"},
 		{event: AuditEventToolResultApproval, method: http.MethodPost, path: "/post/postid/tool_result"},
 		{event: AuditEventWaitCheckNow, method: http.MethodPost, path: "/post/postid/wait/check_now"},

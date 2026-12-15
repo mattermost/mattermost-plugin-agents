@@ -9,15 +9,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient"
-	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/stretchr/testify/assert"
@@ -83,14 +84,16 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	})
 
-	t.Run("rejects mismatched plugin_context.plugin_id", func(t *testing.T) {
+	t.Run("rejects mismatched context.plugin_id", func(t *testing.T) {
 		e, _, bot := setupBridgeDMTestEnv(t)
 		body, _ := json.Marshal(bridgeCreateDMThreadRequest{
 			UserID:  userID,
 			BotID:   bot.GetMMBot().UserId,
 			Message: "hello",
-			PluginContext: &store.PluginConversationContext{
-				PluginID: otherPluginID,
+			Context: &llm.EmbedContext{
+				PluginID:     otherPluginID,
+				ResourceType: "automation_draft",
+				ResourceID:   "drf_123",
 			},
 		})
 		req := httptest.NewRequest(http.MethodPost, "/bridge/dm/threads", bytes.NewReader(body))
@@ -100,6 +103,42 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 	})
 
+	t.Run("rejects invalid context fields", func(t *testing.T) {
+		e, _, bot := setupBridgeDMTestEnv(t)
+		cases := []struct {
+			name string
+			ctx  *llm.EmbedContext
+		}{
+			{
+				name: "bad resource_type",
+				ctx:  &llm.EmbedContext{PluginID: weavePluginID, ResourceType: "BadType!", ResourceID: "drf_1"},
+			},
+			{
+				name: "bad resource_id",
+				ctx:  &llm.EmbedContext{PluginID: weavePluginID, ResourceType: "automation_draft", ResourceID: "bad/id"},
+			},
+			{
+				name: "label too long",
+				ctx:  &llm.EmbedContext{PluginID: weavePluginID, ResourceType: "automation_draft", ResourceID: "drf_1", Label: strings.Repeat("a", 101)},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				body, _ := json.Marshal(bridgeCreateDMThreadRequest{
+					UserID:  userID,
+					BotID:   bot.GetMMBot().UserId,
+					Message: "hello",
+					Context: tc.ctx,
+				})
+				req := httptest.NewRequest(http.MethodPost, "/bridge/dm/threads", bytes.NewReader(body))
+				req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
+				resp := serveAndReturn(e, req)
+				resp.Body.Close()
+				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			})
+		}
+	})
+
 	t.Run("rejects missing required fields and unknown bot", func(t *testing.T) {
 		e, _, bot := setupBridgeDMTestEnv(t)
 
@@ -107,10 +146,9 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 			name string
 			body string
 		}{
-			{name: "missing user_id", body: `{"user_id":"","bot_id":"b","message":"hi","plugin_context":{"plugin_id":"com.mattermost.weave"}}`},
-			{name: "missing bot_id", body: `{"user_id":"u1","bot_id":"","message":"hi","plugin_context":{"plugin_id":"com.mattermost.weave"}}`},
-			{name: "missing message", body: `{"user_id":"u1","bot_id":"` + bot.GetMMBot().UserId + `","message":"   ","plugin_context":{"plugin_id":"com.mattermost.weave"}}`},
-			{name: "missing plugin_context", body: `{"user_id":"u1","bot_id":"` + bot.GetMMBot().UserId + `","message":"hi"}`},
+			{name: "missing user_id", body: `{"user_id":"","bot_id":"b","message":"hi"}`},
+			{name: "missing bot_id", body: `{"user_id":"u1","bot_id":"","message":"hi"}`},
+			{name: "missing message", body: `{"user_id":"u1","bot_id":"` + bot.GetMMBot().UserId + `","message":"   "}`},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -122,7 +160,7 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 			})
 		}
 
-		req2 := httptest.NewRequest(http.MethodPost, "/bridge/dm/threads", bytes.NewReader([]byte(`{"user_id":"u1","bot_id":"missing","message":"hi","plugin_context":{"plugin_id":"com.mattermost.weave"}}`)))
+		req2 := httptest.NewRequest(http.MethodPost, "/bridge/dm/threads", bytes.NewReader([]byte(`{"user_id":"u1","bot_id":"missing","message":"hi"}`)))
 		req2.Header.Set("Mattermost-Plugin-ID", weavePluginID)
 		resp2 := serveAndReturn(e, req2)
 		resp2.Body.Close()
@@ -150,9 +188,6 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 			UserID:  userID,
 			BotID:   restrictedBot.GetMMBot().UserId,
 			Message: "hello",
-			PluginContext: &store.PluginConversationContext{
-				PluginID: weavePluginID,
-			},
 		})
 		req := httptest.NewRequest(http.MethodPost, "/bridge/dm/threads", bytes.NewReader(body))
 		req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
@@ -161,10 +196,11 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 	})
 
-	t.Run("creates DM thread with PluginContext and Title and returns 201", func(t *testing.T) {
-		e, convStore, bot := setupBridgeDMTestEnv(t)
+	t.Run("creates DM thread with context and optional title and returns 201", func(t *testing.T) {
+		e, _, bot := setupBridgeDMTestEnv(t)
 		records := e.CaptureAuditRecords()
 
+		var createdRootPost *model.Post
 		e.mockAPI.On("GetUser", userID).Return(&model.User{Id: userID, Username: "alice", Locale: "en"}, (*model.AppError)(nil))
 		e.mockAPI.On("GetDirectChannel", userID, bot.GetMMBot().UserId).Return(&model.Channel{
 			Id:   dmChannelID,
@@ -176,6 +212,7 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 			if cp.Id == "" {
 				if cp.RootId == "" {
 					cp.Id = rootPostID
+					createdRootPost = cp.Clone()
 				} else {
 					cp.Id = model.NewId()
 				}
@@ -190,22 +227,17 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 		e.mockAPI.On("KVGet", mock.Anything).Return(nil, (*model.AppError)(nil)).Maybe()
 		e.mockAPI.On("KVDelete", mock.Anything).Return((*model.AppError)(nil)).Maybe()
 
-		pluginCtx := &store.PluginConversationContext{
-			PluginID:             weavePluginID,
-			ResourceType:         "automation_draft",
-			ResourceID:           "drf_123",
-			SystemPromptAppendix: "Draft context",
-			PreloadedMCPTools: []llm.EnabledMCPTool{
-				{ServerOrigin: "plugin://com.mattermost.weave", ToolName: "weave_get_draft"},
-			},
-		}
 		body, _ := json.Marshal(bridgeCreateDMThreadRequest{
-			UserID:        userID,
-			SessionID:     "ses_123",
-			BotID:         bot.GetMMBot().UserId,
-			Message:       "React with an emoji when a message contains a keyword.",
-			Title:         "Weave: Untitled draft",
-			PluginContext: pluginCtx,
+			UserID:  userID,
+			BotID:   bot.GetMMBot().UserId,
+			Message: "React with an emoji when a message contains a keyword.",
+			Title:   "Weave: Untitled draft",
+			Context: &llm.EmbedContext{
+				PluginID:     weavePluginID,
+				ResourceType: "automation_draft",
+				ResourceID:   "drf_123",
+				Label:        "Keyword reaction",
+			},
 		})
 		req := httptest.NewRequest(http.MethodPost, "/bridge/dm/threads", bytes.NewReader(body))
 		req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
@@ -213,168 +245,62 @@ func TestHandleBridgeCreateDMThread(t *testing.T) {
 		defer resp.Body.Close()
 
 		require.Equal(t, http.StatusCreated, resp.StatusCode)
-		var out bridgeCreateDMThreadResponse
+		var out map[string]any
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
-		assert.NotEmpty(t, out.ConversationID)
-		assert.Equal(t, dmChannelID, out.ChannelID)
-		assert.Equal(t, rootPostID, out.RootPostID)
+		assert.Equal(t, dmChannelID, out["channel_id"])
+		assert.Equal(t, rootPostID, out["root_post_id"])
+		assert.NotContains(t, out, "conversation_id")
 
-		conv, err := convStore.GetConversation(out.ConversationID)
-		require.NoError(t, err)
-		assert.Equal(t, "Weave: Untitled draft", conv.Title)
-		assert.Equal(t, pluginCtx, conv.PluginContext)
+		require.NotNil(t, createdRootPost)
+		rawProp := createdRootPost.GetProp(conversations.EmbedContextProp)
+		require.NotNil(t, rawProp)
+		propMap, ok := rawProp.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, weavePluginID, propMap["plugin_id"])
+		assert.Equal(t, "automation_draft", propMap["resource_type"])
+		assert.Equal(t, "drf_123", propMap["resource_id"])
+		assert.Equal(t, "Keyword reaction", propMap["label"])
 
 		require.Len(t, *records, 1)
 		assert.Equal(t, AuditEventBridgeCreateDMThread, (*records)[0].EventName)
 		assert.Equal(t, weavePluginID, (*records)[0].EventData.Parameters[audit.KeyCallerPluginID])
 	})
-}
 
-func TestHandleBridgeUpdateDMThreadContext(t *testing.T) {
-	gin.SetMode(gin.ReleaseMode)
-	gin.DefaultWriter = io.Discard
+	t.Run("allows creating DM thread without context", func(t *testing.T) {
+		e, _, bot := setupBridgeDMTestEnv(t)
 
-	const (
-		weavePluginID = "com.mattermost.weave"
-		otherPluginID = "com.mattermost.other"
-		userID        = "user1id1234567890123456789"
-		rootPostID    = "rootpostid1234567890123456"
-	)
+		e.mockAPI.On("GetUser", userID).Return(&model.User{Id: userID, Username: "alice", Locale: "en"}, (*model.AppError)(nil))
+		e.mockAPI.On("GetDirectChannel", userID, bot.GetMMBot().UserId).Return(&model.Channel{
+			Id:   dmChannelID,
+			Type: model.ChannelTypeDirect,
+			Name: model.GetDMNameFromIds(userID, bot.GetMMBot().UserId),
+		}, (*model.AppError)(nil))
+		e.mockAPI.On("CreatePost", mock.AnythingOfType("*model.Post")).Return(func(p *model.Post) *model.Post {
+			cp := p.Clone()
+			if cp.Id == "" {
+				cp.Id = rootPostID
+			}
+			cp.ChannelId = dmChannelID
+			return cp
+		}, (*model.AppError)(nil))
+		e.mockAPI.On("UpdatePost", mock.AnythingOfType("*model.Post")).Return(func(p *model.Post) *model.Post {
+			return p
+		}, (*model.AppError)(nil)).Maybe()
+		e.mockAPI.On("PublishWebSocketEvent", mock.Anything, mock.Anything, mock.Anything).Maybe()
+		e.mockAPI.On("KVGet", mock.Anything).Return(nil, (*model.AppError)(nil)).Maybe()
+		e.mockAPI.On("KVDelete", mock.Anything).Return((*model.AppError)(nil)).Maybe()
 
-	seedConv := func(convStore *mockConvServiceStore, ownerPluginID string) *store.Conversation {
-		rp := rootPostID
-		conv := &store.Conversation{
-			ID:         model.NewId(),
-			UserID:     userID,
-			BotID:      "bot1userid1234567890123456",
-			RootPostID: &rp,
-			PluginContext: &store.PluginConversationContext{
-				PluginID:   ownerPluginID,
-				ResourceID: "drf_old",
-			},
-		}
-		require.NoError(t, convStore.CreateConversation(conv))
-		return conv
-	}
-
-	t.Run("rejects missing Mattermost-Plugin-ID header", func(t *testing.T) {
-		e, _, _ := setupBridgeDMTestEnv(t)
-		req := httptest.NewRequest(http.MethodPatch, "/bridge/dm/threads/"+rootPostID+"/context", bytes.NewReader([]byte(`{}`)))
-		resp := serveAndReturn(e, req)
-		resp.Body.Close()
-		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-	})
-
-	t.Run("rejects mismatched incoming plugin_id", func(t *testing.T) {
-		e, convStore, _ := setupBridgeDMTestEnv(t)
-		seedConv(convStore, weavePluginID)
-
-		body, _ := json.Marshal(bridgeUpdateDMThreadContextRequest{
-			UserID: userID,
-			PluginContext: &store.PluginConversationContext{
-				PluginID: otherPluginID,
-			},
+		body, _ := json.Marshal(bridgeCreateDMThreadRequest{
+			UserID:  userID,
+			BotID:   bot.GetMMBot().UserId,
+			Message: "Start a plain DM thread.",
 		})
-		req := httptest.NewRequest(http.MethodPatch, "/bridge/dm/threads/"+rootPostID+"/context", bytes.NewReader(body))
-		req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
-		resp := serveAndReturn(e, req)
-		resp.Body.Close()
-		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
-	})
-
-	t.Run("rejects updating another plugin's conversation", func(t *testing.T) {
-		e, convStore, _ := setupBridgeDMTestEnv(t)
-		seedConv(convStore, otherPluginID)
-
-		body, _ := json.Marshal(bridgeUpdateDMThreadContextRequest{
-			UserID: userID,
-			PluginContext: &store.PluginConversationContext{
-				PluginID:   weavePluginID,
-				ResourceID: "drf_new",
-			},
-		})
-		req := httptest.NewRequest(http.MethodPatch, "/bridge/dm/threads/"+rootPostID+"/context", bytes.NewReader(body))
-		req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
-		resp := serveAndReturn(e, req)
-		resp.Body.Close()
-		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
-	})
-
-	t.Run("rejects updating conversation with nil PluginContext", func(t *testing.T) {
-		e, convStore, _ := setupBridgeDMTestEnv(t)
-		rp := rootPostID
-		require.NoError(t, convStore.CreateConversation(&store.Conversation{
-			ID:            model.NewId(),
-			UserID:        userID,
-			BotID:         "bot1userid1234567890123456",
-			RootPostID:    &rp,
-			PluginContext: nil,
-		}))
-
-		body, _ := json.Marshal(bridgeUpdateDMThreadContextRequest{
-			UserID: userID,
-			PluginContext: &store.PluginConversationContext{
-				PluginID:   weavePluginID,
-				ResourceID: "drf_hijack",
-			},
-		})
-		req := httptest.NewRequest(http.MethodPatch, "/bridge/dm/threads/"+rootPostID+"/context", bytes.NewReader(body))
-		req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
-		resp := serveAndReturn(e, req)
-		resp.Body.Close()
-		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
-	})
-
-	t.Run("returns 404 for wrong user_id", func(t *testing.T) {
-		e, convStore, _ := setupBridgeDMTestEnv(t)
-		seedConv(convStore, weavePluginID)
-
-		body, _ := json.Marshal(bridgeUpdateDMThreadContextRequest{
-			UserID: "other_user",
-			PluginContext: &store.PluginConversationContext{
-				PluginID:   weavePluginID,
-				ResourceID: "drf_new",
-			},
-		})
-		req := httptest.NewRequest(http.MethodPatch, "/bridge/dm/threads/"+rootPostID+"/context", bytes.NewReader(body))
-		req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
-		resp := serveAndReturn(e, req)
-		resp.Body.Close()
-		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
-	})
-
-	t.Run("updates PluginContext and returns 200 OK", func(t *testing.T) {
-		e, convStore, _ := setupBridgeDMTestEnv(t)
-		records := e.CaptureAuditRecords()
-		conv := seedConv(convStore, weavePluginID)
-
-		updatedCtx := &store.PluginConversationContext{
-			PluginID:             weavePluginID,
-			ResourceType:         "automation_draft",
-			ResourceID:           "drf_new",
-			SystemPromptAppendix: "Updated prompt",
-		}
-		body, _ := json.Marshal(bridgeUpdateDMThreadContextRequest{
-			UserID:        userID,
-			PluginContext: updatedCtx,
-		})
-		req := httptest.NewRequest(http.MethodPatch, "/bridge/dm/threads/"+rootPostID+"/context", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/bridge/dm/threads", bytes.NewReader(body))
 		req.Header.Set("Mattermost-Plugin-ID", weavePluginID)
 		resp := serveAndReturn(e, req)
 		defer resp.Body.Close()
 
-		require.Equal(t, http.StatusOK, resp.StatusCode)
-		var out bridgeUpdateDMThreadContextResponse
-		require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
-		assert.Equal(t, conv.ID, out.ConversationID)
-
-		got, err := convStore.GetConversation(conv.ID)
-		require.NoError(t, err)
-		assert.Equal(t, updatedCtx, got.PluginContext)
-
-		require.Len(t, *records, 1)
-		assert.Equal(t, AuditEventBridgeUpdateDMThreadContext, (*records)[0].EventName)
-		assert.Equal(t, weavePluginID, (*records)[0].EventData.Parameters[audit.KeyCallerPluginID])
+		require.Equal(t, http.StatusCreated, resp.StatusCode)
 	})
 }
 

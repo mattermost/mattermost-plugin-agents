@@ -38,9 +38,6 @@ const (
 	FromPluginProp   = "from_plugin"
 	FromOAuthAppProp = "from_oauth_app"
 	WranglerProp     = "wrangler"
-	// BridgeDMPostProp marks root user posts created by the inter-plugin DM
-	// bridge endpoint so MessageHasBeenPosted does not double-process them.
-	BridgeDMPostProp = "agents_bridge_dm_post"
 )
 
 var (
@@ -190,11 +187,6 @@ func (c *Conversations) handleMessages(ctx context.Context, post *model.Post) er
 	// Wrangler posts should be ignored
 	if post.GetProp(WranglerProp) != nil {
 		return fmt.Errorf("not responding to wrangler posts: %w", ErrNoResponse)
-	}
-
-	// Bridge-created DM root posts are already streamed by HandleBridgeDMThread.
-	if post.GetProp(BridgeDMPostProp) != nil {
-		return fmt.Errorf("not responding to bridge DM posts: %w", ErrNoResponse)
 	}
 
 	// Don't respond to plugins unless they ask for it

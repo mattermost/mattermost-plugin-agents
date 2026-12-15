@@ -181,32 +181,6 @@ func (s *evalInMemoryStore) UpdateConversationRootPostID(id string, rootPostID s
 	return nil
 }
 
-func (s *evalInMemoryStore) GetConversationByRootPostAndUser(rootPostID, userID string) (*store.Conversation, error) {
-	for _, c := range s.conversations {
-		if c.RootPostID != nil && *c.RootPostID == rootPostID && c.UserID == userID && c.DeleteAt == 0 {
-			cp := c.Conversation
-			return &cp, nil
-		}
-	}
-	return nil, store.ErrConversationNotFound
-}
-
-func (s *evalInMemoryStore) UpdateConversationPluginContext(id string, pluginContext *store.PluginConversationContext) error {
-	c, ok := s.conversations[id]
-	if !ok || c.DeleteAt != 0 {
-		return store.ErrConversationNotFound
-	}
-	c.PluginContext = pluginContext
-	return nil
-}
-
-func (s *evalInMemoryStore) UpdateConversationSystemPrompt(id, systemPrompt string) error {
-	if c, ok := s.conversations[id]; ok {
-		c.SystemPrompt = systemPrompt
-	}
-	return nil
-}
-
 func (s *evalInMemoryStore) CreateTurn(turn *store.Turn) error {
 	s.turns[turn.ID] = &evalTurn{*turn}
 	s.turnsByConv[turn.ConversationID] = append(s.turnsByConv[turn.ConversationID], turn.ID)

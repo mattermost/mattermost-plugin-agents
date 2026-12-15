@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
-	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -28,8 +27,6 @@ const (
 	MMUserIDHeader         = "X-Mattermost-UserID"
 	MMSessionIDHeader      = "X-Mattermost-Session-ID"
 	MMRootPostIDHeader     = "X-Mattermost-Root-Post-ID"
-	MMChannelIDHeader      = "X-Mattermost-Channel-ID"
-	MMConversationIDHeader = "X-Mattermost-Conversation-ID"
 	MMResponsePostIDHeader = "X-Mattermost-Response-Post-ID"
 	EmbeddedServerName     = "Mattermost"
 	EmbeddedClientKey      = config.MCPEmbeddedServerOrigin
@@ -714,22 +711,6 @@ func (c *Client) Tools() map[string]*mcp.Tool {
 	c.toolsMu.RLock()
 	defer c.toolsMu.RUnlock()
 	return maps.Clone(c.tools)
-}
-
-// Instructions returns the sanitized initialize-handshake instructions
-// supplied by the MCP server, or "" when none were provided.
-func (c *Client) Instructions() string {
-	c.toolsMu.RLock()
-	session := c.session
-	c.toolsMu.RUnlock()
-	if session == nil {
-		return ""
-	}
-	initResult := session.InitializeResult()
-	if initResult == nil {
-		return ""
-	}
-	return strings.TrimSpace(llm.SanitizeNonPrintableChars(initResult.Instructions))
 }
 
 // CallTool calls a tool on this MCP server

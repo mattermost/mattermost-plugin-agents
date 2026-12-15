@@ -6,7 +6,6 @@ package store
 import (
 	"testing"
 
-	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1274,72 +1273,4 @@ func TestConversationActivityOrdering(t *testing.T) {
 			assert.Equal(t, tt.wantOrder, got)
 		})
 	}
-}
-
-func TestConversationPluginContext(t *testing.T) {
-	s := setupTestStore(t)
-	require.NoError(t, s.RunMigrations())
-
-	rootPostID := model.NewId()
-	userID := model.NewId()
-	initialCtx := &PluginConversationContext{
-		PluginID:             "com.mattermost.weave",
-		ResourceType:         "automation_draft",
-		ResourceID:           "drf_123",
-		SystemPromptAppendix: "You are editing draft drf_123.",
-		PreloadedMCPTools: []llm.EnabledMCPTool{
-			{ServerOrigin: "plugin://com.mattermost.weave", ToolName: "weave_get_draft"},
-		},
-	}
-
-	conv := makeConversation(func(c *Conversation) {
-		c.UserID = userID
-		c.RootPostID = &rootPostID
-		c.Title = "Weave: Untitled draft"
-		c.PluginContext = initialCtx
-	})
-	require.NoError(t, s.CreateConversation(conv))
-
-	got, err := s.GetConversation(conv.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "Weave: Untitled draft", got.Title)
-	assert.Equal(t, initialCtx, got.PluginContext)
-
-	byRoot, err := s.GetConversationByRootPostAndUser(rootPostID, userID)
-	require.NoError(t, err)
-	assert.Equal(t, conv.ID, byRoot.ID)
-	assert.Equal(t, initialCtx, byRoot.PluginContext)
-
-	_, err = s.GetConversationByRootPostAndUser(rootPostID, model.NewId())
-	assert.ErrorIs(t, err, ErrConversationNotFound)
-
-	updatedCtx := &PluginConversationContext{
-		PluginID:             "com.mattermost.weave",
-		ResourceType:         "automation_draft",
-		ResourceID:           "drf_456",
-		SystemPromptAppendix: "Updated appendix.",
-	}
-	require.NoError(t, s.UpdateConversationPluginContext(conv.ID, updatedCtx))
-
-	got, err = s.GetConversation(conv.ID)
-	require.NoError(t, err)
-	assert.Equal(t, updatedCtx, got.PluginContext)
-
-	require.NoError(t, s.UpdateConversationSystemPrompt(conv.ID, "custom system prompt"))
-	got, err = s.GetConversation(conv.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "custom system prompt", got.SystemPrompt)
-
-	// Nil PluginContext round-trips as nil.
-	nilConv := makeConversation()
-	require.NoError(t, s.CreateConversation(nilConv))
-	gotNil, err := s.GetConversation(nilConv.ID)
-	require.NoError(t, err)
-	assert.Nil(t, gotNil.PluginContext)
-
-	// Archiving prevents UpdateConversationPluginContext and GetConversationByRootPostAndUser.
-	require.NoError(t, s.ArchiveConversation(conv.ID, model.GetMillis()))
-	assert.ErrorIs(t, s.UpdateConversationPluginContext(conv.ID, updatedCtx), ErrConversationNotFound)
-	_, err = s.GetConversationByRootPostAndUser(rootPostID, userID)
-	assert.ErrorIs(t, err, ErrConversationNotFound)
 }

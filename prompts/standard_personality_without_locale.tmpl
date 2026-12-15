@@ -109,14 +109,6 @@ You have skills: packaged instructions for specific kinds of requests. When a re
 {{.SkillCatalog}}
 {{- end}}
 
-{{- with .LoadedMCPServerInstructions}}
-
-MCP server instructions:
-{{range .}}
-{{.}}
-{{end}}
-{{- end}}
-
 {{- if .CustomInstructions}}
 {{.CustomInstructions}}
 {{- end}}

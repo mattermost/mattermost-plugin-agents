@@ -44,10 +44,6 @@ type Config struct {
 	// approval and channel result-sharing checks.
 	DefaultToolPolicies map[string]string `json:"default_tool_policies,omitempty"`
 	Version             string            `json:"version,omitempty"`
-	// Instructions are sent to MCP clients during the initialize handshake via
-	// mcp.ServerOptions.Instructions so Agents can surface them to the LLM when
-	// tools from this server load.
-	Instructions string `json:"-"`
 }
 
 // PluginAPI is the minimal Mattermost plugin API subset pluginmcp needs.
@@ -127,17 +123,13 @@ func NewServer(pluginAPI PluginAPI, config Config) *Server {
 	}
 	defaults := maps.Clone(config.DefaultToolPolicies)
 	config.DefaultToolPolicies = nil
-	var serverOpts *mcp.ServerOptions
-	if config.Instructions != "" {
-		serverOpts = &mcp.ServerOptions{Instructions: config.Instructions}
-	}
 	s := &Server{
 		server: mcp.NewServer(
 			&mcp.Implementation{
 				Name:    config.PluginID,
 				Version: version,
 			},
-			serverOpts,
+			nil,
 		),
 		config:              config,
 		pluginAPI:           pluginAPI,

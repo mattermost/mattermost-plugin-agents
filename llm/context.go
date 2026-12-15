@@ -40,6 +40,28 @@ type DMOnlyMCPServer struct {
 	Description string
 }
 
+// EmbedContext identifies the plugin resource a user was viewing when they
+// started an embedded agent chat.
+type EmbedContext struct {
+	PluginID     string `json:"plugin_id"`
+	PluginName   string `json:"-"`
+	ResourceType string `json:"resource_type"`
+	ResourceID   string `json:"resource_id"`
+	Label        string `json:"label,omitempty"`
+}
+
+// DisplayPlugin returns the human-readable plugin name when available, falling
+// back to PluginID.
+func (e *EmbedContext) DisplayPlugin() string {
+	if e == nil {
+		return ""
+	}
+	if e.PluginName != "" {
+		return e.PluginName
+	}
+	return e.PluginID
+}
+
 // Context represents the per-turn data necessary to build the context of the LLM.
 // For consumers none of the fields can be assumed to be present.
 type Context struct {
@@ -58,13 +80,16 @@ type Context struct {
 	RequestingUser *model.User
 
 	// Bot Specific
-	BotName              string
-	BotUsername          string
-	BotUserID            string
-	BotModel             string
-	BotServiceType       string
-	CustomInstructions   string
-	SystemPromptAppendix string
+	BotName            string
+	BotUsername        string
+	BotUserID          string
+	BotModel           string
+	BotServiceType     string
+	CustomInstructions string
+
+	// EmbedContext, when set, identifies the plugin resource the user was
+	// viewing when starting an embedded DM chat. Read once from the root post.
+	EmbedContext *EmbedContext
 
 	// ToolAuthMode records the identity mode the tool catalog was built with
 	// (ToolAuthModeUser or ToolAuthModeServiceAccount); consumed by token usage attribution.
@@ -323,37 +348,6 @@ func (c *Context) CallableToolsInfo() []ToolInfo {
 	})
 	slices.SortFunc(infos, func(a, b ToolInfo) int { return strings.Compare(a.Name, b.Name) })
 	return infos
-}
-
-// LoadedMCPServerInstructions returns deduplicated server instructions for MCP
-// servers that have at least one callable tool currently loaded in this context.
-func (c *Context) LoadedMCPServerInstructions() []string {
-	if c == nil || c.Tools == nil {
-		return nil
-	}
-	byOrigin := make(map[string]string)
-	for _, tool := range c.Tools.GetTools() {
-		if tool.ServerOrigin == "" || tool.ServerInstructions == "" || c.isToolDisabled(tool.Name) {
-			continue
-		}
-		origin := NormalizeMCPServerOrigin(tool.ServerOrigin)
-		if _, exists := byOrigin[origin]; !exists {
-			byOrigin[origin] = tool.ServerInstructions
-		}
-	}
-	if len(byOrigin) == 0 {
-		return nil
-	}
-	origins := make([]string, 0, len(byOrigin))
-	for origin := range byOrigin {
-		origins = append(origins, origin)
-	}
-	slices.Sort(origins)
-	out := make([]string, 0, len(origins))
-	for _, origin := range origins {
-		out = append(out, byOrigin[origin])
-	}
-	return out
 }
 
 // DisableTools records tools as unavailable in the current context.

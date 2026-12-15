@@ -28,8 +28,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := withUserID(r.Context(), userID)
 	ctx = withSessionID(ctx, sessionID)
 	ctx = withRootPostID(ctx, r.Header.Get("X-Mattermost-Root-Post-ID"))
-	ctx = withChannelID(ctx, r.Header.Get("X-Mattermost-Channel-ID"))
-	ctx = withConversationID(ctx, r.Header.Get("X-Mattermost-Conversation-ID"))
 	ctx = withResponsePostID(ctx, r.Header.Get("X-Mattermost-Response-Post-ID"))
 	r = r.WithContext(ctx)
 

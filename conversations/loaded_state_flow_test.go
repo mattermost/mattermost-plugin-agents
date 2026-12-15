@@ -141,38 +141,6 @@ func (s *loadedStateFlowStore) UpdateConversationRootPostID(id string, rootPostI
 	return nil
 }
 
-func (s *loadedStateFlowStore) GetConversationByRootPostAndUser(rootPostID, userID string) (*store.Conversation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, conv := range s.conversations {
-		if conv.RootPostID != nil && *conv.RootPostID == rootPostID && conv.UserID == userID && conv.DeleteAt == 0 {
-			cp := *conv
-			return &cp, nil
-		}
-	}
-	return nil, store.ErrConversationNotFound
-}
-
-func (s *loadedStateFlowStore) UpdateConversationPluginContext(id string, pluginContext *store.PluginConversationContext) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	conv, ok := s.conversations[id]
-	if !ok || conv.DeleteAt != 0 {
-		return store.ErrConversationNotFound
-	}
-	conv.PluginContext = pluginContext
-	return nil
-}
-
-func (s *loadedStateFlowStore) UpdateConversationSystemPrompt(id, systemPrompt string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if conv, ok := s.conversations[id]; ok {
-		conv.SystemPrompt = systemPrompt
-	}
-	return nil
-}
-
 func (s *loadedStateFlowStore) CreateTurn(turn *store.Turn) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

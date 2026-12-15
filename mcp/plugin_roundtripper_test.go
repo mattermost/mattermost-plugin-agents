@@ -243,8 +243,6 @@ func TestPluginHTTPRoundTripper_ForwardsAndClearsConversationHeadersPerRequest(t
 			req := args.Get(0).(*http.Request)
 			seen = append(seen, ConversationHeaders{
 				RootPostID:     req.Header.Get(MMRootPostIDHeader),
-				ChannelID:      req.Header.Get(MMChannelIDHeader),
-				ConversationID: req.Header.Get(MMConversationIDHeader),
 				ResponsePostID: req.Header.Get(MMResponsePostIDHeader),
 			})
 		}).
@@ -255,8 +253,6 @@ func TestPluginHTTPRoundTripper_ForwardsAndClearsConversationHeadersPerRequest(t
 
 	h1 := ConversationHeaders{
 		RootPostID:     "root-1",
-		ChannelID:      "chan-1",
-		ConversationID: "conv-1",
 		ResponsePostID: "resp-1",
 	}
 	req1, err := http.NewRequestWithContext(WithConversationHeaders(t.Context(), h1), http.MethodPost, "http://placeholder/mcp", nil)
@@ -267,8 +263,6 @@ func TestPluginHTTPRoundTripper_ForwardsAndClearsConversationHeadersPerRequest(t
 
 	h2 := ConversationHeaders{
 		RootPostID:     "root-2",
-		ChannelID:      "chan-2",
-		ConversationID: "conv-2",
 		ResponsePostID: "resp-2",
 	}
 	req2, err := http.NewRequestWithContext(WithConversationHeaders(t.Context(), h2), http.MethodPost, "http://placeholder/mcp", nil)
@@ -281,8 +275,6 @@ func TestPluginHTTPRoundTripper_ForwardsAndClearsConversationHeadersPerRequest(t
 	req3, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://placeholder/mcp", nil)
 	require.NoError(t, err)
 	req3.Header.Set(MMRootPostIDHeader, "spoofed-root")
-	req3.Header.Set(MMChannelIDHeader, "spoofed-chan")
-	req3.Header.Set(MMConversationIDHeader, "spoofed-conv")
 	req3.Header.Set(MMResponsePostIDHeader, "spoofed-resp")
 	resp3, err := rt.RoundTrip(req3)
 	require.NoError(t, err)

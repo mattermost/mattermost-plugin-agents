@@ -46,12 +46,11 @@ type SearchToolsResultItem struct {
 }
 
 type LoadToolResult struct {
-	Loaded             bool                    `json:"loaded"`
-	Name               string                  `json:"name,omitempty"`
-	Schema             any                     `json:"schema,omitempty"`
-	ServerInstructions string                  `json:"server_instructions,omitempty"`
-	Matches            []SearchToolsResultItem `json:"matches,omitempty"`
-	Error              string                  `json:"error,omitempty"`
+	Loaded  bool                    `json:"loaded"`
+	Name    string                  `json:"name,omitempty"`
+	Schema  any                     `json:"schema,omitempty"`
+	Matches []SearchToolsResultItem `json:"matches,omitempty"`
+	Error   string                  `json:"error,omitempty"`
 }
 
 func IsMCPMetaTool(name string) bool {
@@ -160,10 +159,9 @@ func loadToolResolver(registry *ToolRegistry) llm.ToolResolver {
 			observe("loaded")
 			trace.SpanFromContext(ctx).SetAttributes(telemetry.ToolLoadedName.String(loaded[0].Name))
 			return marshalMetaToolResult(LoadToolResult{
-				Loaded:             true,
-				Name:               loaded[0].Name,
-				Schema:             loaded[0].Schema,
-				ServerInstructions: loaded[0].ServerInstructions,
+				Loaded: true,
+				Name:   loaded[0].Name,
+				Schema: loaded[0].Schema,
 			})
 		}
 
@@ -172,10 +170,9 @@ func loadToolResolver(registry *ToolRegistry) llm.ToolResolver {
 			observe("loaded")
 			trace.SpanFromContext(ctx).SetAttributes(telemetry.ToolLoadedName.String(existing.Name))
 			return marshalMetaToolResult(LoadToolResult{
-				Loaded:             true,
-				Name:               name,
-				Schema:             existing.Schema,
-				ServerInstructions: existing.ServerInstructions,
+				Loaded: true,
+				Name:   name,
+				Schema: existing.Schema,
 			})
 		}
 

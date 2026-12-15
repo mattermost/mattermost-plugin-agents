@@ -156,6 +156,10 @@ func (c *Conversations) createOrGetDMConversation(
 		llmCtx.Channel = channel
 	}
 
+	if post.RootId == "" && llmCtx.EmbedContext == nil {
+		llmCtx.EmbedContext = c.extractEmbedContext(post)
+	}
+
 	systemPrompt := ""
 	if c.prompts != nil {
 		sp, err := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmCtx)

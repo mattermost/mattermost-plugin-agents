@@ -501,10 +501,8 @@ func (p *turnPolicy) sharedForTurns(turns []toolrunner.ToolTurn, llmCtx *llm.Con
 
 // conversationHeaders derives the per-request Mattermost conversation headers
 // forwarded to plugin-registered MCP servers during this turn.
-func (p *turnPolicy) conversationHeaders(convID string, llmCtx *llm.Context) mcp.ConversationHeaders {
-	h := mcp.ConversationHeaders{
-		ConversationID: convID,
-	}
+func (p *turnPolicy) conversationHeaders(llmCtx *llm.Context) mcp.ConversationHeaders {
+	var h mcp.ConversationHeaders
 	switch {
 	case p.conv != nil && p.conv.RootPostID != nil && *p.conv.RootPostID != "":
 		h.RootPostID = *p.conv.RootPostID
@@ -512,11 +510,6 @@ func (p *turnPolicy) conversationHeaders(convID string, llmCtx *llm.Context) mcp
 		h.RootPostID = cmp.Or(p.trigger.RootId, p.trigger.Id)
 	case p.post != nil:
 		h.RootPostID = cmp.Or(p.post.RootId, p.post.Id)
-	}
-	if p.channel != nil {
-		h.ChannelID = p.channel.Id
-	} else if llmCtx != nil && llmCtx.Channel != nil {
-		h.ChannelID = llmCtx.Channel.Id
 	}
 	if llmCtx != nil {
 		h.ResponsePostID = llmCtx.ResponsePostID
@@ -529,7 +522,7 @@ func (p *turnPolicy) conversationHeaders(convID string, llmCtx *llm.Context) mcp
 // convID as it completes. writeFailMsg (plus writeFailArgs) is logged when
 // persisting a round fails.
 func (p *turnPolicy) runToolLoop(ctx context.Context, llmCtx *llm.Context, convID string, req llm.CompletionRequest, writeFailMsg string, writeFailArgs ...any) (*toolrunner.ToolRunResult, error) {
-	ctx = mcp.WithConversationHeaders(ctx, p.conversationHeaders(convID, llmCtx))
+	ctx = mcp.WithConversationHeaders(ctx, p.conversationHeaders(llmCtx))
 	opts := p.c.withProviderWebSearchLicense(p.c.toolsDisabledLLMOptions(p.bot, !p.toolsEnabled))
 	runner := toolrunner.New(p.bot.LLM(), toolrunner.WithMaxRounds(p.bot.GetConfig().EffectiveMaxToolTurns()), toolrunner.WithToolErrorResult(llmcontext.MCPToolErrorResult))
 	return runner.Run(ctx, req, p.autoExecute(llmCtx), func(turns []toolrunner.ToolTurn) {

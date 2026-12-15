@@ -5,55 +5,13 @@ package store
 
 import (
 	"database/sql"
-	"database/sql/driver"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/lib/pq"
-	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost/server/public/model"
 )
-
-// PluginConversationContext binds a conversation to an external plugin's
-// resource, optional system-prompt appendix, and preloaded MCP tools.
-type PluginConversationContext struct {
-	PluginID             string               `json:"plugin_id"`
-	ResourceType         string               `json:"resource_type,omitempty"`
-	ResourceID           string               `json:"resource_id,omitempty"`
-	SystemPromptAppendix string               `json:"system_prompt_appendix,omitempty"`
-	PreloadedMCPTools    []llm.EnabledMCPTool `json:"preloaded_mcp_tools,omitempty"`
-}
-
-// Value serializes PluginConversationContext to JSON for JSONB storage.
-func (p *PluginConversationContext) Value() (driver.Value, error) {
-	if p == nil {
-		return nil, nil
-	}
-	return json.Marshal(p)
-}
-
-// Scan deserializes a JSONB column into PluginConversationContext.
-func (p *PluginConversationContext) Scan(src any) error {
-	if src == nil {
-		return nil
-	}
-	var data []byte
-	switch v := src.(type) {
-	case []byte:
-		data = v
-	case string:
-		data = []byte(v)
-	default:
-		return fmt.Errorf("unsupported PluginConversationContext scan type %T", src)
-	}
-	if len(data) == 0 {
-		return nil
-	}
-	return json.Unmarshal(data, p)
-}
 
 var (
 	// ErrConversationNotFound is returned when a conversation lookup finds no matching row.
@@ -66,18 +24,17 @@ var (
 
 // Conversation represents a first-class conversation entity stored in LLM_Conversations.
 type Conversation struct {
-	ID            string                     `json:"id"                       db:"id"`
-	UserID        string                     `json:"user_id"                  db:"userid"`
-	BotID         string                     `json:"bot_id"                   db:"botid"`
-	ChannelID     *string                    `json:"channel_id"               db:"channelid"`
-	RootPostID    *string                    `json:"root_post_id"             db:"rootpostid"`
-	Title         string                     `json:"title"                    db:"title"`
-	SystemPrompt  string                     `json:"system_prompt"            db:"systemprompt"`
-	Operation     string                     `json:"operation"                db:"operation"`
-	PluginContext *PluginConversationContext `json:"plugin_context,omitempty" db:"plugincontext"`
-	CreatedAt     int64                      `json:"created_at"               db:"createdat"`
-	UpdatedAt     int64                      `json:"updated_at"               db:"updatedat"`
-	DeleteAt      int64                      `json:"delete_at"                db:"deleteat"`
+	ID           string  `json:"id"            db:"id"`
+	UserID       string  `json:"user_id"       db:"userid"`
+	BotID        string  `json:"bot_id"        db:"botid"`
+	ChannelID    *string `json:"channel_id"    db:"channelid"`
+	RootPostID   *string `json:"root_post_id"  db:"rootpostid"`
+	Title        string  `json:"title"         db:"title"`
+	SystemPrompt string  `json:"system_prompt" db:"systemprompt"`
+	Operation    string  `json:"operation"     db:"operation"`
+	CreatedAt    int64   `json:"created_at"    db:"createdat"`
+	UpdatedAt    int64   `json:"updated_at"    db:"updatedat"`
+	DeleteAt     int64   `json:"delete_at"     db:"deleteat"`
 }
 
 func isUniqueViolation(err error) bool {
@@ -89,7 +46,7 @@ func isUniqueViolation(err error) bool {
 
 var conversationColumns = []string{
 	"ID", "UserID", "BotID", "ChannelID", "RootPostID",
-	"Title", "SystemPrompt", "Operation", "PluginContext",
+	"Title", "SystemPrompt", "Operation",
 	"CreatedAt", "UpdatedAt", "DeleteAt",
 }
 
@@ -99,7 +56,7 @@ func (s *Store) CreateConversation(conv *Conversation) error {
 	err := s.execBuilder(s.builder.Insert("LLM_Conversations").
 		Columns(conversationColumns...).
 		Values(conv.ID, conv.UserID, conv.BotID, conv.ChannelID, conv.RootPostID,
-			conv.Title, conv.SystemPrompt, conv.Operation, conv.PluginContext,
+			conv.Title, conv.SystemPrompt, conv.Operation,
 			conv.CreatedAt, conv.UpdatedAt, conv.DeleteAt),
 		"create conversation")
 	if isUniqueViolation(err) {
@@ -243,43 +200,6 @@ func (s *Store) UpdateConversationRootPostID(id string, rootPostID string) error
 		Set("UpdatedAt", model.GetMillis()).
 		Where(sq.Eq{"ID": id}),
 		"update conversation root post ID")
-}
-
-// GetConversationByRootPostAndUser looks up the active conversation rooted at
-// rootPostID for userID. Returns ErrConversationNotFound if none exists.
-func (s *Store) GetConversationByRootPostAndUser(rootPostID, userID string) (*Conversation, error) {
-	return s.getConversation("get conversation by root post and user", func(b sq.SelectBuilder) sq.SelectBuilder {
-		return b.Where(sq.Eq{"RootPostID": rootPostID, "UserID": userID, "DeleteAt": 0}).
-			OrderBy("UpdatedAt DESC").
-			Limit(1)
-	})
-}
-
-// UpdateConversationPluginContext replaces PluginContext on an active
-// conversation. Returns ErrConversationNotFound when no active row matches.
-func (s *Store) UpdateConversationPluginContext(id string, pluginContext *PluginConversationContext) error {
-	updated, err := s.execBuilderRows(s.builder.
-		Update("LLM_Conversations").
-		Set("PluginContext", pluginContext).
-		Set("UpdatedAt", model.GetMillis()).
-		Where(sq.Eq{"ID": id, "DeleteAt": 0}),
-		"update conversation plugin context")
-	if err != nil {
-		return err
-	}
-	if !updated {
-		return ErrConversationNotFound
-	}
-	return nil
-}
-
-// UpdateConversationSystemPrompt sets SystemPrompt on a conversation.
-func (s *Store) UpdateConversationSystemPrompt(id, systemPrompt string) error {
-	return s.execBuilder(s.builder.
-		Update("LLM_Conversations").
-		Set("SystemPrompt", systemPrompt).
-		Where(sq.Eq{"ID": id}),
-		"update conversation system prompt")
 }
 
 // ConversationSummary is a lightweight view of a conversation with its turn count,

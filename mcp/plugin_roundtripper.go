@@ -17,8 +17,6 @@ import (
 // forwarded by PluginHTTPRoundTripper to plugin-registered MCP servers.
 type ConversationHeaders struct {
 	RootPostID     string
-	ChannelID      string
-	ConversationID string
 	ResponsePostID string
 }
 
@@ -96,8 +94,6 @@ func (p *PluginHTTPRoundTripper) RoundTrip(req *http.Request) (*http.Response, e
 	// when absent so pooled per-user clients never leak headers across turns.
 	convHeaders := ConversationHeadersFromContext(req.Context())
 	setOrDeleteHeader(MMRootPostIDHeader, convHeaders.RootPostID)
-	setOrDeleteHeader(MMChannelIDHeader, convHeaders.ChannelID)
-	setOrDeleteHeader(MMConversationIDHeader, convHeaders.ConversationID)
 	setOrDeleteHeader(MMResponsePostIDHeader, convHeaders.ResponsePostID)
 
 	// The handoff is unbuffered so a response the caller has stopped waiting for

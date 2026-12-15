@@ -390,7 +390,6 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	dmBridgeRoute := router.Group("/bridge/dm")
 	dmBridgeRoute.Use(a.interPluginAuthorizationRequired)
 	dmBridgeRoute.POST("/threads", a.handleBridgeCreateDMThread)
-	dmBridgeRoute.PATCH("/threads/:rootPostId/context", a.handleBridgeUpdateDMThreadContext)
 
 	// MCP server endpoints - grouped under /mcp-server/
 	if a.mcpHandlers != nil && a.config.MCP().EnablePluginServer {

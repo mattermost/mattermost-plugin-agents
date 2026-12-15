@@ -747,15 +747,14 @@ func collectToolsFromSnapshots(userID string, log pluginapi.LogService, snapshot
 				title = sanitizeDisplayTitle(tool.Annotations.Title)
 			}
 			tools = append(tools, llm.Tool{
-				Name:               runtimeToolName,
-				Description:        llm.SanitizeNonPrintableChars(tool.Description),
-				Title:              title,
-				Schema:             tool.InputSchema,
-				ReadOnlyHint:       toolReadOnlyHint(tool),
-				Resolver:           resolver,
-				ServerOrigin:       client.config.BaseURL,
-				ServerInstructions: client.Instructions(),
-				ReadOnly:           client.config.BaseURL == EmbeddedClientKey && tool.Annotations != nil && tool.Annotations.ReadOnlyHint,
+				Name:         runtimeToolName,
+				Description:  llm.SanitizeNonPrintableChars(tool.Description),
+				Title:        title,
+				Schema:       tool.InputSchema,
+				ReadOnlyHint: toolReadOnlyHint(tool),
+				Resolver:     resolver,
+				ServerOrigin: client.config.BaseURL,
+				ReadOnly:     client.config.BaseURL == EmbeddedClientKey && tool.Annotations != nil && tool.Annotations.ReadOnlyHint,
 
 				ScopedUnsupported: client.config.BaseURL == EmbeddedClientKey && tool.Meta[llm.ScopedUnsupportedMetaKey] == true,
 			})

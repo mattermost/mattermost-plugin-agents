@@ -12,31 +12,32 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
-	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // BridgeDMThreadRequest contains parameters for starting a DM conversation
 // through the inter-plugin DM bridge endpoint.
 type BridgeDMThreadRequest struct {
-	Message       string
-	Title         string
-	PluginContext *store.PluginConversationContext
+	Message string
+	Title   string
+	Context *llm.EmbedContext
 }
 
 // BridgeDMThreadResult is returned immediately by HandleBridgeDMThread after
-// creating the root user post and persisting the conversation.
+// creating the root user post in the user's DM with the agent.
 type BridgeDMThreadResult struct {
-	ConversationID string
-	ChannelID      string
-	RootPostID     string
+	ChannelID  string
+	RootPostID string
 }
 
 // HandleBridgeDMThread opens the user's DM with bot, posts the initial user
-// message (tagged so MessageHasBeenPosted does not double-process it), persists
-// the conversation with PluginContext and optional Title, and streams the
-// assistant response asynchronously. ctx must outlive the HTTP request and
-// carry the caller's session ID when available.
+// message (with optional agents_embed_context prop), and creates/streams the
+// conversation asynchronously following the same pattern as HandleSearch.
+//
+// Because the root post is created by a plugin (Mattermost tags it with
+// from_plugin=true), Turn 1 runs non-interactively — matching how tool
+// approvals and regenerations for Turn 1 resolve the saved root post via
+// runInitiator. Subsequent human replies in the thread run interactively.
 func (c *Conversations) HandleBridgeDMThread(
 	ctx context.Context,
 	bot *bots.Bot,
@@ -60,7 +61,9 @@ func (c *Conversations) HandleBridgeDMThread(
 		UserId:  user.Id,
 		Message: req.Message,
 	}
-	questionPost.AddProp(BridgeDMPostProp, true)
+	if req.Context != nil {
+		questionPost.AddProp(EmbedContextProp, embedContextPropMap(req.Context))
+	}
 
 	policy, err := c.resolveTurnPolicy(ctx, turnRequest{
 		bot:     bot,
@@ -71,62 +74,24 @@ func (c *Conversations) HandleBridgeDMThread(
 	if err != nil {
 		return nil, err
 	}
-
-	var baseSystemPrompt string
-	if c.prompts != nil {
-		var baseCtx *llm.Context
-		if c.contextBuilder != nil {
-			baseCtx = c.contextBuilder.BuildLLMContextUserRequest(bot, user, channel)
-		} else {
-			baseCtx = &llm.Context{RequestingUser: user, Channel: channel}
-		}
-		sp, fmtErr := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, baseCtx)
-		if fmtErr != nil {
-			return nil, fmt.Errorf("failed to format base system prompt: %w", fmtErr)
-		}
-		baseSystemPrompt = sp
-	}
+	// Server-started bridge posts are saved by Mattermost with from_plugin=true,
+	// so Turn 1 runs non-interactively to stay consistent with approvals and
+	// regenerations that reload the saved root post.
+	policy.interactive = false
 
 	if dmErr := c.mmClient.DM(user.Id, bot.GetMMBot().UserId, questionPost); dmErr != nil {
 		return nil, fmt.Errorf("failed to create question post: %w", dmErr)
 	}
 
-	channelID := channel.Id
-	questionPostID := questionPost.Id
-	created, err := c.convService.CreateConversation(conversation.CreateConversationParams{
-		UserID:        user.Id,
-		SessionID:     auth.SessionIDFromContext(ctx),
-		BotID:         bot.GetMMBot().UserId,
-		ChannelID:     &channelID,
-		RootPostID:    &questionPostID,
-		Title:         req.Title,
-		Operation:     llm.OperationConversation,
-		SystemPrompt:  baseSystemPrompt,
-		PluginContext: req.PluginContext,
-		UserMessage:   questionPost.Message,
-		UserPostID:    &questionPostID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create conversation: %w", err)
-	}
-
-	conv, err := c.convService.GetConversation(created.ConversationID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load created conversation: %w", err)
-	}
-	policy.conv = conv
-
-	skipTitleGen := req.Title != ""
 	go func() {
-		if runErr := c.runBridgeDMThread(ctx, policy, questionPost, created, skipTitleGen); runErr != nil {
-			c.mmClient.LogError("Failed to stream bridge DM thread", "error", runErr, "conversation_id", created.ConversationID, "post_id", questionPost.Id)
+		if runErr := c.runBridgeDMThread(ctx, policy, questionPost, req); runErr != nil {
+			c.mmClient.LogError("Failed to stream bridge DM thread", "error", runErr, "post_id", questionPost.Id)
 		}
 	}()
 
 	return &BridgeDMThreadResult{
-		ConversationID: created.ConversationID,
-		ChannelID:      channel.Id,
-		RootPostID:     questionPost.Id,
+		ChannelID:  channel.Id,
+		RootPostID: questionPost.Id,
 	}, nil
 }
 
@@ -134,8 +99,7 @@ func (c *Conversations) runBridgeDMThread(
 	ctx context.Context,
 	policy *turnPolicy,
 	questionPost *model.Post,
-	created *conversation.CreateConversationResult,
-	skipTitleGen bool,
+	req BridgeDMThreadRequest,
 ) (err error) {
 	bot, user, channel := policy.bot, policy.user, policy.channel
 	responsePost := &model.Post{
@@ -160,20 +124,39 @@ func (c *Conversations) runBridgeDMThread(
 	}
 	progress.Advance(responseProgressLoadingConversation)
 
+	llmContext.EmbedContext = c.extractEmbedContext(questionPost)
+
+	var systemPrompt string
 	if c.prompts != nil {
-		systemPrompt, fmtErr := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmContext)
+		sp, fmtErr := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmContext)
 		if fmtErr != nil {
 			return fmt.Errorf("failed to format system prompt: %w", fmtErr)
 		}
-		if updateErr := c.convService.UpdateConversationSystemPrompt(created.ConversationID, systemPrompt); updateErr != nil {
-			return fmt.Errorf("failed to persist system prompt: %w", updateErr)
-		}
+		systemPrompt = sp
+	}
+
+	channelID := channel.Id
+	questionPostID := questionPost.Id
+	created, err := c.convService.CreateConversation(conversation.CreateConversationParams{
+		UserID:       user.Id,
+		SessionID:    auth.SessionIDFromContext(ctx),
+		BotID:        bot.GetMMBot().UserId,
+		ChannelID:    &channelID,
+		RootPostID:   &questionPostID,
+		Title:        req.Title,
+		Operation:    llm.OperationConversation,
+		SystemPrompt: systemPrompt,
+		UserMessage:  questionPost.Message,
+		UserPostID:   &questionPostID,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create conversation: %w", err)
 	}
 
 	return c.streamDMConversation(ctx, policy, questionPost, responsePost, progress, llmContext, &DMConversationResult{
 		ConversationID:      created.ConversationID,
 		IsNew:               true,
 		UserTurnID:          created.UserTurnID,
-		SkipTitleGeneration: skipTitleGen,
+		SkipTitleGeneration: req.Title != "",
 	})
 }

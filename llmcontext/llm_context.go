@@ -77,6 +77,14 @@ type DMOnlyMCPServerDescriber interface {
 
 var _ DMOnlyMCPServerDescriber = (*mcp.ClientManager)(nil)
 
+// PluginServerRegistry looks up live-registered plugin MCP servers.
+type PluginServerRegistry interface {
+	GetPluginServer(pluginID string) (mcp.PluginServerConfig, bool)
+	IsPluginRegistered(pluginID string) bool
+}
+
+var _ PluginServerRegistry = (*mcp.ClientManager)(nil)
+
 // ConfigProvider provides configuration access
 type ConfigProvider interface {
 	GetServiceByID(id string) (llm.ServiceConfig, bool)
@@ -116,6 +124,26 @@ func (b *Builder) SetMCPDynamicToolTelemetry(telemetry llm.MCPDynamicToolTelemet
 
 func (b *Builder) SetSkillProvider(provider SkillProvider) {
 	b.skillProvider = provider
+}
+
+// LookupEnabledPluginMCPServer returns the config for pluginID if it is a
+// live-registered, enabled plugin MCP server.
+func (b *Builder) LookupEnabledPluginMCPServer(pluginID string) (mcp.PluginServerConfig, bool) {
+	if b == nil || b.mcpToolProvider == nil || pluginID == "" {
+		return mcp.PluginServerConfig{}, false
+	}
+	reg, ok := b.mcpToolProvider.(PluginServerRegistry)
+	if !ok {
+		return mcp.PluginServerConfig{}, false
+	}
+	if !reg.IsPluginRegistered(pluginID) {
+		return mcp.PluginServerConfig{}, false
+	}
+	cfg, found := reg.GetPluginServer(pluginID)
+	if !found || !cfg.Enabled {
+		return mcp.PluginServerConfig{}, false
+	}
+	return cfg, true
 }
 
 // BuildLLMContextUserRequest is a helper function to collect the required context for a user request.

@@ -301,7 +301,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	run := c.startToolRun(ctx, pendingTurn.ID, post)
 	defer c.endToolRun(run)
 
-	toolCtx := mcp.WithConversationHeaders(run.ctx, d.policy.conversationHeaders(d.convID, llmContext))
+	toolCtx := mcp.WithConversationHeaders(run.ctx, d.policy.conversationHeaders(llmContext))
 
 	// Execute approved tools and build results. Blocks resolved in a prior
 	// call keep their status and are not part of this decision, so they enter

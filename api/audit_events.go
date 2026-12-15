@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Audit event names for every state-changing operation in the plugin: 40
+// Audit event names for every state-changing operation in the plugin: 39
 // routed events plus the non-gin MCP session grant. All are declared here,
 // including ones whose instrumentation lands in later changes, so call sites
 // never use inline string literals; new state-changing routes add their
@@ -64,9 +64,8 @@ const (
 	AuditEventRegisterMCPPluginServer   = "registerMCPPluginServer"
 	AuditEventUnregisterMCPPluginServer = "unregisterMCPPluginServer"
 
-	// Inter-plugin DM thread bridge routes.
-	AuditEventBridgeCreateDMThread        = "bridgeCreateDMThread"
-	AuditEventBridgeUpdateDMThreadContext = "bridgeUpdateDMThreadContext"
+	// Inter-plugin DM thread bridge route.
+	AuditEventBridgeCreateDMThread = "bridgeCreateDMThread"
 
 	// In-channel tool approval: the human decision the server cannot see.
 	AuditEventToolCallApproval   = "toolCallApproval"
@@ -158,8 +157,7 @@ func buildAuditEventRegistry(a *API) map[string]string {
 		handlerFuncName(a.handleMCPUnregister): AuditEventUnregisterMCPPluginServer,
 
 		// Inter-plugin DM thread bridge.
-		handlerFuncName(a.handleBridgeCreateDMThread):        AuditEventBridgeCreateDMThread,
-		handlerFuncName(a.handleBridgeUpdateDMThreadContext): AuditEventBridgeUpdateDMThreadContext,
+		handlerFuncName(a.handleBridgeCreateDMThread): AuditEventBridgeCreateDMThread,
 
 		// Tool approval.
 		handlerFuncName(a.handleToolCall):   AuditEventToolCallApproval,
