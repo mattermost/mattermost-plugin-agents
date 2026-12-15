@@ -10,8 +10,8 @@ import (
 )
 
 // ServeHTTP gates the MCP endpoint on the Mattermost-Plugin-ID header so only
-// the Agents plugin can call it; X-Mattermost-UserID and
-// X-Mattermost-Session-ID are trusted only after that check.
+// the Agents plugin can call it; X-Mattermost-UserID, X-Mattermost-Session-ID
+// and the agent identity headers are trusted only after that check.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Mattermost-Plugin-ID") != agentsPluginID {
 		http.Error(w, "forbidden: plugin-ID header missing or mismatched", http.StatusForbidden)
@@ -23,10 +23,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID := r.Header.Get("X-Mattermost-UserID")
-	sessionID := r.Header.Get("X-Mattermost-Session-ID")
-	ctx := withUserID(r.Context(), userID)
-	ctx = withSessionID(ctx, sessionID)
+	ctx := withUserID(r.Context(), r.Header.Get(UserIDHeader))
+	ctx = withSessionID(ctx, r.Header.Get("X-Mattermost-Session-ID"))
+	ctx = withCallIdentity(ctx, callIdentityFromHeaders(r.Header))
 	r = r.WithContext(ctx)
 
 	s.streamableHandler().ServeHTTP(w, r)

@@ -110,6 +110,10 @@ func (c *fakeMMClient) CreatePost(post *model.Post) error {
 	if !c.allowCreatePost {
 		return errors.New("not implemented")
 	}
+	if post.Id == "" {
+		// The server assigns the ID of a new post.
+		post.Id = model.NewId()
+	}
 	c.createdPosts = append(c.createdPosts, post.Clone())
 	return nil
 }

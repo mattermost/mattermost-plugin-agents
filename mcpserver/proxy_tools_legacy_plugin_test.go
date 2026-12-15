@@ -201,8 +201,8 @@ func proxyToolCallObserver(t *testing.T, onToolCall func(*http.Request)) *stubPl
 	}}
 }
 
-// The caller's session-describing _meta stays with the caller; everything
-// else in _meta reaches the source plugin.
+// The caller's session-describing _meta and any agent identity key it sends
+// stay with the caller; everything else in _meta reaches the source plugin.
 func TestBuildProxyTools_HandlerForwardsNonSessionMeta(t *testing.T) {
 	sessionMeta := map[string]any{
 		gosdkmcp.MetaKeyProtocolVersion:    modernProtocolVersion,
@@ -226,6 +226,11 @@ func TestBuildProxyTools_HandlerForwardsNonSessionMeta(t *testing.T) {
 			wantMeta: map[string]any{"progressToken": "tok-1", "com.example/trace": "abc"},
 		},
 		{name: "session keys only", meta: sessionMeta},
+		{
+			name:     "agent identity key from the caller",
+			meta:     map[string]any{"bot_user_id": "spoofedspoofedspoofedspoof", "progressToken": "tok-2"},
+			wantMeta: map[string]any{"progressToken": "tok-2"},
+		},
 		{name: "no meta"},
 	}
 	for _, tt := range tests {

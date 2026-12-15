@@ -52,7 +52,7 @@ func (m *ClientManager) ReconcileKnownPluginServer(ctx context.Context, pluginID
 	ctx, cancel := context.WithTimeout(ctx, pluginReconcileTimeout)
 	defer cancel()
 	baseTransport := NewPluginHTTPRoundTripper(pluginID, cfg.Path, m.sourcePluginAPI)
-	httpClient := PluginServerHTTPClient(baseTransport, "")
+	httpClient := PluginServerHTTPClient(baseTransport, "", "")
 
 	acknowledged, err := requestPluginReregister(ctx, httpClient, cfg.Path)
 	if err != nil {
@@ -63,7 +63,7 @@ func (m *ClientManager) ReconcileKnownPluginServer(ctx context.Context, pluginID
 	}
 
 	probeTransport := &probeStatusRoundTripper{base: baseTransport}
-	session, err := ConnectPluginServer(ctx, "mattermost-agents-probe", cfg.Path, PluginServerHTTPClient(probeTransport, ""))
+	session, err := ConnectPluginServer(ctx, "mattermost-agents-probe", cfg.Path, PluginServerHTTPClient(probeTransport, "", ""))
 	if err != nil {
 		if ctx.Err() == nil {
 			if status := int(probeTransport.lastPostStatus.Load()); status == http.StatusUnauthorized || status == http.StatusForbidden {

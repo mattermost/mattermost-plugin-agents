@@ -1285,6 +1285,72 @@ func TestBridgeClientAgentCompletionAllowedToolsEnablesAutoRun(t *testing.T) {
 	require.Len(t, fakeLLM.LastConversation.Context.Tools.GetTools(), 1)
 }
 
+// TestBridgeClientAgentCompletionToolsSeeOnlyBotIdentity pins the agent
+// identity an allowed_tools run hands its tools, which plugin MCP servers
+// receive as headers: the agent's bot and the user the calling plugin named,
+// and no conversation or response post, because a bridge completion has
+// neither.
+func TestBridgeClientAgentCompletionToolsSeeOnlyBotIdentity(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e := SetupTestEnvironment(t)
+	defer e.Cleanup(t)
+
+	server := e.setupMCPWithEligibleTools(t, []string{"eligible_tool"})
+	defer server.Close()
+
+	type toolRun struct {
+		userID, botUserID, conversationID, responsePostID string
+	}
+	var runs []toolRun
+	e.api.contextBuilder = llmcontext.NewLLMContextBuilder(
+		e.client,
+		&testLLMContextToolProvider{tools: []llm.Tool{{
+			Name:         "eligible_tool",
+			ServerOrigin: server.URL,
+			Description:  "eligible_tool",
+			Schema:       llm.NewJSONSchemaFromStruct[struct{}](),
+			Resolver: func(_ context.Context, llmContext *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
+				run := toolRun{
+					botUserID:      llmContext.BotUserID,
+					conversationID: llmContext.ConversationID,
+					responsePostID: llmContext.ResponsePostID,
+				}
+				if llmContext.RequestingUser != nil {
+					run.userID = llmContext.RequestingUser.Id
+				}
+				runs = append(runs, run)
+				return "ok", nil
+			},
+		}}},
+		nil,
+		&testLLMContextConfigProvider{},
+	)
+
+	e.setupTestBot(llm.BotConfig{
+		Name:            "testbot",
+		DisplayName:     "Test Bot",
+		UserAccessLevel: llm.UserAccessLevelAll,
+	})
+
+	fakeLLM := NewFakeLLM("done")
+	fakeLLM.StreamEventSequence = fakeLLMAutoRunSequence("tc1", "eligible_tool", "done")
+	for _, bot := range e.bots.GetAllBots() {
+		bot.SetLLMForTest(fakeLLM)
+	}
+
+	client := e.CreateBridgeClient()
+	result, err := client.AgentCompletion(testBotUserID, bridgeclient.CompletionRequest{
+		Posts:        []bridgeclient.Post{{Role: "user", Message: "Use the tool"}},
+		AllowedTools: []string{"eligible_tool"},
+		UserID:       testUserID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "done", result)
+	require.Equal(t, []toolRun{{userID: testUserID, botUserID: testBotUserID}}, runs)
+}
+
 // Bridge clients are other plugins that decode tool call events as a bare
 // list of calls; the runner's internal batch phases must not leak onto the
 // wire.

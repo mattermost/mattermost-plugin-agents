@@ -101,6 +101,14 @@ var (
 	// neither carries error text, arguments, or result content.
 	MCPErrorClass = attribute.Key("agents.mcp.error_class")
 	MCPErrorCode  = attribute.Key("agents.mcp.error_code")
+
+	// MCPIdentityBot, MCPIdentityConversation and MCPIdentityPost record
+	// whether a plugin MCP tool call carried the acting agent's bot ID, the
+	// conversation ID and the response post ID. The IDs themselves are on the
+	// run's spans.
+	MCPIdentityBot          = attribute.Key("agents.mcp.identity.bot")
+	MCPIdentityConversation = attribute.Key("agents.mcp.identity.conversation")
+	MCPIdentityPost         = attribute.Key("agents.mcp.identity.post")
 )
 
 // Attribute keys for web search operations

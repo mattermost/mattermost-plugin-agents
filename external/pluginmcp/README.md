@@ -2,8 +2,8 @@
 
 Expose MCP (Model Context Protocol) tools from a Mattermost plugin to the
 Agents plugin. `pluginmcp` wraps the [go-sdk MCP server](https://github.com/modelcontextprotocol/go-sdk)
-with the namespacing, inter-plugin auth, user-ID propagation, and async
-registration that Agents-plugin tool calls require.
+with the namespacing, inter-plugin auth, user-ID and agent-identity
+propagation, and async registration that Agents-plugin tool calls require.
 
 Requires Mattermost 11.3 or newer (uses `Plugin.PluginHTTPStream`).
 
@@ -145,6 +145,19 @@ type PluginAPI interface {
   and POST one unregister request. Call from `OnDeactivate`.
 - `GetUserID(ctx context.Context) string`: read the user ID extracted
   by `ServeHTTP` from `X-Mattermost-UserID`. Returns `""` if missing.
+- `GetCallSource(ctx context.Context) string`: `CallSourceAgent`
+  (`"agent"`), `CallSourceExternal` (`"external"`), or `""`. See
+  [Agent identity](#agent-identity).
+- `GetAgentBotID(ctx context.Context) string`: the user ID of the acting
+  agent's bot account, or `""`.
+- `GetConversationID(ctx context.Context) string`: the Agents conversation
+  ID, or `""`.
+- `GetPostID(ctx context.Context) string`: the agent's response post ID,
+  or `""`.
+
+The header names are exported as `UserIDHeader`, `CallSourceHeader`,
+`AgentBotIDHeader`, `ConversationIDHeader`, and `PostIDHeader`, for tests
+that build requests by hand. Handlers read the values through the getters.
 
 Handler signature for `AddTool` is the go-sdk's
 `mcp.ToolHandlerFor[In, Out]`:
@@ -185,9 +198,89 @@ compatibility, but it is not trusted for identity.
 User-ID flow per call: browser -> Mattermost server (sets
 `Mattermost-User-Id`) -> Agents plugin -> `PluginHTTP` (Mattermost adds
 `Mattermost-Plugin-ID: mattermost-ai`, Agents adds
-`X-Mattermost-UserID`) -> your `ServeHTTP` -> `pluginmcp` checks the
-plugin-ID header and stashes the user ID in the request context ->
-your handler reads it via `GetUserID`.
+`X-Mattermost-UserID` and the [agent identity](#agent-identity) headers)
+-> your `ServeHTTP` -> `pluginmcp` checks the plugin-ID header and stashes
+the user ID and agent identity in the request context -> your handler
+reads them via `GetUserID`, `GetAgentBotID`, `GetConversationID`, and
+`GetPostID`.
+
+## Agent identity
+
+Besides the user, the Agents plugin tells your plugin which agent made a
+call and which conversation it belongs to, so you can attribute changes to
+the agent rather than only to the user it acts for. `ServeHTTP` reads these
+headers only after the `Mattermost-Plugin-ID: mattermost-ai` check, so only
+the Agents plugin can set them:
+
+| Header | Getter | Value |
+|---|---|---|
+| `X-Mattermost-MCP-Source` | `GetCallSource` | `agent` for calls made for an Agents agent, including the connection setup and tool listing done for it. `external` for calls made for an external MCP client (Claude Code, Cursor, and so on) through the Agents plugin's MCP endpoint. Absent on connection probes and from Agents versions that predate it. |
+| `X-Mattermost-Agent-Bot-ID` | `GetAgentBotID` | User ID of the acting agent's bot account. |
+| `X-Mattermost-Conversation-ID` | `GetConversationID` | ID of the Agents conversation the run belongs to. |
+| `X-Mattermost-Post-ID` | `GetPostID` | ID of the agent's response post for the run: the reply the agent streams into, which shows the tool call. For a regenerate, a tool approval or rejection, or an answered question it is the post being continued. For a resumed wait it is the new post the agent replies in. Its thread root (`RootId`) is the requesting user's message only when that message started the thread; for a reply in an existing thread, `RootId` is that thread's root. |
+
+When each value is present:
+
+| Run | Bot ID | Conversation ID | Post ID |
+|---|---|---|---|
+| DM, channel mention, auto-reply, loop-in, search, regenerate, tool approval or rejection, answered question, resumed wait | Yes | Yes | Yes |
+| LLM Bridge agent completion with `allowed_tools` | Yes | No | No |
+| External MCP client | No | No | No |
+| Connection setup, tool listing, admin and startup probes | No | No | No |
+
+Channel summaries run only Agents' built-in channel tools, so they never
+call a plugin MCP server.
+
+**A bot ID without a conversation ID is an LLM Bridge completion.** Another
+server plugin started the run through the LLM Bridge and chose the user it
+runs for, so the user may never have asked the agent anything. Agents
+doesn't tell you which plugin started it. If you need attribution linked to
+an agent conversation, handle this case on purpose: refuse the write, or
+record it with a distinct label such as `bridge`.
+
+The agent fields are set only from the Agents plugin's server-side state,
+never from a client's request, and only on a connection that acts for the
+same user as the run. Any copies of these headers on an outgoing request are
+removed before Agents sets its own. On your side, `ServeHTTP` drops a value
+that isn't a Mattermost ID (26 lowercase letters or digits), ignores the
+agent fields unless the source is `agent`, and ignores the conversation and
+post IDs unless a valid bot ID is present. An empty getter means "no agent
+identity": don't invent a fallback, and don't infer the agent from a display
+name, a username, or a post's author.
+
+Read the identity only through `GetUserID`, `GetCallSource`,
+`GetAgentBotID`, `GetConversationID`, and `GetPostID`. Never read it from
+the request's `_meta`, the tool arguments, or the raw headers: external MCP
+clients control `_meta` and the arguments, and Agents forwards most of their
+`_meta` to your server. Agents drops a caller's `bot_user_id` key from
+`_meta`, but don't rely on that.
+
+**Verify the bot before you trust it.** Agents only sets the bot ID on its
+own inter-plugin calls, but your plugin must still check that it names a
+current Agents agent before recording an action as the agent's, and refuse
+the attribution (or the call) when the check fails or errors:
+
+```go
+// Authoritative: the agent is configured in Agents and usable by the user.
+agents, err := bridgeclient.NewClient(p.API).GetAgents(userID)
+if err != nil {
+	return fmt.Errorf("verify agent: %w", err) // fail closed
+}
+if !slices.ContainsFunc(agents, func(a bridgeclient.BridgeAgentInfo) bool { return a.ID == botID }) {
+	return errors.New("not an Agents agent the user can use")
+}
+```
+
+`BridgeAgentInfo.ID` is the agent's bot user ID. A cheaper local check is
+`p.client.Bot.Get(botID, false)`, requiring no error, `OwnerId ==
+"mattermost-ai"`, and `DeleteAt == 0`: Agents creates every agent's bot
+account through the plugin API, which owns it by the `mattermost-ai` plugin
+ID, and deactivates the bot when the agent is deleted. Another server plugin
+can create a bot with any `OwnerId`, so prefer `GetAgents` when the
+attribution matters, and cache the result only briefly.
+
+Store the bot ID, conversation ID, and post ID with your record, never the
+bot's display name or username, which can change.
 
 **`ExposeExternal` vs admin `Enabled` / tool policy.** Each registration POST
 sends `expose_external` from your `Config`, and that plugin-provided
@@ -212,14 +305,15 @@ namespace separator. `pluginmcp` does not reject it, but a plugin ID
 containing `__` parses ambiguously on the Agents side. Use a normal
 reverse-DNS ID like `com.example.plugin-foo`.
 
-**`GetUserID` is trustworthy only inside a `ServeHTTP` request.**
-`ServeHTTP` rejects requests without `Mattermost-Plugin-ID:
-mattermost-ai` (Mattermost strips that header on external requests, so
-only inter-plugin RPC sees it). The user ID is then read from
-`X-Mattermost-UserID` and stored under an unexported context key.
-External callers can't inject one. Don't add a second auth gate in
-your outer `ServeHTTP`, and don't read `X-Mattermost-UserID` directly
-from headers in handlers; always go through `GetUserID`.
+**`GetUserID` and the agent identity getters are trustworthy only
+inside a `ServeHTTP` request.** `ServeHTTP` rejects requests without
+`Mattermost-Plugin-ID: mattermost-ai` (Mattermost strips that header on
+external requests, so only inter-plugin RPC sees it). The user ID and the
+agent identity are then read from their headers and stored under
+unexported context keys. External callers can't inject them. Don't add a
+second auth gate in your outer `ServeHTTP`, and don't read
+`X-Mattermost-UserID` or the agent identity headers directly from headers
+in handlers; always go through the getters.
 
 **Registration retries until it succeeds.** The retry goroutine exits on
 success, on a permanent error, or when `Unregister` is called. After 15

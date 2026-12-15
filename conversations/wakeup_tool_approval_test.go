@@ -56,6 +56,8 @@ type channelWakeApprovalEnv struct {
 	order   []string
 	nextAt  int64
 	wakeSeq int
+	// getPRRuns records the run identity get_pull_request saw on each call.
+	getPRRuns []wakeToolRun
 }
 
 func newChannelWakeApprovalEnv(t *testing.T) *channelWakeApprovalEnv {
@@ -71,10 +73,18 @@ func newChannelWakeApprovalEnv(t *testing.T) *channelWakeApprovalEnv {
 		env.createPRCalls.Add(1)
 		return "created pull request #42", nil
 	}
-	tools := []llm.Tool{
-		createPR,
-		channelFollowUpTestMCPTool("github__get_pull_request", wakeApprovalOrigin, "get a pull request"),
+	getPR := channelFollowUpTestMCPTool("github__get_pull_request", wakeApprovalOrigin, "get a pull request")
+	getPR.Resolver = func(_ context.Context, llmContext *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
+		env.mu.Lock()
+		defer env.mu.Unlock()
+		env.getPRRuns = append(env.getPRRuns, wakeToolRun{
+			botUserID:      llmContext.BotUserID,
+			conversationID: llmContext.ConversationID,
+			responsePostID: llmContext.ResponsePostID,
+		})
+		return "pull request #42 is green", nil
 	}
+	tools := []llm.Tool{createPR, getPR}
 
 	env.convStore = newLoadedStateFlowStore()
 	env.convService = conversation.NewService(env.convStore, nil, nil, nil)
@@ -326,6 +336,37 @@ func TestApproveToolCallOnWakePost(t *testing.T) {
 				"the follow-up must offer the requester's tools, not only auto_run_everywhere ones")
 		})
 	}
+}
+
+// wakeToolRun is the part of a tool's llm.Context that plugin MCP calls
+// forward as the agent identity.
+type wakeToolRun struct {
+	botUserID      string
+	conversationID string
+	responsePostID string
+}
+
+// TestWakeToolsSeeAgentIdentity pins that a tool the agent calls after a wait
+// resumes sees the acting bot, the conversation, and the new wake post it
+// streams into, not the post the wait was scheduled from. Plugin MCP servers
+// receive these as the agent identity headers.
+func TestWakeToolsSeeAgentIdentity(t *testing.T) {
+	env := newChannelWakeApprovalEnv(t)
+	env.lm.SetScript([][]llm.ToolCall{
+		{{ID: "load-1", Name: mcp.LoadToolName, Arguments: json.RawMessage(`{"name":"github__get_pull_request"}`)}},
+		{{ID: "get-1", Name: "github__get_pull_request", Arguments: json.RawMessage(`{}`)}},
+	})
+
+	wakePost := env.fireWake(t, wakeApprovalBotPostID)
+	require.NotEqual(t, wakeApprovalBotPostID, wakePost.Id)
+
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	require.Equal(t, []wakeToolRun{{
+		botUserID:      "bot-id",
+		conversationID: env.conv.ID,
+		responsePostID: wakePost.Id,
+	}}, env.getPRRuns)
 }
 
 // TestShareToolResultOnWakePostKeepsRequesterTools covers the share click on

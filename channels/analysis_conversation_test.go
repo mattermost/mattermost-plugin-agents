@@ -955,3 +955,83 @@ func (*inMemoryStore) ClaimStaleStreamingTurn(string, int64) (bool, error) {
 func (*inMemoryStore) ReleaseStreamingTurnClaim(string) error {
 	return nil
 }
+
+// TestChannelAnalysisToolsSeeConversation pins that channel analysis tools run
+// with the analysis conversation on their context. A first analysis runs its
+// tools before the analysis post exists, so no response post is set; a
+// regenerate streams into the existing post, so its tools see that post.
+func TestChannelAnalysisToolsSeeConversation(t *testing.T) {
+	tests := []struct {
+		name           string
+		regenerate     bool
+		wantResponseID string
+	}{
+		{name: "analyze"},
+		{name: "regenerate", regenerate: true, wantResponseID: "analysis-post"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			promptsObj, err := llm.NewPrompts(prompts.PromptsFolder)
+			require.NoError(t, err)
+
+			memStore := newInMemoryStore()
+			convSvc := setupConvSvc(memStore)
+			fakeLM := &fakeLLM{
+				calls: [][]llm.TextStreamEvent{
+					toolCallStreamEvents("tc1", "read_channel", json.RawMessage(`{}`)),
+					textStreamEvents("First summary."),
+					toolCallStreamEvents("tc2", "read_channel", json.RawMessage(`{}`)),
+					textStreamEvents("Second summary."),
+				},
+			}
+
+			var seenConversationIDs, seenResponsePostIDs []string
+			newContext := func() *llm.Context {
+				tools := llm.NewToolStore()
+				tools.AddTools([]llm.Tool{{
+					Name:         "mattermost__read_channel",
+					Description:  "test channel tool",
+					ServerOrigin: mcp.EmbeddedClientKey,
+					Resolver: func(_ context.Context, llmContext *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
+						seenConversationIDs = append(seenConversationIDs, llmContext.ConversationID)
+						seenResponsePostIDs = append(seenResponsePostIDs, llmContext.ResponsePostID)
+						return "posts", nil
+					},
+				}, makeChannelIDCaptureTool("mattermost__get_channel_info", "info", new(string))})
+				ctx := llm.NewContext()
+				ctx.Channel = &model.Channel{Id: "chanBound", DisplayName: "Bound Channel", Type: model.ChannelTypeOpen}
+				ctx.RequestingUser = &model.User{Id: "user-bound"}
+				ctx.Tools = tools
+				return ctx
+			}
+
+			ch := New(fakeLM, promptsObj, nil, nil, convSvc)
+			result, err := ch.AnalyzeChannel(context.Background(), newContext(), "chanBound", "user-bound", "bot-bound", map[string]any{"AnalysisType": "summary"})
+			require.NoError(t, err)
+			_, err = result.Stream.ReadAll()
+			require.NoError(t, err)
+
+			if tt.regenerate {
+				postID := "analysis-post"
+				require.NoError(t, memStore.CreateTurnAutoSequence(&store.Turn{
+					ID:             "first-anchor",
+					ConversationID: result.ConversationID,
+					PostID:         &postID,
+					Role:           "assistant",
+					Content:        json.RawMessage(`[{"type":"text","text":"First summary."}]`),
+				}))
+				conv, convErr := convSvc.GetConversation(result.ConversationID)
+				require.NoError(t, convErr)
+				seenConversationIDs, seenResponsePostIDs = nil, nil
+
+				stream, _, regenErr := ch.RegenerateAnalysis(context.Background(), newContext(), conv, "chanBound", postID, "")
+				require.NoError(t, regenErr)
+				_, err = stream.ReadAll()
+				require.NoError(t, err)
+			}
+
+			require.Equal(t, []string{result.ConversationID}, seenConversationIDs)
+			require.Equal(t, []string{tt.wantResponseID}, seenResponsePostIDs)
+		})
+	}
+}
