@@ -85,6 +85,11 @@ type LLM struct {
 	// registration name (including custom fallback slots such as
 	// "anthropic::svc2"). It is read-only once New returns.
 	account *multiProviderAccount
+
+	// errorLogger receives server-side diagnostic logs (tool rejections,
+	// detailed fallback hop failures) so raw upstream bodies stay out of
+	// returned errors and traces.
+	errorLogger func(msg string, keyValuePairs ...any)
 }
 
 // fallbackHop pairs a Bifrost fallback with the durable service ID it came
@@ -297,6 +302,7 @@ func New(cfg Config) (*LLM, error) {
 		useResponsesAPI:    cfg.UseResponsesAPI,
 		fallbacks:          fallbacks,
 		account:            account,
+		errorLogger:        cfg.ErrorLogger,
 	}, nil
 }
 

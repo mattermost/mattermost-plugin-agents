@@ -21,11 +21,21 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 )
 
+// providerError logs detailed failed fallback hop errors server-side and
+// returns the sanitized error recorded on span.
+func (b *LLM) providerError(ctx *schemas.BifrostContext, span trace.Span, prefix string, bifrostErr *schemas.BifrostError) error {
+	if bifrostErr == nil || !bifrostErr.ExtraFields.RoutingInfo.IsFallback {
+		logFallbackErrors(ctx, b.errorLogger, b.redactionKeys()...)
+	}
+	return providerError(ctx, span, prefix, bifrostErr, b.redactionKeys()...)
+}
+
 // providerError converts the error a request on ctx returned into the error
 // returned to callers, with redactKeys scrubbed, and records it on span when
 // span is non-nil. When Bifrost returns the primary's error after every
-// fallback hop failed, the failed fallback hops are appended so server logs
-// surface why failover did not succeed.
+// fallback hop failed, only sanitized fallback error classes/status codes are
+// appended so raw upstream fallback response bodies never reach callers or
+// traces; detailed fallback errors are logged server-side via logFallbackErrors.
 func providerError(ctx *schemas.BifrostContext, span trace.Span, prefix string, bifrostErr *schemas.BifrostError, redactKeys ...string) error {
 	details := describeBifrostError(upstreamError(ctx, bifrostErr))
 	msg := fmt.Sprintf("%s: %s", prefix, details)
@@ -129,22 +139,29 @@ func attemptProviderAndModel(ctx *schemas.BifrostContext, bifrostErr *schemas.Bi
 	return provider, model
 }
 
-func formatFallbackErrors(ctx *schemas.BifrostContext) string {
+type fallbackErrorEntry struct {
+	index    int
+	provider string
+	model    string
+	details  bifrostErrorDetails
+}
+
+func collectFallbackErrors(ctx *schemas.BifrostContext) []fallbackErrorEntry {
 	if ctx == nil {
-		return ""
+		return nil
 	}
 	tracker, ok := ctx.Value(attemptErrorKey{}).(*attemptErrorTracker)
 	if !ok || tracker == nil {
-		return ""
+		return nil
 	}
 
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 
 	if len(tracker.fallbacks) == 0 {
-		return ""
+		return nil
 	}
-	parts := make([]string, 0, len(tracker.fallbacks))
+	entries := make([]fallbackErrorEntry, 0, len(tracker.fallbacks))
 	for _, idx := range slices.Sorted(maps.Keys(tracker.fallbacks)) {
 		hop := tracker.fallbacks[idx]
 		if hop.err == nil {
@@ -154,18 +171,55 @@ func formatFallbackErrors(ctx *schemas.BifrostContext) string {
 		if errCopy.ExtraFields.RoutingInfo.Provider == "" && hop.provider != "" {
 			errCopy.ExtraFields.RoutingInfo.Provider = schemas.ModelProvider(hop.provider)
 		}
-		label := fmt.Sprintf("fallback %d", idx)
+		entries = append(entries, fallbackErrorEntry{
+			index:    idx,
+			provider: hop.provider,
+			model:    hop.model,
+			details:  describeBifrostError(&errCopy),
+		})
+	}
+	return entries
+}
+
+// formatFallbackErrors formats failed fallback hops using only sanitized error
+// metadata (status, type, code, provider, model) — never raw upstream messages
+// — so returned errors and spans cannot leak upstream response bodies.
+func formatFallbackErrors(ctx *schemas.BifrostContext) string {
+	entries := collectFallbackErrors(ctx)
+	if len(entries) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		label := fmt.Sprintf("fallback %d", entry.index)
 		switch {
-		case hop.provider != "" && hop.model != "":
-			label = fmt.Sprintf("fallback %d (%s/%s)", idx, hop.provider, hop.model)
-		case hop.provider != "":
-			label = fmt.Sprintf("fallback %d (%s)", idx, hop.provider)
-		case hop.model != "":
-			label = fmt.Sprintf("fallback %d (%s)", idx, hop.model)
+		case entry.provider != "" && entry.model != "":
+			label = fmt.Sprintf("fallback %d (%s/%s)", entry.index, entry.provider, entry.model)
+		case entry.provider != "":
+			label = fmt.Sprintf("fallback %d (%s)", entry.index, entry.provider)
+		case entry.model != "":
+			label = fmt.Sprintf("fallback %d (%s)", entry.index, entry.model)
 		}
-		parts = append(parts, fmt.Sprintf("%s: %s", label, describeBifrostError(&errCopy)))
+		parts = append(parts, fmt.Sprintf("%s: %s", label, entry.details.summary()))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// logFallbackErrors writes each failed fallback hop's detailed, key-redacted
+// error to the server-side error logger when one is configured.
+func logFallbackErrors(ctx *schemas.BifrostContext, logError func(msg string, keyValuePairs ...any), redactKeys ...string) {
+	if logError == nil {
+		return
+	}
+	for _, entry := range collectFallbackErrors(ctx) {
+		sanitized := llm.SanitizeProviderErrorMessage(entry.details.String(), redactKeys...)
+		logError("Fallback LLM attempt failed",
+			"fallback_index", entry.index,
+			"provider", entry.provider,
+			"model", entry.model,
+			"error", sanitized,
+		)
+	}
 }
 
 // upstreamError returns the provider's own error in place of the synthetic
@@ -230,7 +284,7 @@ func describeBifrostError(bifrostErr *schemas.BifrostError) bifrostErrorDetails 
 	return details
 }
 
-func (d bifrostErrorDetails) String() string {
+func (d bifrostErrorDetails) metadataParts() []string {
 	var parts []string
 	if d.status != nil {
 		parts = append(parts, fmt.Sprintf("status=%d", *d.status))
@@ -244,10 +298,25 @@ func (d bifrostErrorDetails) String() string {
 	if d.provider != "" {
 		parts = append(parts, "provider="+d.provider)
 	}
+	return parts
+}
+
+func (d bifrostErrorDetails) String() string {
+	parts := d.metadataParts()
 	if len(parts) == 0 {
 		return d.message
 	}
 	return d.message + " (" + strings.Join(parts, " ") + ")"
+}
+
+// summary returns only the sanitized error metadata (status, type, code,
+// provider) without the upstream error message.
+func (d bifrostErrorDetails) summary() string {
+	parts := d.metadataParts()
+	if len(parts) == 0 {
+		return "request failed"
+	}
+	return strings.Join(parts, " ")
 }
 
 func (d bifrostErrorDetails) attributes() []attribute.KeyValue {

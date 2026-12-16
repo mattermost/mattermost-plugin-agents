@@ -424,7 +424,7 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 	if bifrostErr != nil {
 		output <- llm.TextStreamEvent{
 			Type:  llm.EventTypeError,
-			Value: providerError(bifrostCtx, span, "bifrost error", bifrostErr, b.redactionKeys()...),
+			Value: b.providerError(bifrostCtx, span, "bifrost error", bifrostErr),
 		}
 		return
 	}
@@ -474,7 +474,7 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 		if chunk.BifrostError != nil {
 			output <- llm.TextStreamEvent{
 				Type:  llm.EventTypeError,
-				Value: providerError(bifrostCtx, span, "bifrost stream error", chunk.BifrostError, b.redactionKeys()...),
+				Value: b.providerError(bifrostCtx, span, "bifrost stream error", chunk.BifrostError),
 			}
 			return
 		}

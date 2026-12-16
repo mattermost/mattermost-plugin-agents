@@ -24,8 +24,8 @@ import (
 // the caller shuts it down. Lazy provider model-list fetching is disabled here
 // because existing unit tests pass offline fake keys or POST-only test servers;
 // lazy limit resolution is tested directly through NewServiceClient.
-func NewFromServiceConfig(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig) (*LLM, error) {
-	service, err := NewServiceClient(serviceConfig, fallbackServices)
+func NewFromServiceConfig(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig, opts ...ServiceClientOption) (*LLM, error) {
+	service, err := NewServiceClient(serviceConfig, fallbackServices, opts...)
 	if err != nil {
 		return nil, err
 	}
