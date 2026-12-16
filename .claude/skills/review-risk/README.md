@@ -42,8 +42,9 @@ loads skills from `.claude/skills/`.
 | `SKILL.md` | A local-run guide for people and coding agents. The assessor does not read it |
 | `README.md` | This file, for people. The assessor does not read it |
 
-Any change in this folder rates the PR High. A change takes effect for
-assessments that start after it merges to `master`.
+Any change in this folder rates the PR High and needs a review from its code
+owners in `CODEOWNERS`. A change takes effect for assessments that start after
+it merges to `master`.
 
 ## Areas
 
