@@ -74,8 +74,10 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
     // Track collapsed state for each tool
     const [collapsedTools, setCollapsedTools] = useState<string[]>([]);
     const [toolDecisions, setToolDecisions] = useState<ToolDecision>({});
+    const [resolvingToolIDs, setResolvingToolIDs] = useState<Set<string>>(() => new Set());
     const submitInFlightRef = useRef(false);
     const toolDecisionsRef = useRef<ToolDecision>({});
+    const resolvingToolIDsRef = useRef<Set<string>>(new Set());
 
     // Structured answers for accepted user-interaction tools, keyed by tool
     // call ID. Sent as tool_answers alongside accepted_tool_ids.
@@ -116,12 +118,31 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
 
     useEffect(() => {
         setToolDecisions({});
+        setResolvingToolIDs(new Set());
         setIsSubmitting(false);
         setError('');
         submitInFlightRef.current = false;
         toolDecisionsRef.current = {};
+        resolvingToolIDsRef.current = new Set();
         toolAnswersRef.current = {};
     }, [props.toolCalls, props.approvalStage]);
+
+    const handleResolvingChange = useCallback((toolID: string, resolving: boolean) => {
+        setResolvingToolIDs((prev) => {
+            const has = prev.has(toolID);
+            if (has === resolving) {
+                return prev;
+            }
+            const next = new Set(prev);
+            if (resolving) {
+                next.add(toolID);
+            } else {
+                next.delete(toolID);
+            }
+            resolvingToolIDsRef.current = next;
+            return next;
+        });
+    }, []);
 
     const submitDecisions = useCallback(async (approvedToolIDs: string[]) => {
         if (submitInFlightRef.current) {
@@ -165,6 +186,9 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
         if (!effectiveCanApprove || isSubmitting || submitInFlightRef.current || !decisionToolIDSet.has(toolID)) {
             return;
         }
+        if (approved && isCallStage && resolvingToolIDsRef.current.has(toolID)) {
+            return;
+        }
 
         const updatedDecisions = {
             ...toolDecisionsRef.current,
@@ -188,7 +212,7 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
             map((tool) => tool.id);
 
         submitDecisions(approvedToolIDs);
-    }, [effectiveCanApprove, isSubmitting, decisionToolIDSet, decisionToolCalls, submitDecisions]);
+    }, [effectiveCanApprove, isSubmitting, isCallStage, decisionToolIDSet, decisionToolCalls, submitDecisions]);
 
     const handleQuestionAnswer = useCallback((toolID: string, selections: string[], custom: string) => {
         const answer: ToolAnswer = custom ? {selected: selections, custom} : {selected: selections};
@@ -201,6 +225,9 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
 
     const handleBatchDecision = useCallback((approved: boolean) => {
         if (!effectiveCanApprove || isSubmitting || submitInFlightRef.current) {
+            return;
+        }
+        if (approved && isCallStage && decisionToolCalls.some((tool) => !tool.user_interaction && resolvingToolIDsRef.current.has(tool.id))) {
             return;
         }
 
@@ -253,6 +280,7 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
     // be answered (or skipped) individually.
     const approvalDecisionCalls = decisionToolCalls.filter((call) => !call.user_interaction);
     const undecidedApprovalCount = approvalDecisionCalls.filter((call) => !Object.hasOwn(toolDecisions, call.id)).length;
+    const hasResolvingApprovalCall = isCallStage && approvalDecisionCalls.some((call) => resolvingToolIDs.has(call.id));
 
     // Helper to compute if a tool should be collapsed
     const isToolCollapsed = (tool: ToolCall) => {
@@ -314,6 +342,7 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
                             approvalStage: props.approvalStage,
                             isAutoApproved: tool.status === ToolCallStatus.AutoApproved,
                             awaitingRequester: awaitingRequesterIDSet.has(tool.id),
+                            onResolvingChange: isDecisionCall ? (resolving) => handleResolvingChange(tool.id, resolving) : undefined, // eslint-disable-line no-undefined
                             canAnswer: isDecisionCall && isCallStage,
                             onAnswer: isDecisionCall ? (selections, custom) => handleQuestionAnswer(tool.id, selections, custom) : undefined, // eslint-disable-line no-undefined
                             onSkip: isDecisionCall ? () => handleToolDecision(tool.id, false) : undefined, // eslint-disable-line no-undefined
@@ -347,6 +376,7 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
                         <Button
                             emphasis='tertiary'
                             size='x-small'
+                            disabled={hasResolvingApprovalCall}
                             onClick={() => handleBatchDecision(true)}
                         >
                             <FormattedMessage

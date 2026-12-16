@@ -4,6 +4,7 @@
 import React, {useEffect, useState} from 'react';
 
 import {getPost} from '@/client';
+import {isValidId} from '@/utils/ids';
 
 import {ToolCall} from '../../tool_types';
 import ToolCard from '../../tool_card';
@@ -22,7 +23,7 @@ function parseReadPost(args: ToolCall['arguments']): ReadPostParsed | null {
         return null;
     }
     const postId = (args as {[key: string]: unknown}).post_id;
-    if (typeof postId !== 'string' || postId === '') {
+    if (!isValidId(postId)) {
         return null;
     }
     return {postId};
@@ -37,10 +38,9 @@ interface FetchedPost {
 /**
  * Card for read_post: while the call awaits approval, shows the referenced
  * post as a Mattermost permalink-style preview so the user sees what the tool
- * will actually read. Falls back to the generic card when the call has already
- * executed (the response carries the content, and a preview would re-render
- * the post's markdown next to the deliberately-unrendered result), when the
- * arguments don't parse, or when the post can't be fetched.
+ * will actually read, and locks Accept until the preview resolves or falls
+ * back. Falls back to the generic card when the call has already executed,
+ * when post_id is malformed, or when the post can't be fetched.
  */
 const ReadPostPreviewCard: React.FC<RichCardProps> = (props) => {
     const parsed = parseReadPost(props.tool.arguments);
@@ -52,11 +52,18 @@ const ReadPostPreviewCard: React.FC<RichCardProps> = (props) => {
 
     useEffect(() => {
         let cancelled = false;
+        setPost(null);
+        setFailed(false);
         if (postId) {
             getPost(postId).then((fetched) => {
-                if (!cancelled) {
-                    setPost({userId: fetched.user_id, channelId: fetched.channel_id, message: fetched.message});
+                if (cancelled) {
+                    return;
                 }
+                if (fetched?.id !== postId) {
+                    setFailed(true);
+                    return;
+                }
+                setPost({userId: fetched.user_id, channelId: fetched.channel_id, message: fetched.message});
             }).catch(() => {
                 if (!cancelled) {
                     setFailed(true);
@@ -72,8 +79,13 @@ const ReadPostPreviewCard: React.FC<RichCardProps> = (props) => {
         return <ToolCard {...props}/>;
     }
 
+    const isResolving = Boolean(postId) && !post;
+
     return (
-        <ToolCardShell {...props}>
+        <ToolCardShell
+            {...props}
+            isResolving={isResolving}
+        >
             {post ? (
                 <PreviewWrap>
                     <PostPreview
