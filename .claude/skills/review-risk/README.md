@@ -54,18 +54,26 @@ credentials restored for the wrong endpoint, raw content in audit records and
 spans, and async state bugs in the webapp drew most change requests.
 
 `access-control` and `untrusted-output` have a `medium` floor, so any
-production change there gets a focused review. Their globs use extglobs such as
-`!(*_test).go` so a test-only change is not raised by the floor. Every other
-area has a `low` floor and relies on its rubric. A file can match several
-areas (for example `api/api_files.go` is in `access-control` and `http-api`);
-each one is assessed.
+production change there gets a focused review. Every other area has a `low`
+floor and relies on its rubric. Production areas use extglobs such as
+`!(*_test).go` and `!(*.test).{ts,tsx}` so test files, evals and test
+infrastructure map solely to `low-risk-zones` and stay Low (never raising a
+PR's tier unless a real secret is committed). A file can match several
+production areas (for example `api/api_files.go` is in `access-control` and
+`http-api`); each one is assessed.
 
 ## Changing the policy
 
 - Unknown keys make `areas.yaml` invalid, and an invalid policy on `master`
   rates every PR High until it is fixed there. Negated globs (`!…` at the
-  start) are not allowed, and every glob should match at least one file
-  (`git ls-files '<glob>'`).
+  start) are not allowed, and every glob should match at least one tracked file
+  under picomatch with `{ dot: true, nonegate: true }`. `git ls-files '<glob>'`
+  does not support picomatch extglobs; check a glob against tracked files with:
+
+  ```sh
+  node -e 'const pm = require("./webapp/node_modules/picomatch"); const {execFileSync} = require("child_process"); const files = execFileSync("git", ["ls-files"], {encoding: "utf8"}).trim().split("\n"); const m = pm(process.argv[1], {dot: true, nonegate: true}); console.log(files.filter((f) => m(f)).join("\n"));' '<glob>'
+  ```
+
 - Every rubric lists its rules under headings named exactly `## High`,
   `## Medium` and `## Low`; a rule's tier is the heading it sits under. Each
   rule is one list item that starts with a lowercase kebab-case rule id in

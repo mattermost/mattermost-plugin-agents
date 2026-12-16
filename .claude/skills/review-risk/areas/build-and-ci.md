@@ -2,8 +2,9 @@
 
 Owners: @crspeller, @esarafianou
 Why it matters: build and CI changes run with repository secrets and produce
-the shipped plugin, including the FIPS build. Workflow injection, a weakened
-FIPS check or a skipped required check affects every release.
+the shipped plugin, including the FIPS build. Workflow injection or a weakened
+FIPS or signing check affects every release; routine test, eval and lint CI
+changes stay Low.
 Reference: `AGENTS.md` (Go version bumps, nested modules), `build/fips.mk`.
 
 ## High
@@ -14,26 +15,26 @@ Reference: `AGENTS.md` (Go version bumps, nested modules), `build/fips.mk`.
   (`pull_request_target`, `workflow_run`).
 - `fips-or-signing-weakened`: weakens FIPS build verification, release
   signing or what the release artifact contains.
-- `required-check-skipped`: removes or makes non-blocking a lint, test,
-  drift or govet check that CI enforced.
 
 ## Medium
 
-- `dependency-change`: adds a Go or npm dependency, upgrades one by a major
-  version, or upgrades `@mattermost/compass-ui` or the Mattermost server
+- `dependency-change`: adds a shipped Go or npm dependency, upgrades one by a
+  major version, or upgrades `@mattermost/compass-ui` or the Mattermost server
   dependency.
-- `toolchain-change`: changes Go or Node versions, golangci-lint or ESLint
-  configuration, or custom lint rules.
-- `workflow-change`: changes CI triggers, permissions, caching, release or
-  release-notes workflows without running untrusted code.
-- `build-output-change`: changes Makefile targets, webpack config or the
-  plugin manifest build.
+- `release-or-permissions-change`: changes workflow permissions, secret access,
+  or deploy and release publishing steps without exposing secrets to untrusted
+  code.
+- `shipped-build-change`: changes webpack bundling, plugin manifest generation,
+  or FIPS build configuration in a way that alters the shipped plugin artifact.
 
 ## Low
 
 - `patch-dependency-bump`: patch or minor dependency updates with lockfile
   changes only.
-- `ci-tuning`: timeouts, shard balancing, retries or job names.
+- `ci-test-and-lint`: changes to CI test, e2e, eval, lint or caching jobs,
+  Go or Node toolchain versions, lint configs, custom lint rules, or local
+  build and dev scripts without changing release publishing, secrets or
+  workflow permissions.
 
 ## Focus hints
 

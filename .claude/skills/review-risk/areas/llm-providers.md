@@ -23,19 +23,19 @@ Reference: `bifrost/AGENTS.md`, `docs/providers.md`, `docs/llm_services.md`.
   tools sent to a provider.
 - `fallback-chain-change`: changes what is built per hop versus replayed to
   fallbacks, so a fallback model can receive a request it rejects.
-- `token-limit-change`: changes token estimation, context or output limits,
-  model-limit detection or their defaults.
 - `stream-parsing-change`: changes how streamed deltas, tool calls,
   annotations or usage are parsed.
-- `provider-added-or-default-changed`: adds a provider or model, or changes a
-  default model, effort or provider setting.
-- `realtime-or-transcription`: changes dictation, realtime calls or
-  transcription sessions, including what the browser may reconfigure.
+- `new-provider-integration`: adds a new LLM provider integration or changes
+  provider authentication or transport wiring.
+- `realtime-or-transcription`: changes dictation, realtime call or
+  transcription WebSocket session lifecycle, audio egress, or which session
+  settings the browser may reconfigure.
 
 ## Low
 
-- `model-list-update`: adds model names or metadata with no change to request
-  building.
+- `model-and-limit-update`: adds models or updates model metadata, token
+  estimation, context or output limits, or default model or effort settings
+  with no change to provider auth or request structure.
 - `refactor-same-request`: moves or renames code and the same request bytes
   reach each provider.
 

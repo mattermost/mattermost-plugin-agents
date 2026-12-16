@@ -28,14 +28,15 @@ Reference: `AGENTS.md` ("OpenTelemetry tracing", HA rules), `docs/observability.
 - `server-hook-change`: changes a plugin hook (`MessageHasBeenPosted`,
   `OnConfigurationChange`, `ServeHTTP` routing and others) or the minimum server
   version it needs.
-- `tracing-change`: adds or changes spans, attributes, export filters or
-  `context.Background()` use in request paths.
-- `agent-domain-change`: changes agent versions, restore, import or export.
+- `agent-domain-change`: changes agent restore or import in a way that can
+  overwrite or corrupt stored agent config or import secrets or permissions
+  unsafely.
 
 ## Low
 
-- `log-and-metric-wording`: log text, levels or metric descriptions with no
-  content added.
+- `tracing-and-logging`: adds or updates spans, attributes, log wording or
+  metric descriptions with no prompts, message content, query text or
+  credentials in them.
 - `refactor-same-behavior`: moves or renames code with the same hooks, events
   and state.
 

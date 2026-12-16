@@ -37,13 +37,15 @@ for re-checking access on replay, `docs/access_control.md`.
 - `policy-mapping-change`: changes how ABAC attributes, role or settings-access
   grants, or license tiers map to allowed actions without weakening an
   existing check.
-- `access-error-shape`: changes what a denied caller learns (status code,
-  error text, whether the resource exists) on an existing check.
+- `access-error-shape`: reveals whether a denied channel, post, file or agent
+  exists, or changes the HTTP status code returned on denial.
 
 ## Low
 
 - `tracing-only`: spans, logs or metrics around an unchanged decision, with no
   denied content or credentials in them.
+- `error-wording`: clearer denial message wording that keeps the same status
+  code and reveals no resource existence.
 - `refactor-same-decision`: moves or renames access code and every caller
   reaches the same decision for the same inputs.
 

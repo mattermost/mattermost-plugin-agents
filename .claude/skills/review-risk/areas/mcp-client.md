@@ -20,20 +20,21 @@ Reference: `mcp/AGENTS.md`, `docs/mcp_integrations.md`, `docs/tool_approval.md`.
 
 ## Medium
 
-- `connection-lifecycle`: changes connect, reconnect, admission, deadlines,
-  idle cleanup or plugin MCP server registration, including startup ordering
-  between plugins.
+- `connection-lifecycle`: changes connect, reconnect, admission, request
+  deadlines or plugin MCP server registration and startup ordering in a way
+  that can hang or drop MCP connections.
 - `oauth-flow-change`: changes OAuth discovery, refresh, revocation or token
   storage without widening where credentials are sent.
 - `server-identity-mapping`: changes how servers are identified across URL
   edits, renames or duplicates, which tool grants and user preferences follow.
-- `tool-catalog-change`: changes tool discovery, search ranking, schema
-  filtering or skipped-tool handling the model sees.
 - `ha-cache-consistency`: changes cache invalidation or KV state that other HA
   nodes rely on.
 
 ## Low
 
+- `tool-catalog-change`: changes tool discovery, search ranking, schema
+  normalization or skipped-tool handling without changing tool policies or
+  user isolation.
 - `diagnostics-only`: logging, tracing or error wording for failed calls, with
   no credentials or raw response bodies in them.
 - `refactor-same-behavior`: moves or renames code with the same requests,

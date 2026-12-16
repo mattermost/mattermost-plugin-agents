@@ -24,17 +24,17 @@ Reference: `webapp/AGENTS.md` ("HTML artifact frames"),
 
 ## Medium
 
-- `artifact-ux-security`: changes the artifact security notice, consent
-  wording, admin help text describing remaining egress paths, or when an
-  artifact runs (click to run, deep links, reload).
-- `output-rendering-change`: changes how model text, markdown, citations or
-  tool results are rendered, without touching the sandbox or allowlist.
+- `artifact-execution-trigger`: changes when an artifact starts or runs (click
+  to run, deep links, reload), or removes or weakens a consent prompt or
+  security warning describing remaining egress paths.
 - `artifact-lifecycle`: changes artifact frame mount, teardown, focus
   handling or prompt cleanup, where a stale prompt could stay armed.
 
 ## Low
 
-- `styling-only`: layout, spacing or copy outside security notices.
+- `styling-and-rendering`: layout, spacing, copy, or markdown and citation
+  rendering that keeps the same sandbox, broker, allowlist and escaping
+  behavior.
 - `refactor-same-behavior`: moves or renames code with the same sandbox,
   broker and allowlist behavior.
 

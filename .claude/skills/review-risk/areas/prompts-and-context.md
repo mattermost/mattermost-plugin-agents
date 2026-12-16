@@ -15,30 +15,27 @@ Reference: `AGENTS.md` (`format/` rule, tool filtering in `llmcontext/`),
 - `context-includes-unreadable-data`: puts channel, user, post or file data
   into the model's context that the requester cannot read, or that a scoped
   session does not cover.
-- `security-instruction-removed`: removes or weakens prompt text that tells
-  the model how to treat untrusted content, links or tool results, without a
-  code-level guard replacing it.
 
 ## Medium
 
-- `prompt-template-change`: changes a system or user prompt template, its
-  variables or the locale and citation instructions.
-- `context-assembly-change`: changes what `llmcontext/` gathers (channel,
-  thread, user, time, skills) or its error handling.
-- `formatter-change`: changes how `format/` renders posts, users, channels or
-  members for the model.
-- `skill-loading-change`: changes skill catalog, storage, pinning or
-  `load_skill` behavior, including which settings are read at call time.
+- `security-instruction-removed`: removes or weakens prompt text that tells
+  the model how to treat untrusted content, links or tool results, without a
+  code-level guard replacing it.
+- `context-assembly-change`: changes what private or scoped Mattermost data
+  `llmcontext/` gathers or how it handles lookup errors.
+- `skill-loading-change`: changes skill access, storage error handling, or
+  which agent or runtime settings `load_skill` reads at call time.
 
 ## Low
 
-- `wording-only`: typo or wording fixes in prompts that keep their meaning and
-  variables.
+- `prompt-or-formatter-change`: edits to prompt templates, prompt wording,
+  locale or citation instructions, or `format/` output that keep security
+  guidance intact and add no unreadable data.
 - `refactor-same-context`: moves or renames code with the same context and
   tool list.
 
 ## Focus hints
 
-Anchor on the template line or context field that changed. In `check`, say
-which evals cover the change (or that none do) and which entry points use the
-template.
+Anchor on the template line or context field that changed. In `check`, name
+which entry points use the path and what restricted tool or unreadable data
+could reach the model.

@@ -9,9 +9,11 @@ This is for a local run before you open a PR. A Corellia assessment does not
 read this file: the `review-risk` app gives its assessor the shared contract in
 its prompt and this policy through its own tools.
 
-1. **Load the policy from `master`, never your working tree.** A PR is judged
-   by the policy on the default branch, not by one it changes. Read
-   `areas.yaml`, `general.md` and every `areas/<id>.md` with
+1. **Refresh `origin/master` and load the policy from it, never your working
+   tree.** Run `git fetch origin master` first so both the policy and the diff
+   use the latest default branch. A PR is judged by the policy on the default
+   branch, not by one it changes. Read `areas.yaml`, `general.md` and every
+   `areas/<id>.md` with
    `git show origin/master:.claude/skills/review-risk/<file>`.
 2. **Read the contract.** What each tier means, how the PR's tier is computed
    and how to assess an area are the same for every repository, and live in

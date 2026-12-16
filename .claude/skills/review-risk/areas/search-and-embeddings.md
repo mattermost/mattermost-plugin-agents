@@ -14,6 +14,8 @@ Reference: `docs/embedding_search.md`, `docs/summaries_and_search.md`.
 - `index-data-destroyed`: drops, truncates or rebuilds the vector index or its
   tables without an explicit admin action, or changes retention so posts are
   deleted that should be kept.
+- `search-content-logged`: logs or traces post content, query text or
+  credentials in search or index jobs.
 
 ## Medium
 
@@ -21,16 +23,17 @@ Reference: `docs/embedding_search.md`, `docs/summaries_and_search.md`.
   coordination across HA nodes.
 - `vector-schema-change`: changes vector dimensions, index definitions or the
   embedding model identity check.
-- `embedding-provider-change`: changes embedding requests, chunking or the
-  provider configuration they use.
-- `ranking-change`: changes scoring, hybrid search, limits or which fields
-  are returned.
+- `embedding-provider-change`: changes embedding provider wiring or
+  configuration in a way that can break indexing or mismatch stored vectors.
 
 ## Low
 
+- `ranking-and-chunking`: changes scoring, hybrid ranking, result limits or
+  chunking parameters without changing access filters or vector schema.
 - `refactor-same-results`: moves or renames code with the same queries and
   results.
-- `diagnostics-only`: logging and metrics for index jobs.
+- `diagnostics-only`: logging and metrics for index jobs, with no post
+  content, credentials or query text in them.
 
 ## Focus hints
 

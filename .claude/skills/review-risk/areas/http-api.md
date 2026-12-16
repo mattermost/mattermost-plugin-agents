@@ -21,17 +21,17 @@ Reference: `AGENTS.md` ("Audit logging"), `docs/llm_bridge.md`,
 
 ## Medium
 
-- `route-contract-change`: adds a route, or changes a route's request or
-  response shape, status codes or error codes.
+- `route-contract-change`: changes an existing route's request or response
+  shape, status codes or error codes, or adds an external or bridge HTTP route.
 - `audit-coverage-change`: adds a state-changing route without an audit event,
-  or changes which events or parameters are recorded.
-- `request-lifecycle`: changes middleware, request cancellation, timeouts,
-  recovery or how errors and status codes are logged.
-- `mmapi-wrapper-change`: changes how `mmapi` wraps Mattermost API calls,
-  including error mapping and retries.
+  or removes an existing audit event or required object identifier.
+- `request-lifecycle`: changes auth, audit or recovery middleware, request
+  cancellation or timeouts, or makes an `mmapi` wrapper swallow errors.
 
 ## Low
 
+- `mmapi-wrapper-addition`: adds or refactors `mmapi` wrapper methods that
+  propagate errors and preserve caller session context.
 - `handler-refactor`: moves or renames handler code with the same routes,
   checks and responses.
 - `log-wording`: log text and levels with no content or credentials added.
@@ -39,5 +39,4 @@ Reference: `AGENTS.md` ("Audit logging"), `docs/llm_bridge.md`,
 ## Focus hints
 
 Anchor on the route registration or handler line. In `check`, name the caller
-that would break or the record field to inspect, and confirm the audit test
-asserts sentinel content is absent.
+that would break or the audit record field to inspect.

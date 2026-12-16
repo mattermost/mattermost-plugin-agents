@@ -24,10 +24,10 @@ Reference: `mcpserver/AGENTS.md` ("Adding a tool"), `docs/mcp_tools.md`,
 
 ## Medium
 
-- `new-or-changed-tool`: adds a tool or changes a tool's arguments, schema,
-  description or result format the model relies on.
-- `tool-error-shape`: changes what a tool returns on failure, including raw
-  response bodies or server errors passed back to the model.
+- `new-tool-or-write-schema`: adds a new tool, or changes a write tool's
+  arguments or target parameters.
+- `tool-error-leak`: returns raw upstream response bodies, internal server
+  errors or credentials to the model on tool failure.
 - `plugin-backend-change`: changes plugin-provided tool registration,
   plugin-hosted HTTP endpoints or the external MCP server transports.
 - `partial-update-semantics`: changes how omitted fields, concurrent edits or
@@ -35,13 +35,14 @@ Reference: `mcpserver/AGENTS.md` ("Adding a tool"), `docs/mcp_tools.md`,
 
 ## Low
 
-- `description-wording`: clearer descriptions or guidance text with the same
-  behavior and schema.
+- `tool-output-or-wording`: clearer tool descriptions, guidance text, error
+  wording or read-tool result formatting with the same classification,
+  permissions and write schema.
 - `refactor-same-behavior`: moves or renames code with the same tools,
   classification and results.
 
 ## Focus hints
 
 Anchor on the registration or resolver line. In `check`, say what a steered
-model could make the tool do, and whether `classification_test.go`,
-`scoped_support.go` and `vetted_tools.go` agree with the change.
+model could make the tool do, and whether `scoped_support.go` and
+`vetted_tools.go` agree with the change.
