@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -762,17 +763,33 @@ func collectToolsFromSnapshots(userID string, log pluginapi.LogService, snapshot
 			if title == "" && tool.Annotations != nil {
 				title = sanitizeDisplayTitle(tool.Annotations.Title)
 			}
-			tools = append(tools, llm.Tool{
-				Name:         runtimeToolName,
-				Description:  llm.SanitizeNonPrintableChars(tool.Description),
-				Title:        title,
-				Schema:       tool.InputSchema,
-				ReadOnlyHint: toolReadOnlyHint(tool),
-				Resolver:     resolver,
-				ServerOrigin: client.config.BaseURL,
-				ReadOnly:     client.config.BaseURL == EmbeddedClientKey && tool.Annotations != nil && tool.Annotations.ReadOnlyHint,
+			isEmbedded := client.config.BaseURL == EmbeddedClientKey
+			var validateArgs func(json.RawMessage) error
+			if isEmbedded && tool.InputSchema != nil {
+				if resolved, err := llm.CompileArgumentSchema(tool.InputSchema); err != nil {
+					log.Warn("Failed to compile embedded MCP tool input schema for validation",
+						"userID", userID,
+						"tool", toolName,
+						"error", err.Error())
+				} else if resolved != nil {
+					validateArgs = func(input json.RawMessage) error {
+						return llm.ValidateJSONArguments(input, resolved)
+					}
+				}
+			}
 
-				ScopedUnsupported: client.config.BaseURL == EmbeddedClientKey && tool.Meta[llm.ScopedUnsupportedMetaKey] == true,
+			tools = append(tools, llm.Tool{
+				Name:              runtimeToolName,
+				Description:       llm.SanitizeNonPrintableChars(tool.Description),
+				Title:             title,
+				Schema:            tool.InputSchema,
+				ReadOnlyHint:      toolReadOnlyHint(tool),
+				Resolver:          resolver,
+				ValidateArguments: validateArgs,
+				ServerOrigin:      client.config.BaseURL,
+				ReadOnly:          isEmbedded && tool.Annotations != nil && tool.Annotations.ReadOnlyHint,
+
+				ScopedUnsupported: isEmbedded && tool.Meta[llm.ScopedUnsupportedMetaKey] == true,
 			})
 		}
 	}

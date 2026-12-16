@@ -178,7 +178,30 @@ all: check-style test dist
 ## target is still runnable individually so you can drill into a single
 ## failure.
 .PHONY: check
-check: check-style test check-shards check-i18n check-locks check-go-mods
+check: check-style test check-shards check-i18n check-tool-id-schema check-locks check-go-mods
+
+## Regenerate webapp/src/components/embedded_tool_id_schema.generated.ts from
+## mcpserver/tools struct resolve tags.
+.PHONY: generate-tool-id-schema
+generate-tool-id-schema:
+	$(GO) run ./build/toolidschema
+
+## Verify webapp/src/components/embedded_tool_id_schema.generated.ts is in sync
+## with mcpserver/tools. Fails (and leaves the regenerated file in place) on drift.
+.PHONY: check-tool-id-schema
+check-tool-id-schema:
+	@set -e; \
+	PREV=$$(mktemp); \
+	trap "rm -f $$PREV" EXIT; \
+	cp webapp/src/components/embedded_tool_id_schema.generated.ts "$$PREV"; \
+	$(MAKE) --no-print-directory generate-tool-id-schema >/dev/null; \
+	if ! diff -q "$$PREV" webapp/src/components/embedded_tool_id_schema.generated.ts >/dev/null 2>&1; then \
+		echo "" >&2; \
+		echo "*** webapp/src/components/embedded_tool_id_schema.generated.ts is out of sync with mcpserver/tools." >&2; \
+		echo "*** It has been regenerated; review the diff and commit:" >&2; \
+		echo "    git diff -- webapp/src/components/embedded_tool_id_schema.generated.ts" >&2; \
+		exit 1; \
+	fi
 
 ## Validates that every spec under e2e/tests/ is assigned to a CI shard group.
 .PHONY: check-shards

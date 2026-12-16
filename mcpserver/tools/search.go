@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,10 +21,10 @@ import (
 // CombinedSearchArgs represents arguments for search_posts when both semantic and keyword search are available.
 type CombinedSearchArgs struct {
 	Query          string `json:"query" jsonschema:"The search query,minLength=1,maxLength=4000"`
-	TeamID         string `json:"team_id,omitempty" jsonschema:"Optional team ID to limit search scope,minLength=26,maxLength=26"`
-	ChannelID      string `json:"channel_id,omitempty" jsonschema:"Optional channel ID to limit search to a specific channel,minLength=26,maxLength=26"`
+	TeamID         string `json:"team_id,omitempty" resolve:"team" jsonschema:"Optional team ID to limit search scope,minLength=26,maxLength=26"`
+	ChannelID      string `json:"channel_id,omitempty" resolve:"channel" jsonschema:"Optional channel ID to limit search to a specific channel,minLength=26,maxLength=26"`
 	From           string `json:"from,omitempty" jsonschema:"Optional username — only posts from this user (keyword search only),maxLength=64"`
-	In             string `json:"in,omitempty" jsonschema:"Optional channel name or ID — only posts in this channel (keyword search only),maxLength=64"`
+	In             string `json:"in,omitempty" resolve:"channel_or_name" jsonschema:"Optional channel name or ID — only posts in this channel (keyword search only),maxLength=64"`
 	Before         string `json:"before,omitempty" jsonschema:"Optional date YYYY-MM-DD — only posts before this date (keyword search only)"`
 	After          string `json:"after,omitempty" jsonschema:"Optional date YYYY-MM-DD — only posts after this date (keyword search only)"`
 	SemanticLimit  int    `json:"semantic_limit,omitempty" jsonschema:"Max results from semantic search (default 10; max 50),minimum=1,maximum=50"`
@@ -35,10 +36,10 @@ type CombinedSearchArgs struct {
 // KeywordOnlySearchArgs represents arguments for search_posts when only keyword search is available.
 type KeywordOnlySearchArgs struct {
 	Query         string `json:"query" jsonschema:"The search query,minLength=1,maxLength=4000"`
-	TeamID        string `json:"team_id,omitempty" jsonschema:"Optional team ID to limit search scope,minLength=26,maxLength=26"`
-	ChannelID     string `json:"channel_id,omitempty" jsonschema:"Optional channel ID to limit search to a specific channel,minLength=26,maxLength=26"`
+	TeamID        string `json:"team_id,omitempty" resolve:"team" jsonschema:"Optional team ID to limit search scope,minLength=26,maxLength=26"`
+	ChannelID     string `json:"channel_id,omitempty" resolve:"channel" jsonschema:"Optional channel ID to limit search to a specific channel,minLength=26,maxLength=26"`
 	From          string `json:"from,omitempty" jsonschema:"Optional username — only posts from this user,maxLength=64"`
-	In            string `json:"in,omitempty" jsonschema:"Optional channel name or ID — only posts in this channel,maxLength=64"`
+	In            string `json:"in,omitempty" resolve:"channel_or_name" jsonschema:"Optional channel name or ID — only posts in this channel,maxLength=64"`
 	Before        string `json:"before,omitempty" jsonschema:"Optional date YYYY-MM-DD — only posts before this date"`
 	After         string `json:"after,omitempty" jsonschema:"Optional date YYYY-MM-DD — only posts after this date"`
 	KeywordLimit  int    `json:"keyword_limit,omitempty" jsonschema:"Max results from keyword search (default 10; max 100),minimum=1,maximum=100"`
@@ -61,6 +62,7 @@ func (p *MattermostToolProvider) getSearchTools() []MCPTool {
 	semanticEnabled := p.searchService != nil && p.searchService.Enabled()
 
 	var schema *jsonschema.Schema
+	var argsType reflect.Type
 	var description string
 
 	contextHint := "Results show individual matching posts — to see the full conversation around a result, use read_channel with the channel_id."
@@ -71,6 +73,7 @@ func (p *MattermostToolProvider) getSearchTools() []MCPTool {
 
 	if semanticEnabled {
 		schema = NewJSONSchemaForAccessMode[CombinedSearchArgs](string(p.accessMode))
+		argsType = reflect.TypeFor[CombinedSearchArgs]()
 		description = "Search for posts in Mattermost using both semantic (AI-powered) and keyword search. " +
 			"Semantic search finds posts by meaning and does not require exact term matches. " +
 			"Keyword search treats the query as a literal AND match — every whitespace-separated token must appear in the same post — so prefer short, focused queries (1-2 key terms) over long multi-word phrases. " +
@@ -84,6 +87,7 @@ func (p *MattermostToolProvider) getSearchTools() []MCPTool {
 			contextHint
 	} else {
 		schema = NewJSONSchemaForAccessMode[KeywordOnlySearchArgs](string(p.accessMode))
+		argsType = reflect.TypeFor[KeywordOnlySearchArgs]()
 		description = "Search for posts in Mattermost using keyword search. " +
 			"Treats the query as a literal AND match — every whitespace-separated token must appear in the same post — so prefer short, focused queries (1-2 key terms) over long multi-word phrases. " +
 			"Parameters: query (required), team_id (optional), channel_id (optional). " +
@@ -99,6 +103,7 @@ func (p *MattermostToolProvider) getSearchTools() []MCPTool {
 			Name:        "search_posts",
 			Description: description,
 			Schema:      schema,
+			ArgsType:    argsType,
 			Resolver:    typed("search_posts", p.toolCombinedSearch),
 			ReadOnly:    true,
 		},

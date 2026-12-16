@@ -13,26 +13,26 @@ import (
 
 // GetRoleArgs represents arguments for the get_role tool.
 type GetRoleArgs struct {
-	RoleID   string `json:"role_id,omitempty" jsonschema:"The role ID (provide role_id or role_name),maxLength=26"`
+	RoleID   string `json:"role_id,omitempty" resolve:"role" jsonschema:"The role ID (provide role_id or role_name),maxLength=26"`
 	RoleName string `json:"role_name,omitempty" jsonschema:"The role name (e.g. channel_admin); provide role_id or role_name"`
 }
 
 // GetChannelModerationsArgs represents arguments for the get_channel_moderations tool.
 type GetChannelModerationsArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 }
 
 // UpdateChannelMemberRolesArgs represents arguments for the update_channel_member_roles tool.
 type UpdateChannelMemberRolesArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
-	UserID    string `json:"user_id" jsonschema:"The member to promote/demote,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
+	UserID    string `json:"user_id" resolve:"user" jsonschema:"The member to promote/demote,minLength=26,maxLength=26"`
 	Admin     bool   `json:"admin" jsonschema:"true to make the member a channel admin, false for a regular member"`
 }
 
 // UpdateTeamMemberRolesArgs represents arguments for the update_team_member_roles tool.
 type UpdateTeamMemberRolesArgs struct {
-	TeamID string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
-	UserID string `json:"user_id" jsonschema:"The member to promote/demote,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
+	UserID string `json:"user_id" resolve:"user" jsonschema:"The member to promote/demote,minLength=26,maxLength=26"`
 	Admin  bool   `json:"admin" jsonschema:"true to make the member a team admin, false for a regular member"`
 }
 
@@ -45,7 +45,7 @@ type ChannelModerationRuleInput struct {
 
 // UpdateChannelModerationsArgs represents arguments for the update_channel_moderations tool.
 type UpdateChannelModerationsArgs struct {
-	ChannelID   string                       `json:"channel_id" jsonschema:"Channel ID,minLength=26,maxLength=26"`
+	ChannelID   string                       `json:"channel_id" resolve:"channel" jsonschema:"Channel ID,minLength=26,maxLength=26"`
 	Moderations []ChannelModerationRuleInput `json:"moderations" jsonschema:"Moderation rules to update"`
 }
 

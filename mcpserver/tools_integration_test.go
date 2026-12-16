@@ -315,9 +315,9 @@ func TestMCPToolsIntegration(t *testing.T) {
 
 			// Simple search test - just verify the API call works
 			args := map[string]any{
-				"query":   testMessage,
-				"team_id": testData.Team.Id,
-				"limit":   10,
+				"query":         testMessage,
+				"team_id":       testData.Team.Id,
+				"keyword_limit": 10,
 			}
 
 			result, err := executeToolWithMCP(t, suite, "search_posts", args)
@@ -338,8 +338,8 @@ func TestMCPToolsIntegration(t *testing.T) {
 
 		t.Run("NoResultsFound", func(t *testing.T) {
 			args := map[string]any{
-				"query": "nonexistent-search-term-xyz123",
-				"limit": 10,
+				"query":         "nonexistent-search-term-xyz123",
+				"keyword_limit": 10,
 			}
 
 			_, err := executeToolWithMCP(t, suite, "search_posts", args)

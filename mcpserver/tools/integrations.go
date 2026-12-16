@@ -13,7 +13,7 @@ import (
 
 // GetBotArgs represents arguments for the get_bot tool.
 type GetBotArgs struct {
-	BotUserID string `json:"bot_user_id" jsonschema:"The bot account's user ID,minLength=26,maxLength=26"`
+	BotUserID string `json:"bot_user_id" resolve:"user" jsonschema:"The bot account's user ID,minLength=26,maxLength=26"`
 }
 
 // ListBotsArgs represents arguments for the list_bots tool.
@@ -30,8 +30,8 @@ type ListIncomingWebhooksArgs struct {
 
 // ListOutgoingWebhooksArgs represents arguments for the list_outgoing_webhooks tool.
 type ListOutgoingWebhooksArgs struct {
-	TeamID    string `json:"team_id,omitempty" jsonschema:"Optional team ID to scope the webhooks,maxLength=26"`
-	ChannelID string `json:"channel_id,omitempty" jsonschema:"Optional channel ID to scope the webhooks,maxLength=26"`
+	TeamID    string `json:"team_id,omitempty" resolve:"team" jsonschema:"Optional team ID to scope the webhooks,maxLength=26"`
+	ChannelID string `json:"channel_id,omitempty" resolve:"channel" jsonschema:"Optional channel ID to scope the webhooks,maxLength=26"`
 	Page      int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage   int    `json:"per_page,omitempty" jsonschema:"Webhooks per page (default: 50, max: 200),minimum=1,maximum=200"`
 }

@@ -23,7 +23,7 @@ type FileContentService interface {
 
 // ReadFileArgs represents arguments for the read_file tool.
 type ReadFileArgs struct {
-	FileID string `json:"file_id" jsonschema:"The ID of the file to read; use the File ID shown in the attached-file metadata,minLength=26,maxLength=26"`
+	FileID string `json:"file_id" resolve:"file" jsonschema:"The ID of the file to read; use the File ID shown in the attached-file metadata,minLength=26,maxLength=26"`
 	Offset int    `json:"offset,omitempty" jsonschema:"Character offset to start reading from (default 0). Pass the next offset reported by a previous call to page through a large file."`
 	Limit  int    `json:"limit,omitempty" jsonschema:"Maximum number of characters to return (default 6000, capped at 20000)."`
 }
@@ -93,28 +93,28 @@ func formatFileContent(c files.Content) string {
 
 // GetFileInfoArgs represents arguments for the get_file_info tool.
 type GetFileInfoArgs struct {
-	FileID string `json:"file_id" jsonschema:"The file/attachment ID,minLength=26,maxLength=26"`
+	FileID string `json:"file_id" resolve:"file" jsonschema:"The file/attachment ID,minLength=26,maxLength=26"`
 }
 
 // GetPostFilesArgs represents arguments for the get_post_files tool.
 type GetPostFilesArgs struct {
-	PostID string `json:"post_id" jsonschema:"The post whose file attachments to list,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The post whose file attachments to list,minLength=26,maxLength=26"`
 }
 
 // GetFileLinkArgs represents arguments for the get_file_link tool.
 type GetFileLinkArgs struct {
-	FileID string `json:"file_id" jsonschema:"The file to get a public permalink for,minLength=26,maxLength=26"`
+	FileID string `json:"file_id" resolve:"file" jsonschema:"The file to get a public permalink for,minLength=26,maxLength=26"`
 }
 
 // SearchFilesArgs represents arguments for the search_files tool.
 type SearchFilesArgs struct {
 	Terms  string `json:"terms" jsonschema:"Search terms to match against file names/content,minLength=1,maxLength=4000"`
-	TeamID string `json:"team_id" jsonschema:"The team to search within,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team to search within,minLength=26,maxLength=26"`
 }
 
 // UploadFileArgs represents arguments for the upload_file tool.
 type UploadFileArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel to upload the file to,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel to upload the file to,minLength=26,maxLength=26"`
 	Path      string `json:"path" access:"local" jsonschema:"Local file path or URL to upload"`
 }
 

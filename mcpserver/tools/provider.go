@@ -59,6 +59,7 @@ func mcpTool[T any](p *MattermostToolProvider, name, description string, handler
 		Name:        name,
 		Description: description,
 		Schema:      NewJSONSchemaForAccessMode[T](string(p.accessMode)),
+		ArgsType:    reflect.TypeFor[T](),
 		Resolver:    typed(name, handler),
 	}
 }
@@ -75,6 +76,7 @@ type MCPTool struct {
 	Name        string
 	Description string
 	Schema      *jsonschema.Schema
+	ArgsType    reflect.Type
 	Resolver    MCPToolResolver
 
 	// ReadOnly is true when the tool only retrieves data. State-changing tools
@@ -299,9 +301,17 @@ func (p *MattermostToolProvider) registerDynamicTool(server *mcp.Server, mcpTool
 		tool.Meta = mcp.Meta{llm.ScopedUnsupportedMetaKey: true}
 	}
 
-	// Set the InputSchema from the MCPTool schema
+	// Set the InputSchema from the MCPTool schema and pre-compile it for
+	// strict per-call validation (exact property names, additionalProperties,
+	// required fields, types, and array bounds).
+	var resolvedSchema *jsonschema.Resolved
 	if mcpTool.Schema != nil {
 		tool.InputSchema = mcpTool.Schema
+		compiled, err := llm.CompileArgumentSchema(mcpTool.Schema)
+		if err != nil {
+			panic(fmt.Sprintf("failed to compile input schema for tool %s: %v", mcpTool.Name, err))
+		}
+		resolvedSchema = compiled
 		p.logger.Debug("Registered tool with schema", "tool", mcpTool.Name)
 	} else {
 		// The MCP SDK requires an input schema, so provide a basic empty object schema
@@ -341,17 +351,23 @@ func (p *MattermostToolProvider) registerDynamicTool(server *mcp.Server, mcpTool
 			}, nil
 		}
 
-		// Create argument getter that extracts arguments from the MCP request
+		// Create argument getter that strictly validates and decodes raw MCP arguments.
 		argsGetter := func(target any) error {
-			// Convert MCP arguments to the target struct
-			argumentsBytes, marshalErr := json.Marshal(req.Params.Arguments)
-			if marshalErr != nil {
-				return fmt.Errorf("failed to marshal arguments: %w", marshalErr)
+			argumentsBytes := req.Params.Arguments
+			if len(argumentsBytes) == 0 {
+				argumentsBytes = json.RawMessage("{}")
 			}
 
-			// Validate access restrictions before unmarshaling
+			// Validate access restrictions first so restricted fields return an
+			// explicit access-mode error rather than a generic schema error.
 			if validationErr := validateAccessRestrictions(argumentsBytes, target, string(mcpContext.AccessMode)); validationErr != nil {
 				return fmt.Errorf("access validation failed: %w", validationErr)
+			}
+
+			// Reject duplicate keys, case/Unicode-folded keys, unknown fields,
+			// and over-limit bulk arrays before Go's case-insensitive json.Unmarshal.
+			if validationErr := llm.ValidateJSONArguments(argumentsBytes, resolvedSchema); validationErr != nil {
+				return fmt.Errorf("invalid arguments: %w", validationErr)
 			}
 
 			return json.Unmarshal(argumentsBytes, target)
@@ -487,9 +503,12 @@ func NewJSONSchemaForAccessMode[T any](accessMode string) *jsonschema.Schema {
 		panic(fmt.Sprintf("failed to create JSON schema from struct: %v", err))
 	}
 
-	// Identify the properties the current access mode is not allowed to set.
-	excluded := excludedFieldsForAccessMode(reflect.TypeFor[T](), accessMode)
-	if len(excluded) == 0 {
+	// Identify excluded access-mode properties and bulk-ID slice properties
+	// that carry a resolve tag (which get MaxItems = MaxBulkIDs).
+	structType := reflect.TypeFor[T]()
+	excluded := excludedFieldsForAccessMode(structType, accessMode)
+	cappedSlices := resolvedSliceFields(structType)
+	if len(excluded) == 0 && len(cappedSlices) == 0 {
 		return baseSchema
 	}
 
@@ -499,11 +518,19 @@ func NewJSONSchemaForAccessMode[T any](accessMode string) *jsonschema.Schema {
 	filtered := *baseSchema
 	filtered.Properties = make(map[string]*jsonschema.Schema, len(baseSchema.Properties))
 	for name, prop := range baseSchema.Properties {
-		if !excluded[name] {
-			filtered.Properties[name] = prop
+		if excluded[name] {
+			continue
 		}
+		if cappedSlices[name] && prop != nil {
+			propCopy := *prop
+			maxBulk := MaxBulkIDs
+			propCopy.MaxItems = &maxBulk
+			filtered.Properties[name] = &propCopy
+			continue
+		}
+		filtered.Properties[name] = prop
 	}
-	if len(baseSchema.Required) > 0 {
+	if len(baseSchema.Required) > 0 && len(excluded) > 0 {
 		required := make([]string, 0, len(baseSchema.Required))
 		for _, name := range baseSchema.Required {
 			if !excluded[name] {
@@ -513,6 +540,40 @@ func NewJSONSchemaForAccessMode[T any](accessMode string) *jsonschema.Schema {
 		filtered.Required = required
 	}
 	return &filtered
+}
+
+// resolvedSliceFields returns the set of JSON property names on struct type t
+// that are slices (or pointers to slices) carrying a resolve tag.
+func resolvedSliceFields(t reflect.Type) map[string]bool {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil
+	}
+
+	var result map[string]bool
+	for field := range t.Fields() {
+		name := jsonFieldName(field)
+		if name == "" {
+			continue
+		}
+		resolveTag := field.Tag.Get("resolve")
+		if resolveTag == "" || resolveTag == "-" {
+			continue
+		}
+		ft := field.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Slice {
+			if result == nil {
+				result = make(map[string]bool)
+			}
+			result[name] = true
+		}
+	}
+	return result
 }
 
 // excludedFieldsForAccessMode returns the set of JSON field names on struct type
@@ -596,8 +657,16 @@ func validateAccessRestrictions(jsonData []byte, target any, currentAccessMode s
 			continue
 		}
 
-		// Check if this field is present in the incoming data
-		if _, fieldPresent := incomingData[name]; !fieldPresent {
+		// Match case- and Unicode-insensitively to mirror encoding/json so
+		// folded keys (e.g. "ATTACHMENTS") cannot bypass access restrictions.
+		fieldPresent := false
+		for key := range incomingData {
+			if strings.EqualFold(key, name) {
+				fieldPresent = true
+				break
+			}
+		}
+		if !fieldPresent {
 			continue // Field not provided, so no validation needed
 		}
 

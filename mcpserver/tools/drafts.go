@@ -15,20 +15,20 @@ import (
 
 // ListDraftsArgs represents arguments for the list_drafts tool.
 type ListDraftsArgs struct {
-	TeamID string `json:"team_id" jsonschema:"The team whose drafts to list (direct and group message drafts are included),minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team whose drafts to list (direct and group message drafts are included),minLength=26,maxLength=26"`
 }
 
 // CreateDraftArgs represents arguments for the create_draft tool.
 type CreateDraftArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The ID of the channel to leave the draft in,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The ID of the channel to leave the draft in,minLength=26,maxLength=26"`
 	Message   string `json:"message" jsonschema:"The draft message content,minLength=1"`
-	RootID    string `json:"root_id,omitempty" jsonschema:"Optional root post ID to draft a thread reply,maxLength=26"`
+	RootID    string `json:"root_id,omitempty" resolve:"post" jsonschema:"Optional root post ID to draft a thread reply,maxLength=26"`
 }
 
 // DeleteDraftArgs represents arguments for the delete_draft tool.
 type DeleteDraftArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The ID of the channel the draft belongs to,minLength=26,maxLength=26"`
-	RootID    string `json:"root_id,omitempty" jsonschema:"Root post ID when the draft is a thread reply,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The ID of the channel the draft belongs to,minLength=26,maxLength=26"`
+	RootID    string `json:"root_id,omitempty" resolve:"post" jsonschema:"Root post ID when the draft is a thread reply,maxLength=26"`
 }
 
 const (
