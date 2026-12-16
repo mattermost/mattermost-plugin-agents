@@ -20,10 +20,10 @@ areas:
     rubric: areas/access-control.md
     floor: medium
     paths:
-      - "accesscontrol/!(*_test).go"
-      - "scopedsession/!(*_test).go"
-      - "enterprise/!(*_test).go"
-      - "files/!(*_test).go"
+      - "accesscontrol/!(*_test|*_test_helper).go"
+      - "scopedsession/!(*_test|*_test_helper).go"
+      - "enterprise/!(*_test|*_test_helper).go"
+      - "files/!(*_test|*_test_helper).go"
       - "agents/acl.go"
       - "api/agent_acl.go"
       - "api/api_access_control.go"
@@ -35,7 +35,7 @@ areas:
       - "config/license_gates.go"
       - "config/settings_access.go"
       - "llmcontext/scoped_access.go"
-      - "mcpserver/auth/!(*_test).go"
+      - "mcpserver/auth/!(*_test|*_test_helper).go"
       - "mcpserver/tools/access_mode.go"
       - "mcpserver/tools/scoped_run.go"
       - "mcpserver/tools/scoped_support.go"
@@ -67,14 +67,14 @@ areas:
     rubric: areas/conversation-turns.md
     floor: low
     paths:
-      - "conversations/**/!(*_test).go"
-      - "conversation/**/!(*_test).go"
-      - "toolrunner/**/!(*_test).go"
-      - "streaming/**/!(*_test).go"
-      - "autoreply/**/!(*_test).go"
-      - "threads/**/!(*_test).go"
-      - "channels/**/!(*_test).go"
-      - "meetings/**/!(*_test).go"
+      - "conversations/**/!(*_test|*_test_helper).go"
+      - "conversation/**/!(*_test|*_test_helper).go"
+      - "toolrunner/**/!(*_test|*_test_helper).go"
+      - "streaming/**/!(*_test|*_test_helper).go"
+      - "autoreply/**/!(*_test|*_test_helper).go"
+      - "threads/**/!(*_test|*_test_helper).go"
+      - "channels/**/!(*_test|*_test_helper).go"
+      - "meetings/**/!(*_test|*_test_helper).go"
       - "server/stream_recovery.go"
       - "store/conversations.go"
       - "store/turns.go"
@@ -85,7 +85,7 @@ areas:
     rubric: areas/mcp-client.md
     floor: low
     paths:
-      - "mcp/**/!(*_test).go"
+      - "mcp/**/!(*_test|*_test_helper).go"
       - "config/mcp_config.go"
       - "config/mcp_duplicates.go"
       - "server/mcp_backends.go"
@@ -97,13 +97,13 @@ areas:
     rubric: areas/mattermost-tools.md
     floor: low
     paths:
-      - "mcpserver/!(*_test).go"
-      - "mcpserver/auth/!(*_test).go"
-      - "mcpserver/cmd/**/!(*_test).go"
-      - "mcpserver/logger/!(*_test).go"
-      - "mcpserver/tools/!(*_test).go"
-      - "mmtools/**/!(*_test).go"
-      - "external/pluginmcp/**/!(*_test).go"
+      - "mcpserver/!(*_test|*_test_helper).go"
+      - "mcpserver/auth/!(*_test|*_test_helper).go"
+      - "mcpserver/cmd/**/!(*_test|*_test_helper).go"
+      - "mcpserver/logger/!(*_test|*_test_helper).go"
+      - "mcpserver/tools/!(*_test|*_test_helper).go"
+      - "mmtools/**/!(*_test|*_test_helper).go"
+      - "external/pluginmcp/**/!(*_test|*_test_helper).go"
       - "server/embedded_mcp_server.go"
 
   - id: llm-providers
@@ -112,11 +112,11 @@ areas:
     rubric: areas/llm-providers.md
     floor: low
     paths:
-      - "bifrost/**/!(*_test).go"
-      - "llm/!(*_test).go"
-      - "websearch/**/!(*_test).go"
-      - "dictation/**/!(*_test).go"
-      - "subtitles/**/!(*_test).go"
+      - "bifrost/**/!(*_test|*_test_helper).go"
+      - "llm/!(*_test|*_test_helper).go"
+      - "websearch/**/!(*_test|*_test_helper).go"
+      - "dictation/**/!(*_test|*_test_helper).go"
+      - "subtitles/**/!(*_test|*_test_helper).go"
       - "bots/service_llm.go"
       - "bots/service_llm_registry.go"
       - "server/dictation.go"
@@ -127,12 +127,12 @@ areas:
     rubric: areas/prompts-and-context.md
     floor: low
     paths:
-      - "prompts/**/!(*_test).go"
+      - "prompts/**/!(*_test|*_test_helper).go"
       - "prompts/**/*.tmpl"
-      - "llmcontext/**/!(*_test).go"
-      - "format/**/!(*_test).go"
-      - "skills/**/!(*_test).go"
-      - "react/**/!(*_test).go"
+      - "llmcontext/**/!(*_test|*_test_helper).go"
+      - "format/**/!(*_test|*_test_helper).go"
+      - "skills/**/!(*_test|*_test_helper).go"
+      - "react/**/!(*_test|*_test_helper).go"
 
   - id: search-and-embeddings
     name: Semantic search, embeddings and indexing
@@ -140,11 +140,11 @@ areas:
     rubric: areas/search-and-embeddings.md
     floor: low
     paths:
-      - "search/**/!(*_test).go"
-      - "embeddings/!(*_test|mock_provider).go"
-      - "indexer/**/!(*_test).go"
-      - "chunking/**/!(*_test).go"
-      - "postgres/**/!(*_test).go"
+      - "search/**/!(*_test|*_test_helper).go"
+      - "embeddings/!(*_test|*_test_helper|mock_provider).go"
+      - "indexer/**/!(*_test|*_test_helper).go"
+      - "chunking/**/!(*_test|*_test_helper).go"
+      - "postgres/**/!(*_test|*_test_helper).go"
 
   - id: store-and-migrations
     name: Database store, schema and data migrations
@@ -152,11 +152,11 @@ areas:
     rubric: areas/store-and-migrations.md
     floor: low
     paths:
-      - "store/**/!(*_test).go"
+      - "store/**/!(*_test|*_test_helper).go"
       - "store/migrations/*.sql"
-      - "server/*migration!(*_test).go"
+      - "server/*migration!(*_test|*_test_helper).go"
       - "server/migrated_plugin_settings.go"
-      - "config/*migration!(*_test).go"
+      - "config/*migration!(*_test|*_test_helper).go"
 
   - id: config-and-secrets
     name: Configuration, credentials and admin settings
@@ -164,7 +164,7 @@ areas:
     rubric: areas/config-and-secrets.md
     floor: low
     paths:
-      - "config/**/!(*_test).go"
+      - "config/**/!(*_test|*_test_helper).go"
       - "plugin.json"
       - "server/configuration.go"
       - "webapp/src/components/system_console/**/!(*.test).{ts,tsx}"
@@ -176,11 +176,11 @@ areas:
     rubric: areas/http-api.md
     floor: low
     paths:
-      - "api/**/!(*_test).go"
+      - "api/**/!(*_test|*_test_helper).go"
       - "api/artifact_bridge.js"
       - "mmapi/!(*_test|*_test_helper).go"
-      - "public/**/!(*_test).go"
-      - "audit/**/!(*_test).go"
+      - "public/**/!(*_test|*_test_helper).go"
+      - "audit/**/!(*_test|*_test_helper).go"
 
   - id: plugin-lifecycle
     name: Plugin lifecycle, bots and observability
@@ -188,13 +188,13 @@ areas:
     rubric: areas/plugin-lifecycle.md
     floor: low
     paths:
-      - "server/**/!(*_test).go"
-      - "lifecycle/**/!(*_test).go"
-      - "bots/**/!(*_test).go"
-      - "agents/**/!(*_test).go"
-      - "telemetry/**/!(*_test).go"
-      - "metrics/**/!(*_test).go"
-      - "i18n/!(*_test).go"
+      - "server/**/!(*_test|*_test_helper).go"
+      - "lifecycle/**/!(*_test|*_test_helper).go"
+      - "bots/**/!(*_test|*_test_helper).go"
+      - "agents/**/!(*_test|*_test_helper).go"
+      - "telemetry/**/!(*_test|*_test_helper).go"
+      - "metrics/**/!(*_test|*_test_helper).go"
+      - "i18n/!(*_test|*_test_helper).go"
 
   - id: webapp
     name: Webapp
@@ -217,10 +217,10 @@ areas:
       - "build/fips.mk"
       - "build/setup.mk"
       - "build/govet/main.go"
-      - "build/govet/httpclienttimeout/!(*_test).go"
-      - "build/manifest/!(*_test).go"
-      - "build/pluginctl/!(*_test).go"
-      - "build/releasenotes/!(*_test).go"
+      - "build/govet/httpclienttimeout/!(*_test|*_test_helper).go"
+      - "build/manifest/!(*_test|*_test_helper).go"
+      - "build/pluginctl/!(*_test|*_test_helper).go"
+      - "build/releasenotes/!(*_test|*_test_helper).go"
       - "build/releasenotes/go.mod"
       - "build/releasenotes/go.sum"
       - "Makefile"

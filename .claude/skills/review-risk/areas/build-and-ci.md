@@ -29,8 +29,8 @@ Reference: `AGENTS.md` (Go version bumps, nested modules), `build/fips.mk`.
 
 ## Low
 
-- `patch-dependency-bump`: patch or minor dependency updates with lockfile
-  changes only.
+- `patch-dependency-bump`: patch or minor updates to existing dependencies
+  (`go.mod` and `go.sum`, or `package.json` and `package-lock.json`).
 - `ci-test-and-lint`: changes to CI test, e2e, eval, lint or caching jobs,
   Go or Node toolchain versions, lint configs, custom lint rules, or local
   build and dev scripts without changing release publishing, secrets or
