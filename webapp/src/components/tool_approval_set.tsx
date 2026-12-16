@@ -118,13 +118,36 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
 
     useEffect(() => {
         setToolDecisions({});
-        setResolvingToolIDs(new Set());
         setIsSubmitting(false);
         setError('');
         submitInFlightRef.current = false;
         toolDecisionsRef.current = {};
-        resolvingToolIDsRef.current = new Set();
         toolAnswersRef.current = {};
+
+        // Prune only IDs no longer in this batch: React runs child
+        // ToolCardShell effects before this parent effect, so clearing the
+        // whole set would wipe freshly registered in-flight lookups on mount.
+        const activeIDs = new Set(props.toolCalls.map((call) => call.id));
+        setResolvingToolIDs((prev) => {
+            let changed = false;
+            for (const id of prev) {
+                if (!activeIDs.has(id)) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) {
+                return prev;
+            }
+            const next = new Set<string>();
+            for (const id of prev) {
+                if (activeIDs.has(id)) {
+                    next.add(id);
+                }
+            }
+            resolvingToolIDsRef.current = next;
+            return next;
+        });
     }, [props.toolCalls, props.approvalStage]);
 
     const handleResolvingChange = useCallback((toolID: string, resolving: boolean) => {

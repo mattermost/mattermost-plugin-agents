@@ -6,6 +6,7 @@ import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {IntlProvider} from 'react-intl';
 
 import {
+    doToolCall,
     getAgents,
     getChannel,
     getChannelBookmarks,
@@ -25,11 +26,14 @@ import {
     getTeamsByIds,
 } from '@/client';
 
+import ToolApprovalSet from './tool_approval_set';
 import ToolCard from './tool_card';
 import {ToolCall, ToolCallStatus} from './tool_types';
 import {clearResolvedIdsForTest} from './use_resolved_ids';
 
 jest.mock('@/client', () => ({
+    doToolCall: jest.fn(() => Promise.resolve()),
+    doToolResult: jest.fn(() => Promise.resolve()),
     getAgents: jest.fn(),
     getChannel: jest.fn(),
     getChannelBookmarks: jest.fn(),
@@ -49,10 +53,15 @@ jest.mock('@/client', () => ({
     getTeamsByIds: jest.fn(),
 }));
 
+jest.mock('@/hooks/use_conversation', () => ({
+    invalidateConversation: jest.fn(),
+}));
+
 jest.mock('@/mm_webapp', () => ({
     Client4: {},
 }));
 
+const mockDoToolCall = doToolCall as jest.Mock;
 const mockGetAgents = getAgents as jest.Mock;
 const mockGetChannel = getChannel as jest.Mock;
 const mockGetChannelBookmarks = getChannelBookmarks as jest.Mock;
@@ -406,5 +415,82 @@ describe('schema-driven tool call ID resolution', () => {
 
         expect(await screen.findByText('Unresolved ID')).not.toBeNull();
         expect(screen.queryByText(/secret-ops/)).toBeNull();
+    });
+
+    test('ToolApprovalSet keeps Accept all locked on initial mount until every child card finishes resolving', async () => {
+        let resolveFirstChannel: (v: unknown) => void = jest.fn();
+        let rejectSecondChannel: (err: unknown) => void = jest.fn();
+        mockDoToolCall.mockResolvedValue(undefined); // eslint-disable-line no-undefined
+        mockGetChannel.mockImplementation((channelId: string) => {
+            if (channelId === id('c1')) {
+                return new Promise((resolve) => {
+                    resolveFirstChannel = resolve;
+                });
+            }
+            return new Promise((_, reject) => {
+                rejectSecondChannel = reject;
+            });
+        });
+
+        const calls: ToolCall[] = [
+            {
+                id: 'tc_a',
+                name: 'mattermost__archive_channel',
+                mcp_bare_name: 'archive_channel',
+                server_origin: 'embedded://mattermost',
+                description: '',
+                status: ToolCallStatus.Pending,
+                arguments: {channel_id: id('c1')},
+            },
+            {
+                id: 'tc_b',
+                name: 'mattermost__archive_channel',
+                mcp_bare_name: 'archive_channel',
+                server_origin: 'embedded://mattermost',
+                description: '',
+                status: ToolCallStatus.Pending,
+                arguments: {channel_id: id('c2')},
+            },
+        ];
+
+        render(
+            <IntlProvider locale='en'>
+                <ToolApprovalSet
+                    postID='post_1'
+                    conversationID='conv_1'
+                    toolCalls={calls}
+                    approvalStage='call'
+                    canApprove={true}
+                    canExpand={true}
+                />
+            </IntlProvider>,
+        );
+
+        const acceptAll = screen.getByRole('button', {name: 'Accept all'}) as HTMLButtonElement;
+        const rejectAll = screen.getByRole('button', {name: 'Reject all'}) as HTMLButtonElement;
+        const acceptButtons = screen.getAllByRole('button', {name: 'Accept'}) as HTMLButtonElement[];
+
+        // Both child cards reported resolving on mount; parent reset effect must
+        // preserve those registrations so Accept all stays disabled.
+        expect(acceptAll.disabled).toBe(true);
+        expect(rejectAll.disabled).toBe(false);
+        expect(acceptButtons.every((b) => b.disabled)).toBe(true);
+
+        // First card settles -> its Accept unlocks, Accept all stays locked for the second card.
+        resolveFirstChannel({id: id('c1'), name: 'ops', display_name: 'Ops', team_id: '', type: 'P'});
+        expect(await screen.findByText('~ops')).not.toBeNull();
+        await waitFor(() => expect(acceptButtons[0].disabled).toBe(false));
+        expect(acceptButtons[1].disabled).toBe(true);
+        expect(acceptAll.disabled).toBe(true);
+
+        // Second card fails -> Unresolved ID badge appears and Accept all unlocks.
+        rejectSecondChannel(new Error('403'));
+        expect(await screen.findByText('Unresolved ID')).not.toBeNull();
+        await waitFor(() => expect(acceptAll.disabled).toBe(false));
+
+        fireEvent.click(acceptAll);
+        await waitFor(() => {
+            expect(mockDoToolCall).toHaveBeenCalledWith('post_1', ['tc_a', 'tc_b'], {});
+        });
     });
 });
