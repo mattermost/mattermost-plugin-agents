@@ -255,10 +255,11 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
 
     const onResolvingChangeRef = useRef(onResolvingChange);
     onResolvingChangeRef.current = onResolvingChange;
+    const hasResolvingCallback = Boolean(onResolvingChange);
 
     useEffect(() => {
         onResolvingChangeRef.current?.(isResolving);
-    }, [isResolving]);
+    }, [isResolving, hasResolvingCallback]);
 
     useEffect(() => () => {
         onResolvingChangeRef.current?.(false);

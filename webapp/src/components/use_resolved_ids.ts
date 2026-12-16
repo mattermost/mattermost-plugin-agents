@@ -265,8 +265,11 @@ export function useResolvedIds(
 
     // Track cacheKeys that settled during this hook's lifetime (resolved or
     // failed) so unresolved IDs transition cleanly from loading -> unresolved
-    // without caching failures globally across future cards.
+    // without caching failures globally across future cards. A separate version
+    // counter forces a re-render when a retried lookup populates resolvedHints
+    // for a key already present in settledKeys.
     const [settledKeys, setSettledKeys] = useState<Set<string>>(() => new Set());
+    const [, setVersion] = useState(0);
     const refsKey = refs.map((r) => r.cacheKey).sort().join(',');
 
     useEffect(() => {
@@ -295,6 +298,7 @@ export function useResolvedIds(
                 }
                 return next;
             });
+            setVersion((v) => v + 1);
         });
         return () => {
             mounted = false;

@@ -151,20 +151,18 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
     }, [props.toolCalls, props.approvalStage]);
 
     const handleResolvingChange = useCallback((toolID: string, resolving: boolean) => {
-        setResolvingToolIDs((prev) => {
-            const has = prev.has(toolID);
-            if (has === resolving) {
-                return prev;
-            }
-            const next = new Set(prev);
-            if (resolving) {
-                next.add(toolID);
-            } else {
-                next.delete(toolID);
-            }
-            resolvingToolIDsRef.current = next;
-            return next;
-        });
+        const current = resolvingToolIDsRef.current;
+        if (current.has(toolID) === resolving) {
+            return;
+        }
+        const next = new Set(current);
+        if (resolving) {
+            next.add(toolID);
+        } else {
+            next.delete(toolID);
+        }
+        resolvingToolIDsRef.current = next;
+        setResolvingToolIDs(next);
     }, []);
 
     const submitDecisions = useCallback(async (approvedToolIDs: string[]) => {

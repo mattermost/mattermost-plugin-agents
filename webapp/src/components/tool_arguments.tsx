@@ -274,7 +274,9 @@ export const ResolvedIdBadge: React.FC<{entry: ResolvedIdEntry}> = ({entry}) => 
     }
     return (
         <>
-            <VerifiedIdHandle data-testid='tool-id-handle'>{entry.hint.handle}</VerifiedIdHandle>
+            {entry.hint.handle && (
+                <VerifiedIdHandle data-testid='tool-id-handle'>{entry.hint.handle}</VerifiedIdHandle>
+            )}
             {entry.hint.detail && (
                 <IdHintDetail data-testid='tool-id-detail'>{entry.hint.detail}</IdHintDetail>
             )}

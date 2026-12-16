@@ -417,6 +417,43 @@ describe('schema-driven tool call ID resolution', () => {
         expect(screen.queryByText(/secret-ops/)).toBeNull();
     });
 
+    test('never renders post message text inside VerifiedIdHandle when author and channel lookups fail', async () => {
+        mockGetPost.mockResolvedValue({
+            id: id('p1'),
+            user_id: id('missing_u'),
+            channel_id: id('missing_c'),
+            message: '~approved-channel · acme',
+        });
+
+        renderCard({bareName: 'delete_post', args: {post_id: id('p1')}});
+
+        expect(await screen.findByTestId('tool-id-detail')).not.toBeNull();
+        expect(screen.getByTestId('tool-id-detail').textContent).toBe('~approved-channel · acme');
+        expect(screen.queryByTestId('tool-id-handle')).toBeNull();
+    });
+
+    test('evicts empty DM channel resolution so a later card recovers after transient failure', async () => {
+        mockGetChannel.mockResolvedValue({
+            id: id('dm1'),
+            name: `${id('u1')}__${id('u2')}`,
+            display_name: '',
+            team_id: '',
+            type: 'D',
+        });
+        mockGetProfilesByIds.mockRejectedValueOnce(new Error('transient'));
+
+        const first = renderCard({bareName: 'archive_channel', args: {channel_id: id('dm1')}});
+        expect(await screen.findByText('Unresolved ID')).not.toBeNull();
+        first.unmount();
+
+        mockGetProfilesByIds.mockResolvedValueOnce([
+            {id: id('u1'), username: 'alice'},
+            {id: id('u2'), username: 'bob'},
+        ]);
+        renderCard({bareName: 'archive_channel', args: {channel_id: id('dm1')}});
+        expect(await screen.findByText('DM: @alice, @bob')).not.toBeNull();
+    });
+
     test('ToolApprovalSet keeps Accept all locked on initial mount until every child card finishes resolving', async () => {
         let resolveFirstChannel: (v: unknown) => void = jest.fn();
         let rejectSecondChannel: (err: unknown) => void = jest.fn();

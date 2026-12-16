@@ -102,7 +102,7 @@ const CreatePostPreviewCard: React.FC<RichCardProps> = (props) => {
 
     const channelEntry = parsed.channelId ? (resolved.lookup('channel_id', parsed.channelId) ?? unresolvedEntry) : null;
     const rootEntry = parsed.rootId ? (resolved.lookup('root_id', parsed.rootId) ?? unresolvedEntry) : null;
-    const canonicalChannelHandle = channelEntry?.status === 'resolved' ? channelEntry.hint.handle : null;
+    const canonicalChannelHandle = channelEntry?.status === 'resolved' ? (channelEntry.hint.handle ?? null) : null;
 
     // PostMessagePreview prepends "~" before channel_display_name, so strip
     // our leading "~" to avoid rendering "~~channel · team".

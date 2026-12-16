@@ -43,8 +43,8 @@ export interface ResolvedIdHint {
 
     // Canonical, restricted identifier (e.g. "@alice", "~ops · acme",
     // "DM: @alice, @bob", "@security-team"). Rendered in its own verified node,
-    // never concatenated with user-editable display names.
-    handle: string;
+    // never populated with free-form message text or user-editable display names.
+    handle?: string;
 
     // Optional secondary detail rendered in a separate DOM node from handle
     // (e.g. post snippet or channel context for a file/bookmark).
@@ -113,7 +113,13 @@ function fetchTeamName(teamId: string): Promise<string> {
     }
     let lookup = teamNameLookups.get(teamId);
     if (!lookup) {
-        lookup = getTeamsByIds([teamId]).then(([team]) => (team?.id === teamId && team.name ? escapeUnsafe(team.name) : '')).catch(() => {
+        lookup = getTeamsByIds([teamId]).then(([team]) => {
+            const name = team?.id === teamId && team.name ? escapeUnsafe(team.name) : '';
+            if (!name) {
+                teamNameLookups.delete(teamId);
+            }
+            return name;
+        }).catch(() => {
             teamNameLookups.delete(teamId);
             return '';
         });
@@ -181,7 +187,12 @@ export function fetchChannelHandle(channelId: string): Promise<string> {
             const team = channel.team_id && isValidId(channel.team_id) ? await fetchTeamName(channel.team_id) : '';
             const teamPart = team || (channel.team_id && isValidId(channel.team_id) ? channel.team_id : '');
             return [escapeUnsafe(`~${channel.name}`), teamPart].filter(Boolean).join(' · ');
-        })().catch(() => {
+        })().then((handle) => {
+            if (!handle) {
+                channelHandleLookups.delete(channelId);
+            }
+            return handle;
+        }).catch(() => {
             channelHandleLookups.delete(channelId);
             return '';
         });
@@ -209,7 +220,7 @@ async function fetchPostHint(postId: string): Promise<ResolvedIdHint | null> {
         return null;
     }
     if (handleParts.length === 0) {
-        return {handle: snippet};
+        return {detail: snippet};
     }
     return snippet ? {handle: handleParts.join(' · '), detail: snippet} : {handle: handleParts.join(' · ')};
 }
@@ -311,11 +322,13 @@ async function fetchScheduledPostHint(scheduledPostId: string, channelId?: strin
 
     const chHandle = isValidId(match.channel_id) ? await fetchChannelHandle(match.channel_id) : '';
     const snippet = match.message ? clip(match.message) : '';
-    const handle = chHandle || snippet;
-    if (!handle) {
+    if (!chHandle && !snippet) {
         return null;
     }
-    return chHandle && snippet ? {handle, detail: snippet} : {handle};
+    if (!chHandle) {
+        return {detail: snippet};
+    }
+    return snippet ? {handle: chHandle, detail: snippet} : {handle: chHandle};
 }
 
 function getCachedCPAFields() {
