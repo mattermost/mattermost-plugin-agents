@@ -67,11 +67,12 @@ func hopServiceID(i int) string {
 // hops, each served by a captureServer, and returns the client and the body
 // each hop received, nil for a hop that was not tried. The service IDs, URLs,
 // keys, and the bot's identity and service are filled in here.
-func captureFailover(t *testing.T, hops []captureHop, bot llm.BotConfig, request llm.CompletionRequest) (*LLM, []map[string]any) {
+func captureFailover(t *testing.T, hops []captureHop, bot llm.BotConfig, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*LLM, []map[string]any) {
 	t.Helper()
 	llmInstance, captures := newCaptureChain(t, hops, bot)
 
-	_, err := llmInstance.ChatCompletionNoStream(context.Background(), request, llm.WithToolsDisabled())
+	allOpts := append([]llm.LanguageModelOption{llm.WithToolsDisabled()}, opts...)
+	_, err := llmInstance.ChatCompletionNoStream(context.Background(), request, allOpts...)
 	require.NoError(t, err)
 
 	return llmInstance, loadCaptures(captures)
@@ -110,11 +111,11 @@ func loadCaptures(captures []atomic.Value) []map[string]any {
 // captureTwoHopFailover drives a primary -> fallback -> localHop chain whose
 // first two hops reject the request, and returns the bodies the primary and
 // fallback received.
-func captureTwoHopFailover(t *testing.T, primarySvc, fallbackSvc llm.ServiceConfig, bot llm.BotConfig) (primaryBody, fallbackBody map[string]any) {
+func captureTwoHopFailover(t *testing.T, primarySvc, fallbackSvc llm.ServiceConfig, bot llm.BotConfig, opts ...llm.LanguageModelOption) (primaryBody, fallbackBody map[string]any) {
 	t.Helper()
 	_, bodies := captureFailover(t, []captureHop{{svc: primarySvc}, {svc: fallbackSvc}, localHop}, bot, llm.CompletionRequest{
 		Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}},
-	})
+	}, opts...)
 	require.NotNil(t, bodies[0], "primary hop must have been called")
 	require.NotNil(t, bodies[1], "fallback hop must have been called")
 	require.NotNil(t, bodies[2], "the request must fail over through both hops")
@@ -271,11 +272,11 @@ func maxTokensOnWire(body map[string]any) (float64, bool) {
 }
 
 // TestMaxOutputTokensAreClampedPerFallbackHop drives real failovers through
-// Bifrost and checks the max output tokens each hop receives. Bifrost reuses
-// the primary's max tokens for fallbacks and never clamps them to the model,
-// so a value valid for the primary is rejected by a fallback model with a
-// lower output limit. Bifrost v1.7.15 knows output limits only for Claude
-// models; other models keep the requested value.
+// Bifrost and checks the max output tokens each hop receives. Each fallback
+// hop starts from its own service's output token limit rather than inheriting
+// the primary service's limit, so a high primary limit (such as Claude's
+// 128000) never leaks to a fallback with outputTokenLimit=0. An explicit
+// per-request caller cap (WithMaxGeneratedTokens) still caps every hop.
 func TestMaxOutputTokensAreClampedPerFallbackHop(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -286,54 +287,57 @@ func TestMaxOutputTokensAreClampedPerFallbackHop(t *testing.T) {
 		fallbackModel    string
 		// fallbackOutputTokenLimit is the fallback service's configured limit.
 		fallbackOutputTokenLimit int
-		reasoningEnabled         bool
-		effort                   string
-		nativeWebSearch          bool
-		wantPrimary              float64
-		wantFallback             float64
+		// callerMaxTokens sets llm.WithMaxGeneratedTokens when positive.
+		callerMaxTokens  int
+		reasoningEnabled bool
+		effort           string
+		nativeWebSearch  bool
+		wantPrimary      float64
+		// wantFallback <= 0 asserts that the fallback omits max output tokens.
+		wantFallback float64
 		// wantFallbackBudget is the fallback's thinking budget; 0 means unchecked.
 		wantFallbackBudget float64
 	}{
 		{
-			name:        "chat path clamps a fallback with a lower limit than the primary",
+			name:        "chat path uses Anthropic fallback's model ceiling when its limit is 0",
 			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-4-6", outputTokenLimit: 128000,
 			fallbackType: llm.ServiceTypeAnthropic, fallbackModel: "claude-3-5-haiku-20241022",
 			wantPrimary: 128000, wantFallback: 8192,
 		},
 		{
-			name:        "Responses path clamps a fallback with a lower limit than the primary",
+			name:        "Responses path uses Anthropic fallback's model ceiling when its limit is 0",
 			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-4-6", outputTokenLimit: 128000,
 			fallbackType: llm.ServiceTypeAnthropic, fallbackModel: "claude-3-5-haiku-20241022",
 			nativeWebSearch: true,
 			wantPrimary:     128000, wantFallback: 8192,
 		},
 		{
-			name:        "OpenAI Responses primary clamps an Anthropic fallback",
+			name:        "OpenAI Responses primary does not push its limit onto an Anthropic fallback",
 			primaryType: llm.ServiceTypeOpenAI, primaryModel: "gpt-4o", outputTokenLimit: 64000,
 			fallbackType: llm.ServiceTypeAnthropic, fallbackModel: "claude-3-7-sonnet-20250219",
 			wantPrimary: 64000, wantFallback: 8192,
 		},
 		{
-			name:        "fallback with a higher limit is not capped to the primary's",
+			name:        "Anthropic fallback with a higher ceiling is not capped by the primary service's limit",
 			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-3-5-haiku-20241022", outputTokenLimit: 64000,
 			fallbackType: llm.ServiceTypeAnthropic, fallbackModel: "claude-sonnet-4-6",
-			wantPrimary: 8192, wantFallback: 64000,
+			wantPrimary: 8192, wantFallback: 128000,
 		},
 		{
-			name:        "thinking budget fits under the clamped fallback max_tokens",
+			name:        "thinking budget fits under the Anthropic fallback's model ceiling",
 			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-4-6", outputTokenLimit: 128000,
 			fallbackType: llm.ServiceTypeAnthropic, fallbackModel: "claude-3-7-sonnet-20250219",
 			reasoningEnabled: true, effort: "max",
 			wantPrimary: 128000, wantFallback: 8192, wantFallbackBudget: 4096,
 		},
 		{
-			name:        "fallback model without a known limit keeps the requested value",
-			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-3-5-haiku-20241022", outputTokenLimit: 64000,
+			name:        "OpenAI fallback with outputTokenLimit=0 omits max tokens instead of inheriting primary's limit",
+			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-5-5", outputTokenLimit: 128000,
 			fallbackType: llm.ServiceTypeOpenAI, fallbackModel: "gpt-4o",
-			wantPrimary: 8192, wantFallback: 64000,
+			wantPrimary: 128000, wantFallback: 0,
 		},
 		{
-			name:        "fallback service's own limit clamps a model without a known limit",
+			name:        "fallback service's own limit applies when configured",
 			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-4-6", outputTokenLimit: 64000,
 			fallbackType: llm.ServiceTypeOpenAI, fallbackModel: "gpt-4o", fallbackOutputTokenLimit: 2048,
 			wantPrimary: 64000, wantFallback: 2048,
@@ -346,10 +350,24 @@ func TestMaxOutputTokensAreClampedPerFallbackHop(t *testing.T) {
 			wantPrimary:     128000, wantFallback: 4096,
 		},
 		{
-			name:        "fallback service's own limit does not raise the requested value",
+			name:        "fallback service's own limit is not capped by a lower primary service limit",
 			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-4-6", outputTokenLimit: 16000,
 			fallbackType: llm.ServiceTypeOpenAI, fallbackModel: "gpt-4o", fallbackOutputTokenLimit: 32000,
-			wantPrimary: 16000, wantFallback: 16000,
+			wantPrimary: 16000, wantFallback: 32000,
+		},
+		{
+			name:        "explicit caller WithMaxGeneratedTokens caps fallback even when fallback limit is higher",
+			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-4-6", outputTokenLimit: 128000,
+			fallbackType: llm.ServiceTypeOpenAI, fallbackModel: "gpt-4o", fallbackOutputTokenLimit: 32000,
+			callerMaxTokens: 1000,
+			wantPrimary:     1000, wantFallback: 1000,
+		},
+		{
+			name:        "explicit caller WithMaxGeneratedTokens is still clamped by a lower fallback service limit",
+			primaryType: llm.ServiceTypeAnthropic, primaryModel: "claude-opus-4-6", outputTokenLimit: 128000,
+			fallbackType: llm.ServiceTypeOpenAI, fallbackModel: "gpt-4o", fallbackOutputTokenLimit: 500,
+			callerMaxTokens: 1000,
+			wantPrimary:     1000, wantFallback: 500,
 		},
 	}
 
@@ -359,18 +377,28 @@ func TestMaxOutputTokensAreClampedPerFallbackHop(t *testing.T) {
 			if tt.nativeWebSearch {
 				bot.EnabledNativeTools = []string{"web_search"}
 			}
+			var opts []llm.LanguageModelOption
+			if tt.callerMaxTokens > 0 {
+				opts = append(opts, llm.WithMaxGeneratedTokens(tt.callerMaxTokens))
+			}
 			primaryBody, fallbackBody := captureTwoHopFailover(t,
 				llm.ServiceConfig{Type: tt.primaryType, DefaultModel: tt.primaryModel, OutputTokenLimit: tt.outputTokenLimit},
 				llm.ServiceConfig{Type: tt.fallbackType, DefaultModel: tt.fallbackModel, OutputTokenLimit: tt.fallbackOutputTokenLimit},
 				bot,
+				opts...,
 			)
 
 			primaryMax, ok := maxTokensOnWire(primaryBody)
 			require.True(t, ok, "primary must send max output tokens")
 			assert.InDelta(t, tt.wantPrimary, primaryMax, 0, "primary max output tokens")
+
 			fallbackMax, ok := maxTokensOnWire(fallbackBody)
-			require.True(t, ok, "fallback must send max output tokens")
-			assert.InDelta(t, tt.wantFallback, fallbackMax, 0, "fallback max output tokens")
+			if tt.wantFallback <= 0 {
+				assert.False(t, ok, "fallback must omit max output tokens when its own limit is 0, got %v", fallbackMax)
+			} else {
+				require.True(t, ok, "fallback must send max output tokens")
+				assert.InDelta(t, tt.wantFallback, fallbackMax, 0, "fallback max output tokens")
+			}
 
 			if tt.wantFallbackBudget > 0 {
 				thinking, _ := anthropicThinkingOnWire(fallbackBody)

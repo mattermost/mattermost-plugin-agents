@@ -13,7 +13,7 @@ import (
 )
 
 // streamChat handles the streaming chat completion.
-func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
+func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg, fallbackCfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
 	span := telemetry.SpanFromContext(ctx)
 	span.SetAttributes(
 		telemetry.LLMPath.String("chat"),
@@ -22,7 +22,7 @@ func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg
 	bifrostCtx, cancel := schemas.NewBifrostContextWithTimeout(ctx, b.streamingTimeout*10)
 	defer cancel()
 	request = bufferFiles(request)
-	b.withHopRequest(bifrostCtx, request, cfg)
+	b.withHopRequest(bifrostCtx, request, fallbackCfg)
 	trackAttemptErrors(bifrostCtx)
 
 	// Convert to Bifrost request

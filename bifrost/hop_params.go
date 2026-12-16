@@ -64,6 +64,9 @@ func (p hopRequestPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.B
 
 func (p hopRequestPlugin) PostLLMHook(ctx *schemas.BifrostContext, resp *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError, error) {
 	if bifrostErr != nil {
+		if index, ok := ctx.Value(schemas.BifrostContextKeyFallbackIndex).(int); ok && index > 0 {
+			recordAttemptError(ctx, bifrostErr)
+		}
 		logProviderToolRejection(ctx, bifrostErr, p.logError, p.fallback)
 	}
 	return resp, bifrostErr, nil
@@ -150,10 +153,11 @@ func (b *LLM) serviceTierFor(name schemas.ModelProvider, cfg llm.LanguageModelCo
 }
 
 // configForHop returns cfg for model on the provider registered as name, with
-// the requested MaxGeneratedTokens clamped to the model's output limit and,
-// for a fallback, to its service's configured limit. Clamping from the requested value keeps a
-// fallback with a higher limit than the primary from being capped by the
-// primary's.
+// the requested MaxGeneratedTokens capped by the hop's service limit (when
+// set) and clamped to the model's known output limit. Fallback hops receive
+// only an explicit per-request caller cap in cfg.MaxGeneratedTokens (0 when
+// none was requested), so a fallback with outputTokenLimit=0 omits max tokens
+// rather than inheriting the primary service's limit.
 func (b *LLM) configForHop(cfg llm.LanguageModelConfig, name schemas.ModelProvider, model string) llm.LanguageModelConfig {
 	cfg.Model = model
 	if entry := b.registration(name); entry != nil && entry.outputTokenLimit > 0 {

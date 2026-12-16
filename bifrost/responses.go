@@ -391,7 +391,7 @@ func (b *LLM) responsesRequestForHop(request llm.CompletionRequest, cfg llm.Lang
 }
 
 // streamResponses handles the streaming Responses API completion.
-func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest, cfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
+func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest, cfg, fallbackCfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
 	span := telemetry.SpanFromContext(ctx)
 	span.SetAttributes(
 		telemetry.LLMPath.String("responses"),
@@ -401,7 +401,7 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 	defer cancel()
 	b.applyCompletionBetaHeaders(bifrostCtx)
 	request = bufferFiles(request)
-	b.withHopRequest(bifrostCtx, request, cfg)
+	b.withHopRequest(bifrostCtx, request, fallbackCfg)
 	trackAttemptErrors(bifrostCtx)
 
 	// Convert to Bifrost Responses API request

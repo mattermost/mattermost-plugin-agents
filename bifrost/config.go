@@ -170,6 +170,40 @@ func WithErrorLogger(log func(msg string, keyValuePairs ...any)) ServiceClientOp
 	}
 }
 
+// shouldServiceChainUseResponsesAPI reports whether a service and its fallback
+// chain should route through Bifrost's Responses API path.
+//
+// Services that already use Responses (OpenAI, North, and OpenAI-compatible or
+// Azure with UseResponsesAPI on) always use it. When a non-OpenAI/non-Azure
+// primary (Anthropic, Gemini, Vertex, Bedrock, Cohere, Mistral) — where
+// Bifrost translates Responses onto the provider's native API anyway — has a
+// Responses-API fallback (such as direct OpenAI), using Responses lets that
+// fallback hit /v1/responses instead of /v1/chat/completions (which enforces
+// the legacy 128-tool cap and rejects Responses-only models). Chat-only
+// OpenAI-compatible fallbacks still downgrade via their ChatOnly slot.
+//
+// An explicit UseResponsesAPI=false on an OpenAI-compatible or Azure primary,
+// or on an Azure fallback (which cannot use a ChatOnly custom-provider slot),
+// keeps the chain on Chat Completions so operator chat-only choices hold.
+func shouldServiceChainUseResponsesAPI(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig) bool {
+	if llm.ServiceUsesResponsesAPI(primary) {
+		return true
+	}
+	if primary.Type == llm.ServiceTypeOpenAICompatible || primary.Type == llm.ServiceTypeAzure {
+		return false
+	}
+	wantsResponses := false
+	for _, fb := range fallbacks {
+		if fb.Type == llm.ServiceTypeAzure && !llm.ServiceUsesResponsesAPI(fb) {
+			return false
+		}
+		if llm.ServiceUsesResponsesAPI(fb) {
+			wantsResponses = true
+		}
+	}
+	return wantsResponses
+}
+
 // NewServiceClient builds the Bifrost client for a service and its fallback
 // chain.
 func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.ServiceConfig, opts ...ServiceClientOption) (*ServiceClient, error) {
@@ -187,7 +221,7 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 		ProviderSettings: settings,
 		InputTokenLimit:  serviceConfig.InputTokenLimit,
 		OutputTokenLimit: serviceConfig.OutputTokenLimit,
-		UseResponsesAPI:  llm.ServiceUsesResponsesAPI(serviceConfig),
+		UseResponsesAPI:  shouldServiceChainUseResponsesAPI(serviceConfig, fallbackServices),
 	}
 	for _, opt := range opts {
 		if opt != nil {

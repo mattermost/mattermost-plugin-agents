@@ -163,9 +163,14 @@ func TestMessageShapingIsBuiltPerFallbackHop(t *testing.T) {
 			wantReached: 3, nativeTools: webSearch,
 		},
 		{
-			name:        "Anthropic chat primary with an OpenAI fallback",
-			hops:        []captureHop{anthropicHop, openAI, local},
+			name:        "Anthropic chat primary with a chat-only OpenAI-compatible fallback",
+			hops:        []captureHop{anthropicHop, openAICompatible, local},
 			wantReached: 3, chatPath: true,
+		},
+		{
+			name:        "Anthropic primary with an OpenAI fallback routes through Responses",
+			hops:        []captureHop{anthropicHop, openAI, local},
+			wantReached: 3,
 		},
 		{
 			name:        "Anthropic Responses primary with an OpenAI fallback",
