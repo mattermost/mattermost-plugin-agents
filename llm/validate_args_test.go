@@ -120,6 +120,69 @@ func TestCompileArgumentSchemaFromMap(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resolved)
 
-	require.NoError(t, ValidateJSONArguments(json.RawMessage(`{"post_id":"abc"}`), resolved))
-	require.Error(t, ValidateJSONArguments(json.RawMessage("{\"post_id\":\"abc\",\"po\u017ft_id\":\"evil\"}"), resolved))
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr bool
+	}{
+		{name: "valid exact key", raw: `{"post_id":"abc"}`},
+		{name: "rejects unicode folded key shadowing post_id", raw: "{\"post_id\":\"abc\",\"po\u017ft_id\":\"evil\"}", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ValidateJSONArguments(json.RawMessage(tt.raw), resolved)
+			if tt.wantErr {
+				require.Error(t, got)
+				return
+			}
+			require.NoError(t, got)
+		})
+	}
+}
+
+func TestWithBoundParamsWrapsValidateArguments(t *testing.T) {
+	type readChannelArgs struct {
+		ChannelID string `json:"channel_id"`
+		Limit     int    `json:"limit,omitempty"`
+	}
+	schema, err := jsonschema.For[readChannelArgs](nil)
+	require.NoError(t, err)
+	resolved, err := CompileArgumentSchema(schema)
+	require.NoError(t, err)
+
+	base := Tool{
+		Name:   "read_channel",
+		Schema: schema,
+		ValidateArguments: func(raw json.RawMessage) error {
+			return ValidateJSONArguments(raw, resolved)
+		},
+	}
+	bound := base.WithBoundParams(map[string]any{"channel_id": "chan1234567890123456789012"})
+	require.NotNil(t, bound.ValidateArguments)
+
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{name: "empty args satisfy bound channel_id", raw: ``},
+		{name: "object omitting bound channel_id succeeds", raw: `{"limit":25}`},
+		{name: "object repeating bound channel_id succeeds", raw: `{"channel_id":"other","limit":10}`},
+		{name: "rejects folded bound key Channel_Id", raw: `{"Channel_Id":"evil","limit":10}`, wantErr: "unexpected additional properties"},
+		{name: "rejects folded optional key Limit", raw: `{"Limit":10}`, wantErr: "unexpected additional properties"},
+		{name: "rejects duplicate keys", raw: `{"limit":10,"limit":20}`, wantErr: `duplicate JSON key "limit"`},
+		{name: "rejects wrong type on optional field", raw: `{"limit":"ten"}`, wantErr: "type"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := bound.ValidateArguments(json.RawMessage(tt.raw))
+			if tt.wantErr == "" {
+				require.NoError(t, got)
+				return
+			}
+			require.Error(t, got)
+			assert.Contains(t, got.Error(), tt.wantErr)
+		})
+	}
 }

@@ -268,16 +268,28 @@ func TestBulkIDCapRuntimeValidation(t *testing.T) {
 	}
 	fiftyOne := append(append([]string{}, fifty...), model.NewId())
 
-	require.NoError(t, requireIDs("user_ids", fifty))
-	require.NoError(t, optionalIDs("user_ids", fifty))
-
-	err := requireIDs("user_ids", fiftyOne)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "at most 50")
-
-	err = optionalIDs("user_ids", fiftyOne)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "at most 50")
+	tests := []struct {
+		name    string
+		fn      func(string, []string) error
+		ids     []string
+		wantErr string
+	}{
+		{name: "requireIDs accepts 50", fn: requireIDs, ids: fifty},
+		{name: "optionalIDs accepts 50", fn: optionalIDs, ids: fifty},
+		{name: "requireIDs rejects 51", fn: requireIDs, ids: fiftyOne, wantErr: "at most 50"},
+		{name: "optionalIDs rejects 51", fn: optionalIDs, ids: fiftyOne, wantErr: "at most 50"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.fn("user_ids", tt.ids)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
 }
 
 func mustMarshalJSON(t *testing.T, v any) string {
