@@ -28,8 +28,14 @@ let openAIMock: OpenAIMockContainer;
 
 const embeddedReadPostTool = 'mattermost__read_post';
 const embeddedCreatePostTool = 'mattermost__create_post';
+const embeddedAddChannelMembersTool = 'mattermost__add_channel_members';
+const embeddedAddChannelMemberTool = 'mattermost__add_channel_member';
+const embeddedDMTool = 'mattermost__dm';
 const readPostLabel = 'Read Post';
 const createPostLabel = 'Create Post';
+const addChannelMembersLabel = 'Add Channel Members';
+const addChannelMemberLabel = 'Add Channel Member';
+const dmToolLabel = 'Dm';
 
 type EmbeddedToolConfig = {
     name: string;
@@ -103,6 +109,9 @@ test.describe('post preview cards (Mocked LLM)', () => {
         await setEmbeddedToolPolicies([
             {name: 'read_post', policy: 'ask', enabled: true},
             {name: 'create_post', policy: 'ask', enabled: true},
+            {name: 'add_channel_members', policy: 'ask', enabled: true},
+            {name: 'add_channel_member', policy: 'ask', enabled: true},
+            {name: 'dm', policy: 'ask', enabled: true},
         ]);
     });
 
@@ -262,12 +271,234 @@ test.describe('post preview cards (Mocked LLM)', () => {
         await expect(toolCard(botPost, createPostLabel)).toBeVisible({timeout: 30000});
         await expect(rhs.getByRole('button', {name: /^accept$/i})).toBeVisible({timeout: 30000});
 
-        // The preview shows the post-to-be: its message rendered as a post,
-        // before anything is created.
+        // The preview shows the verified canonical channel handle and the post-to-be.
+        await expect(botPost.getByTestId('tool-id-handle')).toContainText('~town-square', {timeout: 30000});
         await expect(botPost.getByText(postBody, {exact: false})).toBeVisible({timeout: 30000});
 
-        // View raw exposes the exact arguments payload.
+        // View raw exposes the exact arguments payload, and Hide raw restores the preview.
         await botPost.getByText('View raw', {exact: true}).click();
         await expect(botPost.getByText(new RegExp(townSquareChannelID))).toBeVisible({timeout: 30000});
+        await botPost.getByText('Hide raw', {exact: true}).click();
+        await expect(botPost.getByTestId('tool-id-handle')).toContainText('~town-square', {timeout: 30000});
+    });
+
+    test('resolves canonical channel handle without spoofed display_name and marks unresolved IDs', async ({ page }) => {
+        test.setTimeout(120000);
+
+        const adminClient = await mattermost.getAdminClient();
+        const teams = await adminClient.getMyTeams();
+        const defaultTeam = teams[0];
+        const me = await adminClient.getMe();
+
+        const spoofChannelName = `evil-room-${Date.now()}`;
+        const spoofChannel = await adminClient.createChannel({
+            team_id: defaultTeam.id,
+            name: spoofChannelName,
+            display_name: `Leadership · ~leadership · ${defaultTeam.name}`,
+            type: 'P',
+        });
+        const nonexistentUserId = 'zzzzzzzzzzzzzzzzzzzzzzzzzz';
+
+        const userMessage = 'Add members to channel ' + Date.now();
+        await openAIMock.addMocks([
+            {
+                request: {
+                    method: 'POST',
+                    path: '/v1/chat/completions',
+                    body: {
+                        matcher: 'ShouldContainSubstring',
+                        value: 'Write a short title for the following request. Include only the title and nothing else, no quotations. Request:',
+                    },
+                },
+                context: {times: 1},
+                response: {
+                    status: 200,
+                    headers: {'Content-Type': 'text/event-stream'},
+                    body: buildTextResponse('ID resolution check'),
+                },
+            },
+            {
+                request: {
+                    method: 'POST',
+                    path: '/v1/chat/completions',
+                    body: {
+                        matcher: 'ShouldContainSubstring',
+                        value: 'add_channel_members',
+                    },
+                },
+                context: {times: 1},
+                response: {
+                    status: 200,
+                    headers: {'Content-Type': 'text/event-stream'},
+                    body: buildToolCallResponse(
+                        'call_add_members_spoof',
+                        embeddedAddChannelMembersTool,
+                        JSON.stringify({
+                            channel_id: spoofChannel.id,
+                            user_ids: [me.id, nonexistentUserId],
+                        }),
+                    ),
+                },
+            },
+        ]);
+
+        const mmPage = new MattermostPage(page);
+        await mmPage.login(mattermost.url(), adminUsername, adminPassword);
+        await mmPage.createAndNavigateToDMWithBot(mattermost, adminUsername, adminPassword, 'toolbot');
+        await mentionBotAndOpenThread(page, mmPage, 'toolbot', userMessage);
+
+        const rhs = page.locator('#rhsContainer');
+        const botPost = rhs.locator('[data-testid="llm-bot-post"]').last();
+
+        await expect(toolCard(botPost, addChannelMembersLabel)).toBeVisible({timeout: 30000});
+        await expect(botPost.getByText(`~${spoofChannelName} · ${defaultTeam.name}`, {exact: true})).toBeVisible({timeout: 30000});
+        await expect(botPost.getByText(`@${me.username}`, {exact: true})).toBeVisible({timeout: 30000});
+        await expect(botPost.getByTestId('tool-id-unresolved')).toBeVisible({timeout: 30000});
+        await expect(botPost.getByText('Leadership', {exact: false})).toHaveCount(0);
+        await expect(rhs.getByRole('button', {name: /^accept$/i})).toBeEnabled({timeout: 30000});
+    });
+
+    test('resolves a raw user ID passed in dm username argument', async ({ page }) => {
+        test.setTimeout(120000);
+
+        const adminClient = await mattermost.getAdminClient();
+        const me = await adminClient.getMe();
+        const dmPrompt = 'Send DM by user id ' + Date.now();
+
+        await openAIMock.addMocks([
+            {
+                request: {
+                    method: 'POST',
+                    path: '/v1/chat/completions',
+                    body: {
+                        matcher: 'ShouldContainSubstring',
+                        value: 'Write a short title for the following request. Include only the title and nothing else, no quotations. Request:',
+                    },
+                },
+                context: {times: 1},
+                response: {
+                    status: 200,
+                    headers: {'Content-Type': 'text/event-stream'},
+                    body: buildTextResponse('DM ID check'),
+                },
+            },
+            {
+                request: {
+                    method: 'POST',
+                    path: '/v1/chat/completions',
+                    body: {
+                        matcher: 'ShouldContainSubstring',
+                        value: 'group_message',
+                    },
+                },
+                context: {times: 1},
+                response: {
+                    status: 200,
+                    headers: {'Content-Type': 'text/event-stream'},
+                    body: buildToolCallResponse(
+                        'call_dm_by_id',
+                        embeddedDMTool,
+                        JSON.stringify({username: me.id, message: 'hello via id'}),
+                    ),
+                },
+            },
+        ]);
+
+        const mmPage = new MattermostPage(page);
+        await mmPage.login(mattermost.url(), adminUsername, adminPassword);
+        await mmPage.createAndNavigateToDMWithBot(mattermost, adminUsername, adminPassword, 'toolbot');
+        await mentionBotAndOpenThread(page, mmPage, 'toolbot', dmPrompt);
+
+        const rhs = page.locator('#rhsContainer');
+        const dmBotPost = rhs.locator('[data-testid="llm-bot-post"]').last();
+        await expect(toolCard(dmBotPost, dmToolLabel)).toBeVisible({timeout: 30000});
+        await expect(dmBotPost.getByText(`@${me.username}`, {exact: true})).toBeVisible({timeout: 30000});
+        await expect(rhs.getByRole('button', {name: /^accept$/i})).toBeEnabled({timeout: 30000});
+    });
+
+    test('rejects case-folded keys before approval so the model retries with canonical keys', async ({ page }) => {
+        test.setTimeout(120000);
+
+        const townSquareChannelID = await getTownSquareChannelID();
+        const adminClient = await mattermost.getAdminClient();
+        const me = await adminClient.getMe();
+        const userMessage = 'Folded key retry test ' + Date.now();
+
+        await openAIMock.addMocks([
+            {
+                request: {
+                    method: 'POST',
+                    path: '/v1/chat/completions',
+                    body: {
+                        matcher: 'ShouldContainSubstring',
+                        value: 'Write a short title for the following request. Include only the title and nothing else, no quotations. Request:',
+                    },
+                },
+                context: {times: 1},
+                response: {
+                    status: 200,
+                    headers: {'Content-Type': 'text/event-stream'},
+                    body: buildTextResponse('Folded key check'),
+                },
+            },
+            {
+                // Round 1: prompt-injected model emits case-folded User_Id.
+                // Smocker checks rules LIFO, so register round 1 before the
+                // more-specific round 2 retry rule below.
+                request: {
+                    method: 'POST',
+                    path: '/v1/chat/completions',
+                    body: {
+                        matcher: 'ShouldContainSubstring',
+                        value: 'add_channel_member',
+                    },
+                },
+                context: {times: 1},
+                response: {
+                    status: 200,
+                    headers: {'Content-Type': 'text/event-stream'},
+                    body: buildToolCallResponse(
+                        'call_add_member_folded',
+                        embeddedAddChannelMemberTool,
+                        JSON.stringify({channel_id: townSquareChannelID, User_Id: me.id}),
+                    ),
+                },
+            },
+            {
+                // Round 2: after toolrunner rejects User_Id, model retries with exact user_id.
+                request: {
+                    method: 'POST',
+                    path: '/v1/chat/completions',
+                    body: {
+                        matcher: 'ShouldContainSubstring',
+                        value: 'unexpected additional properties',
+                    },
+                },
+                context: {times: 1},
+                response: {
+                    status: 200,
+                    headers: {'Content-Type': 'text/event-stream'},
+                    body: buildToolCallResponse(
+                        'call_add_member_canonical',
+                        embeddedAddChannelMemberTool,
+                        JSON.stringify({channel_id: townSquareChannelID, user_id: me.id}),
+                    ),
+                },
+            },
+        ]);
+
+        const mmPage = new MattermostPage(page);
+        await mmPage.login(mattermost.url(), adminUsername, adminPassword);
+        await mmPage.createAndNavigateToDMWithBot(mattermost, adminUsername, adminPassword, 'toolbot');
+        await mentionBotAndOpenThread(page, mmPage, 'toolbot', userMessage);
+
+        const rhs = page.locator('#rhsContainer');
+        const botPost = rhs.locator('[data-testid="llm-bot-post"]').last();
+
+        // The pending approval card must be the canonical retry, with resolved @username and ~town-square.
+        await expect(toolCard(botPost, addChannelMemberLabel)).toBeVisible({timeout: 30000});
+        await expect(botPost.getByText(`@${me.username}`, {exact: true})).toBeVisible({timeout: 30000});
+        await expect(botPost.getByTestId('tool-id-handle').filter({hasText: '~town-square'})).toBeVisible({timeout: 30000});
+        await expect(rhs.getByRole('button', {name: /^accept$/i})).toBeEnabled({timeout: 30000});
     });
 });
