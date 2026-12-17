@@ -909,6 +909,7 @@
   "jwxO0TsZ": "Pin skill",
   "jzWcmkpY": "Let the agent run code in OpenAI's managed sandbox. See OpenAI's code interpreter documentation for details and pricing.",
   "k+phZuBd": "Delete skill",
+  "k3VGAHFB": "This version uses a different user access level. Restoring it would permanently delete the current attribute-based access policy, so change user access on the Access tab before restoring.",
   "k6zkLu2k": "Resume from checkpoint",
   "kAEQyVFW": "OK",
   "kD3LCYhF": "This access policy still restricts who can use this agent, in addition to the setting above. Remove it here if it is no longer needed.",

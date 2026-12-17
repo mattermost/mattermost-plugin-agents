@@ -1914,6 +1914,57 @@ describe('AgentConfigView history and export', () => {
         }
     });
 
+    test.each([
+        {name: 'everyone', versionLevel: 0, omitLevel: false, viaRowMenu: false, dirtyDraftLevel: false},
+        {name: 'allow list', versionLevel: 1, omitLevel: false, viaRowMenu: false, dirtyDraftLevel: false},
+        {name: 'block list', versionLevel: 2, omitLevel: false, viaRowMenu: false, dirtyDraftLevel: false},
+        {name: 'nobody', versionLevel: 3, omitLevel: false, viaRowMenu: false, dirtyDraftLevel: false},
+        {name: 'missing access level', versionLevel: 0, omitLevel: true, viaRowMenu: false, dirtyDraftLevel: false},
+        {name: 'via row menu', versionLevel: 0, omitLevel: false, viaRowMenu: true, dirtyDraftLevel: false},
+        {name: 'with unsaved access level edit in draft', versionLevel: 0, omitLevel: false, viaRowMenu: false, dirtyDraftLevel: true},
+    ])('restoring a non-attribute-based ($name) version onto an attribute-based agent warns and disables Restore', async ({versionLevel, omitLevel, viaRowMenu, dirtyDraftLevel}) => {
+        const agent: UserAgent = {...existingAgent, userAccessLevel: 4};
+        mockGetAgentVersion.mockImplementation(async (_id, version) => {
+            const summary = versionList.versions.find((v) => v.version === version)!;
+            if (version === 1 && omitLevel) {
+                const withoutLevel: Partial<UserAgent> = {...agent};
+                delete withoutLevel.userAccessLevel;
+                return {...summary, config: withoutLevel as UserAgent};
+            }
+            return {...summary, config: {...agent, userAccessLevel: version === 1 ? versionLevel : 4}};
+        });
+        renderEdit(jest.fn(), agent);
+
+        if (dirtyDraftLevel) {
+            fireEvent.click(screen.getByRole('tab', {name: 'Access'}));
+            fireEvent.click(screen.getByRole('button', {name: 'Switch user access to everyone'}));
+        }
+
+        const list = await openHistory();
+        if (viaRowMenu) {
+            await openVersionMenu(1);
+            fireEvent.click(await screen.findByText('Restore this version'));
+        } else {
+            fireEvent.click(within(list).getByText('Version 1'));
+            await waitFor(() => expect((screen.getByRole('button', {name: 'Restore this version'}) as HTMLButtonElement).disabled).toBe(false));
+            fireEvent.click(screen.getByRole('button', {name: 'Restore this version'}));
+        }
+
+        const dialog = await screen.findByRole('dialog', {name: 'Restore this version?'});
+        const alerts = within(dialog).getAllByRole('alert');
+        expect(alerts.some((el) => (/access/i).test(el.textContent ?? ''))).toBe(true);
+        const confirmButton = within(dialog).getByRole('button', {name: 'Restore'}) as HTMLButtonElement;
+        expect(confirmButton.disabled).toBe(true);
+
+        fireEvent.click(confirmButton);
+        expect(mockRestoreAgentVersion).not.toHaveBeenCalled();
+
+        const cancelButton = within(dialog).getByRole('button', {name: 'Cancel'}) as HTMLButtonElement;
+        expect(cancelButton.disabled).toBe(false);
+        fireEvent.click(cancelButton);
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: 'Restore this version?'})).toBeNull());
+    });
+
     test('Export downloads the agent file via the export helper', async () => {
         mockDownloadAgentExport.mockImplementation(() => Promise.resolve());
         renderEdit();
