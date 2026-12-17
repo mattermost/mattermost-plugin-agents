@@ -16,7 +16,7 @@ import {
     useFloating,
     useInteractions,
     useRole,
-} from '@floating-ui/react-dom-interactions';
+} from '@floating-ui/react';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 
 /** Marks a rendered popup menu so a modal can let Escape close the menu first. */
@@ -95,7 +95,7 @@ const Dropdown = (props: DropdownProps) => {
         setIsOpen(updatedOpen);
     };
 
-    const {strategy, x, y, reference, floating, context, placement} = useFloating<HTMLElement>({
+    const {strategy, x, y, refs, context, placement} = useFloating<HTMLElement>({
         open,
         onOpenChange: setOpen,
         placement: props.placement ?? 'bottom-start',
@@ -116,7 +116,7 @@ const Dropdown = (props: DropdownProps) => {
             className={props.floatingClassName}
             {...{[OPEN_POPUP_ATTRIBUTE]: ''}}
             {...getFloatingProps({
-                ref: floating,
+                ref: refs.setFloating,
                 style: {
                     position: strategy,
                     top: y ?? 0,
@@ -134,7 +134,7 @@ const Dropdown = (props: DropdownProps) => {
     if (props.focusManager ?? true) {
         content = (
             <FloatingFocusManager
-                {...typeof props.focusManager === 'boolean' ? false : props.focusManager}
+                {...(typeof props.focusManager === 'boolean' ? {} : props.focusManager)}
                 context={context}
             >
                 {content}
@@ -145,7 +145,7 @@ const Dropdown = (props: DropdownProps) => {
     // Attach floating-ui reference props first. When a tooltip is present, wrap
     // the trigger in a span so WithTooltip's aria-describedby lands on the
     // wrapper — icon-only triggers already expose their name via aria-label.
-    const trigger = cloneElement(props.target, getReferenceProps({ref: reference, ...props.target.props}));
+    const trigger = cloneElement(props.target, getReferenceProps({ref: refs.setReference, ...props.target.props}));
     const triggerWithTooltip = props.tooltip ? (
         <TooltipAboveModals
             title={props.tooltip}
