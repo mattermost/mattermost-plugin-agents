@@ -85,6 +85,11 @@ type LLM struct {
 	// registration name (including custom fallback slots such as
 	// "anthropic::svc2"). It is read-only once New returns.
 	account *multiProviderAccount
+
+	// errorLogger receives server-side diagnostic logs (tool rejections,
+	// detailed fallback hop failures) so raw upstream bodies stay out of
+	// returned errors and traces.
+	errorLogger func(msg string, keyValuePairs ...any)
 }
 
 // fallbackHop pairs a Bifrost fallback with the durable service ID it came
@@ -297,6 +302,7 @@ func New(cfg Config) (*LLM, error) {
 		useResponsesAPI:    cfg.UseResponsesAPI,
 		fallbacks:          fallbacks,
 		account:            account,
+		errorLogger:        cfg.ErrorLogger,
 	}, nil
 }
 
@@ -337,8 +343,7 @@ func (b *LLM) defaultConfig(ctx context.Context) llm.LanguageModelConfig {
 }
 
 // createConfig applies opts to the default config. MaxGeneratedTokens stays
-// the requested value; each request builder and fallback hop clamps it to its
-// own model's limit.
+// the requested value; each request builder clamps it to its model's limit.
 func (b *LLM) createConfig(ctx context.Context, opts []llm.LanguageModelOption) llm.LanguageModelConfig {
 	cfg := b.defaultConfig(ctx)
 	for _, opt := range opts {
@@ -347,9 +352,23 @@ func (b *LLM) createConfig(ctx context.Context, opts []llm.LanguageModelOption) 
 	return cfg
 }
 
+// fallbackConfig returns cfg with MaxGeneratedTokens narrowed to any explicit
+// per-request caller cap in opts. The primary service's own OutputTokenLimit
+// stays on the primary hop so a high primary ceiling (e.g. Claude's 128000) is
+// not forwarded to a fallback service whose own limit is unset (0).
+func fallbackConfig(cfg llm.LanguageModelConfig, opts []llm.LanguageModelOption) llm.LanguageModelConfig {
+	var optCfg llm.LanguageModelConfig
+	for _, opt := range opts {
+		opt(&optCfg)
+	}
+	cfg.MaxGeneratedTokens = optCfg.MaxGeneratedTokens
+	return cfg
+}
+
 // ChatCompletion performs a streaming chat completion request.
 func (b *LLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
 	cfg := b.createConfig(ctx, opts)
+	fbCfg := fallbackConfig(cfg, opts)
 
 	ctx, span := telemetry.Tracer().Start(ctx, "llm chat completion",
 		telemetry.WithLLMAttributes(string(b.provider), cfg.Model, request.Operation, true),
@@ -365,9 +384,9 @@ func (b *LLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest,
 	go func() {
 		defer close(providerStream)
 		if b.shouldUseResponsesAPI(cfg) {
-			b.streamResponses(ctx, request, cfg, providerStream)
+			b.streamResponses(ctx, request, cfg, fbCfg, providerStream)
 		} else {
-			b.streamChat(ctx, request, cfg, providerStream)
+			b.streamChat(ctx, request, cfg, fbCfg, providerStream)
 		}
 	}()
 
@@ -475,7 +494,7 @@ func (b *LLM) CountTokens(ctx context.Context, request llm.CompletionRequest, op
 
 	bifrostCtx, cancel := schemas.NewBifrostContextWithTimeout(ctx, CountTokensTimeout)
 	defer cancel()
-	b.withHopRequest(bifrostCtx, request, cfg)
+	b.withHopRequest(bifrostCtx, request, fallbackConfig(cfg, opts))
 	resp, bifrostErr := b.client.CountTokensRequest(bifrostCtx, bifrostReq)
 	if bifrostErr != nil {
 		if bifrostErr.Error != nil && bifrostErr.Error.Code != nil && *bifrostErr.Error.Code == bifrostUnsupportedOperationCode {
