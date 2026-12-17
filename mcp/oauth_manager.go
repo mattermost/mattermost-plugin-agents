@@ -807,8 +807,8 @@ func (m *OAuthManager) ProcessCallback(ctx context.Context, loggedInUserID, stat
 	}
 
 	if session.FallbackDiscovery {
-		if err := m.checkIssuerPin(session.ServerID, session.ServerURL, session.StaticClientID, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", false); err != nil {
-			return nil, fmt.Errorf("failed to verify issuer pin: %w", err)
+		if pinErr := m.checkIssuerPin(session.ServerID, session.ServerURL, session.StaticClientID, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", false); pinErr != nil {
+			return nil, fmt.Errorf("failed to verify issuer pin: %w", pinErr)
 		}
 	}
 
@@ -829,8 +829,8 @@ func (m *OAuthManager) ProcessCallback(ctx context.Context, loggedInUserID, stat
 	}
 
 	if session.FallbackDiscovery {
-		if err := m.checkIssuerPin(session.ServerID, session.ServerURL, session.StaticClientID, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", true); err != nil {
-			return nil, fmt.Errorf("failed to persist issuer pin: %w", err)
+		if pinErr := m.checkIssuerPin(session.ServerID, session.ServerURL, session.StaticClientID, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", true); pinErr != nil {
+			return nil, fmt.Errorf("failed to persist issuer pin: %w", pinErr)
 		}
 	}
 
