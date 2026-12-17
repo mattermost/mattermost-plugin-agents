@@ -53,9 +53,12 @@ func (m *OAuthManager) revokeGrantBeforeDelete(ctx context.Context, userID, serv
 // stored registration remains it falls back to the client id pinned in the
 // grant so a public-client revocation can still proceed.
 func (m *OAuthManager) revocationCredentials(envelope *storedTokenEnvelope, serverID string) (*ClientCredentials, error) {
+	var serverCfg ServerConfig
+	var hasCfg bool
 	if m.serverConfigLookup != nil {
-		if cfg, ok := m.serverConfigLookup(serverID); ok {
-			if sc := staticOAuthCreds(cfg); sc != nil && sc.ClientID != "" && sc.ClientID == envelope.ClientID {
+		serverCfg, hasCfg = m.serverConfigLookup(serverID)
+		if hasCfg {
+			if sc := staticOAuthCreds(serverCfg); sc != nil && sc.ClientID != "" && sc.ClientID == envelope.ClientID {
 				return &ClientCredentials{
 					ClientID:                sc.ClientID,
 					ClientSecret:            sc.ClientSecret,
@@ -65,7 +68,15 @@ func (m *OAuthManager) revocationCredentials(envelope *storedTokenEnvelope, serv
 		}
 	}
 
-	creds, err := m.loadClientCredentials(envelope.AuthServerURL)
+	serverOrigin := envelope.ServerOrigin
+	if serverOrigin == "" {
+		serverOrigin = canonicalOriginFromString(envelope.Resource)
+	}
+	if serverOrigin == "" && hasCfg {
+		serverOrigin = canonicalOriginFromString(serverCfg.BaseURL)
+	}
+
+	creds, err := m.loadClientCredentialsForGrant(serverOrigin, envelope.AuthServerURL, envelope.ClientID)
 	if err != nil {
 		return nil, err
 	}

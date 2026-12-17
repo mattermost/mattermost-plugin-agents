@@ -24,8 +24,9 @@ import (
 // writes — which per-call testify expectations cannot express cleanly now that
 // the token layer reads raw snapshots and serializes refreshes with a lease.
 type statefulKV struct {
-	mu   sync.Mutex
-	data map[string][]byte
+	mu        sync.Mutex
+	data      map[string][]byte
+	beforeCAS func(key string, oldValue any)
 }
 
 // encode marshals a value the way pluginapi does: raw []byte is stored
@@ -99,6 +100,9 @@ func (kv *statefulKV) mockClient(t *testing.T) *mocks.MockClient {
 	cas := func(key string, oldValue, newValue any) (bool, error) {
 		kv.mu.Lock()
 		defer kv.mu.Unlock()
+		if kv.beforeCAS != nil {
+			kv.beforeCAS(key, oldValue)
+		}
 		current, exists := kv.data[key]
 		if oldValue == nil {
 			if exists {

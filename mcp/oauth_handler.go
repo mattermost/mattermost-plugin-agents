@@ -464,7 +464,11 @@ func (s *persistingTokenSource) refreshCredentials() (*ClientCredentials, error)
 		}, nil
 	}
 
-	creds, err := s.manager.loadClientCredentials(s.envelope.AuthServerURL)
+	serverOrigin := s.envelope.ServerOrigin
+	if serverOrigin == "" {
+		serverOrigin = s.server.BaseURL
+	}
+	creds, err := s.manager.loadClientCredentialsForGrant(serverOrigin, s.envelope.AuthServerURL, s.envelope.ClientID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load client credentials for refresh: %w", err)
 	}

@@ -5,29 +5,64 @@ package mcp
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
+	"strings"
 )
 
-// canonicalOrigin returns a scheme://host:port origin for u with the scheme's
-// default port filled in, so "https://x" and "https://x:443" compare equal.
-// It returns "" for a nil URL or a scheme without a known default port.
+// canonicalOrigin returns a scheme://host:port origin for u with normalized
+// scheme, hostname or IP literal (trailing DNS dots and IPv6 zones removed),
+// and numeric port (filling in the scheme's default port), so equivalent
+// representations compare equal.
+// It returns "" for a nil URL, missing or invalid host, invalid port, or a
+// scheme without a known default port.
 func canonicalOrigin(u *url.URL) string {
-	if u == nil || u.Scheme == "" {
+	if u == nil {
 		return ""
 	}
-	port := u.Port()
-	if port == "" {
-		switch u.Scheme {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		default:
+	scheme := strings.ToLower(u.Scheme)
+	var defaultPort string
+	switch scheme {
+	case "https":
+		defaultPort = "443"
+	case "http":
+		defaultPort = "80"
+	default:
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return ""
+	}
+	// Parse IP literals before trimming trailing DNS dots so IPv6 zone
+	// identifiers are preserved for netip.ParseAddr.
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = addr.WithZone("").Unmap().String()
+	} else {
+		host = strings.TrimRight(host, ".")
+		if host == "" {
+			return ""
+		}
+		if addr, err := netip.ParseAddr(host); err == nil {
+			host = addr.WithZone("").Unmap().String()
+		} else if strings.ContainsAny(host, ":%") {
 			return ""
 		}
 	}
-	return u.Scheme + "://" + u.Hostname() + ":" + port
+	port := u.Port()
+	if port == "" {
+		port = defaultPort
+	} else {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return ""
+		}
+		port = strconv.FormatUint(n, 10)
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
 // canonicalOriginFromString parses raw and returns its canonical origin, or ""

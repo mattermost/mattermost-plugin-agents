@@ -123,14 +123,16 @@ func TestResolveOAuthConfig_DiscoveryStrictnessAndLeniency(t *testing.T) {
 			serverURL = server.URL
 
 			manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
+			mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
+			mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
 			if tt.wantWarn {
 				mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return()
 			}
 
-			resolved, err := manager.resolveOAuthConfig(context.Background(), serverURL, "", &StaticOAuthCredentials{
+			resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL, "", &StaticOAuthCredentials{
 				ClientID:     "static-client",
 				ClientSecret: "static-secret",
-			})
+			}, nil)
 
 			require.NoError(t, err)
 			config := resolved.config
@@ -344,12 +346,14 @@ func TestResolveOAuthConfig_ASMetadataFailureFallsBackToIssuer(t *testing.T) {
 	serverURL = server.URL
 
 	manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
+	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
+	mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return()
 
-	resolved, err := manager.resolveOAuthConfig(context.Background(), serverURL, "", &StaticOAuthCredentials{
+	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL, "", &StaticOAuthCredentials{
 		ClientID:     "static-client",
 		ClientSecret: "static-secret",
-	})
+	}, nil)
 	require.NoError(t, err)
 	config := resolved.config
 	require.Equal(t, serverURL+"/as/authorize", config.Endpoint.AuthURL,
@@ -435,7 +439,7 @@ func TestLoadOrCreateClientCredentials_Registration(t *testing.T) {
 			if tt.registrationEndpt {
 				registrationEndpoint = server.URL + "/register"
 			}
-			creds, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, nil, registrationEndpoint, nil)
+			creds, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, nil, registrationEndpoint, nil)
 
 			if tt.wantErrContains != "" {
 				require.Error(t, err)
@@ -492,13 +496,15 @@ func TestFetchAuthorizationServerMetadataFollowsDeclaredIssuer(t *testing.T) {
 	t.Cleanup(mcpHost.Close)
 
 	manager, mockClient := setupTestOAuthManagerFull(t, nil, mcpHost.Client())
+	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
+	mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
 	mockClient.On("LogDebug", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 
-	resolved, err := manager.resolveOAuthConfig(context.Background(), mcpHost.URL+"/v1/mcp", "", &StaticOAuthCredentials{
+	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", mcpHost.URL+"/v1/mcp", "", &StaticOAuthCredentials{
 		ClientID:     "static-client",
 		ClientSecret: "static-secret",
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.Equal(t, mcpHost.URL+"/v1/authorize", resolved.config.Endpoint.AuthURL,
 		"must use the advertised endpoint, not the conventional /authorize fallback")
@@ -622,18 +628,20 @@ func TestDCRHonorsServerAuthMethods(t *testing.T) {
 	serverURL = server.URL
 
 	manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
+	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
+	mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 	var stored []byte
-	mockClient.On("KVGet", buildClientCredentialsKey(serverURL), mock.AnythingOfType("*mcp.ClientCredentials")).
+	mockClient.On("KVGet", buildClientCredentialsKey(serverURL+"/mcp", serverURL), mock.AnythingOfType("*mcp.ClientCredentials")).
 		Run(func(args mock.Arguments) {
 			if stored != nil {
 				require.NoError(t, json.Unmarshal(stored, args.Get(1)))
 			}
 		}).Return(nil)
-	mockClient.On("KVSet", buildClientCredentialsKey(serverURL), mock.Anything).
+	mockClient.On("KVSet", buildClientCredentialsKey(serverURL+"/mcp", serverURL), mock.Anything).
 		Run(func(args mock.Arguments) { stored = args.Get(1).([]byte) }).Return(nil)
 
-	resolved, err := manager.resolveOAuthConfig(context.Background(), serverURL+"/mcp", "", nil)
+	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL+"/mcp", "", nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, "client_secret_post", registeredMethod,
 		"must register with a method the server advertises, not the hardcoded basic")
@@ -689,7 +697,7 @@ func TestDCRSendsApplicationType(t *testing.T) {
 	mockClient.On("KVSet", mock.AnythingOfType("string"), mock.Anything).Return(nil).Once()
 	mockClient.On("LogDebug", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 	// callbackURL defaults to http://test.com/callback (web) in the test helper.
-	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, nil, server.URL+"/register", nil)
+	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, nil, server.URL+"/register", nil)
 	require.NoError(t, err)
 	require.Equal(t, "web", gotAppType)
 }
