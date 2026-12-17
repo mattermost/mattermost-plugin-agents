@@ -13,7 +13,10 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-const MaxSkillNameLength = 64
+const (
+	MaxSkillNameLength    = 64
+	MaxSkillTemplateRunes = llm.MaxPromptTemplateRunes
+)
 
 // Skill represents a user-created skill template.
 type Skill struct {
@@ -41,6 +44,9 @@ func (s *Skill) Validate() error {
 	}
 	if s.Template == "" {
 		return fmt.Errorf("template is required")
+	}
+	if _, err := llm.ParseSimpleTemplate(s.Template); err != nil {
+		return err
 	}
 	return nil
 }

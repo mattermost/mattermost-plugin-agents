@@ -363,6 +363,46 @@ func TestLoadSkillEnforcesSafeTemplateRendering(t *testing.T) {
 			name:     "blocks output exceeding 64 KiB cap",
 			template: strings.Repeat("x", MaxRenderedSkillBytes+1),
 		},
+		{
+			name:     "blocks repeated placeholder expansion exceeding 64 KiB cap",
+			template: strings.Repeat("{{.Channel}}", 5400),
+		},
+		{
+			name:     "rejects same-name define with outer text",
+			template: `x{{define "template"}}y{{end}}`,
+		},
+		{
+			name:     "rejects field call with arguments",
+			template: `{{.Username "arg"}}`,
+		},
+		{
+			name:     "rejects range construct",
+			template: `{{range 100}}x{{end}}`,
+		},
+		{
+			name:     "rejects variable assignment and printf",
+			template: `{{$a := "AA"}}{{$a = printf "%s%s" $a $a}}{{$a}}`,
+		},
+		{
+			name:     "rejects if construct",
+			template: `{{if .Username}}x{{end}}`,
+		},
+		{
+			name:     "rejects with construct",
+			template: `{{with .Username}}{{.}}{{end}}`,
+		},
+		{
+			name:     "rejects pipeline",
+			template: `{{.Username | printf "%s"}}`,
+		},
+		{
+			name:     "rejects function call",
+			template: `{{len .Username}}`,
+		},
+		{
+			name:     "rejects template exceeding length limit",
+			template: `{{/* ` + strings.Repeat("a", 128<<10) + ` */}}ok`,
+		},
 	}
 
 	for _, tc := range tests {
@@ -377,6 +417,7 @@ func TestLoadSkillEnforcesSafeTemplateRendering(t *testing.T) {
 			provider := newTestProvider(t, &fakeStore{skills: []Skill{skill}}, false)
 			bot := llm.BotConfig{Skills: llm.SkillsConfig{AllowPersonal: true}}
 			llmCtx := newRequestContext(model.ChannelTypeDirect)
+			llmCtx.Channel.DisplayName = "Town Square Channel"
 
 			tools, _, err := provider.Tools(bot, llmCtx)
 			require.NoError(t, err)
