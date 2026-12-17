@@ -85,8 +85,8 @@ func TestBuildClientCredentialsKey(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			key1 := buildClientCredentialsKey(tt.serverURL, tt.serverURL)
-			key2 := buildClientCredentialsKey(tt.otherURL, tt.otherURL)
+			key1 := buildClientCredentialsKey(tt.serverURL, tt.serverURL, tt.serverURL+"/token")
+			key2 := buildClientCredentialsKey(tt.otherURL, tt.otherURL, tt.otherURL+"/token")
 
 			// Keys should always start with the prefix
 			require.Contains(t, key1, "mcp_oauth_client_v3")
@@ -148,11 +148,12 @@ func TestLoadOrCreateClientCredentials_ExistingCredentials(t *testing.T) {
 
 	serverURL := "https://api.example.com"
 	existingCreds := &ClientCredentials{
-		ClientID:        "existing-client-id",
-		ClientSecret:    "existing-client-secret",
-		ServerURL:       serverURL,
-		MCPServerOrigin: normalizeServerOrigin(serverURL),
-		CreatedAt:       time.Now(),
+		ClientID:            "existing-client-id",
+		ClientSecret:        "existing-client-secret",
+		ServerURL:           serverURL,
+		MCPServerOrigin:     normalizeServerOrigin(serverURL),
+		TokenEndpointOrigin: normalizeServerOrigin(serverURL + "/token"),
+		CreatedAt:           time.Now(),
 	}
 
 	// Mock KV store returning existing credentials
@@ -162,7 +163,7 @@ func TestLoadOrCreateClientCredentials_ExistingCredentials(t *testing.T) {
 	}).Return(nil)
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, nil, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", nil, "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -181,7 +182,7 @@ func TestLoadOrCreateClientCredentials_StaticCredentials(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, staticCreds, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", staticCreds, "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -200,7 +201,7 @@ func TestLoadOrCreateClientCredentials_StaticCredentialsSkipKVStore(t *testing.T
 	}
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, staticCreds, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", staticCreds, "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -214,11 +215,12 @@ func TestLoadOrCreateClientCredentials_NilStaticCredsFallsBackToKVStore(t *testi
 
 	serverURL := "https://api.example.com"
 	existingCreds := &ClientCredentials{
-		ClientID:        "kv-client-id",
-		ClientSecret:    "kv-client-secret",
-		ServerURL:       serverURL,
-		MCPServerOrigin: normalizeServerOrigin(serverURL),
-		CreatedAt:       time.Now(),
+		ClientID:            "kv-client-id",
+		ClientSecret:        "kv-client-secret",
+		ServerURL:           serverURL,
+		MCPServerOrigin:     normalizeServerOrigin(serverURL),
+		TokenEndpointOrigin: normalizeServerOrigin(serverURL + "/token"),
+		CreatedAt:           time.Now(),
 	}
 
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.ClientCredentials")).Run(func(args mock.Arguments) {
@@ -227,7 +229,7 @@ func TestLoadOrCreateClientCredentials_NilStaticCredsFallsBackToKVStore(t *testi
 	}).Return(nil)
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, nil, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", nil, "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -241,11 +243,12 @@ func TestLoadOrCreateClientCredentials_EmptyStaticCredsFallsBackToKVStore(t *tes
 
 	serverURL := "https://api.example.com"
 	existingCreds := &ClientCredentials{
-		ClientID:        "kv-client-id",
-		ClientSecret:    "kv-client-secret",
-		ServerURL:       serverURL,
-		MCPServerOrigin: normalizeServerOrigin(serverURL),
-		CreatedAt:       time.Now(),
+		ClientID:            "kv-client-id",
+		ClientSecret:        "kv-client-secret",
+		ServerURL:           serverURL,
+		MCPServerOrigin:     normalizeServerOrigin(serverURL),
+		TokenEndpointOrigin: normalizeServerOrigin(serverURL + "/token"),
+		CreatedAt:           time.Now(),
 	}
 
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.ClientCredentials")).Run(func(args mock.Arguments) {
@@ -254,7 +257,7 @@ func TestLoadOrCreateClientCredentials_EmptyStaticCredsFallsBackToKVStore(t *tes
 	}).Return(nil)
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, &StaticOAuthCredentials{}, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", &StaticOAuthCredentials{}, "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)

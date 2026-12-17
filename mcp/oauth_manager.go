@@ -105,7 +105,7 @@ type StaticOAuthCredentials struct {
 
 // loadOrCreateClientCredentials gets existing client credentials or creates new ones using dynamic client registration.
 // If staticCreds is non-nil and has a ClientID, those credentials are used directly (skipping DCR).
-func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpServerOrigin, serverURL string, staticCreds *StaticOAuthCredentials, registrationEndpoint string, supportedAuthMethods []string) (*ClientCredentials, error) {
+func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpServerOrigin, serverURL, tokenEndpoint string, staticCreds *StaticOAuthCredentials, registrationEndpoint string, supportedAuthMethods []string) (*ClientCredentials, error) {
 	if staticCreds != nil && staticCreds.ClientID != "" {
 		return &ClientCredentials{
 			ClientID:     staticCreds.ClientID,
@@ -114,8 +114,8 @@ func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpSer
 		}, nil
 	}
 
-	// Try to load existing credentials scoped to this MCP server origin and authorization server.
-	creds, err := m.loadClientCredentials(mcpServerOrigin, serverURL)
+	// Try to load existing credentials scoped to this MCP server origin, authorization server, and token endpoint origin.
+	creds, err := m.loadClientCredentials(mcpServerOrigin, serverURL, tokenEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load client credentials: %w", err)
 	}
@@ -173,6 +173,7 @@ func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpSer
 		ClientSecret:            response.ClientSecret,
 		ServerURL:               serverURL,
 		MCPServerOrigin:         normalizeServerOrigin(mcpServerOrigin),
+		TokenEndpointOrigin:     normalizeServerOrigin(tokenEndpoint),
 		CreatedAt:               time.Now(),
 		TokenEndpointAuthMethod: grantedAuthMethod,
 	}
@@ -181,7 +182,7 @@ func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpSer
 	}
 
 	// Store the new credentials
-	if err := m.storeClientCredentials(mcpServerOrigin, newCreds); err != nil {
+	if err := m.storeClientCredentials(mcpServerOrigin, tokenEndpoint, newCreds); err != nil {
 		return nil, fmt.Errorf("failed to store client credentials: %w", err)
 	}
 
@@ -342,7 +343,7 @@ func (m *OAuthManager) resolveOAuthConfig(ctx context.Context, serverID, serverU
 	// Per OAuth 2.0 best practices, client credentials are registered with and belong to
 	// the authorization server, not the protected resource.
 	// If static credentials are provided, they are used directly (skipping DCR).
-	clientCreds, err := m.loadOrCreateClientCredentials(ctx, serverURL, authServerURL, staticCreds, registrationEndpoint, authMethodsSupported)
+	clientCreds, err := m.loadOrCreateClientCredentials(ctx, serverURL, authServerURL, tokenURL, staticCreds, registrationEndpoint, authMethodsSupported)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get client credentials: %w", err)
 	}
@@ -697,7 +698,7 @@ func (m *OAuthManager) callbackOAuthConfig(session *OAuthSession, staticCreds *S
 			ClientSecret: staticCreds.ClientSecret,
 		}
 	default:
-		stored, err := m.loadClientCredentials(session.ServerURL, session.AuthServerURL)
+		stored, err := m.loadClientCredentials(session.ServerURL, session.AuthServerURL, session.TokenEndpoint)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to load client credentials: %w", err)
 		}

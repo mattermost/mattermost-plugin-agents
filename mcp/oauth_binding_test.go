@@ -168,7 +168,7 @@ func TestDCRResponseBodyIsSizeLimited(t *testing.T) {
 	manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.ClientCredentials")).Return(nil).Once()
 
-	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, nil, server.URL+"/register", nil)
+	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, server.URL+"/token", nil, server.URL+"/register", nil)
 	// The truncated body is invalid JSON, so registration fails — crucially
 	// without reading the unbounded stream into memory.
 	require.Error(t, err)
@@ -389,14 +389,14 @@ func TestDCRPublicClientCredentials(t *testing.T) {
 		Return(true, nil)
 
 	var storedCreds []byte
-	mockClient.On("KVGet", buildClientCredentialsKey(serverURL, serverURL), mock.AnythingOfType("*mcp.ClientCredentials")).
+	mockClient.On("KVGet", buildClientCredentialsKey(serverURL, serverURL, serverURL+"/token"), mock.AnythingOfType("*mcp.ClientCredentials")).
 		Run(func(args mock.Arguments) {
 			if storedCreds != nil {
 				require.NoError(t, json.Unmarshal(storedCreds, args.Get(1)))
 			}
 		}).
 		Return(nil)
-	mockClient.On("KVSet", buildClientCredentialsKey(serverURL, serverURL), mock.Anything).
+	mockClient.On("KVSet", buildClientCredentialsKey(serverURL, serverURL, serverURL+"/token"), mock.Anything).
 		Run(func(args mock.Arguments) { storedCreds = args.Get(1).([]byte) }).
 		Return(nil)
 
@@ -420,6 +420,7 @@ func TestDCRPublicClientCredentials(t *testing.T) {
 // refresh, and RFC 7009 revocation for OAuth manager tests.
 type dcrTestAuthServer struct {
 	server *httptest.Server
+	prefix string
 
 	mu                    sync.Mutex
 	regCount              int
@@ -451,8 +452,12 @@ func newDCRTestAuthServerOnAddr(t *testing.T, addr string) *dcrTestAuthServer {
 		case "/register":
 			s.mu.Lock()
 			s.regCount++
-			clientID := fmt.Sprintf("dcr-client-%d", s.regCount)
-			clientSecret := fmt.Sprintf("dcr-secret-%d", s.regCount)
+			prefix := s.prefix
+			if prefix == "" {
+				prefix = "dcr"
+			}
+			clientID := fmt.Sprintf("%s-client-%d", prefix, s.regCount)
+			clientSecret := fmt.Sprintf("%s-secret-%d", prefix, s.regCount)
 			s.clients[clientID] = clientSecret
 			s.mu.Unlock()
 
@@ -1641,7 +1646,7 @@ func TestLegacyClientCredentialsFallbackForExistingGrants(t *testing.T) {
 				return ServerConfig{}, false
 			})
 			if tt.seedScopedEntry {
-				require.NoError(t, manager.storeClientCredentials(serverURL, &ClientCredentials{
+				require.NoError(t, manager.storeClientCredentials(serverURL, as.URL()+"/token", &ClientCredentials{
 					ClientID:                "scoped-client",
 					ClientSecret:            "scoped-secret",
 					ServerURL:               as.URL(),
@@ -1953,6 +1958,181 @@ func TestFallbackDiscoveryIssuerPinning(t *testing.T) {
 			var persisted staticIssuerPin
 			require.NoError(t, json.Unmarshal(kv.data[pinKey], &persisted))
 			require.Equal(t, canonicalOriginFromString(as1.URL()), persisted.TokenEndpointOrigin)
+		})
+	}
+}
+
+func TestClientCredentialsScopedByTokenEndpointOrigin(t *testing.T) {
+	const userID = "user123"
+
+	tests := []struct {
+		name               string
+		secondServerName   string
+		secondPath         string
+		secondTokenAS      string // "as1" or "as2"
+		secondAdvertiseDCR bool
+		wantSecondErr      bool
+		wantAS1RegCalls    int
+		wantAS2RegCalls    int
+	}{
+		{
+			name:               "same origin different paths with different token endpoint origins do not share credentials",
+			secondServerName:   "srv-b",
+			secondPath:         "/b",
+			secondTokenAS:      "as2",
+			secondAdvertiseDCR: true,
+			wantAS1RegCalls:    1,
+			wantAS2RegCalls:    1,
+		},
+		{
+			name:               "same origin different paths with different token endpoint origin and no DCR fails closed",
+			secondServerName:   "srv-b",
+			secondPath:         "/b",
+			secondTokenAS:      "as2",
+			secondAdvertiseDCR: false,
+			wantSecondErr:      true,
+			wantAS1RegCalls:    1,
+			wantAS2RegCalls:    0,
+		},
+		{
+			name:               "same origin different paths with matching token endpoint origin reuse credentials",
+			secondServerName:   "srv-b",
+			secondPath:         "/b",
+			secondTokenAS:      "as1",
+			secondAdvertiseDCR: true,
+			wantAS1RegCalls:    1,
+			wantAS2RegCalls:    0,
+		},
+		{
+			name:               "re-pinned server on same origin with new token endpoint origin registers separate credentials",
+			secondServerName:   "srv-a-repinned",
+			secondPath:         "/a",
+			secondTokenAS:      "as2",
+			secondAdvertiseDCR: true,
+			wantAS1RegCalls:    1,
+			wantAS2RegCalls:    1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			as1 := newDCRTestAuthServer(t)
+			as2 := newDCRTestAuthServer(t)
+			as2.prefix = "as2"
+
+			var mu sync.Mutex
+			activeTokenAS := as1
+			activeAdvertiseDCR := true
+			var mcpURL string
+
+			mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				tokenAS := activeTokenAS
+				advertiseDCR := activeAdvertiseDCR
+				mu.Unlock()
+
+				switch r.URL.Path {
+				case "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration":
+					regEndpoint := ""
+					if advertiseDCR {
+						regEndpoint = tokenAS.URL() + "/register"
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(oauthex.AuthServerMeta{
+						Issuer:                        mcpURL,
+						AuthorizationEndpoint:         tokenAS.URL() + "/authorize",
+						TokenEndpoint:                 tokenAS.URL() + "/token",
+						RegistrationEndpoint:          regEndpoint,
+						CodeChallengeMethodsSupported: []string{"S256"},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(mcpSrv.Close)
+			mcpURL = mcpSrv.URL
+
+			cfg1 := ServerConfig{
+				ID:      "srv-id-a",
+				Name:    "srv-a",
+				Enabled: true,
+				BaseURL: mcpURL + "/a",
+			}
+			cfg2 := ServerConfig{
+				ID:      "srv-id-b",
+				Name:    tt.secondServerName,
+				Enabled: true,
+				BaseURL: mcpURL + tt.secondPath,
+			}
+
+			kv := newStatefulKVClient(t)
+			httpClient := &http.Client{Timeout: 10 * time.Second}
+			manager := NewOAuthManager(kv.mockClient(t), "https://site.example.com/plugins/mattermost-ai/oauth/callback", httpClient, func(name string) (ServerConfig, bool) {
+				switch name {
+				case cfg1.Name:
+					return cfg1, true
+				case cfg2.Name:
+					return cfg2, true
+				default:
+					return ServerConfig{}, false
+				}
+			})
+
+			// Flow 1 registers credentials with as1 under issuer mcpURL.
+			authURL1, err := manager.InitiateOAuthFlowForServer(context.Background(), userID, cfg1)
+			require.NoError(t, err)
+			parsed1, err := url.Parse(authURL1)
+			require.NoError(t, err)
+			client1ID := parsed1.Query().Get("client_id")
+			require.NotEmpty(t, client1ID)
+
+			as1.mu.Lock()
+			as1Secret := as1.clients[client1ID]
+			as1.mu.Unlock()
+			require.NotEmpty(t, as1Secret)
+
+			// Switch metadata for Flow 2.
+			mu.Lock()
+			if tt.secondTokenAS == "as2" {
+				activeTokenAS = as2
+			}
+			activeAdvertiseDCR = tt.secondAdvertiseDCR
+			mu.Unlock()
+
+			authURL2, err := manager.InitiateOAuthFlowForServer(context.Background(), userID, cfg2)
+			if tt.wantSecondErr {
+				require.Error(t, err)
+				require.Empty(t, authURL2)
+				require.Equal(t, tt.wantAS1RegCalls, as1.registerCalls())
+				require.Equal(t, tt.wantAS2RegCalls, as2.registerCalls())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantAS1RegCalls, as1.registerCalls())
+			require.Equal(t, tt.wantAS2RegCalls, as2.registerCalls())
+
+			parsed2, err := url.Parse(authURL2)
+			require.NoError(t, err)
+			state2 := parsed2.Query().Get("state")
+			require.NotEmpty(t, state2)
+
+			_, err = manager.ProcessCallback(context.Background(), userID, state2, "code-2", "")
+			require.NoError(t, err)
+
+			if tt.secondTokenAS == "as2" {
+				as2.mu.Lock()
+				gotID := as2.lastTokenClientID
+				gotSecret := as2.lastTokenClientSecret
+				gotHits := as2.tokenHits
+				as2.mu.Unlock()
+				require.Equal(t, 1, gotHits)
+				require.NotEqual(t, client1ID, gotID, "as1 client ID must never be sent to as2 token endpoint")
+				require.NotEqual(t, as1Secret, gotSecret, "as1 client secret must never be sent to as2 token endpoint")
+				require.Equal(t, "as2-client-1", gotID)
+				require.Equal(t, "as2-secret-1", gotSecret)
+			} else {
+				require.Equal(t, client1ID, parsed2.Query().Get("client_id"), "matching token endpoint origin should reuse credentials")
+			}
 		})
 	}
 }

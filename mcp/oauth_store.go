@@ -29,10 +29,11 @@ func normalizeServerOrigin(raw string) string {
 	return strings.ToLower(raw)
 }
 
-func buildClientCredentialsKey(mcpServerOrigin, authServerURL string) string {
+func buildClientCredentialsKey(mcpServerOrigin, authServerURL, tokenEndpointOrigin string) string {
 	const oauthClientKeyPrefix = "mcp_oauth_client_v3"
 	origin := normalizeServerOrigin(mcpServerOrigin)
-	hash := sha256.Sum256([]byte(origin + "|" + authServerURL))
+	tokenOrigin := normalizeServerOrigin(tokenEndpointOrigin)
+	hash := sha256.Sum256([]byte(origin + "|" + authServerURL + "|" + tokenOrigin))
 	return fmt.Sprintf("%s_%s", oauthClientKeyPrefix, hex.EncodeToString(hash[:]))
 }
 
@@ -352,11 +353,12 @@ func (m *OAuthManager) DeleteUserToken(ctx context.Context, userID, serverID str
 }
 
 type ClientCredentials struct {
-	ClientID        string    `json:"clientID"`
-	ClientSecret    string    `json:"clientSecret"`
-	ServerURL       string    `json:"serverURL"`
-	MCPServerOrigin string    `json:"mcpServerOrigin,omitempty"`
-	CreatedAt       time.Time `json:"createdAt"`
+	ClientID            string    `json:"clientID"`
+	ClientSecret        string    `json:"clientSecret"`
+	ServerURL           string    `json:"serverURL"`
+	MCPServerOrigin     string    `json:"mcpServerOrigin,omitempty"`
+	TokenEndpointOrigin string    `json:"tokenEndpointOrigin,omitempty"`
+	CreatedAt           time.Time `json:"createdAt"`
 	// TokenEndpointAuthMethod is the RFC 7591 auth method returned by dynamic
 	// client registration. "none" identifies a public client, whose empty
 	// secret is valid. Empty means the pre-existing default
@@ -375,7 +377,7 @@ func (c *ClientCredentials) isPublicClient() bool {
 	return c.TokenEndpointAuthMethod == "none"
 }
 
-func (m *OAuthManager) loadClientCredentialsAtKey(credKey, expectedOrigin, authServerURL string) (*ClientCredentials, error) {
+func (m *OAuthManager) loadClientCredentialsAtKey(credKey, expectedOrigin, authServerURL, expectedTokenOrigin string) (*ClientCredentials, error) {
 	var creds ClientCredentials
 	err := m.pluginAPI.KVGet(credKey, &creds)
 	if err != nil {
@@ -398,32 +400,41 @@ func (m *OAuthManager) loadClientCredentialsAtKey(credKey, expectedOrigin, authS
 		return nil, nil
 	}
 
-	// Verify stored authorization server URL and MCP server origin match.
+	// Verify stored authorization server URL, MCP server origin, and token endpoint origin match.
 	if creds.ServerURL != authServerURL {
 		return nil, fmt.Errorf("server URL mismatch in stored credentials (possible hash collision)")
 	}
 	if expectedOrigin != "" && creds.MCPServerOrigin != expectedOrigin {
 		return nil, fmt.Errorf("server origin mismatch in stored credentials (possible hash collision)")
 	}
+	if expectedTokenOrigin != "" && creds.TokenEndpointOrigin != expectedTokenOrigin {
+		return nil, fmt.Errorf("token endpoint origin mismatch in stored credentials (possible hash collision)")
+	}
 
 	return &creds, nil
 }
 
-func (m *OAuthManager) loadClientCredentials(mcpServerOrigin, authServerURL string) (*ClientCredentials, error) {
+func (m *OAuthManager) loadClientCredentials(mcpServerOrigin, authServerURL, tokenEndpoint string) (*ClientCredentials, error) {
 	normalizedOrigin := normalizeServerOrigin(mcpServerOrigin)
-	return m.loadClientCredentialsAtKey(buildClientCredentialsKey(normalizedOrigin, authServerURL), normalizedOrigin, authServerURL)
+	normalizedTokenOrigin := normalizeServerOrigin(tokenEndpoint)
+	return m.loadClientCredentialsAtKey(
+		buildClientCredentialsKey(normalizedOrigin, authServerURL, normalizedTokenOrigin),
+		normalizedOrigin,
+		authServerURL,
+		normalizedTokenOrigin,
+	)
 }
 
 func (m *OAuthManager) loadLegacyClientCredentials(authServerURL string) (*ClientCredentials, error) {
-	return m.loadClientCredentialsAtKey(buildLegacyClientCredentialsKey(authServerURL), "", authServerURL)
+	return m.loadClientCredentialsAtKey(buildLegacyClientCredentialsKey(authServerURL), "", authServerURL, "")
 }
 
 // loadClientCredentialsForGrant loads client credentials for an existing grant,
 // preferring the origin-scoped registration and falling back to the legacy
 // authorization-server-only entry only when its client ID matches the grant's.
-func (m *OAuthManager) loadClientCredentialsForGrant(mcpServerOrigin, authServerURL, expectedClientID string) (*ClientCredentials, error) {
-	if mcpServerOrigin != "" {
-		creds, err := m.loadClientCredentials(mcpServerOrigin, authServerURL)
+func (m *OAuthManager) loadClientCredentialsForGrant(mcpServerOrigin, authServerURL, tokenEndpoint, expectedClientID string) (*ClientCredentials, error) {
+	if mcpServerOrigin != "" && tokenEndpoint != "" {
+		creds, err := m.loadClientCredentials(mcpServerOrigin, authServerURL, tokenEndpoint)
 		if err != nil {
 			return nil, err
 		}
@@ -444,11 +455,13 @@ func (m *OAuthManager) loadClientCredentialsForGrant(mcpServerOrigin, authServer
 	return nil, nil
 }
 
-func (m *OAuthManager) storeClientCredentials(mcpServerOrigin string, creds *ClientCredentials) error {
+func (m *OAuthManager) storeClientCredentials(mcpServerOrigin, tokenEndpoint string, creds *ClientCredentials) error {
 	normalizedOrigin := normalizeServerOrigin(mcpServerOrigin)
+	normalizedTokenOrigin := normalizeServerOrigin(tokenEndpoint)
 	stored := *creds
 	stored.MCPServerOrigin = normalizedOrigin
-	credKey := buildClientCredentialsKey(normalizedOrigin, stored.ServerURL)
+	stored.TokenEndpointOrigin = normalizedTokenOrigin
+	credKey := buildClientCredentialsKey(normalizedOrigin, stored.ServerURL, normalizedTokenOrigin)
 
 	credData, err := json.Marshal(&stored) //nolint:gosec // OAuth client credentials are persisted to the plugin KV store by design.
 	if err != nil {

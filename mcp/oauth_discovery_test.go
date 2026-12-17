@@ -440,7 +440,7 @@ func TestLoadOrCreateClientCredentials_Registration(t *testing.T) {
 			if tt.registrationEndpt {
 				registrationEndpoint = server.URL + "/register"
 			}
-			creds, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, nil, registrationEndpoint, nil)
+			creds, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, server.URL+"/token", nil, registrationEndpoint, nil)
 
 			if tt.wantErrContains != "" {
 				require.Error(t, err)
@@ -633,13 +633,13 @@ func TestDCRHonorsServerAuthMethods(t *testing.T) {
 	mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 	var stored []byte
-	mockClient.On("KVGet", buildClientCredentialsKey(serverURL+"/mcp", serverURL), mock.AnythingOfType("*mcp.ClientCredentials")).
+	mockClient.On("KVGet", buildClientCredentialsKey(serverURL+"/mcp", serverURL, serverURL+"/oauth/access_token"), mock.AnythingOfType("*mcp.ClientCredentials")).
 		Run(func(args mock.Arguments) {
 			if stored != nil {
 				require.NoError(t, json.Unmarshal(stored, args.Get(1)))
 			}
 		}).Return(nil)
-	mockClient.On("KVSet", buildClientCredentialsKey(serverURL+"/mcp", serverURL), mock.Anything).
+	mockClient.On("KVSet", buildClientCredentialsKey(serverURL+"/mcp", serverURL, serverURL+"/oauth/access_token"), mock.Anything).
 		Run(func(args mock.Arguments) { stored = args.Get(1).([]byte) }).Return(nil)
 
 	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL+"/mcp", "", nil, nil)
@@ -698,7 +698,7 @@ func TestDCRSendsApplicationType(t *testing.T) {
 	mockClient.On("KVSet", mock.AnythingOfType("string"), mock.Anything).Return(nil).Once()
 	mockClient.On("LogDebug", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 	// callbackURL defaults to http://test.com/callback (web) in the test helper.
-	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, nil, server.URL+"/register", nil)
+	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, server.URL+"/token", nil, server.URL+"/register", nil)
 	require.NoError(t, err)
 	require.Equal(t, "web", gotAppType)
 }
