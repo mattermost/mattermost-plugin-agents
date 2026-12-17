@@ -192,7 +192,10 @@ func WritePost(w *strings.Builder, entry PostEntry) {
 		fmt.Fprintf(w, "Time: %s\n", TimeFromMillis(entry.Post.CreateAt))
 	}
 
-	fmt.Fprintf(w, "Message: %s\n\n", PostBody(entry.Post))
+	fmt.Fprintf(w, "Message: %s\n", PostBody(entry.Post))
+	if !writePostAttachments(w, entry.Post.Metadata, entry.Post.FileIds) {
+		w.WriteString("\n")
+	}
 }
 
 // writePostPriority writes a single Priority line when priority metadata has any active settings.
@@ -302,7 +305,10 @@ func WriteScheduledPost(w *strings.Builder, entry ScheduledPostEntry) {
 	if sp.ErrorCode != "" {
 		fmt.Fprintf(w, "Error: %s\n", sp.ErrorCode)
 	}
-	fmt.Fprintf(w, "Message: %s\n\n", sp.Message)
+	fmt.Fprintf(w, "Message: %s\n", sp.Message)
+	if !writePostAttachments(w, sp.Metadata, sp.FileIds) {
+		w.WriteString("\n")
+	}
 }
 
 // DraftEntry holds data for formatting a single message draft.
@@ -322,7 +328,10 @@ func WriteDraft(w *strings.Builder, entry DraftEntry) {
 	if d.UpdateAt > 0 {
 		fmt.Fprintf(w, "Last updated: %s\n", TimeFromMillis(d.UpdateAt))
 	}
-	fmt.Fprintf(w, "Message: %s\n\n", d.Message)
+	fmt.Fprintf(w, "Message: %s\n", d.Message)
+	if !writePostAttachments(w, d.Metadata, d.FileIds) {
+		w.WriteString("\n")
+	}
 }
 
 // WriteReactions writes a post's emoji reactions grouped by emoji, with the
@@ -405,14 +414,18 @@ func WriteThreadSummary(w *strings.Builder, entry ThreadSummaryEntry) {
 	if tr.LastReplyAt > 0 {
 		fmt.Fprintf(w, "Last reply: %s\n", TimeFromMillis(tr.LastReplyAt))
 	}
+	wroteAttachments := false
 	if tr.Post != nil {
 		username := entry.Username
 		if username == "" {
 			username = "Unknown User"
 		}
 		fmt.Fprintf(w, "By %s: %s\n", username, PostBody(tr.Post))
+		wroteAttachments = writePostAttachments(w, tr.Post.Metadata, tr.Post.FileIds)
 	}
-	w.WriteString("\n")
+	if !wroteAttachments {
+		w.WriteString("\n")
+	}
 }
 
 // WriteChannelStats writes a channel's statistics to the builder.
@@ -952,22 +965,89 @@ type FileDescriptorEntry struct {
 	FileInfo *model.FileInfo // the source file
 }
 
+const attachedFilesHeader = "Attached files (call the read_file tool with the File ID to read their contents):\n"
+
 // WriteFileDescriptor writes a compact file metadata descriptor to the builder.
 func WriteFileDescriptor(w *strings.Builder, entry FileDescriptorEntry) {
+	if entry.FileInfo == nil {
+		return
+	}
 	if entry.Number > 0 {
 		fmt.Fprintf(w, "**Attached File %d**:\n", entry.Number)
 	}
 
-	fmt.Fprintf(w, "Name: %s\n", entry.FileInfo.Name)
-	fmt.Fprintf(w, "File ID: %s\n", entry.FileInfo.Id)
+	fmt.Fprintf(w, "Name: %s\n", sanitizeAttachmentName(entry.FileInfo.Name))
+	fmt.Fprintf(w, "File ID: %s\n", sanitizeAttachmentName(entry.FileInfo.Id))
 
-	if entry.FileInfo.MimeType != "" {
-		fmt.Fprintf(w, "Type: %s\n", entry.FileInfo.MimeType)
+	if mime := sanitizeAttachmentName(entry.FileInfo.MimeType); mime != "" {
+		fmt.Fprintf(w, "Type: %s\n", mime)
 	}
 
 	fmt.Fprintf(w, "Size: %d bytes\n", entry.FileInfo.Size)
 
 	w.WriteString("\n")
+}
+
+// WriteFileDescriptors writes the attached-files lead-in and numbered file
+// descriptors for all non-nil entries in files. Returns true if at least one
+// descriptor was written.
+func WriteFileDescriptors(w *strings.Builder, files []*model.FileInfo) bool {
+	written := 0
+	for _, fi := range files {
+		if fi == nil {
+			continue
+		}
+		if written == 0 {
+			w.WriteString(attachedFilesHeader)
+		}
+		written++
+		WriteFileDescriptor(w, FileDescriptorEntry{
+			Number:   written,
+			FileInfo: fi,
+		})
+	}
+	return written > 0
+}
+
+// writePostAttachments writes file attachment metadata (or redaction notices)
+// for a post-like record. Returns true if anything was written (always ending
+// with a trailing blank line).
+func writePostAttachments(w *strings.Builder, metadata *model.PostMetadata, fileIDs model.StringArray) bool {
+	var files []*model.FileInfo
+	redactedCount := 0
+	if metadata != nil {
+		files = metadata.Files
+		redactedCount = metadata.RedactedFileCount
+	}
+
+	wrote := WriteFileDescriptors(w, files)
+	if redactedCount > 0 {
+		for range redactedCount {
+			w.WriteString(UnavailableAttachment("", AttachmentForbidden))
+			w.WriteString("\n")
+		}
+		w.WriteString("\n")
+		return true
+	}
+	if wrote {
+		return true
+	}
+
+	// Fall back to raw FileIds only when metadata did not hydrate Files and no
+	// files were redacted by policy.
+	idCount := 0
+	for _, rawID := range fileIDs {
+		id := sanitizeAttachmentName(rawID)
+		if id == "" {
+			continue
+		}
+		if idCount == 0 {
+			w.WriteString(attachedFilesHeader)
+		}
+		idCount++
+		fmt.Fprintf(w, "**Attached File %d**:\nFile ID: %s\n\n", idCount, id)
+	}
+	return idCount > 0
 }
 
 // InlineFileContent formats an inlined text file attachment with its File ID

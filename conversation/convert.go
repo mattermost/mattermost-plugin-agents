@@ -99,7 +99,7 @@ func BlocksToPost(
 
 	var textParts []string
 	var fileContents []string
-	var descriptors []string
+	var descriptorFiles []*model.FileInfo
 	var notices []string
 	resultIDs := make(map[string]bool)
 	autoRunIDs := make(map[string]bool)
@@ -261,12 +261,7 @@ func BlocksToPost(
 			}
 
 			if inlineSize < 0 || inlineSize > InlineFileMaxBytes {
-				var b strings.Builder
-				format.WriteFileDescriptor(&b, format.FileDescriptorEntry{
-					Number:   len(descriptors) + 1,
-					FileInfo: fileInfo,
-				})
-				descriptors = append(descriptors, strings.TrimRight(b.String(), "\n"))
+				descriptorFiles = append(descriptorFiles, fileInfo)
 				continue
 			}
 
@@ -330,8 +325,11 @@ func BlocksToPost(
 	if len(fileContents) > 0 {
 		post.Message += "\nAttached File Contents:\n" + strings.Join(fileContents, "\n\n")
 	}
-	if len(descriptors) > 0 {
-		post.Message += "\nAttached files (call the read_file tool with the File ID to read their contents):\n" + strings.Join(descriptors, "\n\n")
+	if len(descriptorFiles) > 0 {
+		var b strings.Builder
+		if format.WriteFileDescriptors(&b, descriptorFiles) {
+			post.Message += "\n" + strings.TrimRight(b.String(), "\n")
+		}
 	}
 	if len(notices) > 0 {
 		if post.Message != "" {
