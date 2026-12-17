@@ -1695,3 +1695,264 @@ func TestLegacyClientCredentialsFallbackForExistingGrants(t *testing.T) {
 		})
 	}
 }
+
+func TestFallbackDiscoveryIssuerPinning(t *testing.T) {
+	const (
+		userID     = "user123"
+		serverName = "fallback-pin-server"
+		serverPath = "/mcp"
+	)
+
+	tests := []struct {
+		name               string
+		staticClientID     string
+		staticSecret       string
+		fallbackBranch     string // "full" (PRM + AS fail) or "as-only" (PRM succeeds, AS fails)
+		prePinMode         string // "", "authoritative", or "legacy-issuer-only"
+		completeCallback   bool
+		concurrentPinOnCB  bool
+		wantFirstErr       bool
+		wantRecoveryErr    bool
+		wantPostSwapErr    bool
+		wantCallbackErr    bool
+		wantFallbackTokens int
+	}{
+		{
+			name:           "DCR full discovery failure does not pin and recovers with external AS",
+			fallbackBranch: "full",
+			wantFirstErr:   true,
+		},
+		{
+			name:           "DCR AS metadata failure does not pin and recovers with multi-origin AS",
+			fallbackBranch: "as-only",
+			wantFirstErr:   true,
+		},
+		{
+			name:           "static credentials full discovery failure does not pin before callback and recovers with external AS",
+			staticClientID: "static-client",
+			staticSecret:   "static-secret",
+			fallbackBranch: "full",
+		},
+		{
+			name:           "static credentials AS metadata failure does not pin before callback and recovers with multi-origin AS",
+			staticClientID: "static-client",
+			staticSecret:   "static-secret",
+			fallbackBranch: "as-only",
+		},
+		{
+			name:            "already-pinned server still rejects fallback discovery with mismatched issuer",
+			staticClientID:  "static-client",
+			staticSecret:    "static-secret",
+			fallbackBranch:  "full",
+			prePinMode:      "authoritative",
+			wantFirstErr:    true,
+			wantRecoveryErr: false,
+		},
+		{
+			name:           "legacy issuer-only pin is not backfilled by AS metadata fallback and recovers with multi-origin AS",
+			staticClientID: "static-client",
+			staticSecret:   "static-secret",
+			fallbackBranch: "as-only",
+			prePinMode:     "legacy-issuer-only",
+		},
+		{
+			name:               "static credentials fallback pins after successful callback and rejects later issuer swap",
+			staticClientID:     "static-client",
+			staticSecret:       "static-secret",
+			fallbackBranch:     "full",
+			completeCallback:   true,
+			wantPostSwapErr:    true,
+			wantFallbackTokens: 1,
+		},
+		{
+			name:               "static credentials fallback callback fails closed before token exchange when conflicting pin appeared concurrently",
+			staticClientID:     "static-client",
+			staticSecret:       "static-secret",
+			fallbackBranch:     "full",
+			completeCallback:   true,
+			concurrentPinOnCB:  true,
+			wantCallbackErr:    true,
+			wantFallbackTokens: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			as1 := newDCRTestAuthServer(t)
+			as2 := newDCRTestAuthServer(t)
+
+			var mu sync.Mutex
+			discoveryAvailable := false
+			fallbackTokenHits := 0
+			var mcpURL string
+
+			mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				available := discoveryAvailable
+				mu.Unlock()
+
+				switch r.URL.Path {
+				case "/.well-known/oauth-protected-resource" + serverPath, "/.well-known/oauth-protected-resource":
+					if !available && tt.fallbackBranch == "full" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					authServer := as1.URL()
+					if tt.fallbackBranch == "as-only" {
+						authServer = mcpURL
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(oauthex.ProtectedResourceMetadata{
+						Resource:             mcpURL + serverPath,
+						AuthorizationServers: []string{authServer},
+					})
+				case "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration":
+					if !available {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(oauthex.AuthServerMeta{
+						Issuer:                        mcpURL,
+						AuthorizationEndpoint:         as1.URL() + "/authorize",
+						TokenEndpoint:                 as1.URL() + "/token",
+						RegistrationEndpoint:          as1.URL() + "/register",
+						RevocationEndpoint:            as1.URL() + "/revoke",
+						CodeChallengeMethodsSupported: []string{"S256"},
+					})
+				case "/token":
+					mu.Lock()
+					fallbackTokenHits++
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"access_token": "fallback-access-token",
+						"token_type":   "Bearer",
+						"expires_in":   3600,
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(mcpSrv.Close)
+			mcpURL = mcpSrv.URL
+
+			serverCfg := ServerConfig{
+				ID:           "srv-fallback-id",
+				Name:         serverName,
+				Enabled:      true,
+				BaseURL:      mcpURL + serverPath,
+				ClientID:     tt.staticClientID,
+				ClientSecret: tt.staticSecret,
+			}
+
+			kv := newStatefulKVClient(t)
+			sum := sha256.Sum256([]byte(serverName + "|" + tt.staticClientID + "|" + serverCfg.BaseURL))
+			pinKey := "mcp_oauth_issuer_pin_v1_" + hex.EncodeToString(sum[:16])
+
+			switch tt.prePinMode {
+			case "authoritative":
+				pinBytes, marshalErr := json.Marshal(&staticIssuerPin{
+					Issuer:                      as1.URL(),
+					AuthorizationEndpointOrigin: canonicalOriginFromString(as1.URL()),
+					TokenEndpointOrigin:         canonicalOriginFromString(as1.URL()),
+					RegistrationEndpointOrigin:  canonicalOriginFromString(as1.URL()),
+					RevocationEndpointOrigin:    canonicalOriginFromString(as1.URL()),
+				})
+				require.NoError(t, marshalErr)
+				kv.data[pinKey] = pinBytes
+			case "legacy-issuer-only":
+				kv.data[pinKey] = []byte(fmt.Sprintf(`{"issuer":%q}`, mcpURL))
+			}
+
+			httpClient := &http.Client{Timeout: 10 * time.Second}
+			manager := NewOAuthManager(kv.mockClient(t), "https://site.example.com/plugins/mattermost-ai/oauth/callback", httpClient, func(name string) (ServerConfig, bool) {
+				if name == serverName {
+					return serverCfg, true
+				}
+				return ServerConfig{}, false
+			})
+
+			// Step 1: First initiation while discovery is failing (fallback branch).
+			authURL1, err := manager.InitiateOAuthFlowForServer(context.Background(), userID, serverCfg)
+			if tt.wantFirstErr {
+				require.Error(t, err)
+				require.Empty(t, authURL1)
+			} else {
+				require.NoError(t, err)
+				require.NotEmpty(t, authURL1)
+			}
+
+			// Fallback initiation must never create a new pin or backfill a legacy pin.
+			if tt.prePinMode == "" {
+				_, exists := kv.data[pinKey]
+				require.False(t, exists, "fallback initiation must not persist an issuer pin")
+			}
+			if tt.prePinMode == "legacy-issuer-only" {
+				var pin staticIssuerPin
+				require.NoError(t, json.Unmarshal(kv.data[pinKey], &pin))
+				require.False(t, pin.hasEndpointOrigins(), "fallback initiation must not backfill legacy issuer-only pin")
+			}
+
+			if tt.completeCallback {
+				parsed, parseErr := url.Parse(authURL1)
+				require.NoError(t, parseErr)
+				state := parsed.Query().Get("state")
+				require.NotEmpty(t, state)
+
+				if tt.concurrentPinOnCB {
+					pinBytes, marshalErr := json.Marshal(&staticIssuerPin{
+						Issuer:                      as2.URL(),
+						AuthorizationEndpointOrigin: canonicalOriginFromString(as2.URL()),
+						TokenEndpointOrigin:         canonicalOriginFromString(as2.URL()),
+					})
+					require.NoError(t, marshalErr)
+					kv.data[pinKey] = pinBytes
+				}
+
+				_, cbErr := manager.ProcessCallback(context.Background(), userID, state, "code-123", "")
+				if tt.wantCallbackErr {
+					require.Error(t, cbErr)
+				} else {
+					require.NoError(t, cbErr)
+					_, exists := kv.data[pinKey]
+					require.True(t, exists, "successful fallback callback must persist the issuer pin")
+				}
+
+				mu.Lock()
+				gotHits := fallbackTokenHits
+				mu.Unlock()
+				require.Equal(t, tt.wantFallbackTokens, gotHits)
+
+				if tt.wantPostSwapErr {
+					mu.Lock()
+					discoveryAvailable = true
+					mu.Unlock()
+					_, swapErr := manager.InitiateOAuthFlowForServer(context.Background(), userID, serverCfg)
+					require.Error(t, swapErr, "subsequent issuer swap after fallback pin must be rejected")
+				}
+				return
+			}
+
+			// Step 2: Discovery recovers; authoritative metadata must succeed and persist the pin.
+			mu.Lock()
+			discoveryAvailable = true
+			mu.Unlock()
+
+			authURL2, err := manager.InitiateOAuthFlowForServer(context.Background(), userID, serverCfg)
+			if tt.wantRecoveryErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, authURL2)
+			parsed2, parseErr := url.Parse(authURL2)
+			require.NoError(t, parseErr)
+			require.Equal(t, canonicalOriginFromString(as1.URL()), canonicalOrigin(parsed2))
+
+			var persisted staticIssuerPin
+			require.NoError(t, json.Unmarshal(kv.data[pinKey], &persisted))
+			require.Equal(t, canonicalOriginFromString(as1.URL()), persisted.TokenEndpointOrigin)
+		})
+	}
+}

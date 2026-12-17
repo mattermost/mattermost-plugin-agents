@@ -124,7 +124,9 @@ func TestResolveOAuthConfig_DiscoveryStrictnessAndLeniency(t *testing.T) {
 
 			manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
 			mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
-			mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
+			if tt.wantAuthPath != "/authorize" {
+				mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
+			}
 			if tt.wantWarn {
 				mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return()
 			}
@@ -347,7 +349,6 @@ func TestResolveOAuthConfig_ASMetadataFailureFallsBackToIssuer(t *testing.T) {
 
 	manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
-	mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return()
 
 	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL, "", &StaticOAuthCredentials{

@@ -496,6 +496,10 @@ type OAuthSession struct {
 	// RevocationEndpoint is the AS's RFC 7009 revocation endpoint, carried
 	// into the stored grant so disconnect can revoke at the provider.
 	RevocationEndpoint string `json:"revocationEndpoint,omitempty"`
+	// FallbackDiscovery reports whether initiation fell back to conventional
+	// endpoints because authorization server metadata could not be fetched.
+	// When true, the issuer pin is persisted only after the code exchange succeeds.
+	FallbackDiscovery bool `json:"fallbackDiscovery,omitempty"`
 }
 
 // Unlike the other loaders, a missing key surfaces as an error here:
