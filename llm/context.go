@@ -40,6 +40,28 @@ type DMOnlyMCPServer struct {
 	Description string
 }
 
+// EmbedContext identifies the plugin resource a user was viewing when they
+// started an embedded agent chat.
+type EmbedContext struct {
+	PluginID     string `json:"plugin_id"`
+	PluginName   string `json:"-"`
+	ResourceType string `json:"resource_type"`
+	ResourceID   string `json:"resource_id"`
+	Label        string `json:"label,omitempty"`
+}
+
+// DisplayPlugin returns the human-readable plugin name when available, falling
+// back to PluginID.
+func (e *EmbedContext) DisplayPlugin() string {
+	if e == nil {
+		return ""
+	}
+	if e.PluginName != "" {
+		return e.PluginName
+	}
+	return e.PluginID
+}
+
 // Context represents the per-turn data necessary to build the context of the LLM.
 // For consumers none of the fields can be assumed to be present.
 type Context struct {
@@ -64,6 +86,10 @@ type Context struct {
 	BotModel           string
 	BotServiceType     string
 	CustomInstructions string
+
+	// EmbedContext, when set, identifies the plugin resource the user was
+	// viewing when starting an embedded DM chat. Read once from the root post.
+	EmbedContext *EmbedContext
 
 	// ToolAuthMode records the identity mode the tool catalog was built with
 	// (ToolAuthModeUser or ToolAuthModeServiceAccount); consumed by token usage attribution.

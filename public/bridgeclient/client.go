@@ -92,12 +92,13 @@ type ErrorResponse struct {
 
 // BridgeAgentInfo represents basic agent information from the bridge API
 type BridgeAgentInfo struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"displayName"`
-	Username    string `json:"username"`
-	ServiceID   string `json:"service_id"`
-	ServiceType string `json:"service_type"`
-	IsDefault   bool   `json:"is_default"`
+	ID                string `json:"id"`
+	DisplayName       string `json:"displayName"`
+	Username          string `json:"username"`
+	ServiceID         string `json:"service_id"`
+	ServiceType       string `json:"service_type"`
+	IsDefault         bool   `json:"is_default"`
+	SupportsPluginMCP bool   `json:"supports_plugin_mcp"`
 }
 
 // BridgeServiceInfo represents a configured LLM service that the bridge can call.

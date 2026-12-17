@@ -739,6 +739,58 @@ func TestBridgeCompletionEndpointsRejectInvalidPrincipalIDs(t *testing.T) {
 	}
 }
 
+func TestSupportsPluginMCPFieldOnBotsAndBridgeAgents(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cfg        llm.BotConfig
+		unlicensed bool
+		want       bool
+	}{
+		{name: "all tools", cfg: llm.BotConfig{AutoEnableNewMCPTools: true}, want: true},
+		{name: "unlicensed", cfg: llm.BotConfig{AutoEnableNewMCPTools: true}, unlicensed: true},
+		{name: "service account", cfg: llm.BotConfig{AutoEnableNewMCPTools: true, UseServiceAccountAuth: true}},
+		{name: "scoped", cfg: llm.BotConfig{AutoEnableNewMCPTools: true, ScopedChannelMode: true}},
+		{name: "tools disabled", cfg: llm.BotConfig{AutoEnableNewMCPTools: true, DisableTools: true}},
+		{name: "empty allowlist"},
+		{name: "remote only", cfg: llm.BotConfig{EnabledMCPTools: []llm.EnabledMCPTool{{ServerOrigin: "https://example.com", ToolName: "*"}}}},
+		{name: "plugin tool", cfg: llm.BotConfig{EnabledMCPTools: []llm.EnabledMCPTool{{ServerOrigin: "plugin://example", ToolName: "lookup"}}}, want: true},
+		{name: "plugin wildcard", cfg: llm.BotConfig{EnabledMCPTools: []llm.EnabledMCPTool{{ServerOrigin: "plugin://example", ToolName: llm.MCPServerToolWildcard}}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := SetupTestEnvironment(t)
+			defer e.Cleanup(t)
+			if tc.unlicensed {
+				e.OverrideLicense(nil)
+			}
+			tc.cfg.ID, tc.cfg.Name = model.NewId(), "agent"
+			bot := bots.NewBot(tc.cfg, llm.ServiceConfig{ID: "s1", Type: llm.ServiceTypeOpenAI}, &model.Bot{UserId: model.NewId(), Username: "agent"}, nil)
+			e.bots.SetBotsForTesting([]*bots.Bot{bot})
+			e.mockAPI.On("GetChannelByName", "", mock.AnythingOfType("string"), false).Return(nil, &model.AppError{})
+			e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+			req := httptest.NewRequest(http.MethodGet, "/ai_bots", nil)
+			req.Header.Set("Mattermost-User-ID", model.NewId())
+			rec := httptest.NewRecorder()
+			e.api.ServeHTTP(nil, rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var listed AIBotsResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&listed))
+			require.Len(t, listed.Bots, 1)
+			require.Equal(t, tc.want, listed.Bots[0].SupportsPluginMCP)
+
+			req = httptest.NewRequest(http.MethodGet, "/bridge/v1/agents", nil)
+			req.Header.Set("Mattermost-Plugin-ID", "example")
+			rec = httptest.NewRecorder()
+			e.api.ServeHTTP(nil, rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var bridged bridgeclient.AgentsResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&bridged))
+			require.Len(t, bridged.Agents, 1)
+			require.Equal(t, tc.want, bridged.Agents[0].SupportsPluginMCP)
+		})
+	}
+}
+
 func TestBridgeGetBots(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard

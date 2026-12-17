@@ -916,6 +916,8 @@ type AIBotInfo struct {
 	// HasChats reports whether the requesting user has a chat with the agent
 	// in their DM, regardless of how many other chats they have.
 	HasChats bool `json:"hasChats"`
+	// SupportsPluginMCP reports whether license and agent policy permit plugin MCP tools.
+	SupportsPluginMCP bool `json:"supports_plugin_mcp"`
 }
 
 type AIBotsResponse struct {
@@ -939,6 +941,26 @@ func (a *API) usesServiceAccountAuth(bot *bots.Bot) bool {
 		return bot.GetConfig().UseServiceAccountAuth
 	}
 	return a.contextBuilder.UsesServiceAccountCatalog(bot)
+}
+
+// This is a capability hint, not a check of a specific server or user's access.
+func (a *API) supportsPluginMCP(bot *bots.Bot) bool {
+	if bot == nil || !a.licenseChecker.Allows(enterprise.CapRemoteMCP) {
+		return false
+	}
+	cfg := bot.GetConfig()
+	if a.usesServiceAccountAuth(bot) || cfg.ScopedChannelMode || cfg.DisableTools {
+		return false
+	}
+	if cfg.AutoEnableNewMCPTools {
+		return true
+	}
+	for _, tool := range cfg.EnabledMCPTools {
+		if tool.ToolName != "" && mcp.ServerKind(tool.ServerOrigin) == mcp.ServerKindPlugin {
+			return true
+		}
+	}
+	return false
 }
 
 // defaultBot returns the configured default agent, nil when it is not
@@ -1011,6 +1033,7 @@ func (a *API) getAIBotsForUser(ctx context.Context, userID string) ([]AIBotInfo,
 			IsDefault:             isDefault,
 			IsCreator:             botConfig.IsCreator(userID),
 			HasChats:              chatted[bot.GetMMBot().UserId],
+			SupportsPluginMCP:     a.supportsPluginMCP(bot),
 		})
 		if isDefault {
 			last := len(bots) - 1
