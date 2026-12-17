@@ -3,7 +3,7 @@ module github.com/mattermost/mattermost-plugin-agents/build/releasenotes
 go 1.27.4
 
 require (
-	github.com/anthropics/anthropic-sdk-go v1.84.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.24.0
 	github.com/stretchr/testify v1.12.1
 )
 
