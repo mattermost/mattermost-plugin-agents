@@ -1050,6 +1050,26 @@ func TestInitiateOAuthFlowIssuerPinAndOriginPolicy(t *testing.T) {
 			wantSiteRegCalls: 0,
 		},
 		{
+			name:             "different-origin server using fullwidth unicode callback origin in endpoints is rejected",
+			serverName:       "remote-mcp",
+			path:             "/mcp",
+			usePRM:           false,
+			firstIssuer:      "self",
+			endpointMode:     "site-unicode-fullwidth",
+			wantFirstErr:     true,
+			wantSiteRegCalls: 0,
+		},
+		{
+			name:             "different-origin server using ideographic-dot callback origin in endpoints is rejected",
+			serverName:       "remote-mcp",
+			path:             "/mcp",
+			usePRM:           false,
+			firstIssuer:      "self",
+			endpointMode:     "site-unicode-dot",
+			wantFirstErr:     true,
+			wantSiteRegCalls: 0,
+		},
+		{
 			name:             "different-origin server pointing revocation endpoint to callback origin is rejected",
 			serverName:       "remote-mcp",
 			path:             "/mcp",
@@ -1163,6 +1183,14 @@ func TestInitiateOAuthFlowIssuerPinAndOriginPolicy(t *testing.T) {
 					return func(_ string) (string, string, string, string) {
 						return "https://site.example.com./authorize", "https://site.example.com./token", "https://site.example.com./register", "https://site.example.com./revoke"
 					}
+				case "site-unicode-fullwidth":
+					return func(_ string) (string, string, string, string) {
+						return "https://ｓｉｔｅ.ｅｘａｍｐｌｅ.ｃｏｍ/authorize", "https://ｓｉｔｅ.ｅｘａｍｐｌｅ.ｃｏｍ/token", "https://ｓｉｔｅ.ｅｘａｍｐｌｅ.ｃｏｍ/register", "https://ｓｉｔｅ.ｅｘａｍｐｌｅ.ｃｏｍ/revoke"
+					}
+				case "site-unicode-dot":
+					return func(_ string) (string, string, string, string) {
+						return "https://site。example。com/authorize", "https://site。example。com/token", "https://site。example。com/register", "https://site。example。com/revoke"
+					}
 				case "site-revocation":
 					return func(mcpURL string) (string, string, string, string) {
 						return mcpURL + "/authorize", mcpURL + "/token", mcpURL + "/register", siteAS.URL() + "/revoke"
@@ -1207,8 +1235,9 @@ func TestInitiateOAuthFlowIssuerPinAndOriginPolicy(t *testing.T) {
 				regRedirectTarget = siteAS.URL() + "/register"
 			}
 
+			usePublicOrigin := tt.endpointMode == "site-trailing-dot" || tt.endpointMode == "site-unicode-fullwidth" || tt.endpointMode == "site-unicode-dot"
 			var publicOrigin string
-			if tt.endpointMode == "site-trailing-dot" {
+			if usePublicOrigin {
 				publicOrigin = "https://remote.example.com"
 			}
 
@@ -1266,7 +1295,7 @@ func TestInitiateOAuthFlowIssuerPinAndOriginPolicy(t *testing.T) {
 
 			callbackURL := siteAS.URL() + "/plugins/mattermost-ai/oauth/callback"
 			httpClient := &http.Client{Timeout: 10 * time.Second}
-			if tt.endpointMode == "site-trailing-dot" {
+			if usePublicOrigin {
 				callbackURL = "https://site.example.com/plugins/mattermost-ai/oauth/callback"
 				siteTarget, parseErr := url.Parse(siteAS.URL())
 				require.NoError(t, parseErr)
@@ -1275,7 +1304,7 @@ func TestInitiateOAuthFlowIssuerPinAndOriginPolicy(t *testing.T) {
 				httpClient.Transport = oauthTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 					cloned := req.Clone(req.Context())
 					switch strings.ToLower(cloned.URL.Hostname()) {
-					case "site.example.com", "site.example.com.":
+					case "site.example.com", "site.example.com.", "ｓｉｔｅ.ｅｘａｍｐｌｅ.ｃｏｍ", "site。example。com":
 						cloned.URL.Scheme = siteTarget.Scheme
 						cloned.URL.Host = siteTarget.Host
 					case "remote.example.com":

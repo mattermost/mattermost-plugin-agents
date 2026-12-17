@@ -11,12 +11,24 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
 
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
 // canonicalOrigin returns a scheme://host:port origin for u with normalized
-// scheme, hostname or IP literal (trailing DNS dots and IPv6 zones removed),
-// and numeric port (filling in the scheme's default port), so equivalent
-// representations compare equal.
+// scheme, hostname or IP literal (IDNA non-ASCII hostnames converted to ASCII,
+// trailing DNS dots and IPv6 zones removed), and numeric port (filling in the
+// scheme's default port), so equivalent representations compare equal.
 // It returns "" for a nil URL, missing or invalid host, invalid port, or a
 // scheme without a known default port.
 func canonicalOrigin(u *url.URL) string {
@@ -33,16 +45,23 @@ func canonicalOrigin(u *url.URL) string {
 	default:
 		return ""
 	}
-	host := strings.ToLower(u.Hostname())
+	host := u.Hostname()
 	if host == "" {
 		return ""
 	}
-	// Parse IP literals before trimming trailing DNS dots so IPv6 zone
-	// identifiers are preserved for netip.ParseAddr.
+	// Parse IP literals before IDNA conversion or trimming trailing DNS dots so
+	// IPv6 zone identifiers are preserved for netip.ParseAddr.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		host = addr.WithZone("").Unmap().String()
 	} else {
-		host = strings.TrimRight(host, ".")
+		if !isASCII(host) {
+			asciiHost, err := idna.Lookup.ToASCII(host)
+			if err != nil {
+				return ""
+			}
+			host = asciiHost
+		}
+		host = strings.TrimRight(strings.ToLower(host), ".")
 		if host == "" {
 			return ""
 		}
