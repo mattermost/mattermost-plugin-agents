@@ -86,6 +86,10 @@ func (m *Manager) RestoreVersion(ctx context.Context, userID, agentID string, ve
 	if !serviceIDExistsInConfig(pluginCfg, detail.Config.ServiceID) {
 		return nil, fmt.Errorf("%w: this version uses an AI service that no longer exists; restore a different version or edit the agent to choose a service", ErrValidation)
 	}
+	if cfg.UserAccessLevel == llm.UserAccessLevelAttributeBased &&
+		detail.Config.UserAccessLevel != llm.UserAccessLevelAttributeBased {
+		return nil, fmt.Errorf("%w: this version uses a different user access level; change user access on the Access tab before restoring", ErrValidation)
+	}
 
 	input := UpdateInput{Fields: FieldsFromConfig(&detail.Config)}
 	return m.UpdateLoaded(ctx, userID, cfg, input, store.AgentVersionMeta{
