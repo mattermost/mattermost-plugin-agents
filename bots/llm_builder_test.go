@@ -5,7 +5,14 @@ package bots
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bifrost"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -356,3 +363,61 @@ func (m *recordingLanguageModel) CountTokens(_ context.Context, request llm.Comp
 
 func (m *recordingLanguageModel) InputTokenLimit() int  { return 4096 }
 func (m *recordingLanguageModel) OutputTokenLimit() int { return 4096 }
+
+// TestFirstRequestTruncatesToTheDetectedInputLimit pins that an agent whose
+// service leaves the input token limit unset truncates its first request to
+// the limit the provider reports, even while the model list fetched when the
+// client was built is still on its way, rather than sending the whole history.
+func TestFirstRequestTruncatesToTheDetectedInputLimit(t *testing.T) {
+	var chatBodies []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
+			// The provider is slow to list its models.
+			select {
+			case <-time.After(500 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"small-model","max_model_len":1000}]}`))
+		case r.URL.Path == "/v1/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			chatBodies = append(chatBodies, string(body))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`+"\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	service := llm.ServiceConfig{
+		ID:           "svc",
+		Type:         llm.ServiceTypeOpenAICompatible,
+		APIKey:       "key",
+		APIURL:       server.URL + "/v1",
+		DefaultModel: "small-model",
+	}
+	model := buildTestLLM(t, newTestMMBots(t, &mockConfig{}), service, &llm.BotConfig{Name: "agent"}, nil)
+
+	// About 2,500 tokens of history, well past the 1,000 the model takes.
+	var posts []llm.Post
+	for i := range 25 {
+		posts = append(posts, llm.Post{Role: llm.PostRoleUser, Message: fmt.Sprintf("old-message-%02d %s", i, strings.Repeat("word ", 80))})
+	}
+	posts = append(posts, llm.Post{Role: llm.PostRoleUser, Message: "the newest question"})
+
+	_, err := model.ChatCompletionNoStream(context.Background(), llm.CompletionRequest{Posts: posts})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, chatBodies, 1)
+	assert.Contains(t, chatBodies[0], "the newest question")
+	assert.NotContains(t, chatBodies[0], "old-message-00", "the oldest history must be truncated")
+}

@@ -89,6 +89,11 @@ func serviceAllowsNativeOutput(svc ServiceConfig, model string, resolver Structu
 	}
 }
 
+// RequestInputTokenLimit forwards to the wrapped model.
+func (w *StructuredOutputFallbackWrapper) RequestInputTokenLimit(ctx context.Context) int {
+	return RequestInputTokenLimit(ctx, w.LanguageModel)
+}
+
 func (w *StructuredOutputFallbackWrapper) ChatCompletion(ctx context.Context, request CompletionRequest, opts ...LanguageModelOption) (*TextStreamResult, error) {
 	request, opts, _ = w.applyFallback(request, opts)
 	return w.LanguageModel.ChatCompletion(ctx, request, opts...)

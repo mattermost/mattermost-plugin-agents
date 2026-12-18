@@ -97,6 +97,11 @@ func CreateTokenLogger() (*mlog.Logger, error) {
 // adds up its usage events to log one total per completion. Usage events must
 // reach the caller: the tool runner and the stream accumulator record them on
 // the turn, and LLM Bridge callers receive them.
+// RequestInputTokenLimit forwards to the wrapped model.
+func (w *TokenUsageLoggingWrapper) RequestInputTokenLimit(ctx context.Context) int {
+	return RequestInputTokenLimit(ctx, w.LanguageModel)
+}
+
 func (w *TokenUsageLoggingWrapper) ChatCompletion(ctx context.Context, request CompletionRequest, opts ...LanguageModelOption) (*TextStreamResult, error) {
 	if !w.shouldTrackTokenUsage() {
 		return w.LanguageModel.ChatCompletion(ctx, request, opts...)

@@ -335,6 +335,7 @@ func createProvider(providerName string, modelOverride string, agent llm.BotConf
 		chain.close()
 		return roleModel{}, err
 	}
+	client.WarmModelLimits()
 
 	agentLLM, err := client.ForAgent(agent)
 	if err != nil {

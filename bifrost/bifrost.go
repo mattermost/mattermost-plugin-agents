@@ -32,7 +32,6 @@ import (
 	// Register the WebP decoder for image.DecodeConfig.
 	_ "golang.org/x/image/webp"
 
-	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 )
@@ -65,7 +64,6 @@ type LLM struct {
 	isModelOverride  bool
 	inputTokenLimit  int
 	outputTokenLimit int
-	limitResolver    *modelLimitResolver
 	streamingTimeout time.Duration
 
 	// Native tools and reasoning configuration
@@ -158,6 +156,17 @@ type Config struct {
 	// resolving a provider-rejected tool index back to its tool name). When
 	// nil, diagnostics fall back to Bifrost's own sanitizing logger.
 	ErrorLogger func(msg string, keyValuePairs ...any)
+
+	// limits detects the primary service's model token limits.
+	limits *modelLimitResolver
+}
+
+// shutdownModelLimits stops the limit detection of every service in cfg.
+func (cfg *Config) shutdownModelLimits() {
+	cfg.limits.shutdown()
+	for _, fb := range cfg.Fallbacks {
+		fb.limits.shutdown()
+	}
 }
 
 // FallbackEntry holds the settings for a single fallback in the chain.
@@ -177,6 +186,9 @@ type FallbackEntry struct {
 	// API; it is registered chat-only so Bifrost downgrades Responses-API
 	// requests to chat completions for it.
 	ChatOnly bool
+
+	// limits detects the fallback service's model token limits.
+	limits *modelLimitResolver
 }
 
 func readFileData(file llm.File) ([]byte, error) {
@@ -224,7 +236,7 @@ func bufferFiles(request llm.CompletionRequest) llm.CompletionRequest {
 // a fallback cannot be registered, so a misconfigured fallback chain fails at
 // setup instead of silently shrinking.
 func New(cfg Config) (*LLM, error) {
-	primaryEntry := &providerAccount{ProviderSettings: cfg.ProviderSettings}
+	primaryEntry := &providerAccount{ProviderSettings: cfg.ProviderSettings, limits: cfg.limits}
 
 	account := newMultiProviderAccount()
 	account.addProvider(primaryEntry)
@@ -248,6 +260,7 @@ func New(cfg Config) (*LLM, error) {
 			ProviderSettings: fb.ProviderSettings,
 			keyless:          fb.IsKeyLess,
 			outputTokenLimit: fb.OutputTokenLimit,
+			limits:           fb.limits,
 		}
 
 		// A fallback needs its own custom-provider slot when it collides on an
@@ -312,8 +325,8 @@ func New(cfg Config) (*LLM, error) {
 
 // Shutdown gracefully shuts down the Bifrost client.
 func (b *LLM) Shutdown() {
-	if b.limitResolver != nil {
-		b.limitResolver.shutdown()
+	for _, entry := range b.account.entries {
+		entry.limits.shutdown()
 	}
 	if b.client != nil {
 		b.client.Shutdown()
@@ -336,20 +349,21 @@ func (b *LLM) redactionKeys() []string {
 // letting non-Anthropic providers omit max_tokens and letting Bifrost apply
 // the model's ceiling on providers that require it (Anthropic/Bedrock Claude).
 func (b *LLM) GetDefaultConfig() llm.LanguageModelConfig {
-	return b.defaultConfig(lifecycle.Context())
-}
-
-func (b *LLM) defaultConfig(ctx context.Context) llm.LanguageModelConfig {
 	return llm.LanguageModelConfig{
 		Model:              b.defaultModel,
-		MaxGeneratedTokens: b.resolveOutputTokenLimit(ctx),
+		MaxGeneratedTokens: b.OutputTokenLimit(),
 	}
 }
 
-// createConfig applies opts to the default config. MaxGeneratedTokens stays
-// the requested value; each request builder clamps it to its model's limit.
+// createConfig applies opts to the default config for a request. Until the
+// service's model list has been fetched once, it waits for that fetch under
+// ctx. MaxGeneratedTokens stays the requested value; each request builder
+// clamps it to its model's limit.
 func (b *LLM) createConfig(ctx context.Context, opts []llm.LanguageModelOption) llm.LanguageModelConfig {
-	cfg := b.defaultConfig(ctx)
+	cfg := llm.LanguageModelConfig{Model: b.defaultModel, MaxGeneratedTokens: b.outputTokenLimit}
+	if b.isModelOverride || b.outputTokenLimit <= 0 {
+		cfg.MaxGeneratedTokens = b.effectiveLimit(b.outputTokenLimit, b.requestLimits(ctx).OutputTokenLimit)
+	}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -429,44 +443,79 @@ func (b *LLM) ChatCompletionNoStream(ctx context.Context, request llm.Completion
 	return result.ReadAll()
 }
 
-func (b *LLM) resolveInputTokenLimit(ctx context.Context) int {
-	if !b.isModelOverride && b.inputTokenLimit > 0 {
-		return b.inputTokenLimit
+// primaryLimits detects the primary service's model token limits; nil when it
+// cannot.
+func (b *LLM) primaryLimits() *modelLimitResolver {
+	if entry := b.registration(b.provider); entry != nil {
+		return entry.limits
 	}
-	if b.limitResolver != nil {
-		if limits := b.limitResolver.resolve(ctx, b.defaultModel); limits.InputTokenLimit > 0 {
-			return limits.InputTokenLimit
-		}
-	}
-	return b.inputTokenLimit
+	return nil
 }
 
-func (b *LLM) resolveOutputTokenLimit(ctx context.Context) int {
-	if !b.isModelOverride && b.outputTokenLimit > 0 {
-		return b.outputTokenLimit
+// needsDetectedLimits reports whether the configured limits may not apply: a
+// configured limit is unset, or the agent overrides the service's model.
+func (b *LLM) needsDetectedLimits() bool {
+	return b.primaryLimits() != nil && (b.isModelOverride || b.inputTokenLimit <= 0 || b.outputTokenLimit <= 0)
+}
+
+// cachedLimits returns the limits the provider reports for the agent's model
+// without waiting for them.
+func (b *LLM) cachedLimits() ModelTokenLimits {
+	if !b.needsDetectedLimits() {
+		return ModelTokenLimits{}
 	}
-	if b.limitResolver != nil {
-		if limits := b.limitResolver.resolve(ctx, b.defaultModel); limits.OutputTokenLimit > 0 {
-			return limits.OutputTokenLimit
-		}
+	return b.primaryLimits().cached(b.defaultModel)
+}
+
+// requestLimits is cachedLimits for a request, which waits under ctx for the
+// service's first model-list fetch at most.
+func (b *LLM) requestLimits(ctx context.Context) ModelTokenLimits {
+	if !b.needsDetectedLimits() {
+		return ModelTokenLimits{}
 	}
-	return b.outputTokenLimit
+	return b.primaryLimits().resolve(ctx, b.defaultModel)
+}
+
+// effectiveLimit returns the configured limit unless the agent overrides the
+// model or it is unset, in which case a detected limit wins.
+func (b *LLM) effectiveLimit(configured, detected int) int {
+	if !b.isModelOverride && configured > 0 {
+		return configured
+	}
+	if detected > 0 {
+		return detected
+	}
+	return configured
 }
 
 // InputTokenLimit returns the effective maximum number of input tokens,
 // auto-detecting from the provider when unset or when an agent overrides the
 // service's default model. Zero means "no client-side truncation" — the
-// provider's own limit applies.
+// provider's own limit applies. It never waits for the provider: until the
+// model list has been fetched (started when the client is built), it returns
+// the configured limit.
 func (b *LLM) InputTokenLimit() int {
-	return b.resolveInputTokenLimit(lifecycle.Context())
+	return b.effectiveLimit(b.inputTokenLimit, b.cachedLimits().InputTokenLimit)
+}
+
+// RequestInputTokenLimit is InputTokenLimit for a request made under ctx.
+// When the configured limit may not apply (it is unset, or the agent
+// overrides the service's model), it waits under ctx for the service's first
+// model-list fetch at most, as a request does for its output limit.
+func (b *LLM) RequestInputTokenLimit(ctx context.Context) int {
+	if !b.isModelOverride && b.inputTokenLimit > 0 {
+		return b.inputTokenLimit
+	}
+	return b.effectiveLimit(b.inputTokenLimit, b.requestLimits(ctx).InputTokenLimit)
 }
 
 // OutputTokenLimit returns the effective maximum number of output tokens,
 // auto-detecting from the provider when unset or when an agent overrides the
 // service's default model. Zero means unlimited (no explicit cap is sent;
 // Bifrost applies the model's ceiling on providers that require max_tokens).
+// Like InputTokenLimit, it never waits for the provider.
 func (b *LLM) OutputTokenLimit() int {
-	return b.resolveOutputTokenLimit(lifecycle.Context())
+	return b.effectiveLimit(b.outputTokenLimit, b.cachedLimits().OutputTokenLimit)
 }
 
 // bifrostUnsupportedOperationCode is the error Code Bifrost returns when a

@@ -487,7 +487,7 @@ func (s *Service) transcriptFileID(conversationID string) (string, error) {
 func (s *Service) buildSummaryRequest(ctx stdcontext.Context, bot *bots.Bot, transcription *subtitles.Subtitles, context *llm.Context) (*llm.CompletionRequest, error) {
 	llmFormattedTranscription := transcription.FormatForLLM()
 	tokens := llm.EstimateTokens(llmFormattedTranscription)
-	inputLimit := bot.LLM().InputTokenLimit()
+	inputLimit := llm.RequestInputTokenLimit(ctx, bot.LLM())
 	// Zero means "no client-side truncation" — skip chunking entirely.
 	tokenLimitWithMargin := 0
 	if inputLimit > 0 {

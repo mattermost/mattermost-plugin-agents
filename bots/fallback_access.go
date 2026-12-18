@@ -148,6 +148,11 @@ func (w *fallbackAccessLLM) InputTokenLimit() int {
 	return w.inner.InputTokenLimit()
 }
 
+// RequestInputTokenLimit forwards to the wrapped model.
+func (w *fallbackAccessLLM) RequestInputTokenLimit(ctx context.Context) int {
+	return llm.RequestInputTokenLimit(ctx, w.inner)
+}
+
 func (w *fallbackAccessLLM) OutputTokenLimit() int {
 	return w.inner.OutputTokenLimit()
 }

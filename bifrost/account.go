@@ -27,6 +27,9 @@ type providerAccount struct {
 	// zero means unset. The primary's limit is the request default, which
 	// callers may override, so it is not set there.
 	outputTokenLimit int
+	// limits detects the service's model token limits; nil for services that
+	// cannot report them.
+	limits *modelLimitResolver
 }
 
 // registeredName returns the name this account is registered under with Bifrost,

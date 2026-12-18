@@ -39,6 +39,24 @@ type LanguageModel interface {
 	OutputTokenLimit() int
 }
 
+// requestInputTokenLimiter is a LanguageModel whose input token limit may come
+// from its provider. InputTokenLimit never waits for the provider;
+// RequestInputTokenLimit may, under the request's ctx. Wrappers forward it.
+type requestInputTokenLimiter interface {
+	RequestInputTokenLimit(ctx context.Context) int
+}
+
+// RequestInputTokenLimit returns lm's input token limit for a request made
+// under ctx. A model that reads its limit from the provider may wait for the
+// provider's first answer, giving up when ctx ends; any other model returns
+// InputTokenLimit.
+func RequestInputTokenLimit(ctx context.Context, lm LanguageModel) int {
+	if limiter, ok := lm.(requestInputTokenLimiter); ok {
+		return limiter.RequestInputTokenLimit(ctx)
+	}
+	return lm.InputTokenLimit()
+}
+
 type LanguageModelConfig struct {
 	Model                  string
 	MaxGeneratedTokens     int

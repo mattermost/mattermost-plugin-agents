@@ -28,6 +28,11 @@ func NewLLMTruncationWrapper(llm LanguageModel) *TruncationWrapper {
 	}
 }
 
+// RequestInputTokenLimit forwards to the wrapped model.
+func (w *TruncationWrapper) RequestInputTokenLimit(ctx context.Context) int {
+	return RequestInputTokenLimit(ctx, w.LanguageModel)
+}
+
 func (w *TruncationWrapper) ChatCompletion(ctx context.Context, request CompletionRequest, opts ...LanguageModelOption) (*TextStreamResult, error) {
 	w.maybeTruncate(ctx, &request, opts)
 	return w.LanguageModel.ChatCompletion(ctx, request, opts...)
@@ -42,7 +47,7 @@ func (w *TruncationWrapper) ChatCompletionNoStream(ctx context.Context, request 
 // budget and the model supports it, asks the provider to verify and drops the
 // oldest non-system post once if still over.
 func (w *TruncationWrapper) maybeTruncate(ctx context.Context, request *CompletionRequest, opts []LanguageModelOption) {
-	limit := w.InputTokenLimit()
+	limit := w.RequestInputTokenLimit(ctx)
 	if limit <= 0 {
 		return
 	}

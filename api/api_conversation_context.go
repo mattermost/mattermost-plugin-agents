@@ -57,7 +57,7 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 		return
 	}
 
-	modelName, tokenLimit := a.modelMetadataForBot(conv.BotID)
+	modelName, tokenLimit := a.modelMetadataForBot(c.Request.Context(), conv.BotID)
 	total, totalSource := a.totalTokensForRequest(c, conv.BotID, req)
 
 	composition := llm.ComputeComposition(req.Composition(), total, totalSource)
@@ -128,7 +128,7 @@ func (a *API) attachmentConfigForBot(botID string) (bool, int64) {
 // modelMetadataForBot returns the bot's model name and input token limit,
 // or ("", 0) when the LLM isn't wired. Warns on a zero limit so a hidden
 // utilization ring leaves a server-side breadcrumb.
-func (a *API) modelMetadataForBot(botID string) (string, int) {
+func (a *API) modelMetadataForBot(ctx context.Context, botID string) (string, int) {
 	if a.bots == nil {
 		return "", 0
 	}
@@ -141,7 +141,7 @@ func (a *API) modelMetadataForBot(botID string) (string, int) {
 	if lm == nil {
 		return cfg.Model, 0
 	}
-	limit := lm.InputTokenLimit()
+	limit := llm.RequestInputTokenLimit(ctx, lm)
 	if limit == 0 {
 		a.pluginAPI.Log.Warn("context endpoint: bot reports zero input token limit",
 			"bot_id", botID,

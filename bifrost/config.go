@@ -277,7 +277,7 @@ func DowngradedFallbacks(primary llm.ServiceConfig, fallbacks []llm.ServiceConfi
 
 // NewServiceClient builds the Bifrost client for a service and its fallback
 // chain.
-func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.ServiceConfig, opts ...ServiceClientOption) (*ServiceClient, error) {
+func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.ServiceConfig, opts ...ServiceClientOption) (_ *ServiceClient, err error) {
 	provider, err := MapServiceTypeToProvider(serviceConfig.Type)
 	if err != nil {
 		return nil, err
@@ -293,7 +293,13 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 		InputTokenLimit:  serviceConfig.InputTokenLimit,
 		OutputTokenLimit: serviceConfig.OutputTokenLimit,
 		UseResponsesAPI:  shouldServiceChainUseResponsesAPI(serviceConfig, fallbackServices),
+		limits:           newModelLimitResolver(serviceConfig),
 	}
+	defer func() {
+		if err != nil {
+			cfg.shutdownModelLimits()
+		}
+	}()
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -310,6 +316,11 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 			// admin must not believe a fallback is in place when it isn't.
 			return nil, fmt.Errorf("fallback service %q cannot be used: %w", fbSvc.ID, fbErr)
 		}
+		if fbSvc.OutputTokenLimit <= 0 {
+			// A fallback hop uses only its output limit, so it detects one
+			// only when none is configured.
+			fbEntry.limits = newModelLimitResolver(fbSvc)
+		}
 		cfg.Fallbacks = append(cfg.Fallbacks, fbEntry)
 	}
 
@@ -317,13 +328,22 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 	if err != nil {
 		return nil, err
 	}
-	model.limitResolver = newModelLimitResolver(serviceConfig)
 	model.chatPinned = NativeToolsBlockedBy(serviceConfig, fallbackServices) != ""
 	return &ServiceClient{
 		model:            model,
 		serviceConfig:    serviceConfig,
 		fallbackServices: slices.Clone(fallbackServices),
 	}, nil
+}
+
+// WarmModelLimits starts fetching, in the background, the model token limits
+// of the service and each fallback that can report them and does not
+// configure them, so requests rarely wait for them. An agent that overrides
+// the service's model fetches them on its first request instead.
+func (c *ServiceClient) WarmModelLimits() {
+	for _, entry := range c.model.account.entries {
+		entry.limits.warm()
+	}
 }
 
 // LLM returns the service's LLM, with no agent settings.

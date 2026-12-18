@@ -154,19 +154,34 @@ func (b *LLM) serviceTierFor(name schemas.ModelProvider, cfg llm.LanguageModelCo
 
 // configForHop returns cfg for model on the provider registered as name, with
 // the requested MaxGeneratedTokens capped by the hop's service limit (when
-// set) and clamped to the model's known output limit. Fallback hops receive
-// only an explicit per-request caller cap in cfg.MaxGeneratedTokens (0 when
-// none was requested), so a fallback with outputTokenLimit=0 omits max tokens
-// rather than inheriting the primary service's limit.
+// set, otherwise the limit the provider reports for the hop's model) and
+// clamped to the model's known output limit. Fallback hops receive only an
+// explicit per-request caller cap in cfg.MaxGeneratedTokens (0 when none was
+// requested), so a fallback never inherits the primary service's limit.
 func (b *LLM) configForHop(cfg llm.LanguageModelConfig, name schemas.ModelProvider, model string) llm.LanguageModelConfig {
 	cfg.Model = model
-	if entry := b.registration(name); entry != nil && entry.outputTokenLimit > 0 {
-		if cfg.MaxGeneratedTokens <= 0 || entry.outputTokenLimit < cfg.MaxGeneratedTokens {
-			cfg.MaxGeneratedTokens = entry.outputTokenLimit
+	if limit := b.hopOutputTokenLimit(name, model); limit > 0 {
+		if cfg.MaxGeneratedTokens <= 0 || limit < cfg.MaxGeneratedTokens {
+			cfg.MaxGeneratedTokens = limit
 		}
 	}
 	cfg.MaxGeneratedTokens = clampToModelOutputLimit(b.baseProvider(name), model, cfg.MaxGeneratedTokens)
 	return cfg
+}
+
+// hopOutputTokenLimit returns a fallback hop's output token limit: its
+// configured limit, else the one its provider reports for model, without
+// waiting for the provider. Zero when unknown and for the primary, whose limit
+// is already the request default.
+func (b *LLM) hopOutputTokenLimit(name schemas.ModelProvider, model string) int {
+	entry := b.registration(name)
+	if entry == nil || name == b.provider {
+		return 0
+	}
+	if entry.outputTokenLimit > 0 {
+		return entry.outputTokenLimit
+	}
+	return entry.limits.cached(model).OutputTokenLimit
 }
 
 // clampToModelOutputLimit lowers requested to model's max output tokens.
