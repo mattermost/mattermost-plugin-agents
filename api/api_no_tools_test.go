@@ -250,11 +250,26 @@ func (m *mockConvServiceStore) UpdateTurnTokens(_ string, _, _ int64) error {
 	return nil
 }
 
-func (m *mockConvServiceStore) GetTurnByPostID(_ string) (*store.Turn, error) {
+func (m *mockConvServiceStore) GetTurnByPostID(postID string) (*store.Turn, error) {
+	for _, turns := range m.turns {
+		for i := range turns {
+			if turns[i].PostID != nil && *turns[i].PostID == postID {
+				turn := turns[i]
+				return &turn, nil
+			}
+		}
+	}
 	return nil, nil
 }
 
-func (m *mockConvServiceStore) UpdateTurnPostID(_ string, _ *string) error {
+func (m *mockConvServiceStore) UpdateTurnPostID(id string, postID *string) error {
+	for convID, turns := range m.turns {
+		for i := range turns {
+			if turns[i].ID == id {
+				m.turns[convID][i].PostID = postID
+			}
+		}
+	}
 	return nil
 }
 

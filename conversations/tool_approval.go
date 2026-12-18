@@ -164,13 +164,24 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 		return fail(ErrToolCallingDisabled)
 	}
 
+	// A click decides the round that was anchored to the post when it was
+	// made. Its calls are offered only once that round's turn has settled, so
+	// a round still streaming (or interrupted) has nothing to decide.
+	clicked, err := c.convService.GetTurnByPostID(post.Id)
+	if err != nil {
+		return fail(fmt.Errorf("failed to get the clicked post's turn: %w", err))
+	}
+	if clicked == nil || (clicked.Status != "" && clicked.Status != store.TurnStatusComplete) {
+		return fail(fmt.Errorf("clicked post has no settled round to decide: %w", ErrStaleToolClick))
+	}
+
 	// The webapp shows Accept as soon as the live tool_call event arrives,
-	// which can be before the run that produced the call has settled its
-	// turn and released the post: wait for that run instead of rejecting the
-	// click as stale. An approval run already running on the post (a
-	// duplicate click) is refused at once. The run is held through the
-	// approved tools and the follow-up stream, so a regenerate on another
-	// node can't scrub and rerun the response meanwhile.
+	// which can be before the run that produced the call has released the
+	// post: wait for that run instead of rejecting the click as stale. An
+	// approval run already running on the post (a duplicate click) is refused
+	// at once. The run is held through the approved tools and the follow-up
+	// stream, so a regenerate on another node can't scrub and rerun the
+	// response meanwhile.
 	run, err := c.acquireWhenReleased(ctx, post.Id, func() (bool, error) {
 		return c.postHasToolRun(convID, post.Id)
 	})
@@ -186,6 +197,14 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 	if err != nil {
 		run.Close()
 		return fail(fmt.Errorf("failed to get turns: %w", err))
+	}
+	// A newer round anchored meanwhile was never shown to the user, and may
+	// reuse the clicked calls' IDs: the click must not decide it.
+	if !slices.ContainsFunc(turns, func(t store.Turn) bool {
+		return t.ID == clicked.ID && t.Role == "assistant" && t.PostID != nil && *t.PostID == post.Id
+	}) {
+		run.Close()
+		return fail(fmt.Errorf("clicked post moved on to another round: %w", ErrStaleToolClick))
 	}
 
 	return &toolDecision{
@@ -246,6 +265,25 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	pendingTurn, pendingBlocks, err := findPendingToolTurn(turns, post.Id)
 	if err != nil {
 		return err
+	}
+	// The click decides only calls of this round still awaiting a decision.
+	// Naming any other call (already decided, or not in this round) makes it
+	// stale, as it would otherwise reject every call it does not name.
+	awaiting := make(map[string]bool, len(pendingBlocks))
+	for _, b := range pendingBlocks {
+		if b.Type == conversation.BlockTypeToolUse && b.Status == conversation.StatusPending {
+			awaiting[b.ID] = true
+		}
+	}
+	for _, id := range acceptedToolIDs {
+		if !awaiting[id] {
+			return fmt.Errorf("click accepts a tool call that is not awaiting a decision: %w", ErrStaleToolClick)
+		}
+	}
+	for id := range toolAnswers {
+		if !awaiting[id] {
+			return fmt.Errorf("click answers a tool call that is not awaiting a decision: %w", ErrStaleToolClick)
+		}
 	}
 
 	// Accepting tools from remote/external MCP servers is available at
@@ -680,6 +718,13 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 			if acceptedSet[b.ID] && shareLicenseErr == nil {
 				shareLicenseErr = c.remoteMCPDecisionAllowed(b.ServerOrigin)
 			}
+		}
+	}
+
+	// The click shares only results of this round's calls.
+	for _, id := range acceptedToolIDs {
+		if _, ok := clickedPostToolUseIDs[id]; !ok {
+			return fmt.Errorf("click shares a tool call that is not in the clicked round: %w", ErrStaleToolClick)
 		}
 	}
 

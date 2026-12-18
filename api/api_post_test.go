@@ -350,10 +350,13 @@ func TestToolApprovalAuditRecords(t *testing.T) {
 		event    string
 		// conversationOwner seeds a conversation entity owned by that user.
 		// When empty, the requester owns the conversation. It has no tool
-		// turns, so the service rejects a tool_call click as stale and treats
-		// a tool_result click as an already-recorded no-op.
-		conversationOwner   string
-		omitConversation    bool
+		// turns unless sharedRound is set, so the service rejects a click as
+		// stale.
+		conversationOwner string
+		omitConversation  bool
+		// sharedRound seeds a round whose executed call awaits a share
+		// decision, which a tool_result click records.
+		sharedRound         bool
 		body                string
 		expectedStatus      int
 		expectedAcceptedIDs []string
@@ -388,6 +391,7 @@ func TestToolApprovalAuditRecords(t *testing.T) {
 			name:                "tool_result reaching the service records the decision objects",
 			endpoint:            "/post/" + postID + "/tool_result",
 			event:               AuditEventToolResultApproval,
+			sharedRound:         true,
 			body:                `{"accepted_tool_ids":["tool-use-1"]}`,
 			expectedStatus:      http.StatusOK,
 			expectedAcceptedIDs: []string{"tool-use-1"},
@@ -419,6 +423,19 @@ func TestToolApprovalAuditRecords(t *testing.T) {
 					UserID: owner,
 					BotID:  testBotUserID,
 				}))
+			}
+			if test.sharedRound {
+				call, err := json.Marshal([]conversation.ContentBlock{{
+					Type: conversation.BlockTypeToolUse, ID: "tool-use-1", Name: "search", Status: conversation.StatusSuccess,
+				}})
+				require.NoError(t, err)
+				result, err := json.Marshal([]conversation.ContentBlock{{
+					Type: conversation.BlockTypeToolResult, ToolUseID: "tool-use-1", Content: "found", Status: conversation.StatusSuccess,
+				}})
+				require.NoError(t, err)
+				anchorID := postID
+				require.NoError(t, convStore.CreateTurnAutoSequence(&store.Turn{ID: "assistant-turn", ConversationID: conversationID, PostID: &anchorID, Role: "assistant", Content: call, Status: store.TurnStatusComplete}))
+				require.NoError(t, convStore.CreateTurnAutoSequence(&store.Turn{ID: "result-turn", ConversationID: conversationID, Role: "tool_result", Content: result}))
 			}
 			e.mockAPI.On("GetPost", postID).Return(post, nil)
 			e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{

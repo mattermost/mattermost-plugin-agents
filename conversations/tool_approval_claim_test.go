@@ -15,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -297,7 +298,7 @@ func TestHandleToolCallWaitsForTheEarlierRunToRelease(t *testing.T) {
 		releaseOnReread bool
 	}{
 		{name: "earlier run is only releasing", wantExecutions: 1, releaseOnReread: true},
-		{name: "a streaming run owns the post", turnStreaming: true, wantStale: true, wantTurnsReads: readsBeforeReservation + 1},
+		{name: "a streaming run owns the post", turnStreaming: true, wantStale: true, wantTurnsReads: readsBeforeReservation},
 	}
 
 	for _, tt := range tests {
@@ -356,6 +357,146 @@ func TestHandleToolCallWaitsForTheEarlierRunToRelease(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, tt.wantExecutions, executions)
+		})
+	}
+}
+
+// anchorNewRound moves the post's anchor from the seeded round to a newer
+// one, as a follow-up stream does.
+func anchorNewRound(t *testing.T, convStore *loadedStateFlowStore, convID, postID string, assistant, results []conversation.ContentBlock) {
+	t.Helper()
+	require.NoError(t, convStore.UpdateTurnPostID("assistant-turn", nil))
+	content, err := json.Marshal(assistant)
+	require.NoError(t, err)
+	require.NoError(t, convStore.CreateTurnAutoSequence(&store.Turn{
+		ID: "assistant-turn-2", ConversationID: convID, PostID: &postID, Role: "assistant", Content: content,
+		Status: store.TurnStatusComplete,
+	}))
+	if results == nil {
+		return
+	}
+	content, err = json.Marshal(results)
+	require.NoError(t, err)
+	require.NoError(t, convStore.CreateTurnAutoSequence(&store.Turn{
+		ID: "result-turn-2", ConversationID: convID, Role: "tool_result", Content: content, RunPostID: &postID,
+	}))
+}
+
+// A click decides the round it was made on. One that arrives once a newer
+// round is anchored to the post, even a round that reuses the clicked call's
+// ID, or that names a call not awaiting a decision in its round, is refused
+// as stale and changes nothing.
+func TestToolDecisionRefusesStaleClicks(t *testing.T) {
+	// Trace correlation and policy resolution each read the turns before the
+	// post is acquired.
+	const readsBeforeAcquire = 2
+	const postID = "approval-post-id"
+	pendingCall := conversation.ContentBlock{
+		Type: conversation.BlockTypeToolUse, ID: "tool-use-1", Name: "jira__get_issue",
+		Input: json.RawMessage(`{}`), Status: conversation.StatusPending, Shared: new(false),
+	}
+	ranCall := pendingCall
+	ranCall.Status = conversation.StatusSuccess
+	undecidedResult := conversation.ContentBlock{
+		Type: conversation.BlockTypeToolResult, ToolUseID: "tool-use-1", Content: "round result",
+		Status: conversation.StatusSuccess, Shared: new(false),
+	}
+	approve := func(ids []string, answers map[string]mmtools.UserInteractionAnswer) func(*Conversations, *model.Post, *model.Channel) error {
+		return func(c *Conversations, post *model.Post, channel *model.Channel) error {
+			return c.HandleToolCall(t.Context(), testRequesterID, post, channel, ids, answers)
+		}
+	}
+
+	tests := []struct {
+		name string
+		// round and results are the clicked round.
+		round   []conversation.ContentBlock
+		results []conversation.ContentBlock
+		// newRound, when set, is anchored to the post while the click
+		// waits for an earlier run to release it.
+		newRound        []conversation.ContentBlock
+		newRoundResults []conversation.ContentBlock
+		click           func(*Conversations, *model.Post, *model.Channel) error
+	}{
+		{
+			name:     "approval after a newer round reusing the call ID is pending",
+			round:    []conversation.ContentBlock{pendingCall},
+			newRound: []conversation.ContentBlock{pendingCall},
+			click:    approve([]string{"tool-use-1"}, nil),
+		},
+		{
+			name:            "share after a newer round reusing the call ID awaits sharing",
+			round:           []conversation.ContentBlock{ranCall},
+			results:         []conversation.ContentBlock{undecidedResult},
+			newRound:        []conversation.ContentBlock{ranCall},
+			newRoundResults: []conversation.ContentBlock{undecidedResult},
+			click: func(c *Conversations, post *model.Post, channel *model.Channel) error {
+				return c.HandleToolResult(t.Context(), testRequesterID, post, channel, []string{"tool-use-1"})
+			},
+		},
+		{
+			name:  "approval naming a call not in the round",
+			round: []conversation.ContentBlock{pendingCall},
+			click: approve([]string{"tool-use-1", "tool-use-other"}, nil),
+		},
+		{
+			name:  "answer to a call not in the round",
+			round: []conversation.ContentBlock{pendingCall},
+			click: approve([]string{"tool-use-1"}, map[string]mmtools.UserInteractionAnswer{"tool-use-other": {Selected: []string{"yes"}}}),
+		},
+		{
+			name:  "share naming a call not in the round",
+			round: []conversation.ContentBlock{ranCall}, results: []conversation.ContentBlock{undecidedResult},
+			click: func(c *Conversations, post *model.Post, channel *model.Channel) error {
+				return c.HandleToolResult(t.Context(), testRequesterID, post, channel, []string{"tool-use-1", "tool-use-other"})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			convStore, conv := loadedStateConversationStore()
+			seedClaimTestTurns(t, convStore, conv.ID, postID, tt.round, tt.results)
+			post := &model.Post{Id: postID, UserId: "bot-id", ChannelId: "channel-id"}
+			post.AddProp(streaming.ConversationIDProp, conv.ID)
+			channel := &model.Channel{Id: "channel-id", TeamId: "team-id", Type: model.ChannelTypeOpen}
+
+			executions := 0
+			c := newClaimTestConversations(t, convStore, &loadedStateLLM{}, &loadedStateStreamingService{},
+				func(context.Context, *llm.Context, llm.ToolArgumentGetter) (string, error) {
+					executions++
+					return "result", nil
+				})
+
+			before, err := convStore.GetTurnsForConversation(conv.ID)
+			require.NoError(t, err)
+			moved := false
+			if tt.newRound != nil {
+				earlierRun, acquireErr := c.postRuns().Acquire(t.Context(), postID)
+				require.NoError(t, acquireErr)
+				t.Cleanup(earlierRun.Close)
+				convStore.mu.Lock()
+				readsSoFar := convStore.turnsReads
+				convStore.mu.Unlock()
+				convStore.afterTurnsRead = func(reads int) {
+					if reads <= readsSoFar+readsBeforeAcquire || moved {
+						return
+					}
+					moved = true
+					anchorNewRound(t, convStore, conv.ID, postID, tt.newRound, tt.newRoundResults)
+					var snapshotErr error
+					before, snapshotErr = convStore.GetTurnsForConversation(conv.ID)
+					assert.NoError(t, snapshotErr)
+					earlierRun.Close()
+				}
+			}
+
+			require.ErrorIs(t, tt.click(c, post, channel), ErrStaleToolClick)
+			convStore.afterTurnsRead = nil
+			require.Equal(t, tt.newRound != nil, moved, "a newer round is anchored only while the click waits")
+			assert.Zero(t, executions)
+			after, err := convStore.GetTurnsForConversation(conv.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
 		})
 	}
 }

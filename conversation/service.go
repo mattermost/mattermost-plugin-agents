@@ -349,6 +349,11 @@ func (s *Service) GetTurns(conversationID string) ([]store.Turn, error) {
 	return s.store.GetTurnsForConversation(conversationID)
 }
 
+// GetTurnByPostID returns the assistant turn anchored to postID, or nil.
+func (s *Service) GetTurnByPostID(postID string) (*store.Turn, error) {
+	return s.store.GetTurnByPostID(postID)
+}
+
 // SettleAbandonedStreamingTurn prepares postID for a new run. It reports live
 // when the post's turn is still streaming with a heartbeat newer than
 // staleAfter (DB clock). A stale streaming turn belongs to a run whose node

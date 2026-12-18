@@ -1154,7 +1154,7 @@ func TestHandleToolResultScopesSharedToClickedPost(t *testing.T) {
 	mmClient := mocks.NewMockClient(t)
 	allowPostRunReservation(mmClient)
 	mmClient.On("LogDebug", mock.Anything, mock.Anything).Maybe().Return()
-	mmClient.On("GetUser", testRequesterID).Return(&model.User{Id: testRequesterID, Username: "user"}, nil).Once()
+	mmClient.On("GetUser", testRequesterID).Return(&model.User{Id: testRequesterID, Username: "user"}, nil).Times(2)
 
 	c := &Conversations{
 		streamingService: &noopStreamingService{},
@@ -1167,13 +1167,16 @@ func TestHandleToolResultScopesSharedToClickedPost(t *testing.T) {
 	clickedPost.AddProp(streaming.ConversationIDProp, conv.ID)
 	channel := &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: "bot-id__" + testRequesterID}
 
-	require.NoError(t, c.HandleToolResult(
-		context.Background(),
-		testRequesterID,
-		clickedPost,
-		channel,
-		[]string{"tool-use-a", "tool-use-b"},
-	))
+	before, err := convStore.GetTurnsForConversation(conv.ID)
+	require.NoError(t, err)
+	// A click naming another post's call is refused whole.
+	require.ErrorIs(t, c.HandleToolResult(t.Context(), testRequesterID, clickedPost, channel,
+		[]string{"tool-use-a", "tool-use-b"}), ErrStaleToolClick)
+	unchanged, err := convStore.GetTurnsForConversation(conv.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, unchanged)
+
+	require.NoError(t, c.HandleToolResult(t.Context(), testRequesterID, clickedPost, channel, []string{"tool-use-a"}))
 
 	turns, err := convStore.GetTurnsForConversation(conv.ID)
 	require.NoError(t, err)
