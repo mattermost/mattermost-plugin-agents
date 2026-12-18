@@ -71,6 +71,7 @@ func TestChannelSummarizationEval(t *testing.T) {
 			// Create channel service
 			channelService := channels.New(
 				t.LLM,
+				llm.DefaultMaxToolTurns,
 				promptsObj,
 				mmClient,
 				convSvc,

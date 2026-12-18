@@ -408,7 +408,7 @@ func TestAnalyzeChannelBindsNamespacedToolsAsBareAliases(t *testing.T) {
 	ctx.RequestingUser = &model.User{Id: "user-bound"}
 	ctx.Tools = tools
 
-	ch := New(fakeLM, promptsObj, nil, convSvc)
+	ch := New(fakeLM, llm.DefaultMaxToolTurns, promptsObj, nil, convSvc)
 	result, err := ch.AnalyzeChannel(context.Background(), ctx, "chanBound", "user-bound", "bot-bound", map[string]any{"AnalysisType": "summary"})
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -460,7 +460,7 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				ctx.RequestingUser = &model.User{Id: "user1"}
 				ctx.Tools = tools
 
-				ch := New(fakeLM, nil, nil, convSvc)
+				ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 				result, err := ch.AnalyzeChannelWithRequest(context.Background(), ctx, "user1", "bot1", "test system prompt", "test user prompt", "summary")
 				require.NoError(t, err)
 				require.NotNil(t, result)
@@ -529,7 +529,7 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				ctx.Channel = &model.Channel{Id: "chan456", DisplayName: "Interval Channel"}
 				ctx.RequestingUser = &model.User{Id: "user2"}
 
-				ch := New(fakeLM, nil, nil, convSvc)
+				ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 
 				// Call IntervalWithRequest directly to avoid needing real
 				// post-fetching infrastructure.
@@ -590,7 +590,7 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				ctx.RequestingUser = &model.User{Id: "user3"}
 				ctx.Tools = tools
 
-				ch := New(fakeLM, nil, nil, convSvc)
+				ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 				result, err := ch.AnalyzeChannelWithRequest(context.Background(), ctx, "user3", "bot3", "test system prompt", "test user prompt", "deep_analysis")
 				require.NoError(t, err)
 
@@ -636,7 +636,7 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				ctx.RequestingUser = &model.User{Id: "user4"}
 				ctx.Tools = tools
 
-				ch := New(fakeLM, nil, nil, convSvc)
+				ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 				result, err := ch.AnalyzeChannelWithRequest(context.Background(), ctx, "user4", "bot4", "test system prompt", "test user prompt", "summary")
 				require.NoError(t, err)
 
@@ -681,7 +681,7 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				ctx.RequestingUser = &model.User{Id: "user5"}
 				ctx.Tools = tools
 
-				ch := New(fakeLM, nil, nil, convSvc)
+				ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 				result, err := ch.AnalyzeChannelWithRequest(context.Background(), ctx, "user5", "bot5", "test system prompt", "test user prompt", "summary")
 				require.NoError(t, err)
 
@@ -729,7 +729,7 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				ctx.RequestingUser = &model.User{Id: "user6"}
 				ctx.Tools = tools
 
-				ch := New(fakeLM, nil, nil, convSvc)
+				ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 				result, err := ch.AnalyzeChannelWithRequest(context.Background(), ctx, "user6", "bot6", "test system prompt", "test user prompt", "summary")
 				require.NoError(t, err)
 				_, err = result.Stream.ReadAll()
@@ -765,7 +765,7 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				ctx.RequestingUser = &model.User{Id: "user7"}
 				ctx.Tools = tools
 
-				ch := New(fakeLM, nil, nil, convSvc)
+				ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 				result, err := ch.AnalyzeChannelWithRequest(context.Background(), ctx, "user7", "bot7", "test system prompt", "test user prompt", "summary")
 				require.NoError(t, err)
 				_, err = result.Stream.ReadAll()
@@ -831,7 +831,7 @@ func TestAnalysisResultConversationID(t *testing.T) {
 	ctx.RequestingUser = &model.User{Id: "user8"}
 	ctx.Tools = tools
 
-	ch := New(fakeLM, nil, nil, convSvc)
+	ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 	result, err := ch.AnalyzeChannelWithRequest(context.Background(), ctx, "user8", "bot8", "test system prompt", "test user prompt", "summary")
 	require.NoError(t, err)
 	_, _ = result.Stream.ReadAll()
@@ -857,7 +857,7 @@ func TestIntervalWithRequestConversationID(t *testing.T) {
 	ctx.Channel = &model.Channel{Id: "chanInt", DisplayName: "Int Channel"}
 	ctx.RequestingUser = &model.User{Id: "user9"}
 
-	ch := New(fakeLM, nil, nil, convSvc)
+	ch := New(fakeLM, llm.DefaultMaxToolTurns, nil, nil, convSvc)
 	result, err := ch.IntervalWithRequest(
 		context.Background(), ctx, "user9", "bot9",
 		"sys prompt", "user prompt", "preset",
@@ -900,7 +900,7 @@ func TestRegenerateAnalysisReusesConversation(t *testing.T) {
 		return ctx
 	}
 
-	ch := New(fakeLM, promptsObj, nil, convSvc)
+	ch := New(fakeLM, llm.DefaultMaxToolTurns, promptsObj, nil, convSvc)
 	result, err := ch.AnalyzeChannel(context.Background(), newContext(), "chanBound", "user-bound", "bot-bound", map[string]any{"AnalysisType": "summary"})
 	require.NoError(t, err)
 	_, err = result.Stream.ReadAll()

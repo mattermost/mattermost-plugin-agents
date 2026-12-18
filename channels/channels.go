@@ -51,23 +51,28 @@ type AnalysisResult struct {
 }
 
 type Channels struct {
-	llm     llm.LanguageModel
-	prompts *llm.Prompts
-	client  mmapi.Client
-	convSvc *conversation.Service
+	llm           llm.LanguageModel
+	maxToolRounds int
+	prompts       *llm.Prompts
+	client        mmapi.Client
+	convSvc       *conversation.Service
 }
 
+// New creates a channel analyzer that calls llm and runs at most
+// maxToolRounds tool rounds per analysis, the agent's cap.
 func New(
 	llm llm.LanguageModel,
+	maxToolRounds int,
 	prompts *llm.Prompts,
 	client mmapi.Client,
 	convSvc *conversation.Service,
 ) *Channels {
 	return &Channels{
-		llm:     llm,
-		prompts: prompts,
-		client:  client,
-		convSvc: convSvc,
+		llm:           llm,
+		maxToolRounds: maxToolRounds,
+		prompts:       prompts,
+		client:        client,
+		convSvc:       convSvc,
 	}
 }
 
@@ -228,7 +233,7 @@ func (c *Channels) BuildRegenerateRequest(
 // turns, anchored to runPostID. The returned channel closes once the tool
 // runner has exited.
 func (c *Channels) RunAnalysis(ctx stdcontext.Context, request llm.CompletionRequest, conversationID, runPostID string) (*llm.TextStreamResult, <-chan struct{}, error) {
-	runner := toolrunner.New(c.llm)
+	runner := toolrunner.New(c.llm, toolrunner.WithMaxRounds(c.maxToolRounds))
 	runResult, err := runner.Run(
 		ctx,
 		request,
