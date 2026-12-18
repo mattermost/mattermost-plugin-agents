@@ -6,8 +6,10 @@ package bifrost
 import (
 	"regexp"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
+	"github.com/maximhq/bifrost/core/providers/anthropic"
 	"github.com/maximhq/bifrost/core/schemas"
 )
 
@@ -123,6 +125,7 @@ func sentToolNamesForRequest(req *schemas.BifrostRequest, baseProvider schemas.M
 				break
 			}
 		}
+		anthropicDropsCodeExec := anthropicWebToolsSupplyCodeExecution(model, tools)
 
 		allTools = make([]string, 0, len(tools))
 		functionTools = make([]string, 0, len(tools))
@@ -136,7 +139,7 @@ func sentToolNamesForRequest(req *schemas.BifrostRequest, baseProvider schemas.M
 				allTools = append(allTools, name)
 				continue
 			}
-			if responsesNativeToolDroppedByProvider(tool.Type, baseProvider, model, chatOnly, hasWebSearchOrFetch) {
+			if responsesNativeToolDroppedByProvider(tool.Type, baseProvider, model, chatOnly, hasWebSearchOrFetch, anthropicDropsCodeExec) {
 				continue
 			}
 			allTools = append(allTools, name)
@@ -147,6 +150,46 @@ func sentToolNamesForRequest(req *schemas.BifrostRequest, baseProvider schemas.M
 	return nil, nil
 }
 
+// anthropicWebToolsSupplyCodeExecution mirrors Bifrost's Anthropic Responses
+// tool conversion: only the 2026 dynamic-filtering web_search / web_fetch
+// versions auto-inject code_execution and therefore cause Bifrost to omit an
+// explicit code_interpreter tool.
+func anthropicWebToolsSupplyCodeExecution(model string, tools []schemas.ResponsesTool) bool {
+	is46 := strings.Contains(model, "4.6") || strings.Contains(model, "4-6")
+	dynamicWebSearch := is46 || anthropic.IsOpus47Plus(model) || anthropic.IsSonnet5Plus(model) || anthropic.IsFableFamily(model)
+
+	for _, tool := range tools {
+		switch tool.Type {
+		case schemas.ResponsesToolTypeWebSearch, schemas.ResponsesToolTypeWebSearchPreview:
+			if tool.ResponsesToolWebSearch != nil && tool.ResponsesToolWebSearch.Version != nil && *tool.ResponsesToolWebSearch.Version != "" {
+				if *tool.ResponsesToolWebSearch.Version != string(anthropic.AnthropicToolTypeWebSearch20250305) {
+					return true
+				}
+				continue
+			}
+			if dynamicWebSearch {
+				return true
+			}
+		case schemas.ResponsesToolTypeWebFetch:
+			if tool.ResponsesToolWebFetch != nil {
+				if tool.ResponsesToolWebFetch.Version != nil && *tool.ResponsesToolWebFetch.Version != "" {
+					if *tool.ResponsesToolWebFetch.Version != string(anthropic.AnthropicToolTypeWebFetch20250910) {
+						return true
+					}
+					continue
+				}
+				if tool.ResponseInclusion != nil || tool.UseCache != nil {
+					return true
+				}
+			}
+			if is46 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // responsesNativeToolDroppedByProvider mirrors Bifrost's provider-specific
 // native-tool drops when converting ResponsesParameters.Tools onto the wire.
 func responsesNativeToolDroppedByProvider(
@@ -155,13 +198,14 @@ func responsesNativeToolDroppedByProvider(
 	model string,
 	chatOnly bool,
 	hasWebSearchOrFetch bool,
+	anthropicDropsCodeExec bool,
 ) bool {
 	if chatOnly {
 		return true
 	}
 	switch baseProvider {
 	case schemas.Anthropic:
-		return toolType == schemas.ResponsesToolTypeCodeInterpreter && hasWebSearchOrFetch
+		return toolType == schemas.ResponsesToolTypeCodeInterpreter && anthropicDropsCodeExec
 	case schemas.Vertex:
 		return schemas.IsAnthropicModelFamily(nil, model) && toolType == schemas.ResponsesToolTypeCodeInterpreter && hasWebSearchOrFetch
 	case schemas.OpenAI, schemas.Azure:

@@ -169,7 +169,25 @@ func TestProviderToolRejectionDiagnostics(t *testing.T) {
 			assertWireTool: true,
 		},
 		{
-			name:               "Anthropic Responses API with web_search and code_interpreter matches wire array after Bifrost drops code_interpreter",
+			name:               "Anthropic Responses API with web_search and code_interpreter matches wire array when Bifrost drops code_interpreter on 4.6+",
+			serviceType:        llm.ServiceTypeAnthropic,
+			model:              "claude-sonnet-4-6",
+			useResponsesAPI:    true,
+			enabledNativeTools: []string{llm.NativeToolWebSearch, llm.NativeToolCodeInterpreter},
+			primaryHandler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				// On 4.6+ models, web_search_20260209 auto-injects code_execution so Bifrost drops explicit code_interpreter; index 2 is atlassian__listJiraAlignItems.
+				fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"tools.2.custom.input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'"}}`)
+			},
+			wantProvider:   "anthropic",
+			wantToolIndex:  2,
+			wantToolName:   "atlassian__listJiraAlignItems",
+			wantToolCount:  4,
+			assertWireTool: true,
+		},
+		{
+			name:               "Anthropic Responses API with web_search and code_interpreter matches wire array when Bifrost keeps code_execution on 4.5",
 			serviceType:        llm.ServiceTypeAnthropic,
 			model:              "claude-sonnet-4-5",
 			useResponsesAPI:    true,
@@ -177,13 +195,13 @@ func TestProviderToolRejectionDiagnostics(t *testing.T) {
 			primaryHandler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
-				// Bifrost drops code_interpreter when web_search is present, so index 2 is still atlassian__listJiraAlignItems.
-				fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"tools.2.custom.input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'"}}`)
+				// On 4.5 models, web_search_20250305 does not auto-inject code_execution so Bifrost sends both native tools; index 3 is atlassian__listJiraAlignItems.
+				fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"tools.3.custom.input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'"}}`)
 			},
 			wantProvider:   "anthropic",
-			wantToolIndex:  2,
+			wantToolIndex:  3,
 			wantToolName:   "atlassian__listJiraAlignItems",
-			wantToolCount:  4,
+			wantToolCount:  5,
 			assertWireTool: true,
 		},
 		{

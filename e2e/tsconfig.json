@@ -1,7 +1,7 @@
 {
 	"compilerOptions": {
 		"paths": {
-			"helpers/*": ["helpers/*"]
+			"helpers/*": ["./helpers/*"]
 		}
 	}
 }

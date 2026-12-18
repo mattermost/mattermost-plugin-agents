@@ -136,13 +136,9 @@ func stripQueryAndFragment(rawURL string) string {
 
 // fetchAuthorizationServerMetadata fetches OAuth 2.0 Authorization Server
 // Metadata (RFC 8414) via oauthex, adopting its strict validation (issuer
-// equality, HTTPS-or-loopback URLs) with a single deliberate relaxation:
-// oauthex requires a non-empty code_challenge_methods_supported, but the most
-// common real-world non-compliance is servers that support PKCE without
-// advertising it. Since we always use PKCE regardless of what the server
-// advertises, that specific failure triggers a lenient re-fetch (with a
-// warning) instead of failing discovery. oauthex flattens error types, so the
-// error message is the only stable signal for detecting it.
+// equality, HTTPS-or-loopback URLs). Since go-sdk v1.9+, oauthex does not
+// reject metadata that omits code_challenge_methods_supported; we log a
+// warning in that case and still use PKCE regardless.
 func (m *OAuthManager) fetchAuthorizationServerMetadata(ctx context.Context, issuer string) (*oauthex.AuthServerMeta, error) {
 	return m.fetchAuthorizationServerMetadataHop(ctx, issuer, true)
 }
@@ -170,30 +166,21 @@ func (m *OAuthManager) fetchAuthorizationServerMetadataHop(ctx context.Context, 
 			continue
 		}
 		if err != nil {
-			switch {
-			case strings.Contains(err.Error(), "does not implement PKCE"):
-				m.pluginAPI.LogWarn("Authorization server metadata does not advertise PKCE support; retrying leniently (we always use PKCE regardless)",
-					"metadataURL", metadataURL,
-					"issuer", issuer,
-					"error", err)
-				asm, err = fetchJSONLenient[oauthex.AuthServerMeta](ctx, m.httpClient, metadataURL)
-				if err != nil {
-					return nil, fmt.Errorf("failed to fetch authorization server metadata from %s: %w", metadataURL, err)
-				}
-				if validateErr := validateLenientAuthServerMeta(asm, metadataURL, issuer); validateErr != nil {
-					return nil, validateErr
-				}
-			case allowIssuerFollow && strings.Contains(err.Error(), "does not match issuer URL"):
+			if allowIssuerFollow && strings.Contains(err.Error(), "does not match issuer URL") {
 				followed, followErr := m.followDeclaredIssuer(ctx, metadataURL, issuer)
 				if followErr != nil {
 					return nil, fmt.Errorf("failed to fetch authorization server metadata from %s: %w (following its declared issuer also failed: %v)", metadataURL, err, followErr)
 				}
 				asm = followed
-			default:
+			} else {
 				// Hard failures (unreachable, insecure URLs, bad JSON) abort
 				// the walk, mirroring the SDK's own client.
 				return nil, fmt.Errorf("failed to fetch authorization server metadata from %s: %w", metadataURL, err)
 			}
+		} else if len(asm.CodeChallengeMethodsSupported) == 0 {
+			m.pluginAPI.LogWarn("Authorization server metadata does not advertise PKCE support; proceeding with PKCE anyway",
+				"metadataURL", metadataURL,
+				"issuer", issuer)
 		}
 		m.pluginAPI.LogDebug("MCP OAuth discovery: resolved authorization server metadata",
 			"metadataURL", metadataURL,
@@ -268,46 +255,14 @@ func authServerMetadataURLs(issuer string) []string {
 	return urls
 }
 
-// validateLenientAuthServerMeta applies the validations the PKCE-lenient
-// re-fetch still needs: RFC 8414 required fields, issuer equality against the
-// expected issuer (the strict attempt verified the FIRST response's issuer,
-// but the lenient path is a second fetch and the server could answer
-// differently), and HTTPS-or-loopback on the endpoints we will actually
-// contact (oauthex validates endpoint URLs only after its PKCE check, so a
-// PKCE failure means they were never validated).
-func validateLenientAuthServerMeta(asm *oauthex.AuthServerMeta, metadataURL, expectedIssuer string) error {
-	if asm.Issuer == "" {
-		return fmt.Errorf("missing required 'issuer' field in authorization server metadata from %s", metadataURL)
-	}
-	// Trailing-slash-insensitive, mirroring the SDK's IssuersEqual.
-	if strings.TrimSuffix(asm.Issuer, "/") != strings.TrimSuffix(expectedIssuer, "/") {
-		return fmt.Errorf("metadata issuer %q from %s does not match expected issuer %q", asm.Issuer, metadataURL, expectedIssuer)
-	}
-	if asm.AuthorizationEndpoint == "" {
-		return fmt.Errorf("missing required 'authorization_endpoint' field in authorization server metadata from %s", metadataURL)
-	}
-	if asm.TokenEndpoint == "" {
-		return fmt.Errorf("missing required 'token_endpoint' field in authorization server metadata from %s", metadataURL)
-	}
-
-	for _, endpoint := range []string{asm.AuthorizationEndpoint, asm.TokenEndpoint, asm.RegistrationEndpoint} {
-		if err := checkHTTPSOrLoopbackURL(endpoint); err != nil {
-			return fmt.Errorf("invalid endpoint URL in authorization server metadata from %s: %w", metadataURL, err)
-		}
-	}
-
-	return nil
-}
-
 // maxMetadataBytes limits how much of a metadata document we read, matching
 // the limit oauthex applies on its strict path.
 const maxMetadataBytes = 1 << 20
 
 // fetchJSONLenient fetches and decodes an OAuth metadata document without the
-// strict RFC validations oauthex applies (no Content-Type requirement, no
-// issuer/PKCE checks). It is used by the PKCE-advertisement fallback in
-// fetchAuthorizationServerMetadata; callers are responsible for any
-// validation the lenient path still needs.
+// strict RFC validations oauthex applies (no Content-Type or issuer checks).
+// It is used by followDeclaredIssuer to read the declared issuer before
+// performing a strict re-fetch; callers are responsible for any validation.
 func fetchJSONLenient[T any](ctx context.Context, httpClient *http.Client, metadataURL string) (*T, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metadataURL, nil)
 	if err != nil {

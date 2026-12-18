@@ -231,10 +231,11 @@ func TestFetchAuthorizationServerMetadataOrderedVariants(t *testing.T) {
 	}
 }
 
-// TestFetchAuthorizationServerMetadataLenientIssuerTOCTOU verifies that the
-// PKCE-lenient re-fetch re-validates issuer equality: a server answering the
-// second fetch with a different issuer must fail discovery.
-func TestFetchAuthorizationServerMetadataLenientIssuerTOCTOU(t *testing.T) {
+// TestFetchAuthorizationServerMetadataMissingPKCESingleFetch verifies that
+// metadata omitting code_challenge_methods_supported is resolved in a single
+// strict oauthex fetch (no second re-fetch TOCTOU window) while logging a
+// warning.
+func TestFetchAuthorizationServerMetadataMissingPKCESingleFetch(t *testing.T) {
 	var issuer string
 	var fetches atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,18 +243,12 @@ func TestFetchAuthorizationServerMetadataLenientIssuerTOCTOU(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		respIssuer := issuer
-		if fetches.Add(1) > 1 {
-			// Second (lenient) fetch: switch the issuer.
-			respIssuer = "https://evil.example.com"
-		}
+		fetches.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		assert.NoError(t, json.NewEncoder(w).Encode(oauthex.AuthServerMeta{
-			Issuer:                respIssuer,
+			Issuer:                issuer,
 			AuthorizationEndpoint: issuer + "/authorize",
 			TokenEndpoint:         issuer + "/token",
-			// No PKCE advertisement: strict fetch fails with the PKCE error,
-			// triggering the lenient re-fetch.
 		}))
 	}))
 	t.Cleanup(server.Close)
@@ -262,9 +257,11 @@ func TestFetchAuthorizationServerMetadataLenientIssuerTOCTOU(t *testing.T) {
 	manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return()
 
-	_, err := manager.fetchAuthorizationServerMetadata(context.Background(), issuer)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "does not match expected issuer")
+	asm, err := manager.fetchAuthorizationServerMetadata(context.Background(), issuer)
+	require.NoError(t, err)
+	require.Equal(t, issuer+"/authorize", asm.AuthorizationEndpoint)
+	require.Equal(t, int32(1), fetches.Load(), "missing PKCE must not trigger a second fetch")
+	mockClient.AssertCalled(t, "LogWarn", mock.AnythingOfType("string"), mock.Anything)
 }
 
 // TestCheckHTTPSOrLoopbackURL pins the endpoint scheme policy: HTTPS anywhere,

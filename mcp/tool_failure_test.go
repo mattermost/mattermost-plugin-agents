@@ -112,13 +112,13 @@ func TestToolCallFailureIsLoggedAndTraced(t *testing.T) {
 			name:      "json-rpc error from the server",
 			toolError: errors.New(upstreamSentinel),
 			wantClass: toolFailureJSONRPC,
-			wantCode:  new(0),
+			wantCode:  new(-32603),
 		},
 		{
 			name:      "json-rpc error whose message ends in an http phrase",
 			toolError: errors.New("upstream: Bad Gateway"),
 			wantClass: toolFailureJSONRPC,
-			wantCode:  new(0),
+			wantCode:  new(-32603),
 		},
 		{
 			name: "tool reports isError",
