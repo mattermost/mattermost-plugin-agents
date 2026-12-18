@@ -6,6 +6,7 @@ package customprompts
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
@@ -562,4 +563,52 @@ func TestGetPinnedIDsExcludesDeletedPrompts(t *testing.T) {
 	pinned, err := store.GetPinnedForUser(userID)
 	require.NoError(t, err)
 	require.Empty(t, pinned)
+}
+
+func TestCustomPromptValidate(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		wantErr  bool
+	}{
+		{name: "empty template", template: "", wantErr: true},
+		{name: "whitespace template", template: "   "},
+		{name: "plain text template", template: "Summarize the conversation in bullets."},
+		{name: "placeholder template", template: "Hello {{.FirstName}} in {{.ChannelName}}"},
+		{name: "trim marker template", template: "Hello {{- .Username -}}"},
+		{name: "comment and placeholder template", template: "{{/* greeting */}}Hello {{.Username}}"},
+		{name: "template at exact rune limit", template: strings.Repeat("a", MaxPromptTemplateRunes)},
+		{name: "multi-byte template at exact rune limit", template: strings.Repeat("😀", MaxPromptTemplateRunes)},
+		{name: "template one rune over limit", template: strings.Repeat("a", MaxPromptTemplateRunes+1), wantErr: true},
+		{name: "multi-byte template over rune limit", template: strings.Repeat("😀", MaxPromptTemplateRunes+1), wantErr: true},
+		{name: "invalid UTF-8 bytes over rune limit", template: strings.Repeat("\xff", MaxPromptTemplateRunes+1), wantErr: true},
+		{name: "dot action", template: "{{.}}", wantErr: true},
+		{name: "literal action", template: `{{""}}`, wantErr: true},
+		{name: "field call with arguments", template: `{{.Username "arg"}}`, wantErr: true},
+		{name: "parenthesized field action", template: `{{(.Username)}}`, wantErr: true},
+		{name: "root variable reference", template: `{{$}}`, wantErr: true},
+		{name: "range template", template: "{{range 10}}x{{end}}", wantErr: true},
+		{name: "variable assignment and printf template", template: `{{$a := "A"}}{{$a = printf "%s%s" $a $a}}{{$a}}`, wantErr: true},
+		{name: "if template", template: "{{if .Username}}hi{{end}}", wantErr: true},
+		{name: "with template", template: "{{with .Username}}{{.}}{{end}}", wantErr: true},
+		{name: "pipeline template", template: `{{.Username | printf "%s"}}`, wantErr: true},
+		{name: "function call template", template: "{{len .Username}}", wantErr: true},
+		{name: "multi-segment field template", template: "{{.User.Name}}", wantErr: true},
+		{name: "define template", template: `{{define "x"}}a{{end}}`, wantErr: true},
+		{name: "same-name define template", template: `x{{define "template"}}a{{end}}`, wantErr: true},
+		{name: "template call", template: `{{template "x" .}}`, wantErr: true},
+		{name: "block template", template: `{{block "x" .}}a{{end}}`, wantErr: true},
+		{name: "malformed template syntax", template: "{{.Username", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := CustomPrompt{Name: "Prompt", Template: tc.template}
+			err := p.Validate()
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }

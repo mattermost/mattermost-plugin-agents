@@ -219,3 +219,76 @@ func TestCustomPromptRenderVisibility(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, recorder.Code)
 	})
 }
+
+func TestCustomPromptTemplateRestrictions(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e, cpStore := setupCustomPromptsTestEnvironment(t)
+	defer e.Cleanup(t)
+
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+	prompts, err := llm.NewPrompts(fstest.MapFS{
+		"empty.tmpl": &fstest.MapFile{Data: []byte("")},
+	})
+	require.NoError(t, err)
+	e.api.prompts = prompts
+	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "testuser"}, nil).Maybe()
+
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		recorder := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+		return recorder
+	}
+	promptJSON := func(template string) string {
+		body, marshalErr := json.Marshal(map[string]string{"name": "Prompt", "template": template})
+		require.NoError(t, marshalErr)
+		return string(body)
+	}
+
+	loopTemplate := "{{range 1000}}{{range 1000}}x{{end}}{{end}}"
+	doublingTemplate := `{{$a := "AAAA"}}{{$a = printf "%s%s" $a $a}}`
+
+	t.Run("create and update reject disallowed templates", func(t *testing.T) {
+		existing := createTestPrompt(t, cpStore, testUserID, false)
+		for _, template := range []string{loopTemplate, doublingTemplate, `{{define "x"}}a{{end}}`, "{{.User.Name}}", strings.Repeat("a", customprompts.MaxPromptTemplateRunes+1)} {
+			require.Equal(t, http.StatusBadRequest, send(http.MethodPost, "/custom-prompts", promptJSON(template)).Code)
+			require.Equal(t, http.StatusBadRequest, send(http.MethodPut, "/custom-prompts/"+existing.ID, promptJSON(template)).Code)
+		}
+	})
+
+	t.Run("create and update accept placeholders", func(t *testing.T) {
+		existing := createTestPrompt(t, cpStore, testUserID, false)
+		template := "{{/* note */}}Hello {{.Username}}"
+		require.Equal(t, http.StatusCreated, send(http.MethodPost, "/custom-prompts", promptJSON(template)).Code)
+		require.Equal(t, http.StatusNoContent, send(http.MethodPut, "/custom-prompts/"+existing.ID, promptJSON(template)).Code)
+	})
+
+	t.Run("oversized request bodies are rejected", func(t *testing.T) {
+		existing := createTestPrompt(t, cpStore, testUserID, false)
+		body := promptJSON(strings.Repeat("a", customPromptMaxRequestBodyBytes))
+		require.Equal(t, http.StatusRequestEntityTooLarge, send(http.MethodPost, "/custom-prompts", body).Code)
+		require.Equal(t, http.StatusRequestEntityTooLarge, send(http.MethodPut, "/custom-prompts/"+existing.ID, body).Code)
+	})
+
+	t.Run("render rejects stored disallowed templates", func(t *testing.T) {
+		for _, template := range []string{loopTemplate, doublingTemplate} {
+			stored, createErr := cpStore.Create(customprompts.CustomPrompt{CreatorID: testUserID, Name: "Stored", Template: template})
+			require.NoError(t, createErr)
+			require.Equal(t, http.StatusBadRequest, send(http.MethodPost, "/custom-prompts/"+stored.ID+"/render", `{}`).Code)
+		}
+	})
+
+	t.Run("render substitutes placeholders", func(t *testing.T) {
+		stored, createErr := cpStore.Create(customprompts.CustomPrompt{CreatorID: testUserID, Name: "Stored", Template: "Now: {{.Time}}"})
+		require.NoError(t, createErr)
+		recorder := send(http.MethodPost, "/custom-prompts/"+stored.ID+"/render", `{}`)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var resp map[string]string
+		require.NoError(t, json.NewDecoder(recorder.Body).Decode(&resp))
+		require.Greater(t, len(resp["rendered"]), len("Now:"))
+	})
+}
