@@ -97,6 +97,12 @@ type postStreamContext struct {
 // stopped, distinguishing it from shutdown or a superseded run.
 var errStoppedByUser = errors.New("generation stopped by user")
 
+// StoppedByUser reports whether ctx was canceled because the requester
+// stopped the run on its post (StopStreaming).
+func StoppedByUser(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), errStoppedByUser)
+}
+
 // errTurnLeaseLost cancels a stream whose turn can no longer be kept fresh in
 // the DB: other nodes would soon treat the run as dead and recover or
 // regenerate it, so it must not keep running tools.
@@ -761,7 +767,7 @@ func (p *MMPostStreamService) streamToPostImpl(ctx context.Context, stream *llm.
 		case errors.Is(context.Cause(ctx), errTurnLeaseLost):
 			finalStatus = store.TurnStatusInterrupted
 			MarkInterrupted(post, InterruptedReasonLost, model.GetMillis())
-		case errors.Is(context.Cause(ctx), errStoppedByUser):
+		case StoppedByUser(ctx):
 			post.AddProp(GenerationStoppedProp, true)
 		}
 		if !settle() {

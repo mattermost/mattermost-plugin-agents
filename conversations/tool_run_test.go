@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,6 +54,8 @@ type toolRunFixture struct {
 	// controls are the post's streaming controls clients were sent, in order.
 	controls []string
 	updates  []*model.Post
+	// toolCtx is the context the latest execution ran with.
+	toolCtx context.Context
 }
 
 // newToolRunFixture seeds toolIDs as pending calls. Each execution signals
@@ -89,6 +92,9 @@ func newToolRunFixture(t *testing.T, dm bool, honorCancel bool, toolIDs ...strin
 	f.c = newClaimTestConversations(t, f.convStore, f.lm, &f.streaming.loadedStateStreamingService,
 		func(ctx context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
 			f.executions.Add(1)
+			f.mu.Lock()
+			f.toolCtx = ctx
+			f.mu.Unlock()
 			f.running <- struct{}{}
 			if honorCancel {
 				select {
@@ -530,6 +536,136 @@ func TestHandleToolCallTellsClientsWhenTheRunEnds(t *testing.T) {
 			}
 			assert.Equal(t, []string{streaming.PostStreamingControlEnd}, f.postControls())
 			assert.Equal(t, streaming.PostStreamingControlEnd, f.lastControl(), "no heartbeat may follow the end")
+		})
+	}
+}
+
+// stoppableStreamingService holds runs' cancel handles in a real post stream
+// service, so StopStreaming stops a run as the Stop route does.
+type stoppableStreamingService struct {
+	*followUpStatusStreamingService
+	posts *streaming.MMPostStreamService
+}
+
+func (s *stoppableStreamingService) GetStreamingContext(ctx context.Context, postID string) (context.Context, error) {
+	return s.posts.GetStreamingContext(ctx, postID)
+}
+
+func (s *stoppableStreamingService) StopStreaming(postID string) {
+	s.posts.StopStreaming(postID)
+}
+
+func (s *stoppableStreamingService) FinishStreaming(postID string) {
+	s.posts.FinishStreaming(postID)
+}
+
+// A Stop while the first of two approved tools runs ends the run: the second
+// never starts and is recorded as not run, nothing is left awaiting a share
+// decision, no follow-up streams, and the post is marked stopped and ended for
+// clients as a stopped stream is.
+func TestHandleToolCallStopEndsTheRun(t *testing.T) {
+	tests := []struct {
+		name string
+		dm   bool
+		// honorCancel makes the running tool return when stopped; otherwise
+		// it finishes regardless.
+		honorCancel bool
+		// wantStatuses are the anchor's tool_use statuses after the run.
+		wantStatuses []string
+		// wantResults are the recorded results by tool_use ID, and whether
+		// each is shared.
+		wantResults map[string]string
+		wantShared  map[string]bool
+	}{
+		{
+			name:         "DM, the running tool stops",
+			dm:           true,
+			honorCancel:  true,
+			wantStatuses: []string{conversation.StatusInterrupted, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-2": true},
+		},
+		{
+			name:         "DM, the running tool finishes",
+			dm:           true,
+			wantStatuses: []string{conversation.StatusSuccess, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-1": "result", "tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-1": true, "tool-use-2": true},
+		},
+		{
+			name:         "channel, the running tool stops",
+			honorCancel:  true,
+			wantStatuses: []string{conversation.StatusInterrupted, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-2": true},
+		},
+		{
+			name:         "channel, the running tool finishes and its result is kept private",
+			wantStatuses: []string{conversation.StatusSuccess, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-1": "result", "tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-1": false, "tool-use-2": true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newToolRunFixture(t, tt.dm, tt.honorCancel, "tool-use-1", "tool-use-2")
+			posts := streaming.NewMMPostStreamService(f.mmClient, nil)
+			f.c.streamingService = &stoppableStreamingService{followUpStatusStreamingService: f.streaming, posts: posts}
+
+			errCh := f.click("tool-use-1", "tool-use-2")
+			f.waitRunning(t)
+			f.mu.Lock()
+			toolCtx := f.toolCtx
+			f.mu.Unlock()
+
+			// Stop waits for the run to end, as the Stop route does.
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				posts.StopStreaming(toolRunPostID)
+			}()
+			<-toolCtx.Done()
+			if !tt.honorCancel {
+				close(f.release)
+			}
+
+			require.NoError(t, f.waitResult(t, errCh))
+			<-stopped
+			assert.EqualValues(t, 1, f.executions.Load(), "no tool starts after Stop")
+			assert.Equal(t, tt.wantStatuses, f.anchorStatuses(t))
+			assert.Equal(t, store.TurnStatusComplete, f.anchor(t).Status)
+
+			turns, err := f.convStore.GetTurnsForConversation(f.conv.ID)
+			require.NoError(t, err)
+			results := map[string]string{}
+			shared := map[string]bool{}
+			for _, turn := range turns {
+				if turn.Role != "tool_result" {
+					continue
+				}
+				blocks, unmarshalErr := conversation.UnmarshalBlocks(turn.Content)
+				require.NoError(t, unmarshalErr)
+				for _, b := range blocks {
+					if !strings.HasPrefix(b.ToolUseID, "tool-use-") {
+						continue // the seeded earlier round
+					}
+					results[b.ToolUseID] = b.Content
+					shared[b.ToolUseID] = b.Shared != nil && *b.Shared
+					assert.NotNil(t, b.DecidedAt, "result for %s awaits a share decision after Stop", b.ToolUseID)
+				}
+			}
+			assert.Equal(t, tt.wantResults, results)
+			assert.Equal(t, tt.wantShared, shared)
+
+			f.streaming.mu.Lock()
+			followUp := f.streaming.streamStarted
+			f.streaming.mu.Unlock()
+			assert.False(t, followUp, "a stopped run streams no follow-up")
+			markedStopped := slices.ContainsFunc(f.postUpdates(), func(p *model.Post) bool {
+				return p.GetProp(streaming.GenerationStoppedProp) == true
+			})
+			assert.True(t, markedStopped, "the post is marked stopped")
+			assert.Equal(t, []string{streaming.PostStreamingControlCancel, streaming.PostStreamingControlEnd}, f.postControls())
 		})
 	}
 }

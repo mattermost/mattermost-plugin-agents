@@ -19,8 +19,8 @@ import (
 )
 
 // ErrToolRunInterrupted is returned when approved tool calls did not finish
-// because the plugin shut down, or because stream recovery declared the run
-// lost while they ran. The post carries the interruption notice instead of
+// because the plugin shut down, because stream recovery declared the run lost,
+// or because the run lost its post while they ran. The post carries the interruption notice instead of
 // results; the HTTP layer maps this to 503 Service Unavailable.
 var ErrToolRunInterrupted = errors.New("approved tool calls were interrupted")
 
@@ -171,10 +171,16 @@ func (r *toolRun) shuttingDown() bool {
 	return lifecycle.IsShutdown(r.ctx) || lifecycle.IsShutdown(r.root)
 }
 
-// halted reports whether no further approved tool may start.
+// halted reports whether no further approved tool may start: the run was
+// stopped, shut down, taken over by recovery, or lost its turn or its post.
 func (r *toolRun) halted() bool {
-	cause := context.Cause(r.ctx)
-	return r.shuttingDown() || errors.Is(cause, errToolRunTakenOver) || errors.Is(cause, errToolRunHeartbeatLost)
+	return r.ctx.Err() != nil || r.shuttingDown()
+}
+
+// stopped reports whether the requester stopped the run (and the plugin is
+// not shutting down, which takes precedence).
+func (r *toolRun) stopped() bool {
+	return streaming.StoppedByUser(r.ctx) && !r.shuttingDown()
 }
 
 // endToolRun releases the run. It runs after the run's final turn and post
@@ -203,14 +209,22 @@ func (c *Conversations) interruptToolRun(r *toolRun, turnID string, post *model.
 	r.stopHeartbeat()
 
 	if !r.shuttingDown() {
-		if errors.Is(context.Cause(r.ctx), errToolRunHeartbeatLost) {
+		switch cause := context.Cause(r.ctx); {
+		case errors.Is(cause, errToolRunTakenOver):
+			c.mmClient.LogError("Approved tool run was marked interrupted by stream recovery while its tools ran; results discarded", "post_id", post.Id, "turn_id", turnID)
+			return fmt.Errorf("turn %s left the streaming state while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
+		case errors.Is(cause, errToolRunHeartbeatLost):
 			// The turn stays streaming without a heartbeat; the recovery
 			// sweep marks the post.
 			c.mmClient.LogError("Approved tool run stopped after its turn could not be kept fresh; results discarded", "post_id", post.Id, "turn_id", turnID)
 			return fmt.Errorf("turn %s could not be kept fresh while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
+		default:
+			// The run lost its post (another run may own it now), so it
+			// writes nothing more; the turn stays streaming without a
+			// heartbeat and the recovery sweep marks the post.
+			c.mmClient.LogError("Approved tool run lost its post while its tools ran; results discarded", "error", cause, "post_id", post.Id, "turn_id", turnID)
+			return fmt.Errorf("run on post %s ended while its tool calls ran: %w: %w", post.Id, cause, ErrToolRunInterrupted)
 		}
-		c.mmClient.LogError("Approved tool run was marked interrupted by stream recovery while its tools ran; results discarded", "post_id", post.Id, "turn_id", turnID)
-		return fmt.Errorf("turn %s left the streaming state while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
 	}
 
 	moved, err := c.convService.TransitionTurnStatus(turnID, store.TurnStatusStreaming, store.TurnStatusInterrupted)
@@ -233,6 +247,22 @@ func (c *Conversations) interruptToolRun(r *toolRun, turnID string, post *model.
 		return fmt.Errorf("failed to mark post %s interrupted: %w: %w", post.Id, err, ErrToolRunInterrupted)
 	}
 	return fmt.Errorf("tool calls on post %s were interrupted by plugin shutdown: %w", post.Id, ErrToolRunInterrupted)
+}
+
+// markToolRunStopped marks the post of a run the requester stopped, as a
+// stopped stream marks its post, and tells clients the run was canceled. It
+// re-reads the post so only the stopped prop changes.
+func (c *Conversations) markToolRunStopped(post *model.Post) error {
+	current, err := c.mmClient.GetPost(post.Id)
+	if err != nil {
+		return fmt.Errorf("failed to get stopped post: %w", err)
+	}
+	current.AddProp(streaming.GenerationStoppedProp, true)
+	if err := c.mmClient.UpdatePost(current); err != nil {
+		return fmt.Errorf("failed to mark post stopped: %w", err)
+	}
+	c.publishPostControl(post, streaming.PostStreamingControlCancel)
+	return nil
 }
 
 // markPostInterrupted re-reads the post so only the interruption props change.

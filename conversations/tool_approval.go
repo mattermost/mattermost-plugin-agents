@@ -313,10 +313,23 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	acceptedToolNames := []string{}
 	rejectedToolNames := []string{}
 	var toolResults []toolrunner.ToolResult
+	// notRun records an approved call the requester stopped before it
+	// started, with the result a stopped response's undecided calls replay
+	// with.
+	notRun := func(block *conversation.ContentBlock) {
+		block.Status = conversation.StatusRejected
+		toolResults = append(toolResults, toolrunner.ToolResult{
+			ToolCallID: block.ID,
+			Name:       block.Name,
+			Result:     conversation.NotExecutedToolResult,
+			IsError:    true,
+		})
+	}
 	for i := range pendingBlocks {
-		// No further tool may start once shutdown or recovery has halted the
-		// run; its turn is recorded as interrupted below.
-		if toolRun.halted() {
+		// No further tool may start once the run is halted. Shutdown,
+		// recovery or a lost post end the run below; after a Stop the
+		// remaining calls are recorded as not run.
+		if toolRun.halted() && !toolRun.stopped() {
 			break
 		}
 		block := &pendingBlocks[i]
@@ -341,8 +354,17 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 				IsError:    false,
 			})
 		case slices.Contains(acceptedToolIDs, block.ID):
+			if toolRun.stopped() {
+				notRun(block)
+				continue
+			}
 			acceptedToolNames = append(acceptedToolNames, block.Name)
 			result, resolveErr := resolveApprovedToolUseBlock(toolRun.ctx, llmContext, *block, telemetry.ToolExecutionApproved)
+			if resolveErr != nil && toolRun.stopped() {
+				// Stopped while it ran: its outcome is unknown.
+				block.Status = conversation.StatusInterrupted
+				continue
+			}
 			if resolveErr != nil {
 				block.Status = conversation.StatusError
 				toolResults = append(toolResults, toolrunner.ToolResult{
@@ -376,6 +398,10 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 				IsError:    true,
 			})
 		case block.WouldAutoExecute && autoExec(llm.ToolCall{Name: block.Name, ServerOrigin: block.ServerOrigin}):
+			if toolRun.stopped() {
+				notRun(block)
+				continue
+			}
 			acceptedToolNames = append(acceptedToolNames, block.Name)
 			// Runs on resume without a click. Requiring both the marker and a
 			// fresh policy check means a mid-turn policy flip can neither
@@ -385,6 +411,10 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 			result, resolveErr := resolveApprovedToolUseBlock(toolRun.ctx, llmContext, *block, telemetry.ToolExecutionAuto)
 			autoExecutedNow[block.ID] = true
 			block.Shared = new(true)
+			if resolveErr != nil && toolRun.stopped() {
+				block.Status = conversation.StatusInterrupted
+				continue
+			}
 			if resolveErr != nil {
 				block.Status = conversation.StatusError
 				toolResults = append(toolResults, toolrunner.ToolResult{
@@ -435,7 +465,9 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	audit.AddParam(auditRec, "accepted_tools", acceptedToolNames)
 	audit.AddParam(auditRec, "rejected_tools", rejectedToolNames)
 
-	if toolRun.halted() {
+	// A Stop ends the run with the results recorded so far and no follow-up.
+	stopped := toolRun.stopped()
+	if toolRun.halted() && !stopped {
 		return c.interruptToolRun(toolRun, pendingTurn.ID, post)
 	}
 	toolRun.stopHeartbeat()
@@ -459,7 +491,9 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 
 	// Write tool results as a tool_result turn. DecidedAt is set when no
 	// share/keep-private decision remains (see terminal below); other channel
-	// results stay undecided until the requester clicks Share or Keep Private.
+	// results stay undecided until the requester clicks Share or Keep Private,
+	// unless the run was stopped: a stopped run is not continued, so its
+	// channel results are kept private.
 	toolUseStatusByID := make(map[string]string, len(pendingBlocks))
 	interactionByID := make(map[string]bool, len(pendingBlocks))
 	for _, b := range pendingBlocks {
@@ -482,13 +516,14 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		// the canned reason; tool_use arguments stay unshared so they are not
 		// paraphrased into a channel reply.
 		rejected := toolUseStatusByID[tr.ToolCallID] == conversation.StatusRejected
-		terminal := policy.isDM || interactionByID[tr.ToolCallID] || autoExecutedNow[tr.ToolCallID] || rejected
+		shared := policy.isDM || interactionByID[tr.ToolCallID] || autoExecutedNow[tr.ToolCallID] || rejected
+		terminal := shared || stopped
 		rb := conversation.ContentBlock{
 			Type:      conversation.BlockTypeToolResult,
 			ToolUseID: tr.ToolCallID,
 			Content:   tr.Result,
 			Status:    status,
-			Shared:    new(terminal),
+			Shared:    new(shared),
 		}
 		if terminal {
 			rb.DecidedAt = new(now)
@@ -513,6 +548,9 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		return fmt.Errorf("failed to create tool result turn: %w", err)
 	}
 
+	if stopped {
+		return c.markToolRunStopped(post)
+	}
 	if len(toolResults) == 0 {
 		return nil
 	}
