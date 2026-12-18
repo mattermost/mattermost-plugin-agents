@@ -80,6 +80,9 @@ type fakeMMClient struct {
 	postThreadErrors map[string]error
 	// onKVReserve runs when KVCompareAndSetWithExpiry claims a new key (oldValue == nil).
 	onKVReserve func(key string)
+	// onKVReserveRefused runs when KVCompareAndSetWithExpiry fails to claim a
+	// key another holder has.
+	onKVReserveRefused func(key string)
 	// unreadableChannels are channels HasPermissionToChannel denies.
 	unreadableChannels map[string]bool
 	// contentUnreadableChannels grant read_channel but deny
@@ -211,6 +214,9 @@ func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue 
 	ok, err := c.KVCompareAndSet(key, oldValue, newValue)
 	if ok && err == nil && oldValue == nil && c.onKVReserve != nil {
 		c.onKVReserve(key)
+	}
+	if !ok && err == nil && oldValue == nil && c.onKVReserveRefused != nil {
+		c.onKVReserveRefused(key)
 	}
 	return ok, err
 }

@@ -1274,10 +1274,10 @@ func TestTurnEntryPointStopEndsTheRun(t *testing.T) {
 			var callCtx context.Context
 			select {
 			case callCtx = <-calls:
-			case <-time.After(2 * time.Second):
+			case <-time.After(5 * time.Second):
 				close(release)
 				<-done
-				t.Skip("this entry point sends no model request")
+				require.FailNow(t, "the entry point never sent its model request")
 			}
 
 			stopEveryPost(env)
@@ -1347,6 +1347,9 @@ func TestToolDecisionHoldsThePostRunReservation(t *testing.T) {
 func TestTurnEntryPointHoldsThePostRunReservation(t *testing.T) {
 	for _, entry := range turnEntryPoints {
 		t.Run(entry.name, func(t *testing.T) {
+			if entry.noAnswer {
+				t.Skip("this entry point waits on the requester and sends no model request")
+			}
 			events := make(chan llm.TextStreamEvent)
 			env := setupInvariantEnv(t, policyBotConfig(), &llm.TextStreamResult{Stream: events})
 			start := entry.seed(t, env)
@@ -1367,14 +1370,11 @@ func TestTurnEntryPointHoldsThePostRunReservation(t *testing.T) {
 				}
 				return false
 			}
-			deadline := time.Now().Add(2 * time.Second)
-			for len(env.llmRequests()) == 0 && time.Now().Before(deadline) {
-				time.Sleep(5 * time.Millisecond)
-			}
-			if len(env.llmRequests()) == 0 {
+			if !assert.Eventually(t, func() bool { return len(env.llmRequests()) > 0 }, 5*time.Second, 5*time.Millisecond,
+				"the entry point never sent its model request") {
 				close(events)
 				<-done
-				t.Skip("this entry point sends no model request")
+				return
 			}
 			assert.True(t, reserved(), "the post must be reserved while the first model call is pending")
 

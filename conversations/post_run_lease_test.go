@@ -101,11 +101,24 @@ func TestRegenerateRightAfterStopWaitsForTheStoppedRun(t *testing.T) {
 		require.FailNow(t, "the first run never ran its tool")
 	}
 
+	// The regenerate finds the post still held while the stopped run's tool
+	// runs, then the tool finishes.
+	refused := make(chan struct{}, 1)
+	env.mmClient.onKVReserveRefused = func(string) {
+		select {
+		case refused <- struct{}{}:
+		default:
+		}
+	}
 	regenerated := make(chan error, 1)
 	go func() {
-		regenerated <- env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.dm)
+		regenerated <- env.conversations.HandleRegenerate(t.Context(), autoReplyUserID, botPost, env.dm)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-refused:
+	case <-time.After(5 * time.Second):
+		assert.Fail(t, "the regenerate never found the post held")
+	}
 	close(finishTool)
 
 	require.NoError(t, <-stopped)
