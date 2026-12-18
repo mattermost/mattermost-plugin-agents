@@ -239,6 +239,7 @@ License and limits:
 
 - Turning the endpoint on needs an Enterprise license. State-changing tools need Enterprise too, and without it they're hidden from the tool list and return a licensing message. Read-only tools are available whenever the endpoint is on. Access policies on the built-in and plugin servers need Enterprise Advanced.
 - If the license drops below Enterprise, an endpoint that's already on stays on with read-only tools. Turn it off to stop external access.
+- A built-in or plugin tool you disable on the **Tools** tab is hidden from external clients and rejected if a client calls it, the same as for agents. Approval policies don't apply on this endpoint.
 - Plugin-registered tools appear on the endpoint only when the plugin marks its server for external exposure and you enable that server. A tool whose name collides with a built-in or another plugin's tool is skipped and logged.
 
 Request limits and client-side symptoms are in [Mattermost MCP server](mcp_server.md#troubleshooting).

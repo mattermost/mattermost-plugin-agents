@@ -71,6 +71,7 @@ type PluginMCPHandlers struct {
 	accessChecker           mcppkg.ServerAccessChecker
 	embeddedServerID        func() string
 	allowStateChangingTools func() bool
+	nativeToolEnabled       func(toolName string) bool
 
 	// Bounds each source-plugin Connect/ListTools during rebuilds.
 	proxyDiscoveryTimeout time.Duration
@@ -117,6 +118,11 @@ func WithPluginBackends(backends tools.PluginBackends) PluginHandlerOption {
 // when the capability is unavailable. Callers must inject auth (bearer token
 // or user-ID) via plugin middleware. allowStateChangingTools is evaluated per
 // request; a nil predicate means state-changing tools are not available.
+// nativeToolEnabled reports the admin's per-tool enable flag for a built-in
+// Mattermost tool, read on every request so a change applies without a
+// rebuild: a tool an admin disabled is hidden from tools/list and rejected on
+// tools/call, the same as for agents. A nil predicate disables every
+// built-in tool.
 func NewPluginMCPHandlers(
 	siteURL, internalURL string,
 	logger loggerlib.Logger,
@@ -125,6 +131,7 @@ func NewPluginMCPHandlers(
 	searchService tools.SemanticSearchService,
 	fileContentService tools.FileContentService,
 	allowStateChangingTools func() bool,
+	nativeToolEnabled func(toolName string) bool,
 	opts ...PluginHandlerOption,
 ) (*PluginMCPHandlers, error) {
 	if siteURL == "" {
@@ -148,6 +155,7 @@ func NewPluginMCPHandlers(
 		searchService:           searchService,
 		fileContentService:      fileContentService,
 		allowStateChangingTools: allowStateChangingTools,
+		nativeToolEnabled:       nativeToolEnabled,
 		proxyDiscoveryTimeout:   externalProxyDiscoveryTimeout,
 		rebuildNow:              make(chan struct{}, 1),
 		rebuildDone:             make(chan struct{}),
@@ -382,20 +390,19 @@ func callToolName(req mcp.Request) string {
 	return params.Name
 }
 
-// accessFilterMiddleware hides and rejects tools the caller may not use.
-// Decisions are recomputed every request; owners is the build-time snapshot.
+// accessFilterMiddleware hides and rejects tools the caller may not use: a
+// built-in tool an admin disabled, and any tool the caller's access policy
+// denies. Decisions are recomputed every request; owners is the build-time
+// snapshot.
 func (h *PluginMCPHandlers) accessFilterMiddleware(owners map[string]toolOwner) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if h.accessChecker == nil {
-				return next(ctx, method, req)
-			}
 			if method != "tools/list" && method != "tools/call" {
 				return next(ctx, method, req)
 			}
 
 			userID, _ := ctx.Value(auth.UserIDContextKey).(string)
-			if userID == "" {
+			if h.accessChecker != nil && userID == "" {
 				if method == "tools/call" {
 					return nil, toolUnavailableRPCError()
 				}
@@ -412,7 +419,7 @@ func (h *PluginMCPHandlers) accessFilterMiddleware(owners map[string]toolOwner) 
 			cache := map[string]bool{}
 			if method == "tools/call" {
 				name := callToolName(req)
-				if name == "" || h.toolAccessDenied(ctx, userID, name, owners, cache) {
+				if name == "" || h.toolUnavailable(ctx, userID, name, owners, cache) {
 					return nil, toolUnavailableRPCError()
 				}
 				return next(ctx, method, req)
@@ -428,7 +435,7 @@ func (h *PluginMCPHandlers) accessFilterMiddleware(owners map[string]toolOwner) 
 			}
 			filtered := make([]*mcp.Tool, 0, len(list.Tools))
 			for _, tool := range list.Tools {
-				if h.toolAccessDenied(ctx, userID, tool.Name, owners, cache) {
+				if h.toolUnavailable(ctx, userID, tool.Name, owners, cache) {
 					continue
 				}
 				filtered = append(filtered, tool)
@@ -439,11 +446,23 @@ func (h *PluginMCPHandlers) accessFilterMiddleware(owners map[string]toolOwner) 
 	}
 }
 
-func (h *PluginMCPHandlers) toolAccessDenied(ctx context.Context, userID, toolName string, owners map[string]toolOwner, cache map[string]bool) bool {
+// toolUnavailable reports whether toolName is unknown, a built-in tool an
+// admin disabled, or denied to userID by access policy.
+func (h *PluginMCPHandlers) toolUnavailable(ctx context.Context, userID, toolName string, owners map[string]toolOwner, cache map[string]bool) bool {
 	owner, ok := owners[toolName]
 	if !ok {
+		return h.accessChecker != nil
+	}
+	if owner.ownerKey == nativeMattermostToolOwner && (h.nativeToolEnabled == nil || !h.nativeToolEnabled(toolName)) {
 		return true
 	}
+	if h.accessChecker == nil {
+		return false
+	}
+	return h.toolAccessDenied(ctx, userID, owner, cache)
+}
+
+func (h *PluginMCPHandlers) toolAccessDenied(ctx context.Context, userID string, owner toolOwner, cache map[string]bool) bool {
 	serverID := owner.serverID
 	if owner.ownerKey == nativeMattermostToolOwner {
 		serverID = h.currentEmbeddedServerID()

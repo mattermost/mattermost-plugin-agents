@@ -161,7 +161,7 @@ Any client that supports remote MCP servers over streamable HTTP can connect. Gi
 
 The [tool reference](mcp_tools.md) lists the tools by area, each marked read-only or state-changing. Tools that take a local file path or URL, such as `upload_file`, work only on the standalone stdio server. To attach content to a post over HTTP, pass text files inline in the `files` parameter of `create_post`, `dm`, or `group_message`.
 
-Tools from plugin-registered MCP servers also appear here when the plugin marks its server for external exposure and an admin enables it. See [Plugin-registered MCP servers](mcp_integrations.md#plugin-registered-mcp-servers). Attribute-based access policies, at Enterprise Advanced, control which users see the built-in and plugin tools on this endpoint as well as in the product. See [Control who can use agents](access_control.md#attribute-based-access-control).
+Tools an admin disables for agents are also hidden here and can't be called. Tools from plugin-registered MCP servers also appear here when the plugin marks its server for external exposure and an admin enables it. See [Plugin-registered MCP servers](mcp_integrations.md#plugin-registered-mcp-servers). Attribute-based access policies, at Enterprise Advanced, control which users see the built-in and plugin tools on this endpoint as well as in the product. See [Control who can use agents](access_control.md#attribute-based-access-control).
 
 ## Approval and safety
 

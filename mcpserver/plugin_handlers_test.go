@@ -82,6 +82,8 @@ func listToolNames(t *testing.T, h *PluginMCPHandlers) []string {
 
 func allowAllStateChangingTools() bool { return true }
 
+func allowAllNativeTools(string) bool { return true }
+
 func listToolNamesAs(t *testing.T, h *PluginMCPHandlers, userID string) []string {
 	t.Helper()
 	names, err := listToolNamesFromHandler(t, injectUserID(h.MCPHandler, userID))
@@ -203,7 +205,7 @@ func TestNewPluginMCPHandlers_IteratesRegistry(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
 
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	require.NotNil(t, h.MCPHandler)
@@ -233,7 +235,7 @@ func TestNewPluginMCPHandlers_SkipsPluginToolConflictingWithNativeTool(t *testin
 
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -280,7 +282,7 @@ func TestNewPluginMCPHandlers_FiltersToolsByPolicy(t *testing.T) {
 
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -327,7 +329,7 @@ func TestNewPluginMCPHandlers_PolicyIsPerPluginServer(t *testing.T) {
 
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -350,7 +352,7 @@ func TestRebuildExternalServer_PicksUpNewRegistrations(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
 
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -380,7 +382,7 @@ func TestRebuildExternalServer_RemovesUnregistered(t *testing.T) {
 	}}
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -401,7 +403,7 @@ func TestRebuildExternalServer_SkipsTimedOutPluginAndKeepsHealthyPlugins(t *test
 	mockAPI := newHangingAndHealthyPluginForwarder(t, "com.example.hung", healthy, nil)
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	// The healthy plugin shares this deadline, so it must be far above its
@@ -428,7 +430,7 @@ func TestRebuildExternalServer_DoesNotBlockExternalRequestsWhileDiscovering(t *t
 	mockAPI := newHangingAndHealthyPluginForwarder(t, "com.example.hung", nil, startedHungRequest)
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.proxyDiscoveryTimeout = 100 * time.Millisecond
@@ -488,7 +490,7 @@ func TestPluginMCPHandlers_CloseCancelsInFlightDiscovery(t *testing.T) {
 	}}
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	h.proxyDiscoveryTimeout = time.Minute
 
@@ -518,7 +520,7 @@ func TestPluginMCPHandlers_CloseCancelsInFlightDiscovery(t *testing.T) {
 func TestPluginMCPHandlers_CloseIsIdempotent(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 
 	closed := make(chan struct{})
@@ -557,7 +559,7 @@ func TestPluginMCPHandlers_RefusesToolCallsDisabledBeforeRebuild(t *testing.T) {
 			reg := &stubRegistry{servers: []mcppkg.PluginServerConfig{enabled}}
 			logger, err := loggerlib.CreateDefaultLogger()
 			require.NoError(t, err)
-			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, newPluginHTTPForwarder(t, target), nil, nil, allowAllStateChangingTools)
+			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, newPluginHTTPForwarder(t, target), nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 			require.NoError(t, err)
 			t.Cleanup(h.Close)
 
@@ -583,7 +585,7 @@ func TestPluginMCPHandlers_RefusesToolCallsDisabledBeforeRebuild(t *testing.T) {
 func TestNewPluginMCPHandlers_NilRegistryIsNoOp(t *testing.T) {
 	logger, err := loggerlib.CreateDefaultLogger()
 	require.NoError(t, err)
-	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools)
+	h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, allowAllNativeTools)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	require.NotNil(t, h.MCPHandler)
@@ -622,7 +624,7 @@ func TestNewPluginMCPHandlers_WithPluginBackends(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h, hErr := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, tt.opts...)
+			h, hErr := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, allowAllNativeTools, tt.opts...)
 			require.NoError(t, hErr)
 			t.Cleanup(h.Close)
 			names := listToolNames(t, h)
@@ -738,7 +740,7 @@ func TestPluginMCPHandlers_AccessFilter(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, WithAccessControl(tc.checker, func() string {
+			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, reg, mockAPI, nil, nil, allowAllStateChangingTools, allowAllNativeTools, WithAccessControl(tc.checker, func() string {
 				return tc.embeddedID
 			}))
 			require.NoError(t, err)
@@ -849,4 +851,53 @@ func indexByte(s string, c byte) int {
 		}
 	}
 	return -1
+}
+
+// An admin who disables a built-in tool removes it from agents; the external
+// endpoint must hide and reject it too, with or without access control.
+func TestPluginMCPHandlers_HonorsNativeToolDisables(t *testing.T) {
+	const (
+		userID       = "user-native-disables"
+		disabledTool = "create_post"
+		enabledTool  = "read_post"
+	)
+	disabled := func(toolName string) bool { return toolName != disabledTool }
+	withAccessControl := WithAccessControl(&stubMCPAccessChecker{}, func() string { return "eeeeeeeeeeeeeeeeeeeeeeeeee" })
+
+	logger, err := loggerlib.CreateDefaultLogger()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name        string
+		enabled     func(toolName string) bool
+		opts        []PluginHandlerOption
+		wantEnabled bool
+	}{
+		{name: "without access control", enabled: disabled, wantEnabled: true},
+		{name: "with access control", enabled: disabled, opts: []PluginHandlerOption{withAccessControl}, wantEnabled: true},
+		{name: "without a predicate every built-in tool is unavailable", enabled: nil, wantEnabled: false},
+		{name: "without a predicate, with access control, every built-in tool is unavailable", enabled: nil, opts: []PluginHandlerOption{withAccessControl}, wantEnabled: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := NewPluginMCPHandlers("https://mm.test", "http://mm.internal", logger, nil, nil, nil, nil, allowAllStateChangingTools, tc.enabled, tc.opts...)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+
+			names := listToolNamesAs(t, h, userID)
+			require.NotContains(t, names, disabledTool)
+			if tc.wantEnabled {
+				require.Contains(t, names, enabledTool)
+			} else {
+				require.Empty(t, names)
+			}
+
+			_, callErr := callToolAs(t, h, userID, disabledTool, map[string]any{
+				"channel_id": "channel-id",
+				"message":    "from test",
+			})
+			require.Error(t, callErr)
+			require.Contains(t, callErr.Error(), "tool not available")
+		})
+	}
 }

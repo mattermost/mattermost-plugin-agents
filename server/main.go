@@ -651,6 +651,7 @@ func (p *Plugin) OnActivate() error {
 		func() bool {
 			return licenseChecker.Allows(enterprise.CapStateChangingTools)
 		},
+		embeddedToolEnabled(&p.configuration),
 		mcpserver.WithAccessControl(accessChecker, func() string {
 			return p.configuration.MCP().EmbeddedServer.ID
 		}),
@@ -990,6 +991,16 @@ func (p *Plugin) shouldBlockAgentNotification(senderID, rootID, postType string,
 // licensedPluginServers exposes plugin-registered MCP servers on the external
 // MCP endpoint only where remote and plugin MCP servers are available
 // (Enterprise and above).
+// embeddedToolEnabled reports whether the admin left a built-in Mattermost
+// tool enabled on the Tools tab, reading the current configuration on every
+// call so external MCP clients lose a tool as soon as agents do.
+func embeddedToolEnabled(cfg *config.Container) func(toolName string) bool {
+	return func(toolName string) bool {
+		_, enabled := mcp.LookupToolPolicy(cfg.MCP(), mcp.EmbeddedClientKey, toolName)
+		return enabled
+	}
+}
+
 type licensedPluginServers struct {
 	registry mcpserver.PluginServerRegistry
 	allowed  func() bool
