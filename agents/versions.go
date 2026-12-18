@@ -79,7 +79,7 @@ func (m *Manager) RestoreVersion(ctx context.Context, userID, agentID string, ve
 		return nil, fmt.Errorf("%w: version %d of this agent does not exist", ErrVersionNotFound, version)
 	}
 
-	pluginCfg, err := m.loadPluginConfig()
+	pluginCfg, err := m.LoadPluginConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (m *Manager) RestoreVersion(ctx context.Context, userID, agentID string, ve
 	}
 
 	input := UpdateInput{Fields: FieldsFromConfig(&detail.Config)}
-	return m.UpdateLoaded(ctx, userID, cfg, input, store.AgentVersionMeta{
+	return m.updateLoaded(ctx, userID, cfg, pluginCfg, input, store.AgentVersionMeta{
 		ActorID:             userID,
 		Source:              store.AgentVersionSourceRestore,
 		RestoredFromVersion: version,

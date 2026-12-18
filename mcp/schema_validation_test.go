@@ -493,6 +493,16 @@ func TestClientManagerSkipsToolsWithInvalidSchemaProperties(t *testing.T) {
 		})
 	}
 
+	// The admin tool review lists what agents get, so an invalid tool is not
+	// offered for review either.
+	discovered, err := DiscoverRemoteServerTools(context.Background(), "admin-1", cfg.Servers[0], pluginapi.NewClient(api, nil).Log, nil, &http.Client{}, nil)
+	require.NoError(t, err)
+	discoveredNames := make([]string, 0, len(discovered))
+	for _, info := range discovered {
+		discoveredNames = append(discoveredNames, info.Name)
+	}
+	assert.Equal(t, []string{"get_issue", "valid_nested_tool"}, discoveredNames)
+
 	// Verify Warn logs recorded userID, serverID, tool name, and offending key,
 	// and that repeated catalog builds for the same user do not duplicate Warn logs.
 	warnsBeforeRepeat := len(api.warnRecords())

@@ -83,31 +83,30 @@ type ClusterAgentNotifier interface {
 
 // Fields are the mutable configuration fields common to agent create and update.
 type Fields struct {
-	DisplayName             string               `json:"displayName" binding:"required"`
-	ServiceID               string               `json:"serviceID" binding:"required"`
-	CustomInstructions      string               `json:"customInstructions"`
-	ChannelAccessLevel      int                  `json:"channelAccessLevel"`
-	ChannelIDs              []string             `json:"channelIDs"`
-	UserAccessLevel         int                  `json:"userAccessLevel"`
-	UserIDs                 []string             `json:"userIDs"`
-	TeamIDs                 []string             `json:"teamIDs"`
-	AdminUserIDs            []string             `json:"adminUserIDs"`
-	EnabledMCPTools         []llm.EnabledMCPTool `json:"enabledMCPTools"`
-	AutoEnableNewMCPTools   bool                 `json:"autoEnableNewMCPTools"`
-	MCPDynamicToolLoading   bool                 `json:"mcpDynamicToolLoading"`
-	UseServiceAccountAuth   bool                 `json:"useServiceAccountAuth"`
-	ScopedChannelMode       bool                 `json:"scopedChannelMode"`
-	ScopedExtraChannelIDs   []string             `json:"scopedExtraChannelIDs"`
-	Model                   string               `json:"model"`
-	EnableVision            bool                 `json:"enableVision"`
-	DisableTools            bool                 `json:"disableTools"`
-	EnabledNativeTools      []string             `json:"enabledNativeTools"`
-	ReasoningEnabled        bool                 `json:"reasoningEnabled"`
-	ReasoningEffort         string               `json:"reasoningEffort"`
-	ThinkingBudget          int                  `json:"thinkingBudget"`
-	StructuredOutputEnabled bool                 `json:"structuredOutputEnabled"`
-	MaxToolTurns            int                  `json:"maxToolTurns"`
-	Skills                  llm.SkillsConfig     `json:"skills"`
+	DisplayName           string               `json:"displayName" binding:"required"`
+	ServiceID             string               `json:"serviceID" binding:"required"`
+	CustomInstructions    string               `json:"customInstructions"`
+	ChannelAccessLevel    int                  `json:"channelAccessLevel"`
+	ChannelIDs            []string             `json:"channelIDs"`
+	UserAccessLevel       int                  `json:"userAccessLevel"`
+	UserIDs               []string             `json:"userIDs"`
+	TeamIDs               []string             `json:"teamIDs"`
+	AdminUserIDs          []string             `json:"adminUserIDs"`
+	EnabledMCPTools       []llm.EnabledMCPTool `json:"enabledMCPTools"`
+	AutoEnableNewMCPTools bool                 `json:"autoEnableNewMCPTools"`
+	MCPDynamicToolLoading bool                 `json:"mcpDynamicToolLoading"`
+	UseServiceAccountAuth bool                 `json:"useServiceAccountAuth"`
+	ScopedChannelMode     bool                 `json:"scopedChannelMode"`
+	ScopedExtraChannelIDs []string             `json:"scopedExtraChannelIDs"`
+	Model                 string               `json:"model"`
+	EnableVision          bool                 `json:"enableVision"`
+	DisableTools          bool                 `json:"disableTools"`
+	EnabledNativeTools    []string             `json:"enabledNativeTools"`
+	ReasoningEnabled      bool                 `json:"reasoningEnabled"`
+	ReasoningEffort       string               `json:"reasoningEffort"`
+	ThinkingBudget        int                  `json:"thinkingBudget"`
+	MaxToolTurns          int                  `json:"maxToolTurns"`
+	Skills                llm.SkillsConfig     `json:"skills"`
 }
 
 // ApplyTo overwrites the request-controlled fields on cfg.
@@ -138,7 +137,10 @@ func (f Fields) ApplyTo(cfg *llm.BotConfig) {
 	cfg.ReasoningEnabled = f.ReasoningEnabled
 	cfg.ReasoningEffort = f.ReasoningEffort
 	cfg.ThinkingBudget = f.ThinkingBudget
-	cfg.StructuredOutputEnabled = f.StructuredOutputEnabled //nolint:staticcheck // deprecated field is still persisted verbatim
+	// The deprecated flag is not request-controlled: the activation migration
+	// reads it to pin a service's structured-output policy. A save clears it
+	// once the migration has had its chance at activation.
+	cfg.StructuredOutputEnabled = false //nolint:staticcheck // deprecated field is still persisted for older nodes
 	cfg.MaxToolTurns = f.MaxToolTurns
 	cfg.Skills = f.Skills
 }
@@ -146,31 +148,30 @@ func (f Fields) ApplyTo(cfg *llm.BotConfig) {
 // FieldsFromConfig builds Fields reproducing cfg's request-controlled state.
 func FieldsFromConfig(cfg *llm.BotConfig) Fields {
 	return Fields{
-		DisplayName:             cfg.DisplayName,
-		ServiceID:               cfg.ServiceID,
-		CustomInstructions:      cfg.CustomInstructions,
-		ChannelAccessLevel:      int(cfg.ChannelAccessLevel),
-		ChannelIDs:              cfg.ChannelIDs,
-		UserAccessLevel:         int(cfg.UserAccessLevel),
-		UserIDs:                 cfg.UserIDs,
-		TeamIDs:                 cfg.TeamIDs,
-		AdminUserIDs:            cfg.AdminUserIDs,
-		EnabledMCPTools:         cfg.EnabledMCPTools,
-		AutoEnableNewMCPTools:   cfg.AutoEnableNewMCPTools,
-		MCPDynamicToolLoading:   cfg.MCPDynamicToolLoading,
-		UseServiceAccountAuth:   cfg.UseServiceAccountAuth,
-		ScopedChannelMode:       cfg.ScopedChannelMode,
-		ScopedExtraChannelIDs:   cfg.ScopedExtraChannelIDs,
-		Model:                   cfg.Model,
-		EnableVision:            cfg.EnableVision,
-		DisableTools:            cfg.DisableTools,
-		EnabledNativeTools:      cfg.EnabledNativeTools,
-		ReasoningEnabled:        cfg.ReasoningEnabled,
-		ReasoningEffort:         cfg.ReasoningEffort,
-		ThinkingBudget:          cfg.ThinkingBudget,
-		StructuredOutputEnabled: cfg.StructuredOutputEnabled, //nolint:staticcheck // deprecated field is still persisted verbatim
-		MaxToolTurns:            cfg.MaxToolTurns,
-		Skills:                  cfg.Skills,
+		DisplayName:           cfg.DisplayName,
+		ServiceID:             cfg.ServiceID,
+		CustomInstructions:    cfg.CustomInstructions,
+		ChannelAccessLevel:    int(cfg.ChannelAccessLevel),
+		ChannelIDs:            cfg.ChannelIDs,
+		UserAccessLevel:       int(cfg.UserAccessLevel),
+		UserIDs:               cfg.UserIDs,
+		TeamIDs:               cfg.TeamIDs,
+		AdminUserIDs:          cfg.AdminUserIDs,
+		EnabledMCPTools:       cfg.EnabledMCPTools,
+		AutoEnableNewMCPTools: cfg.AutoEnableNewMCPTools,
+		MCPDynamicToolLoading: cfg.MCPDynamicToolLoading,
+		UseServiceAccountAuth: cfg.UseServiceAccountAuth,
+		ScopedChannelMode:     cfg.ScopedChannelMode,
+		ScopedExtraChannelIDs: cfg.ScopedExtraChannelIDs,
+		Model:                 cfg.Model,
+		EnableVision:          cfg.EnableVision,
+		DisableTools:          cfg.DisableTools,
+		EnabledNativeTools:    cfg.EnabledNativeTools,
+		ReasoningEnabled:      cfg.ReasoningEnabled,
+		ReasoningEffort:       cfg.ReasoningEffort,
+		ThinkingBudget:        cfg.ThinkingBudget,
+		MaxToolTurns:          cfg.MaxToolTurns,
+		Skills:                cfg.Skills,
 	}
 }
 
@@ -297,18 +298,9 @@ func (m *Manager) logError(msg string, kv ...any) {
 	}
 }
 
-func (m *Manager) pluginConfigOrEmpty() *config.Config {
-	if m.ConfigStore == nil {
-		return &config.Config{}
-	}
-	cfg, err := m.ConfigStore.GetConfig()
-	if err != nil || cfg == nil {
-		return &config.Config{}
-	}
-	return cfg
-}
-
-func (m *Manager) loadPluginConfig() (*config.Config, error) {
+// LoadPluginConfig reads the stored plugin configuration. A missing
+// configuration is an error.
+func (m *Manager) LoadPluginConfig() (*config.Config, error) {
 	if m.ConfigStore == nil {
 		return nil, errors.New("no plugin configuration available")
 	}
@@ -331,15 +323,11 @@ func serviceIDExistsInConfig(cfg *config.Config, serviceID string) bool {
 	return false
 }
 
-func (m *Manager) validateServiceID(serviceID string) (*config.Config, error) {
-	cfg, err := m.loadPluginConfig()
-	if err != nil {
-		return nil, err
+func validateServiceID(pluginCfg *config.Config, serviceID string) error {
+	if !serviceIDExistsInConfig(pluginCfg, serviceID) {
+		return fmt.Errorf("%w: service %q not found in configuration", ErrValidation, serviceID)
 	}
-	if !serviceIDExistsInConfig(cfg, serviceID) {
-		return nil, fmt.Errorf("%w: service %q not found in configuration", ErrValidation, serviceID)
-	}
-	return cfg, nil
+	return nil
 }
 
 func (m *Manager) agentPoolStatus(dbAgents []*llm.BotConfig) ([]llm.BotConfig, []config.AgentInactiveReason, error) {
@@ -395,7 +383,7 @@ func (m *Manager) CheckCreateAllowed(userID string) error {
 	return nil
 }
 
-func (m *Manager) checkLicenseGates(proposed llm.BotConfig, prev *llm.BotConfig) error {
+func (m *Manager) checkLicenseGates(pluginCfg *config.Config, proposed llm.BotConfig, prev *llm.BotConfig) error {
 	var before llm.BotConfig
 	if prev != nil {
 		before = *prev
@@ -405,7 +393,7 @@ func (m *Manager) checkLicenseGates(proposed llm.BotConfig, prev *llm.BotConfig)
 		return err
 	}
 	if !m.allows(enterprise.CapMultipleLLMServices) && (prev == nil || prev.ServiceID != proposed.ServiceID) {
-		if !slices.Contains(config.ActiveServiceIDs(m.pluginConfigOrEmpty(), level), proposed.ServiceID) {
+		if !slices.Contains(config.ActiveServiceIDs(pluginCfg, level), proposed.ServiceID) {
 			return enterprise.NewLicenseError(enterprise.CapMultipleLLMServices, level)
 		}
 	}
@@ -672,12 +660,16 @@ func (m *Manager) CreatePrechecked(ctx context.Context, userID string, input Cre
 	if !validUsernameRe.MatchString(input.Username) {
 		return nil, fmt.Errorf("%w: %w", ErrValidation, ErrInvalidUsername)
 	}
-	if _, err := m.validateServiceID(input.ServiceID); err != nil {
+	pluginCfg, err := m.LoadPluginConfig()
+	if err != nil {
+		return nil, err
+	}
+	if err := validateServiceID(pluginCfg, input.ServiceID); err != nil {
 		return nil, err
 	}
 
 	proposed := buildConfigForCreate(input, userID, "")
-	if err := m.checkLicenseGates(*proposed, nil); err != nil {
+	if err := m.checkLicenseGates(pluginCfg, *proposed, nil); err != nil {
 		return nil, err
 	}
 	if err := m.checkScopedChannelMode(userID, *proposed, nil); err != nil {
@@ -745,6 +737,16 @@ func (m *Manager) staleUpdateError(agentID, userID string) error {
 // UpdateLoaded updates an already-loaded manageable agent (avoiding a second
 // store lookup when the caller authorized before reading the request body).
 func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotConfig, input UpdateInput, meta store.AgentVersionMeta) (*llm.BotConfig, error) {
+	pluginCfg, err := m.LoadPluginConfig()
+	if err != nil {
+		return nil, err
+	}
+	return m.updateLoaded(ctx, userID, cfg, pluginCfg, input, meta)
+}
+
+// updateLoaded is UpdateLoaded with the plugin configuration already read,
+// so a caller that checks it first does not read it twice.
+func (m *Manager) updateLoaded(ctx context.Context, userID string, cfg *llm.BotConfig, pluginCfg *config.Config, input UpdateInput, meta store.AgentVersionMeta) (*llm.BotConfig, error) {
 	if input.UpdateAt != 0 && input.UpdateAt != cfg.UpdateAt {
 		return nil, fmt.Errorf("%w: %w", ErrConflict, ErrAgentModified)
 	}
@@ -771,10 +773,10 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 			return nil, fmt.Errorf("%w: this agent has no bot account to rename", ErrValidation)
 		}
 	}
-	if _, err := m.validateServiceID(input.ServiceID); err != nil {
+	if err := validateServiceID(pluginCfg, input.ServiceID); err != nil {
 		return nil, err
 	}
-	if err := m.checkLicenseGates(proposed, cfg); err != nil {
+	if err := m.checkLicenseGates(pluginCfg, proposed, cfg); err != nil {
 		return nil, err
 	}
 	if err := m.checkScopedChannelMode(userID, proposed, cfg); err != nil {
@@ -981,9 +983,8 @@ func (m *Manager) Patch(ctx context.Context, userID, agentID string, patch Patch
 	}
 
 	return m.UpdateLoaded(ctx, userID, cfg, input, store.AgentVersionMeta{
-		ActorID:          userID,
-		Source:           store.AgentVersionSourceUpdate,
-		ExpectedUpdateAt: cfg.UpdateAt,
+		ActorID: userID,
+		Source:  store.AgentVersionSourceUpdate,
 	})
 }
 

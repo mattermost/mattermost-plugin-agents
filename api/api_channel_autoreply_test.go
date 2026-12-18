@@ -885,7 +885,7 @@ func TestPutChannelAutoReplyRealService(t *testing.T) {
 			e.mockAPI.On("HasPermissionToChannel", "userid", "channelid", model.PermissionManagePublicChannelProperties).Return(true)
 			autoReplyStore := autoreply.NewStore(dbClient)
 			require.NoError(t, autoReplyStore.Delete("channelid"))
-			e.api.autoReplyStore = autoreply.NewService(autoReplyStore, e.bots, mmapi.NewClient(e.client), nil)
+			e.autoReplyChannels = autoreply.NewService(autoReplyStore, e.bots, mmapi.NewClient(e.client), nil)
 
 			body, err := json.Marshal(ChannelAutoReply{BotID: testBotUserID, Mode: string(autoreply.ModeAmbient), Instructions: tc.instructions})
 			require.NoError(t, err)

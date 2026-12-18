@@ -254,9 +254,6 @@ func (p *MattermostToolProvider) toolGetAgent(mcpContext *MCPToolContext, args G
 	if err := requireID("agent_id", args.AgentID); err != nil {
 		return "", err
 	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -289,9 +286,6 @@ func (p *MattermostToolProvider) toolCreateAgent(mcpContext *MCPToolContext, arg
 	}
 	if err := optionalIDs("admin_user_ids", args.AdminUserIDs); err != nil {
 		return "", err
-	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management is not available")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
@@ -353,9 +347,6 @@ func (p *MattermostToolProvider) toolUpdateAgent(mcpContext *MCPToolContext, arg
 			return "", err
 		}
 	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -392,9 +383,6 @@ func (p *MattermostToolProvider) toolDeleteAgent(mcpContext *MCPToolContext, arg
 	if err := requireID("agent_id", args.AgentID); err != nil {
 		return "", err
 	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -406,9 +394,6 @@ func (p *MattermostToolProvider) toolDeleteAgent(mcpContext *MCPToolContext, arg
 }
 
 func (p *MattermostToolProvider) toolListAIServices(mcpContext *MCPToolContext, _ ListAIServicesArgs) (string, error) {
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -434,9 +419,6 @@ func (p *MattermostToolProvider) toolListAIServices(mcpContext *MCPToolContext, 
 func (p *MattermostToolProvider) toolListServiceModels(mcpContext *MCPToolContext, args ListServiceModelsArgs) (string, error) {
 	if strings.TrimSpace(args.ServiceID) == "" {
 		return "", fmt.Errorf("service_id is required")
-	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management service is not available")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
@@ -472,9 +454,6 @@ func (p *MattermostToolProvider) toolListAgentVersions(mcpContext *MCPToolContex
 	} else if limit > maxAgentVersionsLimit {
 		limit = maxAgentVersionsLimit
 	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -504,9 +483,6 @@ func (p *MattermostToolProvider) toolGetAgentVersion(mcpContext *MCPToolContext,
 	if args.Version < 1 {
 		return "", fmt.Errorf("version must be a positive integer")
 	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -534,9 +510,6 @@ func (p *MattermostToolProvider) toolRestoreAgentVersion(mcpContext *MCPToolCont
 	if args.Version < 1 {
 		return "", fmt.Errorf("version must be a positive integer")
 	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -562,9 +535,6 @@ func (p *MattermostToolProvider) toolDeleteAgentVersions(mcpContext *MCPToolCont
 		if v < 1 {
 			return "", fmt.Errorf("invalid version %d: must be a positive integer", v)
 		}
-	}
-	if p.pluginBackends.Agents == nil {
-		return "", fmt.Errorf("agent management service is not available")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {

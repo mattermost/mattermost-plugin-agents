@@ -23,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
@@ -37,6 +38,7 @@ import (
 	prompttemplates "github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -65,6 +67,10 @@ type TestEnvironment struct {
 	agentStore        *mockAgentStore
 	mcp               *mockMCPClientManager
 	autoReplyStore    *fakeChannelAutoReplyStore
+	// skillsRepo and autoReplyChannels back the domain services; tests
+	// replace them to exercise a real store.
+	skillsRepo        skills.Repository
+	autoReplyChannels autoreply.ChannelStore
 }
 
 // testConfigImpl is a minimal implementation of Config for testing
@@ -181,7 +187,6 @@ type mockMCPClientManager struct {
 	processOAuthErr               error
 	disconnectCalls               []mcpDisconnectCall
 	disconnectErr                 error
-	oauthNeededCalls              []mcpDisconnectCall
 	refreshErr                    error
 	refreshCalls                  []string
 	lastCatalogRequest            mcp.CatalogRequest
@@ -236,6 +241,10 @@ func (m *mockMCPClientManager) GetToolsCache() *mcp.ToolsCache {
 	return nil
 }
 
+func (m *mockMCPClientManager) ClearToolsCache() (int, error) {
+	return 0, nil
+}
+
 func (m *mockMCPClientManager) ProcessOAuthCallback(ctx context.Context, loggedInUserID, state, code, iss string) (*mcp.OAuthSession, error) {
 	return m.processOAuthSession, m.processOAuthErr
 }
@@ -246,14 +255,6 @@ func (m *mockMCPClientManager) DisconnectUserOAuth(_ context.Context, userID, se
 		serverName: serverName,
 	})
 	return m.disconnectErr
-}
-
-func (m *mockMCPClientManager) MarkOAuthNeeded(userID, serverName, authURL string) error {
-	m.oauthNeededCalls = append(m.oauthNeededCalls, mcpDisconnectCall{
-		userID:     userID,
-		serverName: serverName,
-	})
-	return nil
 }
 
 func (m *mockMCPClientManager) GetEmbeddedServer() mcp.EmbeddedMCPServer {
@@ -452,13 +453,19 @@ func (f *fakeChannelAutoReplyStore) Delete(channelID string) error {
 	return nil
 }
 
-type fakeMCPOAuthClusterNotifier struct {
-	calls []string
-	err   error
+type fakeMCPClusterNotifier struct {
+	calls       []string
+	cacheClears int
+	err         error
 }
 
-func (f *fakeMCPOAuthClusterNotifier) PublishMCPOAuthUpdate(userID string) error {
+func (f *fakeMCPClusterNotifier) PublishMCPOAuthUpdate(userID string) error {
 	f.calls = append(f.calls, userID)
+	return f.err
+}
+
+func (f *fakeMCPClusterNotifier) PublishMCPToolsCacheClear() error {
+	f.cacheClears++
 	return f.err
 }
 
@@ -884,11 +891,7 @@ func (m *mockAgentStore) UpdateAgent(cfg *llm.BotConfig, meta store.AgentVersion
 	if !ok || existing.DeleteAt != 0 {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
-	expected := meta.ExpectedUpdateAt
-	if expected == 0 {
-		expected = cfg.UpdateAt
-	}
-	if expected != existing.UpdateAt {
+	if cfg.UpdateAt != existing.UpdateAt {
 		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, store.ErrAgentStaleUpdate)
 	}
 	cfg.UpdateAt = max(time.Now().UnixMilli(), existing.UpdateAt+1)
@@ -1114,41 +1117,23 @@ func SetupTestEnvironment(t *testing.T) *TestEnvironment {
 		askForEveryTool,
 	)
 
-	api := New(
-		testBots,
-		conversationsService,
-		nil,
-		nil,
-		nil,
-		client,
-		noopMetrics,
-		contextBuilder,
-		cfg,
-		llmPrompts,
-		nil,
-		nil,
-		enterprise.NewLicenseChecker(client),
-		nil,
-		nil,
-		mcpMgr,
-		nil,
-		nil,
-		nil,
-		agentStore,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		mockConvStore,
-		nil,
-		nil,
-		autoReplyStore,
-		newPassthroughAccessChecker(),
-	)
-	api.SetDictationService(dictation.New(cfg, enterprise.NewLicenseChecker(client), api.accessChecker, pluginUserGetter{client}, newMemoryLeaseStore(), &client.Log))
+	api := New(Deps{
+		Bots:              testBots,
+		Conversations:     conversationsService,
+		PluginAPI:         client,
+		Metrics:           noopMetrics,
+		ContextBuilder:    contextBuilder,
+		Config:            cfg,
+		Prompts:           llmPrompts,
+		LicenseChecker:    enterprise.NewLicenseChecker(client),
+		MCPClientManager:  mcpMgr,
+		AgentStore:        agentStore,
+		ConversationStore: mockConvStore,
+		AccessChecker:     newPassthroughAccessChecker(),
+	})
+	api.dictationService = dictation.New(cfg, enterprise.NewLicenseChecker(client), api.accessChecker, pluginUserGetter{client}, newMemoryLeaseStore(), &client.Log)
 
-	return &TestEnvironment{
+	e := &TestEnvironment{
 		api:               api,
 		mockAPI:           mockAPI,
 		bots:              testBots,
@@ -1158,7 +1143,49 @@ func SetupTestEnvironment(t *testing.T) *TestEnvironment {
 		agentStore:        agentStore,
 		mcp:               mcpMgr,
 		autoReplyStore:    autoReplyStore,
+		autoReplyChannels: autoReplyStore,
 	}
+	api.domain = func() Domain { return testDomain(api, e.skillsRepo, e.autoReplyChannels) }
+	return e
+}
+
+// testDomain builds the domain services from a's collaborators the way
+// OnActivate does. Tests rebuild it on every use so a collaborator they swap
+// after setup takes effect.
+func testDomain(a *API, skillsRepo skills.Repository, autoReplyStore autoreply.ChannelStore) Domain {
+	var postBatchGetter conversation.PostBatchGetter
+	if a.dbClient != nil {
+		postBatchGetter = a.dbClient
+	}
+	var settingsAccess func() config.SettingsAccess
+	var enableAmbient func() bool
+	if a.config != nil {
+		settingsAccess = a.config.SettingsAccess
+		enableAmbient = a.config.EnableAmbientAutoReply
+	}
+	return NewDomain(DomainDeps{
+		PluginAPI:            a.pluginAPI,
+		MMClient:             a.mmClient,
+		LicenseChecker:       a.licenseChecker,
+		AccessChecker:        a.accessChecker,
+		SettingsAccess:       settingsAccess,
+		Bots:                 a.bots,
+		AgentStore:           a.agentStore,
+		ConfigStore:          a.configStore,
+		ConfigUpdater:        a.configUpdater,
+		ClusterNotifier:      a.clusterNotifier,
+		ClusterAgentNotifier: a.clusterAgentNotifier,
+		// The check OnActivate wires: the MCP client manager's minter.
+		ScopedSessionsSupported: func() bool {
+			manager, ok := a.mcpClientManager.(*mcp.ClientManager)
+			return ok && manager.ScopedSessionsAvailable()
+		},
+		SkillsRepo:             skillsRepo,
+		AutoReplyStore:         autoReplyStore,
+		EnableAmbientAutoReply: enableAmbient,
+		HistoryStore:           a.conversationStore,
+		PostBatchGetter:        postBatchGetter,
+	})
 }
 
 func TestAIBotRequiredUsesConfiguredDefaultBot(t *testing.T) {

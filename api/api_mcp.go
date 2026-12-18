@@ -65,7 +65,7 @@ func (a *API) resolveMCPToolsRequest(c *gin.Context, userID string) (mcp.Catalog
 	if !ok {
 		return mcp.CatalogRequest{}, false
 	}
-	req.IgnoreAccessPolicy = purpose == mcpToolsPurposeAgentConfig && a.canBypassServicePolicies(userID)
+	req.IgnoreAccessPolicy = purpose == mcpToolsPurposeAgentConfig && a.acl().CanBypassServicePolicies(userID)
 	req.IncludeDisabledTools = purpose == mcpToolsPurposeAgentConfig
 	return req, true
 }
@@ -120,7 +120,7 @@ func (a *API) resolveMCPToolsCatalog(c *gin.Context, userID string) (mcp.Catalog
 	}
 
 	if agentID == "" {
-		if !a.canManageServiceAccounts(userID) {
+		if !a.acl().CanManageServiceAccounts(userID) {
 			c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view the service account catalog"))
 			return mcp.CatalogRequest{}, false
 		}
@@ -128,20 +128,12 @@ func (a *API) resolveMCPToolsCatalog(c *gin.Context, userID string) (mcp.Catalog
 		return mcp.ServiceAccountCatalogRequest(userID, userID), true
 	}
 
-	cfg, err := a.agentStore.GetAgent(agentID)
+	cfg, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to view this agent's catalog", nil)
 	if err != nil {
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get agent: %w", err))
+		abortAgentDomainError(c, err)
 		return mcp.CatalogRequest{}, false
 	}
-	if cfg == nil {
-		c.AbortWithStatus(http.StatusNotFound)
-		return mcp.CatalogRequest{}, false
-	}
-	if !a.canManageAgent(cfg, userID) {
-		c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view this agent's catalog"))
-		return mcp.CatalogRequest{}, false
-	}
-	if !cfg.UseServiceAccountAuth && !a.canManageServiceAccounts(userID) {
+	if !cfg.UseServiceAccountAuth && !a.acl().CanManageServiceAccounts(userID) {
 		c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view the service account catalog"))
 		return mcp.CatalogRequest{}, false
 	}
@@ -314,23 +306,12 @@ func (a *API) buildUserMCPServerInfo(
 	authErrorsByOrigin map[string]llm.ToolAuthError,
 	serviceAccount bool,
 ) UserMCPServerInfo {
-	policiesLicensed := a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)
+	resolver := mcp.PolicyResolver{Config: a.config.MCP(), PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
 	toolInfos := make([]UserMCPToolInfo, 0, len(originTools))
 	for _, t := range originTools {
-		lookupName := mcp.ToolPolicyLookupName(serverConfig, t.Name)
-		bareName := llm.BareMCPToolName(t.Name)
-		var defaultPolicy string
-		if pluginServerConfig != nil {
-			defaultPolicy = mcp.EffectivePluginDefaultToolPolicy(pluginServerConfig, bareName, policiesLicensed)
-		} else {
-			defaultPolicy = mcp.EffectiveDefaultToolPolicy(serverConfig.BaseURL, lookupName, policiesLicensed)
-		}
-		policy, enabled := serverConfig.GetToolPolicyOrDefault(lookupName, defaultPolicy)
-		if !policiesLicensed && config.ToolPolicyReach(policy) > config.ToolPolicyReach(defaultPolicy) {
-			policy = defaultPolicy
-		}
+		policy, enabled := resolver.EffectiveForServer(serverConfig, pluginServerConfig, t.Name)
 		toolInfos = append(toolInfos, UserMCPToolInfo{
-			Name:         bareName,
+			Name:         llm.BareMCPToolName(t.Name),
 			Description:  t.Description,
 			Enabled:      enabled,
 			Policy:       policy,

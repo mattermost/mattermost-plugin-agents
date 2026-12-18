@@ -60,11 +60,7 @@ func (s *memoryAgentStore) UpdateAgent(cfg *llm.BotConfig, meta store.AgentVersi
 	if !ok {
 		return errors.New("not found")
 	}
-	expected := meta.ExpectedUpdateAt
-	if expected == 0 {
-		expected = cfg.UpdateAt
-	}
-	if expected != existing.UpdateAt {
+	if cfg.UpdateAt != existing.UpdateAt {
 		return store.ErrAgentStaleUpdate
 	}
 	cp := *cfg

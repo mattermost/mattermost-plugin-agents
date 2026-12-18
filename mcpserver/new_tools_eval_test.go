@@ -227,7 +227,7 @@ func (s *evalPluginState) SetPin(_ context.Context, _ string, skillID string, pi
 	return nil
 }
 
-func (s *evalPluginState) Render(_ context.Context, _ string, skillID, _, _, _ string) (string, error) {
+func (s *evalPluginState) Render(_ context.Context, _ string, skillID, _, _ string) (string, error) {
 	s.mu.Lock()
 	sk, ok := s.skills[skillID]
 	s.mu.Unlock()

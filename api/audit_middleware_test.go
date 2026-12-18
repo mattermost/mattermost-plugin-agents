@@ -336,7 +336,7 @@ func TestAuditMiddlewareEmitsFailRecordOnPanic(t *testing.T) {
 
 	router := gin.New()
 	router.Use(gin.Recovery())
-	router.Use(e.api.auditMiddleware(&plugin.Context{}))
+	router.Use(e.api.auditMiddleware)
 	router.POST("/panic", panicky)
 
 	req := httptest.NewRequest(http.MethodPost, "/panic", nil)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	plugintest "github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/stretchr/testify/assert"
@@ -39,7 +40,7 @@ func TestCallTool_PluginServerDisconnects_RecoversViaReconnect(t *testing.T) {
 
 	require.Nil(t, connectPluginServer(uc, cfg, mockAPI))
 
-	originKey := pluginServerOriginKey(cfg.PluginID)
+	originKey := config.PluginServerOrigin(cfg.PluginID)
 	c, ok := uc.clients[originKey]
 	require.True(t, ok, "expected client under origin key %s", originKey)
 	require.Len(t, c.tools, 1)

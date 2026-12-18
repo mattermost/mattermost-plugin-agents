@@ -174,11 +174,6 @@ func TestAgentCRUDTools(t *testing.T) {
 				wantErr: "agent_id must be a valid ID",
 			},
 			{
-				name:    "service unavailable",
-				args:    GetAgentArgs{AgentID: validAgentID},
-				wantErr: "not available",
-			},
-			{
 				name: "returns formatted config",
 				args: GetAgentArgs{AgentID: validAgentID},
 				service: &fakeAgentBackend{

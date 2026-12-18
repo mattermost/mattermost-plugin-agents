@@ -200,7 +200,7 @@ func (m *ClientManager) ReInit(config Config, embeddedServer EmbeddedMCPServer) 
 
 	var newEmbedded *EmbeddedServerClient
 	if embeddedServer != nil {
-		newEmbedded = NewEmbeddedServerClientWithCache(embeddedServer, m.log, m.pluginAPI, m.toolsCache)
+		newEmbedded = NewEmbeddedServerClient(embeddedServer, m.log, m.pluginAPI)
 	}
 
 	m.lifecycleMu.Lock()
@@ -396,7 +396,7 @@ func (m *ClientManager) resolveEligibleServers(cfg Config, embeddedClient *Embed
 		resolved.origins[llm.NormalizeMCPServerOrigin(server.BaseURL)] = true
 	}
 
-	if embeddedClient != nil && cfg.EmbeddedServer.Enabled && !deniedOrigins[EmbeddedClientKey] && selection.Allows(EmbeddedClientKey) {
+	if embeddedClient != nil && !deniedOrigins[EmbeddedClientKey] && selection.Allows(EmbeddedClientKey) {
 		resolved.embedded = true
 		resolved.origins[EmbeddedClientKey] = true
 	}
@@ -405,7 +405,7 @@ func (m *ClientManager) resolveEligibleServers(cfg Config, embeddedClient *Embed
 		if !remoteAllowed {
 			continue
 		}
-		origin := pluginServerOriginKey(pluginCfg.PluginID)
+		origin := config.PluginServerOrigin(pluginCfg.PluginID)
 		if deniedOrigins[origin] || !selection.Allows(origin) {
 			continue
 		}
@@ -445,22 +445,14 @@ func (m *ClientManager) buildConnectTasks(ctx context.Context, userClients *User
 	return tasks
 }
 
-// GetTools returns the MCP tools available to a user or service-account agent,
-// narrowed by the request's selection before any server is contacted.
+// GetToolsWithSelection returns the MCP tools available to a user or
+// service-account agent, narrowed by the request's selection before any server
+// is contacted. Callers that enforce licensing or agent-specific origin
+// selection must use this entry point so excluded servers are never contacted.
 //
 // Eligible servers this user has not connected yet are dialed now, in one
 // concurrent batch, so a cold request costs roughly the slowest server rather
-// than the sum of all of them. Servers outside the selection are never
-// contacted and never contribute tools, even if an earlier request cached a
-// session for one.
-func (m *ClientManager) GetTools(ctx context.Context, req CatalogRequest) ([]llm.Tool, *Errors) {
-	access := m.GetCatalogAccess(ctx, req)
-	return access.Tools, access.Errors
-}
-
-// GetToolsWithSelection is GetTools with request-scoped server eligibility.
-// Callers that enforce licensing or agent-specific origin selection must use
-// this entry point so excluded servers are never contacted.
+// than the sum of all of them.
 func (m *ClientManager) GetToolsWithSelection(ctx context.Context, req CatalogRequest, selection ToolSelection) ([]llm.Tool, *Errors) {
 	access := m.GetCatalogAccessWithSelection(ctx, req, selection)
 	return access.Tools, access.Errors
@@ -607,7 +599,7 @@ func (m *ClientManager) deniedMCPServerOrigins(ctx context.Context, userID strin
 		check(EmbeddedClientKey, cfg.EmbeddedServer.ID, EmbeddedClientKey)
 	}
 	for _, server := range plugins {
-		check(pluginServerOriginKey(server.PluginID), server.ID, server.Name)
+		check(config.PluginServerOrigin(server.PluginID), server.ID, server.Name)
 	}
 	return denied
 }
@@ -616,14 +608,22 @@ func (m *ClientManager) deniedMCPServerOrigins(ctx context.Context, userID strin
 // use it. ID-less servers remain available until migration assigns their
 // durable IDs.
 func (m *ClientManager) canUseServer(ctx context.Context, userID, serverID, name string) bool {
-	if m.accessChecker == nil || serverID == "" {
-		return true
-	}
-	if err := m.accessChecker.CanUseMCPServer(accesscontrol.WithResourceName(ctx, name), userID, serverID); err != nil {
+	if ServerAccessDenied(ctx, m.accessChecker, userID, serverID, name) {
 		m.log.Debug("Omitting MCP server for user by access policy", "userID", userID, "serverID", serverID)
 		return false
 	}
 	return true
+}
+
+// ServerAccessDenied is the access policy decision for one MCP server, shared by
+// agent catalogs and the external MCP endpoint: whether checker denies userID
+// the server with serverID, which policy evaluation names name. A server
+// without an ID has no policy; an evaluation error denies.
+func ServerAccessDenied(ctx context.Context, checker ServerAccessChecker, userID, serverID, name string) bool {
+	if checker == nil || serverID == "" {
+		return false
+	}
+	return checker.CanUseMCPServer(accesscontrol.WithResourceName(ctx, name), userID, serverID) != nil
 }
 
 func joinMCPErrors(groups ...*Errors) *Errors {
@@ -658,16 +658,6 @@ func retainToolsFromOrigins(tools []llm.Tool, origins map[string]bool) []llm.Too
 	return retained
 }
 
-// RefreshToolsForUser drops the cached user client and shared server tool
-// lists, then rediscovers every eligible server from scratch.
-func (m *ClientManager) RefreshToolsForUser(ctx context.Context, userID string) ([]llm.Tool, *Errors, error) {
-	access, err := m.RefreshCatalogAccess(ctx, UserCatalogRequest(userID))
-	if err != nil {
-		return nil, nil, err
-	}
-	return access.Tools, access.Errors, nil
-}
-
 // RefreshCatalogAccess drops the request's cached client bags and shared
 // server tool lists, then returns the refreshed atomic catalog result.
 func (m *ClientManager) RefreshCatalogAccess(ctx context.Context, req CatalogRequest) (CatalogAccess, error) {
@@ -681,6 +671,36 @@ func (m *ClientManager) RefreshCatalogAccess(ctx context.Context, req CatalogReq
 	m.invalidateCatalogClients(req)
 
 	return m.getCatalogAccess(ctx, req, ToolSelection{}, true), nil
+}
+
+// ClearToolsCache removes every shared tool list from the KV store and closes
+// every pooled session on this node, so the next request rediscovers each
+// server's tools. It reports how many shared tool lists it removed. The KV
+// store is shared, but sessions are per node: callers broadcast the change so
+// peers call DetachAllSessions.
+func (m *ClientManager) ClearToolsCache() (int, error) {
+	// Clear the shared lists first so a session dialed after the detach
+	// cannot pick up a stale list.
+	cleared, err := m.toolsCache.ClearAll()
+	m.DetachAllSessions()
+	return cleared, err
+}
+
+// DetachAllSessions closes every pooled MCP session on this node, keeping the
+// pools, so each server is dialed and its tools listed again on the next
+// request. Scoped runs keep their own short-lived sessions until they end.
+func (m *ClientManager) DetachAllSessions() {
+	m.lifecycleMu.Lock()
+	if m.closed {
+		m.lifecycleMu.Unlock()
+		return
+	}
+	var discarded []*Client
+	for _, userClients := range m.snapshotUserClients() {
+		discarded = append(discarded, userClients.detachEveryOrigin()...)
+	}
+	m.lifecycleMu.Unlock()
+	closeDetachedClients(m.log, discarded)
 }
 
 func (m *ClientManager) invalidateSharedToolsCacheForRefresh() error {
@@ -749,7 +769,7 @@ func (m *ClientManager) GetToolRetrievalOverrides() map[string]ToolRetrievalOver
 			continue
 		}
 		for _, toolConfig := range server.ToolConfigs {
-			addOverride(pluginServerOriginKey(server.PluginID), toolConfig)
+			addOverride(config.PluginServerOrigin(server.PluginID), toolConfig)
 		}
 	}
 	for _, server := range m.ListPluginServers() {
@@ -757,7 +777,7 @@ func (m *ClientManager) GetToolRetrievalOverrides() map[string]ToolRetrievalOver
 			continue
 		}
 		for _, toolConfig := range server.ToolConfigs {
-			addOverride(pluginServerOriginKey(server.PluginID), toolConfig)
+			addOverride(config.PluginServerOrigin(server.PluginID), toolConfig)
 		}
 	}
 
@@ -866,19 +886,6 @@ func (m *ClientManager) DisconnectUserOAuth(ctx context.Context, userID, serverN
 	return nil
 }
 
-// MarkOAuthNeeded stores the latest upstream OAuth-needed state for a user/server
-// and drops any cached client so subsequent tool discovery reflects the reconnectable state.
-func (m *ClientManager) MarkOAuthNeeded(userID, serverName, authURL string) error {
-	var storeErr error
-	if m.oauthManager != nil {
-		storeErr = m.oauthManager.StoreAuthNeededState(userID, serverName, authURL)
-	}
-
-	m.InvalidateUserClients(userID)
-
-	return storeErr
-}
-
 // GetOAuthManager returns the OAuth manager instance
 func (m *ClientManager) GetOAuthManager() *OAuthManager {
 	return m.oauthManager
@@ -932,7 +939,7 @@ func (m *ClientManager) liveOriginIdentities(cfg Config, embeddedClient *Embedde
 	if embeddedClient != nil {
 		embeddedServer = embeddedClient.server
 	}
-	identities[EmbeddedClientKey] = embeddedOriginIdentity(embeddedServer, cfg.EmbeddedServer.Enabled)
+	identities[EmbeddedClientKey] = embeddedOriginIdentity(embeddedServer)
 
 	if !m.remoteMCPAllowed() {
 		return identities
@@ -944,7 +951,7 @@ func (m *ClientManager) liveOriginIdentities(cfg Config, embeddedClient *Embedde
 		if pluginID == "" {
 			continue
 		}
-		identities[pluginServerOriginKey(pluginID)] = m.pluginIdentityLocked(pluginID)
+		identities[config.PluginServerOrigin(pluginID)] = m.pluginIdentityLocked(pluginID)
 	}
 	return identities
 }
@@ -1004,15 +1011,6 @@ func (m *ClientManager) UpdatePluginServerAdminFields(pluginID string, enabled b
 		m.pluginServers[pluginID] = updated
 	})
 	return clonePluginServerConfig(updated), found
-}
-
-// UpdatePluginServer replaces a live registration and preserves the
-// identity-change invalidation used by existing registry callers.
-func (m *ClientManager) UpdatePluginServer(cfg PluginServerConfig) {
-	cloned := clonePluginServerConfig(cfg)
-	m.updatePluginRegistry(cloned.PluginID, func() {
-		m.pluginServers[cloned.PluginID] = cloned
-	})
 }
 
 // UnregisterPluginServer takes a plugin server out of service. The entry is
@@ -1139,7 +1137,7 @@ func (m *ClientManager) updatePluginRegistry(pluginID string, mutate func()) {
 
 	var discarded []*Client
 	if before != after {
-		origin := pluginServerOriginKey(pluginID)
+		origin := config.PluginServerOrigin(pluginID)
 		for _, userClients := range m.snapshotUserClients() {
 			discarded = append(discarded, userClients.detachOrigins(origin)...)
 		}
@@ -1317,15 +1315,6 @@ func (m *ClientManager) syncPluginServersFromConfig(cfg Config) {
 
 func (m *ClientManager) DiscoverPluginServerTools(ctx context.Context, userID string, cfg PluginServerConfig) ([]ToolInfo, error) {
 	return DiscoverPluginServerTools(ctx, userID, cfg, m.sourcePluginAPI, m.log)
-}
-
-// filterToolsByConfig filters raw discovered tools against admin-configured
-// policies. Result is ordered by configured server order, then by tool name.
-// The embedded server falls back to the vetted seed when ToolConfigs is empty.
-// Plugin-registered servers flow through via synthetic ServerConfig entries
-// keyed by "plugin://<pluginID>".
-func filterToolsByConfig(rawTools []llm.Tool, cfg Config, embeddedClient *EmbeddedServerClient, pluginServers []PluginServerConfig) []llm.Tool {
-	return filterToolsByConfigWithOptions(rawTools, cfg, embeddedClient, pluginServers, false)
 }
 
 func filterToolsByConfigWithOptions(rawTools []llm.Tool, cfg Config, embeddedClient *EmbeddedServerClient, pluginServers []PluginServerConfig, includeDisabled bool) []llm.Tool {

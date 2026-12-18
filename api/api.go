@@ -22,8 +22,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
-	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
-	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bifrost"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
@@ -44,7 +42,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
-	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -85,10 +82,12 @@ type Config interface {
 type MCPClientManager interface {
 	GetOAuthManager() *mcp.OAuthManager
 	GetToolsCache() *mcp.ToolsCache
+	// ClearToolsCache drops every shared tool list and this node's live
+	// sessions; peers drop theirs on the cluster event.
+	ClearToolsCache() (int, error)
 	GetHTTPClient() *http.Client
 	ProcessOAuthCallback(ctx context.Context, loggedInUserID, state, code, iss string) (*mcp.OAuthSession, error)
 	DisconnectUserOAuth(ctx context.Context, userID, serverName string) error
-	MarkOAuthNeeded(userID, serverName, authURL string) error
 	GetEmbeddedServer() mcp.EmbeddedMCPServer
 	EnsureMCPSessionID(userID string) (sessionID string, created bool, err error)
 	GetCatalogAccess(ctx context.Context, req mcp.CatalogRequest) mcp.CatalogAccess
@@ -164,16 +163,6 @@ type ConversationStore interface {
 	ArchiveConversation(id string, archivedAt int64) error
 }
 
-// ChannelAutoReplyStore provides read/write access to per-channel auto-reply settings.
-// Implemented by *autoreply.Service (Phase 1). Get reads the database so API reads are
-// read-your-writes across cluster nodes; Set/Delete validate, persist, and handle
-// cluster cache invalidation internally.
-type ChannelAutoReplyStore interface {
-	Get(channelID string) (*autoreply.Setting, error)
-	Set(setting autoreply.Setting) (*autoreply.Setting, error)
-	Delete(channelID string) error
-}
-
 // ClusterAgentNotifier broadcasts agent update events to other cluster nodes.
 // agentID names a renamed agent that peers refresh individually first; it is
 // empty when no single agent needs that.
@@ -181,9 +170,12 @@ type ClusterAgentNotifier interface {
 	PublishAgentUpdate(agentID string) error
 }
 
-// MCPOAuthClusterNotifier broadcasts MCP OAuth updates to other cluster nodes.
-type MCPOAuthClusterNotifier interface {
+// MCPClusterNotifier broadcasts MCP session invalidations to other cluster nodes.
+type MCPClusterNotifier interface {
+	// PublishMCPOAuthUpdate drops one user's cached MCP clients on peers.
 	PublishMCPOAuthUpdate(userID string) error
+	// PublishMCPToolsCacheClear drops every live MCP session on peers.
+	PublishMCPToolsCacheClear() error
 }
 
 // StreamStopClusterNotifier broadcasts a stop-streaming request to peer nodes
@@ -220,16 +212,16 @@ type API struct {
 	configUpdater         ConfigUpdater
 	clusterNotifier       ClusterNotifier
 	clusterAgentNotifier  ClusterAgentNotifier
-	mcpOAuthNotifier      MCPOAuthClusterNotifier
+	mcpClusterNotifier    MCPClusterNotifier
 	streamStopNotifier    StreamStopClusterNotifier
 	conversationStore     ConversationStore
 	convService           *conversation.Service
 	getSearchInitError    func() string
-	skillsStore           *skills.Store
-	autoReplyStore        ChannelAutoReplyStore
-	accessChecker         *accesscontrol.Checker
-	mcpRequestLimiter     *mcpRequestLimiter
-	dictationService      *dictation.Service
+	// domain returns the domain services built once in OnActivate.
+	domain            func() Domain
+	accessChecker     *accesscontrol.Checker
+	mcpRequestLimiter *mcpRequestLimiter
+	dictationService  *dictation.Service
 
 	// artifactSecretCache caches the HTML artifact bridge secret after
 	// its first load from the KV store.
@@ -239,6 +231,10 @@ type API struct {
 	// auditEvents maps gin handler names to audit event names for routes
 	// that emit server audit records. Built once in New; read-only after.
 	auditEvents map[string]string
+
+	// router is built on the first request and serves every request after.
+	routerOnce sync.Once
+	router     *gin.Engine
 
 	// externalRebuilderForTest must be nil in production; SetExternalRebuilderForTest
 	// is the only supported entry point for tests.
@@ -250,151 +246,95 @@ func (a *API) SetExternalRebuilderForTest(rb externalServerRebuilder) {
 	a.externalRebuilderForTest = rb
 }
 
-// New creates a new API instance
-func New(
-	bots *bots.MMBots,
-	conversationsService *conversations.Conversations,
-	meetingsService *meetings.Service,
-	indexerService *indexer.Indexer,
-	searchService *search.Search,
-	pluginAPI *pluginapi.Client,
-	metricsService metrics.Metrics,
-	llmContextBuilder *llmcontext.Builder,
-	config Config,
-	prompts *llm.Prompts,
-	mmClient mmapi.Client,
-	dbClient *mmapi.DBClient,
-	licenseChecker *enterprise.LicenseChecker,
-	streamingService streaming.Service,
-	i18nBundle *i18n.Bundle,
-	mcpClientManager MCPClientManager,
-	mcpHandlers *mcpserver.PluginMCPHandlers,
-	llmUpstreamHTTPClient *http.Client,
-	configStore ConfigStore,
-	agentStore AgentStore,
-	configUpdater ConfigUpdater,
-	clusterNotifier ClusterNotifier,
-	clusterAgentNotifier ClusterAgentNotifier,
-	mcpOAuthNotifier MCPOAuthClusterNotifier,
-	streamStopNotifier StreamStopClusterNotifier,
-	conversationStore ConversationStore,
-	getSearchInitError func() string,
-	skillsStore *skills.Store,
-	autoReplyStore ChannelAutoReplyStore,
-	accessChecker *accesscontrol.Checker,
-) *API {
-	// A nil checker would silently disable authorization gates (e.g. MCP listing).
-	if accessChecker == nil {
+// Deps are the collaborators of the API. OnActivate builds each service once
+// and passes the same instances here and to the in-process MCP tools.
+type Deps struct {
+	Bots                  *bots.MMBots
+	Conversations         *conversations.Conversations
+	Meetings              *meetings.Service
+	Indexer               *indexer.Indexer
+	Search                *search.Search
+	PluginAPI             *pluginapi.Client
+	Metrics               metrics.Metrics
+	ContextBuilder        *llmcontext.Builder
+	Config                Config
+	Prompts               *llm.Prompts
+	MMClient              mmapi.Client
+	DBClient              *mmapi.DBClient
+	LicenseChecker        *enterprise.LicenseChecker
+	Streaming             streaming.Service
+	I18n                  *i18n.Bundle
+	MCPClientManager      MCPClientManager
+	MCPHandlers           *mcpserver.PluginMCPHandlers
+	LLMUpstreamHTTPClient *http.Client
+	ConfigStore           ConfigStore
+	AgentStore            AgentStore
+	ConfigUpdater         ConfigUpdater
+	ClusterNotifier       ClusterNotifier
+	ClusterAgentNotifier  ClusterAgentNotifier
+	MCPClusterNotifier    MCPClusterNotifier
+	StreamStopNotifier    StreamStopClusterNotifier
+	ConversationStore     ConversationStore
+	ConversationService   *conversation.Service
+	Dictation             *dictation.Service
+	SearchInitError       func() string
+	Domain                Domain
+	// AccessChecker is required: a nil checker would silently disable
+	// authorization gates such as MCP listing.
+	AccessChecker *accesscontrol.Checker
+}
+
+// New creates a new API instance.
+func New(d Deps) *API {
+	if d.AccessChecker == nil {
 		panic("api: New requires a non-nil access checker")
 	}
 	a := &API{
 		mcpRequestLimiter:     newMCPRequestLimiter(),
-		bots:                  bots,
-		conversationsService:  conversationsService,
-		meetingsService:       meetingsService,
-		indexerService:        indexerService,
-		searchService:         searchService,
-		fileService:           files.New(mmClient),
-		pluginAPI:             pluginAPI,
-		metricsService:        metricsService,
-		metricsHandler:        metrics.NewMetricsHandler(metricsService),
-		contextBuilder:        llmContextBuilder,
-		prompts:               prompts,
-		config:                config,
-		mmClient:              mmClient,
-		dbClient:              dbClient,
-		licenseChecker:        licenseChecker,
-		streamingService:      streamingService,
-		i18nBundle:            i18nBundle,
-		mcpClientManager:      mcpClientManager,
-		mcpHandlers:           mcpHandlers,
-		llmUpstreamHTTPClient: llmUpstreamHTTPClient,
-		configStore:           configStore,
-		agentStore:            agentStore,
-		configUpdater:         configUpdater,
-		clusterNotifier:       clusterNotifier,
-		clusterAgentNotifier:  clusterAgentNotifier,
-		mcpOAuthNotifier:      mcpOAuthNotifier,
-		streamStopNotifier:    streamStopNotifier,
-		conversationStore:     conversationStore,
-		getSearchInitError:    getSearchInitError,
-		skillsStore:           skillsStore,
-		autoReplyStore:        autoReplyStore,
-		accessChecker:         accessChecker,
+		bots:                  d.Bots,
+		conversationsService:  d.Conversations,
+		meetingsService:       d.Meetings,
+		indexerService:        d.Indexer,
+		searchService:         d.Search,
+		fileService:           files.New(d.MMClient),
+		pluginAPI:             d.PluginAPI,
+		metricsService:        d.Metrics,
+		metricsHandler:        metrics.NewMetricsHandler(d.Metrics),
+		contextBuilder:        d.ContextBuilder,
+		prompts:               d.Prompts,
+		config:                d.Config,
+		mmClient:              d.MMClient,
+		dbClient:              d.DBClient,
+		licenseChecker:        d.LicenseChecker,
+		streamingService:      d.Streaming,
+		i18nBundle:            d.I18n,
+		mcpClientManager:      d.MCPClientManager,
+		mcpHandlers:           d.MCPHandlers,
+		llmUpstreamHTTPClient: d.LLMUpstreamHTTPClient,
+		configStore:           d.ConfigStore,
+		agentStore:            d.AgentStore,
+		configUpdater:         d.ConfigUpdater,
+		clusterNotifier:       d.ClusterNotifier,
+		clusterAgentNotifier:  d.ClusterAgentNotifier,
+		mcpClusterNotifier:    d.MCPClusterNotifier,
+		streamStopNotifier:    d.StreamStopNotifier,
+		conversationStore:     d.ConversationStore,
+		convService:           d.ConversationService,
+		dictationService:      d.Dictation,
+		getSearchInitError:    d.SearchInitError,
+		domain:                func() Domain { return d.Domain },
+		accessChecker:         d.AccessChecker,
 	}
 	a.auditEvents = buildAuditEventRegistry(a)
 	return a
 }
 
-// SetConversationService sets the conversation entity service for channel analysis.
-func (a *API) SetConversationService(svc *conversation.Service) {
-	a.convService = svc
-}
-
-func (a *API) acl() agents.ACL {
-	var settingsFn func() config.SettingsAccess
-	if a.config != nil {
-		settingsFn = a.config.SettingsAccess
-	}
-	return agents.ACL{
-		PluginAPI:      a.pluginAPI,
-		SettingsAccess: settingsFn,
-		AccessChecker:  a.accessChecker,
-	}
-}
-
-func (a *API) skills() *skills.Catalog {
-	var repo skills.Repository
-	if a.skillsStore != nil {
-		repo = a.skillsStore
-	}
-	var botLookup skills.BotLookup
-	if a.bots != nil {
-		botLookup = a.bots
-	}
-	return skills.NewCatalog(repo, a.pluginAPI, botLookup, a.licenseChecker)
-}
-
-func (a *API) autoReply() *autoreply.Channels {
-	var enableAmbient func() bool
-	if a.config != nil {
-		enableAmbient = a.config.EnableAmbientAutoReply
-	}
-	return autoreply.NewChannels(a.autoReplyStore, a.pluginAPI, a.mmClient, a.licenseChecker, enableAmbient)
-}
-
-func (a *API) history() *conversation.History {
-	return conversation.NewHistory(a.conversationStore, a.pluginAPI, a.mmClient, a.postBatchGetter(), func(botID string) string {
-		if a.bots == nil {
-			return ""
-		}
-		if bot := a.bots.GetBotByID(botID); bot != nil && bot.GetMMBot() != nil {
-			return bot.GetMMBot().Username
-		}
-		return ""
-	})
-}
-
-func (a *API) agents() *agents.Manager {
-	return &agents.Manager{
-		ACL:                  a.acl(),
-		Store:                a.agentStore,
-		ConfigStore:          a.configStore,
-		ConfigUpdater:        a.configUpdater,
-		Bots:                 a.bots,
-		MMClient:             a.mmClient,
-		LicenseChecker:       a.licenseChecker,
-		ClusterNotifier:      a.clusterNotifier,
-		ClusterAgentNotifier: a.clusterAgentNotifier,
-		ScopedSessionsSupported: func() bool {
-			return a.contextBuilder != nil && a.contextBuilder.ServerSupportsScopedSessions()
-		},
-	}
-}
-
 // clientContextKey holds the server's request context, which ends when the
 // client goes away, under the uncancelled context handlers run with.
 type clientContextKey struct{}
+
+// pluginContextKey holds the request's *plugin.Context.
+type pluginContextKey struct{}
 
 // clientGone reports whether the client of c's request disconnected.
 func clientGone(c *gin.Context) bool {
@@ -402,33 +342,59 @@ func clientGone(c *gin.Context) bool {
 	return ok && ctx.Err() != nil
 }
 
-// ServeHTTP handles HTTP requests to the plugin
-func (a *API) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
-	// Servers with context-aware plugin HTTP cancel the request context when
-	// the request ends, but handlers hand LLM streams and tool loops that
-	// outlive the request to goroutines on this context.
-	serverCtx := r.Context()
-	r = r.WithContext(context.WithValue(context.WithoutCancel(serverCtx), clientContextKey{}, serverCtx))
-	if c != nil {
-		r = r.WithContext(auth.WithSessionID(r.Context(), c.SessionId))
+// clientContext returns the server's request context of r, which ends when
+// the client goes away.
+func clientContext(r *http.Request) context.Context {
+	if ctx, ok := r.Context().Value(clientContextKey{}).(context.Context); ok {
+		return ctx
 	}
-
-	router := a.newRouter(serverCtx, c)
-	router.ServeHTTP(w, r)
+	return r.Context()
 }
 
-func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engine {
+// requestPluginContext returns the *plugin.Context of r, never nil.
+func requestPluginContext(r *http.Request) *plugin.Context {
+	if c, ok := r.Context().Value(pluginContextKey{}).(*plugin.Context); ok && c != nil {
+		return c
+	}
+	return &plugin.Context{}
+}
+
+// withRequestContexts prepares r for the router. Servers with context-aware
+// plugin HTTP cancel the request context when the request ends, but handlers
+// hand LLM streams and tool loops that outlive the request to goroutines on
+// this context, so handlers run on an uncancelled context that still carries
+// the server's one and the request's plugin.Context.
+func withRequestContexts(r *http.Request, c *plugin.Context) *http.Request {
+	serverCtx := r.Context()
+	ctx := context.WithValue(context.WithoutCancel(serverCtx), clientContextKey{}, serverCtx)
+	ctx = context.WithValue(ctx, pluginContextKey{}, c)
+	if c != nil {
+		ctx = auth.WithSessionID(ctx, c.SessionId)
+	}
+	return r.WithContext(ctx)
+}
+
+// ServeHTTP handles HTTP requests to the plugin
+func (a *API) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
+	a.routerOnce.Do(func() { a.router = a.newRouter() })
+	a.router.ServeHTTP(w, withRequestContexts(r, c))
+}
+
+// newRouter registers every route. Per-request state comes from the request
+// context (see withRequestContexts), and the external MCP endpoint is gated
+// on the live configuration, so one router serves every request.
+func (a *API) newRouter() *gin.Engine {
 	// Use gin.New() instead of gin.Default(): gin.Recovery dumps full request
 	// headers (including cookies) in debug mode, and gin.Logger writes raw
 	// query strings and client IPs to stdout (plugin_stdout at INFO) while
 	// a.ginlogger, metricsMiddleware, otelgin, and auditMiddleware cover
 	// plugin-side observability.
 	router := gin.New()
-	router.Use(a.recovery(serverCtx))
+	router.Use(a.recovery)
 	router.Use(httpTracingMiddleware())
 	router.Use(a.ginlogger)
 	router.Use(a.metricsMiddleware)
-	router.Use(a.auditMiddleware(c))
+	router.Use(a.auditMiddleware)
 
 	// LLM Bridge API v1 routes - inter-plugin only
 	llmBridgeRoute := router.Group("/bridge/v1")
@@ -450,38 +416,31 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	llmBridgeRoute.POST("/mcp/unregister", a.handleMCPUnregister)
 
 	// MCP server endpoints - grouped under /mcp-server/
-	if a.mcpHandlers != nil && a.config.MCP().EnablePluginServer {
-		mcpServerGroup := router.Group("/mcp-server")
+	mcpServerGroup := router.Group("/mcp-server", a.mcpServerEnabled)
 
-		// Store plugin.Context in gin.Context for MCP endpoints
-		mcpServerGroup.Use(func(gc *gin.Context) {
-			gc.Set(pluginContextGinKey, c)
-			gc.Next()
-		})
+	// MCP requests do their work within the request, and a client that
+	// disconnects from a long-lived stream must release its slot.
+	mcpServerGroup.Use(func(gc *gin.Context) {
+		serverCtx := clientContext(gc.Request)
+		ctx, cancel := context.WithCancelCause(gc.Request.Context())
+		stop := context.AfterFunc(serverCtx, func() { cancel(context.Cause(serverCtx)) })
+		defer func() {
+			stop()
+			cancel(nil)
+		}()
+		gc.Request = gc.Request.WithContext(ctx)
+		gc.Next()
+	})
 
-		// MCP requests do their work within the request, and a client that
-		// disconnects from a long-lived stream must release its slot.
-		mcpServerGroup.Use(func(gc *gin.Context) {
-			ctx, cancel := context.WithCancelCause(gc.Request.Context())
-			stop := context.AfterFunc(serverCtx, func() { cancel(context.Cause(serverCtx)) })
-			defer func() {
-				stop()
-				cancel(nil)
-			}()
-			gc.Request = gc.Request.WithContext(ctx)
-			gc.Next()
-		})
+	mcpServerGroup.GET("/.well-known/oauth-protected-resource", func(gc *gin.Context) {
+		a.mcpHandlers.OAuthMetadataHandler(gc.Writer, gc.Request)
+	})
 
-		mcpServerGroup.GET("/.well-known/oauth-protected-resource", func(gc *gin.Context) {
-			a.mcpHandlers.OAuthMetadataHandler(gc.Writer, gc.Request)
-		})
-
-		// MCP endpoint with authentication
-		mcpServerGroup.Use(a.mcpAuthMiddleware)
-		mcpServerGroup.Any("/mcp", func(gc *gin.Context) {
-			a.delegateToMCPHandler(gc, a.mcpHandlers.MCPHandler)
-		})
-	}
+	// MCP endpoint with authentication
+	mcpServerGroup.Use(a.mcpAuthMiddleware)
+	mcpServerGroup.Any("/mcp", func(gc *gin.Context) {
+		a.delegateToMCPHandler(gc, a.mcpHandlers.MCPHandler)
+	})
 
 	router.Use(a.MattermostAuthorizationRequired)
 
@@ -543,17 +502,14 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	router.POST("/files/content", a.handleRawFileContent)
 
 	// Skills routes — available to all authenticated users.
-	// /custom-prompts stays aliased to the same handlers for backwards compatibility.
-	for _, prefix := range []string{"/skills", "/custom-prompts"} {
-		skillsRouter := router.Group(prefix)
-		skillsRouter.POST("", a.handleCreateSkill)
-		skillsRouter.GET("", a.handleListSkills)
-		skillsRouter.PUT("/:id", a.handleUpdateSkill)
-		skillsRouter.DELETE("/:id", a.handleDeleteSkill)
-		skillsRouter.GET("/pins", a.handleGetSkillPins)
-		skillsRouter.PUT("/pins", a.handleSetSkillPin)
-		skillsRouter.POST("/:id/render", a.handleRenderSkill)
-	}
+	skillsRouter := router.Group("/skills")
+	skillsRouter.POST("", a.handleCreateSkill)
+	skillsRouter.GET("", a.handleListSkills)
+	skillsRouter.PUT("/:id", a.handleUpdateSkill)
+	skillsRouter.DELETE("/:id", a.handleDeleteSkill)
+	skillsRouter.GET("/pins", a.handleGetSkillPins)
+	skillsRouter.PUT("/pins", a.handleSetSkillPin)
+	skillsRouter.POST("/:id/render", a.handleRenderSkill)
 
 	botRequiredRouter := router.Group("")
 	botRequiredRouter.Use(a.aiBotRequired)
@@ -714,42 +670,45 @@ func (a *API) aiBotRequired(c *gin.Context) {
 	c.Set(ContextBotKey, bot)
 }
 
-func (a *API) recovery(serverCtx context.Context) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		defer func() {
-			rec := recover()
-			if rec == nil {
-				return
-			}
-			// Check the server request context rather than c.Request.Context():
-			// ServeHTTP detaches c.Request.Context() with context.WithoutCancel
-			// for background streams, while inner middleware (such as /mcp-server)
-			// cancels its derived context in a defer during panic unwinding.
-			clientCtx := serverCtx
-			if clientCtx == nil {
-				clientCtx = c.Request.Context()
-			}
-			if clientCtx.Err() != nil {
-				a.pluginAPI.Log.Debug("client disconnected before response",
-					"method", c.Request.Method,
-					"path", c.FullPath(),
-				)
-				c.Abort()
-				return
-			}
-			a.pluginAPI.Log.Error("Panic recovered in HTTP handler",
-				"panic", fmt.Sprint(rec),
+func (a *API) recovery(c *gin.Context) {
+	// Check the server request context rather than c.Request.Context():
+	// ServeHTTP detaches c.Request.Context() with context.WithoutCancel for
+	// background streams, while inner middleware (such as /mcp-server) cancels
+	// its derived context in a defer during panic unwinding.
+	clientCtx := clientContext(c.Request)
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		if clientCtx.Err() != nil {
+			a.pluginAPI.Log.Debug("client disconnected before response",
 				"method", c.Request.Method,
 				"path", c.FullPath(),
-				"stack", string(debug.Stack()),
 			)
-			if !c.Writer.Written() {
-				c.AbortWithStatus(http.StatusInternalServerError)
-			} else {
-				c.Abort()
-			}
-		}()
-		c.Next()
+			c.Abort()
+			return
+		}
+		a.pluginAPI.Log.Error("Panic recovered in HTTP handler",
+			"panic", fmt.Sprint(rec),
+			"method", c.Request.Method,
+			"path", c.FullPath(),
+			"stack", string(debug.Stack()),
+		)
+		if !c.Writer.Written() {
+			c.AbortWithStatus(http.StatusInternalServerError)
+		} else {
+			c.Abort()
+		}
+	}()
+	c.Next()
+}
+
+// mcpServerEnabled answers 404 for the external MCP endpoint while it is
+// turned off, reading the live configuration on every request.
+func (a *API) mcpServerEnabled(c *gin.Context) {
+	if a.mcpHandlers == nil || !a.config.MCP().EnablePluginServer {
+		c.AbortWithStatus(http.StatusNotFound)
 	}
 }
 

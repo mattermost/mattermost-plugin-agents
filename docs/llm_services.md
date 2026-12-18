@@ -63,4 +63,4 @@ The key is `structuredOutputPolicy` on each service. An empty value means `auto`
 
 Mattermost decides once per request, across the whole fallback chain, because it converts the schema before it picks which service answers. A schema goes out natively only if every service in the chain is known to support it or is set to **Native supported**. If any one needs the prompt fallback, the whole request uses prompt instructions. Marking one service **Native supported** doesn't force native output for a chain that includes a service that can't do it.
 
-This setting is per service and applies to agents and to LLM Bridge calls. The old per-agent structured output setting (`structuredOutputEnabled`) is deprecated and ignored.
+This setting is per service and applies to agents and to LLM Bridge calls. The old per-agent structured output setting (`structuredOutputEnabled`) is deprecated. The agent API ignores it, and saving an agent clears a stored value.

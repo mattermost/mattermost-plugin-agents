@@ -95,7 +95,7 @@ func setupSkillsTestEnvironment(t *testing.T) (*TestEnvironment, *skills.Store) 
 	skillsStore := skills.NewStore(setupTestDBClient(t, "skills_api_test"))
 
 	env := SetupTestEnvironment(t)
-	env.api.skillsStore = skillsStore
+	env.skillsRepo = skillsStore
 
 	return env, skillsStore
 }
@@ -113,7 +113,7 @@ func createTestSkill(t *testing.T, skillsStore *skills.Store, creatorID string, 
 	return skill
 }
 
-func TestRenderRequestBot(t *testing.T) {
+func TestResolveRenderBot(t *testing.T) {
 	const namedID = "namedbotuserid123456789012"
 	const otherID = "otherbotuserid123456789012"
 	named := bots.NewBot(llm.BotConfig{Name: "named"}, llm.ServiceConfig{},
@@ -144,7 +144,7 @@ func TestRenderRequestBot(t *testing.T) {
 				Return(nil, model.NewAppError("GetUserByUsername", "app.user.missing_account.const", nil, "", http.StatusNotFound)).Maybe()
 			e.setBots(named, other)
 
-			bot, err := e.api.renderRequestBot(tc.req)
+			bot, err := e.api.domain().Skills.ResolveRenderBot(tc.req.BotID, tc.req.BotUsername)
 			if tc.expectErr {
 				require.Error(t, err)
 				return
@@ -355,68 +355,59 @@ func TestSkillRenderVisibility(t *testing.T) {
 	})
 }
 
-func TestSkillPinValidationAndCompatibility(t *testing.T) {
+func TestSkillPinValidation(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	t.Run("missing both skill_id and prompt_id returns 400", func(t *testing.T) {
-		e := SetupTestEnvironment(t)
-		defer e.Cleanup(t)
-		e.mockAPI.On("LogError", mock.Anything).Maybe()
+	e, skillsStore := setupSkillsTestEnvironment(t)
+	defer e.Cleanup(t)
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-		for _, path := range []string{"/skills/pins", "/custom-prompts/pins"} {
-			req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"pinned":true}`))
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		body       func(skillID string) string
+		wantStatus int
+	}{
+		{
+			name:       "missing skill_id returns 400",
+			method:     http.MethodPut,
+			path:       "/skills/pins",
+			body:       func(string) string { return `{"pinned":true}` },
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "the removed /custom-prompts route is not served",
+			method:     http.MethodPost,
+			path:       "/custom-prompts",
+			body:       func(string) string { return `{"name":"Legacy","description":"d","template":"hi"}` },
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "the removed prompt_id pin field is rejected",
+			method:     http.MethodPut,
+			path:       "/skills/pins",
+			body:       func(skillID string) string { return fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, skillID) },
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			created := createTestSkill(t, skillsStore, testUserID, false)
+
+			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body(created.ID)))
 			req.Header.Set("Mattermost-User-Id", testUserID)
 			recorder := httptest.NewRecorder()
 			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
-			require.Equal(t, http.StatusBadRequest, recorder.Code, path)
-		}
-	})
+			require.Equal(t, tt.wantStatus, recorder.Code)
 
-	t.Run("legacy /custom-prompts routes and prompt_id payload remain supported", func(t *testing.T) {
-		e, skillsStore := setupSkillsTestEnvironment(t)
-		defer e.Cleanup(t)
-		e.mockAPI.On("LogError", mock.Anything).Maybe()
-
-		// Create via legacy /custom-prompts route
-		createReq := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(`{"name":"Legacy","description":"d","template":"hi"}`))
-		createReq.Header.Set("Mattermost-User-Id", testUserID)
-		createRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, createRec, createReq)
-		require.Equal(t, http.StatusCreated, createRec.Code)
-
-		var created skills.Skill
-		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
-		require.NotEmpty(t, created.ID)
-
-		// Pin using legacy prompt_id field on /custom-prompts/pins
-		pinReq := httptest.NewRequest(http.MethodPut, "/custom-prompts/pins", strings.NewReader(fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, created.ID)))
-		pinReq.Header.Set("Mattermost-User-Id", testUserID)
-		pinRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, pinRec, pinReq)
-		require.Equal(t, http.StatusOK, pinRec.Code)
-
-		// Verify pin visible via canonical /skills/pins
-		getPinsReq := httptest.NewRequest(http.MethodGet, "/skills/pins", nil)
-		getPinsReq.Header.Set("Mattermost-User-Id", testUserID)
-		getPinsRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, getPinsRec, getPinsReq)
-		require.Equal(t, http.StatusOK, getPinsRec.Code)
-		var pins []string
-		require.NoError(t, json.Unmarshal(getPinsRec.Body.Bytes(), &pins))
-		assert.Contains(t, pins, created.ID)
-
-		// Unpin using canonical skill_id on /skills/pins
-		unpinReq := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(fmt.Sprintf(`{"skill_id":%q,"pinned":false}`, created.ID)))
-		unpinReq.Header.Set("Mattermost-User-Id", testUserID)
-		unpinRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, unpinRec, unpinReq)
-		require.Equal(t, http.StatusOK, unpinRec.Code)
-
-		pinsAfter, err := skillsStore.GetPinnedIDs(testUserID, true)
-		require.NoError(t, err)
-		assert.NotContains(t, pinsAfter, created.ID)
-	})
+			pins, err := skillsStore.GetPinnedIDs(testUserID, true)
+			require.NoError(t, err)
+			assert.NotContains(t, pins, created.ID)
+		})
+	}
 }
 
 func TestAuditSkills(t *testing.T) {
@@ -764,9 +755,9 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus: http.StatusRequestEntityTooLarge,
 		},
 		{
-			name:       "create rejects variable assignment and printf template on /custom-prompts",
+			name:       "create rejects variable assignment and printf template",
 			method:     http.MethodPost,
-			pathPrefix: "/custom-prompts",
+			pathPrefix: "/skills",
 			actorID:    testUserID,
 			body:       `{"name":"VarAssign","description":"d","template":"{{$a := \"A\"}}{{$a = printf \"%s%s\" $a $a}}{{$a}}"}`,
 			wantStatus: http.StatusBadRequest,
@@ -781,9 +772,9 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus:     http.StatusBadRequest,
 		},
 		{
-			name:           "update rejects if template on /custom-prompts",
+			name:           "update rejects if template",
 			method:         http.MethodPut,
-			pathPrefix:     "/custom-prompts",
+			pathPrefix:     "/skills",
 			actorID:        testUserID,
 			storedTemplate: "hello",
 			body:           `{"name":"Branch","description":"d","template":"{{if .Username}}hi{{end}}"}`,
@@ -833,9 +824,9 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus:     http.StatusBadRequest,
 		},
 		{
-			name:           "render returns 400 for stored variable assignment and printf template on /custom-prompts",
+			name:           "render returns 400 for stored variable assignment and printf template",
 			method:         http.MethodPost,
-			pathPrefix:     "/custom-prompts",
+			pathPrefix:     "/skills",
 			actorID:        testUserID,
 			storedTemplate: `{{$a := "AA"}}{{$a = printf "%s%s" $a $a}}{{$a}}`,
 			body:           `{}`,
@@ -853,17 +844,17 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus:     http.StatusBadRequest,
 		},
 		{
-			name:       "create returns 413 for oversized body on /custom-prompts",
+			name:       "create returns 413 for oversized body",
 			method:     http.MethodPost,
-			pathPrefix: "/custom-prompts",
+			pathPrefix: "/skills",
 			actorID:    testUserID,
 			body:       oversizedBody,
 			wantStatus: http.StatusRequestEntityTooLarge,
 		},
 		{
-			name:           "update returns 413 for oversized body on /custom-prompts",
+			name:           "update returns 413 for oversized body",
 			method:         http.MethodPut,
-			pathPrefix:     "/custom-prompts",
+			pathPrefix:     "/skills",
 			actorID:        testUserID,
 			storedTemplate: "hello",
 			body:           oversizedBody,

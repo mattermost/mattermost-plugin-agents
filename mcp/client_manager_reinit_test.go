@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,7 +54,7 @@ func reinitPlugin(manager *ClientManager, pluginID string, apply func(cfg *Plugi
 // A configuration update must only disturb the origins it actually changed:
 // every other session keeps its exact *Client, and nothing is re-dialed.
 func TestClientManagerReInitPreservesUnchangedOrigins(t *testing.T) {
-	connected := []string{"keep", "change", pluginServerOriginKey(keepPluginID), pluginServerOriginKey(changePluginID), EmbeddedClientKey}
+	connected := []string{"keep", "change", config.PluginServerOrigin(keepPluginID), config.PluginServerOrigin(changePluginID), EmbeddedClientKey}
 
 	testCases := []struct {
 		name   string
@@ -154,15 +155,15 @@ func TestClientManagerReInitPreservesUnchangedOrigins(t *testing.T) {
 				manager.RegisterPluginServer(current)
 				reinitConfig(manager, func(*Config) {})
 			},
-			invalidated: []string{pluginServerOriginKey(changePluginID)},
-			reconnected: []string{pluginServerOriginKey(changePluginID)},
+			invalidated: []string{config.PluginServerOrigin(changePluginID)},
+			reconnected: []string{config.PluginServerOrigin(changePluginID)},
 		},
 		{
 			name: "plugin disabled",
 			mutate: func(_ *testing.T, _ *runtimeHarness, manager *ClientManager) {
 				reinitPlugin(manager, changePluginID, func(cfg *PluginServerConfig) { cfg.Enabled = false })
 			},
-			invalidated: []string{pluginServerOriginKey(changePluginID)},
+			invalidated: []string{config.PluginServerOrigin(changePluginID)},
 		},
 		{
 			name: "plugin unregistered",
@@ -170,14 +171,15 @@ func TestClientManagerReInitPreservesUnchangedOrigins(t *testing.T) {
 				manager.UnregisterPluginServer(changePluginID)
 				reinitConfig(manager, func(*Config) {})
 			},
-			invalidated: []string{pluginServerOriginKey(changePluginID)},
+			invalidated: []string{config.PluginServerOrigin(changePluginID)},
 		},
 		{
-			name: "embedded disabled",
+			// The runtime ignores the legacy embedded toggle, so a stored false
+			// keeps the embedded session.
+			name: "legacy embedded toggle stored false",
 			mutate: func(_ *testing.T, _ *runtimeHarness, manager *ClientManager) {
 				reinitConfig(manager, func(cfg *Config) { cfg.EmbeddedServer.Enabled = false })
 			},
-			invalidated: []string{EmbeddedClientKey},
 		},
 		{
 			name: "embedded server replaced",
@@ -320,7 +322,7 @@ func TestRegisterPluginServerAppliesIdentityChangesImmediately(t *testing.T) {
 			harness := newRuntimeHarness(t, "alice")
 			plugin := harness.addPlugin("com.example.plug", "plugin", 1, 0)
 			manager := harness.newManager()
-			origin := pluginServerOriginKey(plugin.PluginID)
+			origin := config.PluginServerOrigin(plugin.PluginID)
 
 			_, mcpErrors := manager.GetToolsForUser(context.Background(), "alice", ToolSelection{})
 			require.Nil(t, mcpErrors)
@@ -357,7 +359,7 @@ func TestUnregisterPluginServerStopsReconnectUntilReregister(t *testing.T) {
 	remote := harness.addRemote("remotea", 1, 0)
 	plugin := harness.addPlugin("com.example.plug", "plugin", 1, 0)
 	manager := harness.newManager()
-	origin := pluginServerOriginKey(plugin.PluginID)
+	origin := config.PluginServerOrigin(plugin.PluginID)
 
 	tools, mcpErrors := manager.GetToolsForUser(context.Background(), "alice", ToolSelection{})
 	require.Nil(t, mcpErrors)
@@ -413,7 +415,7 @@ func TestGetToolsForUserSkipsUnregisteredPluginServers(t *testing.T) {
 	require.Equal(t, map[string]int{remote.BaseURL: 1}, toolOrigins(tools))
 	require.Zero(t, harness.pluginSrv[plugin.PluginID].requestCount(),
 		"a config-only plugin row must not be contacted")
-	require.Nil(t, cachedUserClient(manager, "alice", pluginServerOriginKey(plugin.PluginID)))
+	require.Nil(t, cachedUserClient(manager, "alice", config.PluginServerOrigin(plugin.PluginID)))
 }
 
 // Identity-neutral ReInits racing each other must not cost the user a session.
@@ -585,10 +587,9 @@ func TestPluginAndEmbeddedOriginIdentity(t *testing.T) {
 	require.NotEqual(t, pluginOriginIdentity(plugin), originIdentity{},
 		"an unregistered plugin row has no live identity to match")
 
-	require.NotEqual(t, embeddedOriginIdentity(embedded, true),
-		embeddedOriginIdentity(&delayedEmbeddedServer{server: newTestMCPServer(0, "embedded_tool")}, true),
+	require.NotEqual(t, embeddedOriginIdentity(embedded),
+		embeddedOriginIdentity(&delayedEmbeddedServer{server: newTestMCPServer(0, "embedded_tool")}),
 		"a replaced embedded server is a new identity")
-	require.NotEqual(t, embeddedOriginIdentity(embedded, true), embeddedOriginIdentity(embedded, false))
 }
 
 // A cached session whose identity no longer matches must be detached before

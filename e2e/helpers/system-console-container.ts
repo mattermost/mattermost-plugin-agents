@@ -20,7 +20,11 @@ export interface SystemConsolePluginConfig {
     allowUnsafeLinks?: boolean;
     embeddingSearchConfig?: Record<string, unknown>;
     services?: any[];
+    // Created through the agent API once the plugin is configured.
     bots?: any[];
+    // Seeded into the server configuration before the plugin is enabled, so
+    // the activation migration turns them into agents as on an upgrade.
+    legacyBots?: any[];
     mcp?: {
         enabled?: boolean;
         enablePluginServer?: boolean;
@@ -132,9 +136,11 @@ export async function RunSystemConsoleContainer(config: SystemConsolePluginConfi
         pluginConfig.config.embeddingSearchConfig = config.embeddingSearchConfig;
     }
 
+    const legacySettings = config.legacyBots ? {config: {...pluginConfig.config, bots: config.legacyBots}} : undefined;
+
     const mattermost = await new MattermostContainer()
         .withEnv('MM_SERVICESETTINGS_ALLOWEDUNTRUSTEDINTERNALCONNECTIONS', 'openai')
-        .withPlugin(filename, 'mattermost-ai', pluginConfig)
+        .withPlugin(filename, 'mattermost-ai', pluginConfig, {legacySettings})
         .start();
 
     await withDeadline('Seeding the sysadmin user', 60000, () => setupAdminUser(mattermost));

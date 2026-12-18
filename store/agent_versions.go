@@ -32,8 +32,9 @@ const (
 	AgentVersionSourceSystem AgentVersionSource = "system"
 )
 
-// ErrAgentStaleUpdate is returned by UpdateAgent when ExpectedUpdateAt does
-// not match the row's current UpdateAt under the row lock.
+// ErrAgentStaleUpdate is returned by UpdateAgent when the UpdateAt of the
+// agent it was given does not match the row's current UpdateAt under the row
+// lock.
 var ErrAgentStaleUpdate = errors.New("agent was modified by another request; retry the update")
 
 // AgentVersionMeta describes who and what produced an agent write; every
@@ -44,10 +45,6 @@ type AgentVersionMeta struct {
 	Source  AgentVersionSource
 	// RestoredFromVersion is the restored version for AgentVersionSourceRestore, else 0.
 	RestoredFromVersion int
-	// ExpectedUpdateAt, when non-zero, requires the stored agent's UpdateAt to
-	// match under the row lock; a mismatch aborts the update with
-	// ErrAgentStaleUpdate so partial patches cannot clobber concurrent edits.
-	ExpectedUpdateAt int64
 }
 
 // SystemAgentVersionMeta is the metadata for internal agent writes.

@@ -61,5 +61,6 @@ type SkillBackend interface {
 	Patch(ctx context.Context, userID, skillID string, patch skills.Patch) (skills.Skill, error)
 	Delete(ctx context.Context, userID, skillID string) error
 	SetPin(ctx context.Context, userID, skillID string, pinned bool) error
-	Render(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error)
+	// Render renders skillID for channelID, for the agent with bot user ID botID.
+	Render(ctx context.Context, userID, skillID, channelID, botID string) (string, error)
 }

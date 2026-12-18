@@ -19,7 +19,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/indexer"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
-	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // ReindexRequest represents the request body for reindexing
@@ -260,7 +259,7 @@ func (a *API) notConfiguredHealthCheck() indexer.HealthCheckResult {
 func (a *API) mattermostAdminAuthorizationRequired(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	if !a.pluginAPI.User.HasPermissionTo(userID, model.PermissionManageSystem) {
+	if !a.acl().IsSystemAdmin(userID) {
 		c.AbortWithError(http.StatusForbidden, errors.New("must be a system admin"))
 		return
 	}
@@ -274,13 +273,11 @@ type MCPToolInfo struct {
 	// ReadOnlyHint is the server's readOnlyHint annotation for the tool.
 	ReadOnlyHint bool `json:"readOnlyHint"`
 	// DefaultPolicy is the policy the tool runs with while it has no stored
-	// policy (mcp.EffectiveDefaultToolPolicy, or mcp.EffectivePluginDefaultToolPolicy
-	// for plugin servers).
+	// policy (mcp.PolicyResolver.Default).
 	DefaultPolicy string `json:"defaultPolicy"`
 	// SuggestedPolicy is the policy the System Console pre-selects when an
-	// admin reviews the tool (mcp.SuggestedToolPolicy for remote/embedded
-	// servers, or the plugin's declared default policy for plugin servers).
-	// For remote servers it has no effect until the admin saves it.
+	// admin reviews the tool (mcp.PolicyResolver.Suggested). For remote
+	// servers it has no effect until the admin saves it.
 	SuggestedPolicy string `json:"suggestedPolicy"`
 }
 
@@ -368,7 +365,6 @@ func (a *API) buildMCPDiscoveryRows(ctx context.Context, userID string) []mcpDis
 	rows := make([]mcpDiscoveryRow, 0, len(mcpConfig.Servers)+1)
 
 	if embeddedServer := a.mcpClientManager.GetEmbeddedServer(); embeddedServer != nil {
-		embeddedConfig := mcpConfig.EmbeddedServer
 		rows = append(rows, mcpDiscoveryRow{
 			info: MCPServerInfo{
 				Name:       mcp.EmbeddedServerName,
@@ -378,10 +374,10 @@ func (a *API) buildMCPDiscoveryRows(ctx context.Context, userID string) []mcpDis
 				// Embedded MCP is always available after PR #617, even if older
 				// configs still have the legacy toggle stored as false.
 				Enabled: true,
-				ID:      embeddedConfig.ID,
+				ID:      mcpConfig.EmbeddedServer.ID,
 			},
 			discover: func() ([]MCPToolInfo, error) {
-				return a.discoverEmbeddedServerTools(ctx, userID, embeddedConfig, embeddedServer)
+				return a.discoverEmbeddedServerTools(ctx, userID, embeddedServer)
 			},
 		})
 	}
@@ -430,7 +426,7 @@ func (a *API) buildMCPDiscoveryRows(ctx context.Context, userID string) []mcpDis
 		row := mcpDiscoveryRow{
 			info: MCPServerInfo{
 				Name:        cfg.Name,
-				URL:         fmt.Sprintf("plugin://%s%s", cfg.PluginID, cfg.Path),
+				URL:         config.PluginServerOrigin(cfg.PluginID) + cfg.Path,
 				Tools:       []MCPToolInfo{},
 				ServerType:  "plugin",
 				Enabled:     cfg.Enabled,
@@ -483,24 +479,16 @@ func applyMCPDiscoveryResult(info *MCPServerInfo, tools []MCPToolInfo, err error
 // serverOrigin to the API response shape. When pluginCfg is non-nil, plugin
 // defaults drive both DefaultPolicy and SuggestedPolicy.
 func (a *API) toMCPToolInfos(serverOrigin string, toolInfos []mcp.ToolInfo, pluginCfg *mcp.PluginServerConfig) []MCPToolInfo {
-	policiesLicensed := a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)
+	resolver := mcp.PolicyResolver{Config: a.config.MCP(), PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
 	tools := make([]MCPToolInfo, 0, len(toolInfos))
 	for _, toolInfo := range toolInfos {
-		var defaultPolicy, suggestedPolicy string
-		if pluginCfg != nil {
-			defaultPolicy = mcp.EffectivePluginDefaultToolPolicy(pluginCfg, toolInfo.Name, policiesLicensed)
-			suggestedPolicy = defaultPolicy
-		} else {
-			defaultPolicy = mcp.EffectiveDefaultToolPolicy(serverOrigin, toolInfo.Name, policiesLicensed)
-			suggestedPolicy = mcp.SuggestedToolPolicy(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, policiesLicensed)
-		}
 		tools = append(tools, MCPToolInfo{
 			Name:            toolInfo.Name,
 			Description:     toolInfo.Description,
 			InputSchema:     toolInfo.InputSchema,
 			ReadOnlyHint:    toolInfo.ReadOnlyHint,
-			DefaultPolicy:   defaultPolicy,
-			SuggestedPolicy: suggestedPolicy,
+			DefaultPolicy:   resolver.Default(serverOrigin, toolInfo.Name, pluginCfg),
+			SuggestedPolicy: resolver.Suggested(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, pluginCfg),
 		})
 	}
 	return tools
@@ -632,10 +620,10 @@ func (a *API) discoverRemoteServerTools(ctx context.Context, userID string, serv
 }
 
 // discoverEmbeddedServerTools connects to the embedded MCP server and discovers its tools
-func (a *API) discoverEmbeddedServerTools(ctx context.Context, requestingAdminID string, embeddedConfig mcp.EmbeddedServerConfig, embeddedServer mcp.EmbeddedMCPServer) ([]MCPToolInfo, error) {
+func (a *API) discoverEmbeddedServerTools(ctx context.Context, requestingAdminID string, embeddedServer mcp.EmbeddedMCPServer) ([]MCPToolInfo, error) {
 	// Tool discovery doesn't require authentication - just listing available tools
 	// Pass empty sessionID to create an unauthenticated connection
-	toolInfos, err := mcp.DiscoverEmbeddedServerTools(ctx, requestingAdminID, "", embeddedConfig, embeddedServer, a.pluginAPI.Log, a.pluginAPI)
+	toolInfos, err := mcp.DiscoverEmbeddedServerTools(ctx, requestingAdminID, "", embeddedServer, a.pluginAPI.Log, a.pluginAPI)
 	if err != nil {
 		return nil, err
 	}
@@ -649,27 +637,32 @@ type ClearMCPToolsCacheResponse struct {
 	Message        string `json:"message"`
 }
 
-// handleClearMCPToolsCache clears the tools cache for all MCP servers
+// handleClearMCPToolsCache clears the shared tools cache for every MCP server
+// and drops live sessions on every node, so each server's tools are listed
+// again on the next request.
 func (a *API) handleClearMCPToolsCache(c *gin.Context) {
 	if err := a.enforceEmptyBody(c); err != nil {
 		c.AbortWithError(http.StatusBadRequest, err)
 		return
 	}
 
-	toolsCache := a.mcpClientManager.GetToolsCache()
-	if toolsCache == nil {
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("tools cache not available"))
-		return
-	}
-
-	// Clear all cache entries
-	clearedCount, err := toolsCache.ClearAll()
+	clearedCount, err := a.mcpClientManager.ClearToolsCache()
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to clear cache: %w", err))
 		return
 	}
 
 	audit.AddParam(auditRec(c), "cleared_servers", clearedCount)
+
+	if rebuilder := a.resolveExternalServerRebuilder(); rebuilder != nil {
+		rebuilder.RequestRebuild()
+	}
+	if a.mcpClusterNotifier != nil {
+		if notifyErr := a.mcpClusterNotifier.PublishMCPToolsCacheClear(); notifyErr != nil {
+			c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to notify cluster of MCP cache clear: %w", notifyErr))
+			return
+		}
+	}
 
 	c.JSON(http.StatusOK, ClearMCPToolsCacheResponse{
 		ClearedServers: clearedCount,
@@ -784,7 +777,7 @@ func (a *API) handleUpdatePluginServer(c *gin.Context) {
 		// the entry as it stood (live registration plus persisted fields).
 		gateFrom := config.Config{MCP: config.MCPConfig{PluginServers: []mcp.PluginServerConfig{before}}}
 		gateTo := config.Config{MCP: config.MCPConfig{PluginServers: []mcp.PluginServerConfig{base}}}
-		if err := config.ValidateLicenseTransition(&gateFrom, gateTo, a.licenseChecker, vettedDefaultToolPolicy); err != nil {
+		if err := config.ValidateLicenseTransition(&gateFrom, gateTo, a.licenseChecker, mcp.DefaultToolPolicy); err != nil {
 			return config.Config{}, err
 		}
 		return *cfg, nil

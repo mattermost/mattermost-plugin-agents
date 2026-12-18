@@ -6,6 +6,7 @@ package mcp
 import (
 	"testing"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	plugintest "github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -67,14 +68,14 @@ func TestClientManagerRemoteMCPLicenseGate(t *testing.T) {
 				require.Len(t, resolved.remote, 1)
 				require.Len(t, resolved.plugins, 1)
 				require.Contains(t, identities, remoteURL)
-				require.Contains(t, identities, pluginServerOriginKey(pluginID))
+				require.Contains(t, identities, config.PluginServerOrigin(pluginID))
 				return
 			}
 
 			require.Empty(t, resolved.remote)
 			require.Empty(t, resolved.plugins)
 			require.NotContains(t, identities, remoteURL)
-			require.NotContains(t, identities, pluginServerOriginKey(pluginID))
+			require.NotContains(t, identities, config.PluginServerOrigin(pluginID))
 		})
 	}
 

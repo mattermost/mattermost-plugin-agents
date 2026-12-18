@@ -652,7 +652,7 @@ func (e *TestEnvironment) useConversations() *mockConvServiceStore {
 	svc := conversations.New(e.api.prompts, client, e.api.streamingService, e.api.contextBuilder, e.bots, nil, enterprise.NewLicenseChecker(e.client), nil, e.config, askForEveryTool)
 	svc.SetConversationService(convService)
 	e.api.conversationsService = svc
-	e.api.SetConversationService(convService)
+	e.api.convService = convService
 	// Regenerate reserves the post in the KV store for the length of the run.
 	e.mockAPI.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, (*model.AppError)(nil)).Maybe()
 	return convStore

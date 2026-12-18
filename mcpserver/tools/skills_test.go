@@ -20,7 +20,7 @@ type fakeSkillBackend struct {
 	updateSkillFn func(ctx context.Context, userID, skillID string, patch skills.Patch) (skills.Skill, error)
 	deleteSkillFn func(ctx context.Context, userID, skillID string) error
 	setSkillPinFn func(ctx context.Context, userID, skillID string, pinned bool) error
-	renderSkillFn func(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error)
+	renderSkillFn func(ctx context.Context, userID, skillID, channelID, botID string) (string, error)
 }
 
 func (f *fakeSkillBackend) List(ctx context.Context, userID string) ([]skills.Skill, []string, error) {
@@ -65,9 +65,9 @@ func (f *fakeSkillBackend) SetPin(ctx context.Context, userID, skillID string, p
 	return nil
 }
 
-func (f *fakeSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error) {
+func (f *fakeSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID string) (string, error) {
 	if f.renderSkillFn != nil {
-		return f.renderSkillFn(ctx, userID, skillID, channelID, botID, botUsername)
+		return f.renderSkillFn(ctx, userID, skillID, channelID, botID)
 	}
 	return "", nil
 }
@@ -204,7 +204,7 @@ func TestSkillTools(t *testing.T) {
 				assert.True(t, pinned)
 				return nil
 			},
-			renderSkillFn: func(_ context.Context, _, sid, chID, bID, _ string) (string, error) {
+			renderSkillFn: func(_ context.Context, _, sid, chID, bID string) (string, error) {
 				assert.Equal(t, skillID, sid)
 				assert.Equal(t, channelID, chID)
 				assert.Equal(t, botID, bID)
@@ -226,14 +226,10 @@ func TestSkillTools(t *testing.T) {
 		assert.Equal(t, "Rendered output for #eng", renderOut)
 	})
 
-	t.Run("nil Skills service returns error", func(t *testing.T) {
+	t.Run("skill tools are not registered without the Skills service", func(t *testing.T) {
 		p := &MattermostToolProvider{logger: &testLogger{t: t}, accessMode: AccessModeRemote}
-		_, err := p.toolListSkills(newCtx(), ListSkillsArgs{})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not available")
-		_, err = p.toolDeleteSkill(newCtx(), DeleteSkillArgs{SkillID: skillID})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not available")
+		assert.NotContains(t, p.ToolNames(), "list_skills")
+		assert.NotContains(t, p.ToolNames(), "delete_skill")
 	})
 
 	t.Run("service error is propagated", func(t *testing.T) {

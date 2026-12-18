@@ -64,8 +64,10 @@ func pluginOriginIdentity(cfg PluginServerConfig) originIdentity {
 	}
 }
 
-func embeddedOriginIdentity(server EmbeddedMCPServer, enabled bool) originIdentity {
-	identity := originIdentity{kind: "embedded", enabled: enabled, usable: server != nil}
+// embeddedOriginIdentity is always enabled: the embedded server is available
+// whenever it exists, whatever a legacy config stores in embeddedServer.enabled.
+func embeddedOriginIdentity(server EmbeddedMCPServer) originIdentity {
+	identity := originIdentity{kind: "embedded", enabled: true, usable: server != nil}
 	if server != nil {
 		identity.endpoint = fmt.Sprintf("%p", server)
 	}

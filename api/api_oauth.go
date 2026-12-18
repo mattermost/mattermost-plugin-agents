@@ -159,11 +159,11 @@ func (a *API) handleOAuthCallback(c *gin.Context) {
 
 // publishMCPOAuthClusterInvalidation notifies peer nodes to drop stale per-user MCP clients.
 func (a *API) publishMCPOAuthClusterInvalidation(userID string) {
-	if a.mcpOAuthNotifier == nil || userID == "" {
+	if a.mcpClusterNotifier == nil || userID == "" {
 		return
 	}
 
-	if err := a.mcpOAuthNotifier.PublishMCPOAuthUpdate(userID); err != nil {
+	if err := a.mcpClusterNotifier.PublishMCPOAuthUpdate(userID); err != nil {
 		if a.pluginAPI != nil {
 			a.pluginAPI.Log.Warn("Failed to publish MCP OAuth cluster invalidation", "userID", userID, "error", err)
 		}

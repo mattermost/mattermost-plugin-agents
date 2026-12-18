@@ -6,7 +6,7 @@ import MattermostContainer from 'helpers/mmcontainer';
 import { MattermostPage } from 'helpers/mm';
 import { AIPlugin } from 'helpers/ai-plugin';
 import { OpenAIMockContainer, RunOpenAIMocks, responseTest, responseTestText } from 'helpers/openai-mock';
-import { createBotConfigHelper, generateBotId, SECRET_PLACEHOLDER } from 'helpers/bot-config';
+import { createBotConfigHelper, SECRET_PLACEHOLDER } from 'helpers/bot-config';
 
 // Test configuration
 const username = 'regularuser';
@@ -69,37 +69,21 @@ function createTestSuite() {
                 });
             });
 
-            test('should handle bot with non-existent service gracefully', async ({ page }) => {
-                const { aiPlugin } = await setupTestPage(page);
+            test('should reject a bot with a non-existent service', async () => {
                 const botConfig = await createBotConfigHelper(mattermost);
-
-                // Create a test bot
-                const botId = generateBotId();
-                await botConfig.addBot({
-                    id: botId,
-                    name: 'testorphan',
-                    displayName: 'Test Orphan Bot',
-                    customInstructions: '',
-                    serviceID: 'deleted-service' // Non-existent service
-                });
-
-                // Verify bot was created
-                const bot = await botConfig.getBot(botId);
-                expect(bot).toBeDefined();
-                expect(bot?.serviceID).toBe('deleted-service');
 
                 // Verify service doesn't exist
                 const service = await botConfig.getService('deleted-service');
                 expect(service).toBeUndefined();
 
-                // The bot should exist in configuration even without valid service
-                await aiPlugin.openRHS();
+                await expect(botConfig.addBot({
+                    name: 'testorphan',
+                    displayName: 'Test Orphan Bot',
+                    customInstructions: '',
+                    serviceID: 'deleted-service' // Non-existent service
+                })).rejects.toThrow();
 
-                // Bot may or may not appear in selector depending on validation logic
-                // The main test is that configuration accepts this state
-
-                // Clean up
-                await botConfig.deleteBot(botId);
+                expect(await botConfig.getBotByName('testorphan')).toBeUndefined();
             });
 
             test('should persist service change after page reload', async ({ page }) => {
@@ -139,19 +123,14 @@ function createTestSuite() {
                 const botConfig = await createBotConfigHelper(mattermost);
 
                 // Create two new bots using same service
-                const botId1 = generateBotId();
-                const botId2 = generateBotId();
-
-                await botConfig.addBot({
-                    id: botId1,
+                const botId1 = await botConfig.addBot({
                     name: 'sharedbot1',
                     displayName: 'Shared Bot 1',
                     customInstructions: '',
                     serviceID: 'mock-service'
                 });
 
-                await botConfig.addBot({
-                    id: botId2,
+                const botId2 = await botConfig.addBot({
                     name: 'sharedbot2',
                     displayName: 'Shared Bot 2',
                     customInstructions: '',
@@ -270,9 +249,7 @@ function createTestSuite() {
                 expect(newService?.name).toBe('New Test Service');
 
                 // Create bot using new service
-                const botId = generateBotId();
-                await botConfig.addBot({
-                    id: botId,
+                const botId = await botConfig.addBot({
                     name: 'newservicebot',
                     displayName: 'New Service Bot',
                     customInstructions: '',
@@ -300,9 +277,7 @@ function createTestSuite() {
                     apiURL: 'http://openai:8080/temp'
                 });
 
-                const botId = generateBotId();
-                await botConfig.addBot({
-                    id: botId,
+                const botId = await botConfig.addBot({
                     name: 'tempbot',
                     displayName: 'Temp Bot',
                     customInstructions: '',

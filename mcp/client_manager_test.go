@@ -51,21 +51,6 @@ func (f *fakePluginHTTPClient) PluginHTTP(req *http.Request) *http.Response {
 	return f.pluginHTTP(req)
 }
 
-type recordKVSetWithExpiryClient struct {
-	mmapi.Client
-	key    string
-	value  any
-	ttl    time.Duration
-	setErr error
-}
-
-func (c *recordKVSetWithExpiryClient) KVSetWithExpiry(key string, value any, ttl time.Duration) error {
-	c.key = key
-	c.value = value
-	c.ttl = ttl
-	return c.setErr
-}
-
 type pluginRegistrationKVFixture struct {
 	mu     sync.Mutex
 	data   []byte
@@ -1257,101 +1242,6 @@ func TestClientManagerGetOrCreateClientExistingClientConcurrent(t *testing.T) {
 	require.False(t, lastActivity.Before(before))
 }
 
-func TestClientManagerMarkOAuthNeededInvalidatesUserClient(t *testing.T) {
-	testCases := []struct {
-		name                     string
-		manager                  *ClientManager
-		expectedErr              string
-		expectedStoredKey        string
-		expectedStoredAuthURL    string
-		expectedStoredTTL        time.Duration
-		expectPersistenceAttempt bool
-	}{
-		{
-			name: "persists state when oauth manager exists",
-			manager: func() *ClientManager {
-				storeClient := &recordKVSetWithExpiryClient{}
-				manager := &ClientManager{
-					clients: map[clientKey]*UserClients{
-						{userID: "user-1"}: {clients: map[string]*Client{}},
-					},
-					activity: map[clientKey]time.Time{
-						{userID: "user-1"}: time.Now(),
-					},
-				}
-				manager.oauthManager = NewOAuthManager(storeClient, "https://mattermost.example.com/plugins/mattermost-ai/oauth/callback", nil, nil)
-				return manager
-			}(),
-			expectedStoredKey:        "mcp_oauth_needed_v1_user-1_GitHub",
-			expectedStoredAuthURL:    "https://mattermost.example.com/plugins/mattermost-ai/mcp/oauth/GitHub/start",
-			expectedStoredTTL:        oauthNeededStateTTL,
-			expectPersistenceAttempt: true,
-		},
-		{
-			name: "returns persistence error but still invalidates",
-			manager: func() *ClientManager {
-				storeClient := &recordKVSetWithExpiryClient{
-					setErr: model.NewAppError("test", "oauth_needed_store_failed", nil, "persist failed", http.StatusInternalServerError),
-				}
-				manager := &ClientManager{
-					clients: map[clientKey]*UserClients{
-						{userID: "user-1"}: {clients: map[string]*Client{}},
-					},
-					activity: map[clientKey]time.Time{
-						{userID: "user-1"}: time.Now(),
-					},
-				}
-				manager.oauthManager = NewOAuthManager(storeClient, "https://mattermost.example.com/plugins/mattermost-ai/oauth/callback", nil, nil)
-				return manager
-			}(),
-			expectedErr:              "failed to store OAuth-needed state",
-			expectedStoredKey:        "mcp_oauth_needed_v1_user-1_GitHub",
-			expectedStoredAuthURL:    "https://mattermost.example.com/plugins/mattermost-ai/mcp/oauth/GitHub/start",
-			expectedStoredTTL:        oauthNeededStateTTL,
-			expectPersistenceAttempt: true,
-		},
-		{
-			name: "still invalidates without oauth manager",
-			manager: &ClientManager{
-				clients: map[clientKey]*UserClients{
-					{userID: "user-1"}: {clients: map[string]*Client{}},
-				},
-				activity: map[clientKey]time.Time{
-					{userID: "user-1"}: time.Now(),
-				},
-			},
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tc.manager.MarkOAuthNeeded("user-1", "GitHub", "https://mattermost.example.com/plugins/mattermost-ai/mcp/oauth/GitHub/start")
-
-			if tc.expectedErr == "" {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tc.expectedErr)
-			}
-			require.Empty(t, tc.manager.clients)
-			require.Empty(t, tc.manager.activity)
-
-			if !tc.expectPersistenceAttempt {
-				return
-			}
-
-			storeClient, ok := tc.manager.oauthManager.pluginAPI.(*recordKVSetWithExpiryClient)
-			require.True(t, ok)
-			require.Equal(t, tc.expectedStoredKey, storeClient.key)
-			require.Equal(t, tc.expectedStoredTTL, storeClient.ttl)
-
-			state, ok := storeClient.value.(*OAuthNeededState)
-			require.True(t, ok)
-			require.Equal(t, tc.expectedStoredAuthURL, state.AuthURL)
-		})
-	}
-}
-
 func TestClientManagerProcessOAuthCallbackRequiresOAuthManager(t *testing.T) {
 	manager := &ClientManager{}
 
@@ -1367,4 +1257,51 @@ func TestClientManagerDisconnectUserOAuthRequiresOAuthManager(t *testing.T) {
 	err := manager.DisconnectUserOAuth(context.Background(), "user-1", "GitHub")
 
 	require.ErrorIs(t, err, ErrOAuthNotConfigured)
+}
+
+// A config migrated from before the embedded toggle was retired, or provisioned
+// from config.json, can still store embeddedServer.enabled=false. The embedded
+// server is always available, so the stored flag must not drop its tools, its
+// scoped-mode summary, or its live sessions on ReInit.
+func TestClientManagerEmbeddedServerIgnoresStoredEnabledFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		storedEnabled bool
+	}{
+		{name: "stored false after upgrade", storedEnabled: false},
+		{name: "stored true", storedEnabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runCtx, cancelRun := context.WithCancel(context.Background())
+			t.Cleanup(cancelRun)
+
+			pluginAPI := newTestPluginAPIForEmbeddedManager("user-a", "session-a")
+			embeddedServer := &recordingEmbeddedMCPServer{
+				ctx: runCtx, server: newTestMCPServer(0, "search_users"),
+			}
+			cfg := Config{
+				IdleTimeoutMinutes: 30,
+				EmbeddedServer: EmbeddedServerConfig{
+					Enabled:     tc.storedEnabled,
+					ToolConfigs: []ToolConfig{{Name: "search_users", Policy: ToolPolicyAsk, Enabled: true}},
+				},
+			}
+			m := NewClientManager(cfg, pluginAPI.Log, pluginAPI, nil, embeddedServer, http.DefaultClient, nil, RemoteMCPAlwaysAllowed)
+			t.Cleanup(m.Close)
+
+			tools, mcpErrors := m.GetTools(context.Background(), UserCatalogRequest("user-a"))
+			require.Nil(t, mcpErrors)
+			requireToolNames(t, tools, "mattermost__search_users")
+
+			summary, ok := m.ServerSummary(EmbeddedClientKey)
+			require.True(t, ok, "the scoped-mode summary must report the embedded server")
+			require.Equal(t, EmbeddedServerName, summary.Name)
+
+			m.ReInit(cfg, embeddedServer)
+			tools, mcpErrors = m.GetTools(context.Background(), UserCatalogRequest("user-a"))
+			require.Nil(t, mcpErrors)
+			requireToolNames(t, tools, "mattermost__search_users")
+			require.Len(t, embeddedServer.recordedSessionIDs(), 1, "ReInit must keep the live embedded session")
+		})
+	}
 }

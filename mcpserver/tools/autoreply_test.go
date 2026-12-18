@@ -46,11 +46,6 @@ func TestAutoReplyTools(t *testing.T) {
 				wantErr: "channel_id must be a valid ID",
 			},
 			{
-				name:    "service unavailable",
-				args:    GetChannelAutoReplyArgs{ChannelID: channelID},
-				wantErr: "not available",
-			},
-			{
 				name: "nil setting formats as off",
 				args: GetChannelAutoReplyArgs{ChannelID: channelID},
 				service: &fakeAutoReplyBackend{

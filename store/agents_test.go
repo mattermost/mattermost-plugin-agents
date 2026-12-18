@@ -789,7 +789,7 @@ func TestUpdateConfigRemapUsesSavedAgentVersionsToKeep(t *testing.T) {
 	require.Len(t, versions.Versions, 3, "version 1 must be preserved when the same save sets AgentVersionsToKeep=0")
 }
 
-func TestUpdateAgentExpectedUpdateAtRejectsStaleWrite(t *testing.T) {
+func TestUpdateAgentRejectsStaleWrite(t *testing.T) {
 	s := setupTestStore(t)
 	require.NoError(t, s.RunMigrations())
 
@@ -804,17 +804,15 @@ func TestUpdateAgentExpectedUpdateAtRejectsStaleWrite(t *testing.T) {
 	concurrent := *agent
 	concurrent.Model = "model-b"
 	require.NoError(t, s.UpdateAgent(&concurrent, AgentVersionMeta{
-		ActorID:          "creator-1",
-		Source:           AgentVersionSourceUpdate,
-		ExpectedUpdateAt: agent.UpdateAt,
+		ActorID: "creator-1",
+		Source:  AgentVersionSourceUpdate,
 	}))
 
 	// Stale partial write referencing the earlier UpdateAt must fail with ErrAgentStaleUpdate
 	// and preserve model-b.
 	err := s.UpdateAgent(&staleCopy, AgentVersionMeta{
-		ActorID:          "creator-1",
-		Source:           AgentVersionSourceUpdate,
-		ExpectedUpdateAt: agent.UpdateAt,
+		ActorID: "creator-1",
+		Source:  AgentVersionSourceUpdate,
 	})
 	require.ErrorIs(t, err, ErrAgentStaleUpdate)
 

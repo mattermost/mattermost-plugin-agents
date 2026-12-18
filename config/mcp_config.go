@@ -25,7 +25,16 @@ const (
 // PluginServerOrigin returns the runtime ServerOrigin for a plugin-registered
 // MCP server. Identity is keyed by PluginID only — Path is not part of the origin.
 func PluginServerOrigin(pluginID string) string {
-	return "plugin://" + pluginID
+	return pluginServerOriginPrefix + pluginID
+}
+
+const pluginServerOriginPrefix = "plugin://"
+
+// PluginIDFromOrigin returns the plugin ID of a PluginServerOrigin, and false
+// for any other origin.
+func PluginIDFromOrigin(origin string) (string, bool) {
+	pluginID, ok := strings.CutPrefix(origin, pluginServerOriginPrefix)
+	return pluginID, ok && pluginID != ""
 }
 
 // MCPToolConfig represents per-tool configuration for an MCP server.
@@ -63,13 +72,18 @@ func IsToolPolicyAutoRunEverywhere(policy string) bool {
 // MCPEmbeddedServerConfig contains configuration for the embedded MCP server
 type MCPEmbeddedServerConfig struct {
 	// ID is the ABAC policy identity; runtime tool origin is MCPEmbeddedServerOrigin.
-	ID          string          `json:"id,omitempty"`
+	ID string `json:"id,omitempty"`
+	// Enabled is a legacy toggle the runtime ignores: the embedded server is
+	// available whenever it exists. Admin saves still write true so older
+	// plugin versions in a rolling upgrade keep it on.
 	Enabled     bool            `json:"enabled"`
 	ToolConfigs []MCPToolConfig `json:"tool_configs,omitempty"`
 }
 
 // MCPConfig contains the configuration for the MCP servers
 type MCPConfig struct {
+	// Enabled is a legacy toggle nothing reads: MCP cannot be turned off.
+	// Admin saves still write true for older plugin versions.
 	Enabled            bool                    `json:"enabled"`
 	EnablePluginServer bool                    `json:"enablePluginServer"`
 	Servers            []MCPServerConfig       `json:"servers"`

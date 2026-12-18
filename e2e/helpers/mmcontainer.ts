@@ -3,6 +3,7 @@ import type {StartedTestContainer, StartedNetwork} from 'testcontainers';
 import type {StartedPostgreSqlContainer} from '@testcontainers/postgresql';
 import {Client4} from "@mattermost/client";
 import { Client } from 'pg'
+import { AgentAPIHelper, createAgentRequestFromConfigBot, type ConfigBot } from './agent-api';
 import { withDeadline } from './deadline';
 import { pluginAdminConfigApiFromClient } from './plugin-http';
 
@@ -35,6 +36,21 @@ export function mattermostImage(): string {
 
 type PluginConfig = Record<string, unknown>;
 type PluginConfigInput = PluginConfig | {config: PluginConfig};
+
+type PluginInstallOptions = {
+    /**
+     * Plugin settings written into the server configuration before the plugin is
+     * enabled, where releases before the database-backed configuration kept them,
+     * so the plugin's activation migrations (legacy bots to agents among them)
+     * run on them.
+     */
+    legacySettings?: PluginConfigInput;
+};
+
+// Callers pass { config: {...} }; the admin API and PluginSettings take the inner object.
+function unwrapPluginConfig(pluginConfig: PluginConfigInput): PluginConfig {
+    return (pluginConfig as {config?: PluginConfig}).config ?? pluginConfig;
+}
 
 export type TownSquareChannel = {
     id: string;
@@ -182,8 +198,8 @@ export default class MattermostContainer {
 
     /**
      * Grant manage_own_agent / manage_others_agent on system roles so plugin agents APIs
-     * (GET /services, PUT /agents/:id) and the agents UI work in E2E. Required for admins
-     * updating migrated legacy bots (no creator id) via manage_others_agent.
+     * (GET /services, PUT /agents/:id) and the agents UI work in E2E. manage_others_agent
+     * lets every admin update the agents setup creates as the admin user.
      */
     grantSelfServiceAgentPermissions = async (): Promise<void> => {
         await this.mmctl('permissions', 'add', 'system_user', 'manage_own_agent');
@@ -200,21 +216,27 @@ export default class MattermostContainer {
         await this.mmctl("config", "set", "ServiceSettings.SiteURL", this.url())
     }
 
-    installPlugin = async (pluginPath: string, pluginID: string, pluginConfig?: PluginConfigInput) => {
+    installPlugin = async (pluginPath: string, pluginID: string, pluginConfig?: PluginConfigInput, options: PluginInstallOptions = {}) => {
         await withDeadline("Copying the plugin bundle into Mattermost", MMCTL_DEADLINE_MS, () =>
             this.container.copyFilesToContainer([{source: pluginPath, target: `/tmp/plugin.tar.gz`}]))
 
+        if (options.legacySettings) {
+            await this.seedLegacyPluginSettings(pluginID, unwrapPluginConfig(options.legacySettings))
+        }
         await this.mmctl("plugin", "add", "/tmp/plugin.tar.gz")
         await this.mmctl("plugin", "enable", pluginID)
 
-        // Set config via plugin admin API (replaces mmctl config patch)
         if (pluginConfig) {
-            // Callers pass { config: {...} } — extract the inner config object
-            // since the admin API expects config.Config directly
-            const wrappedConfig = pluginConfig as {config?: PluginConfig};
-            const configData: PluginConfig = wrappedConfig.config ?? pluginConfig;
+            // The admin API keeps the stored legacy bots and rejects new ones, so
+            // the bots a caller lists become agents through the agent API.
+            const {bots, ...configData} = unwrapPluginConfig(pluginConfig);
             await withDeadline(`Applying ${pluginID} config through the admin API`, ADMIN_API_DEADLINE_MS, () =>
                 this.setPluginConfig(pluginID, configData))
+            const agents = (bots ?? []) as ConfigBot[];
+            if (agents.length > 0) {
+                await withDeadline(`Creating ${agents.length} agent(s) through the agent API`, ADMIN_API_DEADLINE_MS, () =>
+                    this.createAgents(agents))
+            }
         }
     }
 
@@ -222,6 +244,29 @@ export default class MattermostContainer {
         const adminClient = await this.getAdminClient();
         const api = pluginAdminConfigApiFromClient(adminClient, this.url(), pluginID);
         await api.put(config as Record<string, unknown>, { settleMs: 2000 });
+    }
+
+    /**
+     * Creates the agent the legacy bot migration would make from each config
+     * bot, except that the admin user owns it.
+     */
+    createAgents = async (bots: ConfigBot[]) => {
+        const token = (await this.getAdminClient()).getToken();
+        const agentApi = new AgentAPIHelper(this.url());
+        for (const bot of bots) {
+            await agentApi.createAgent(token, createAgentRequestFromConfigBot(bot));
+        }
+    }
+
+    // Must run before the plugin is added: Mattermost's default configuration
+    // enables it, so adding it activates it, and the first activation moves the
+    // settings into the plugin's database and clears them from the server configuration.
+    seedLegacyPluginSettings = async (pluginID: string, config: PluginConfig) => {
+        const target = "/tmp/legacy-plugin-settings.json"
+        const patch = {PluginSettings: {Plugins: {[pluginID]: {config}}}}
+        await withDeadline("Copying the legacy plugin settings into Mattermost", MMCTL_DEADLINE_MS, () =>
+            this.container.copyContentToContainer([{content: JSON.stringify(patch), target}]))
+        await this.mmctl("config", "patch", target)
     }
 
     withEnv = (env: string, value: string): MattermostContainer => {
@@ -252,8 +297,8 @@ export default class MattermostContainer {
         return this
     }
 
-    withPlugin = (pluginPath: string, pluginID: string, pluginConfig: PluginConfigInput): MattermostContainer => {
-        this.plugins.push({id: pluginID, path: pluginPath, config: pluginConfig})
+    withPlugin = (pluginPath: string, pluginID: string, pluginConfig: PluginConfigInput, options: PluginInstallOptions = {}): MattermostContainer => {
+        this.plugins.push({id: pluginID, path: pluginPath, config: pluginConfig, options})
 
         return this
     }
@@ -369,7 +414,7 @@ export default class MattermostContainer {
         await this.addUserToTeam(this.username, this.teamName)
 
         for (const plugin of this.plugins) {
-            await this.installPlugin(plugin.path, plugin.id, plugin.config)
+            await this.installPlugin(plugin.path, plugin.id, plugin.config, plugin.options)
         }
 
         return this

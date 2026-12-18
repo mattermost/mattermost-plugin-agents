@@ -9,14 +9,11 @@ import (
 	"fmt"
 	"net/http"
 
-	"go.opentelemetry.io/otel/trace"
-
-	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
+	"github.com/mattermost/mattermost-plugin-agents/v2/api"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
-	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/tools"
@@ -30,19 +27,15 @@ import (
 
 var errScopedBackendDenied = errors.New("not found, or not accessible in this agent's scope")
 
-func newMCPBackends(
-	pluginAPI *pluginapi.Client,
-	agentsMgr *agents.Manager,
-	autoReplyChannels *autoreply.Channels,
-	convHistory *conversation.History,
-	skillsCatalog *skills.Catalog,
-) tools.PluginBackends {
+// newMCPBackends adapts the domain services, the same instances the REST
+// handlers use, to the in-process MCP tools.
+func newMCPBackends(pluginAPI *pluginapi.Client, domain api.Domain) tools.PluginBackends {
 	aud := mcpAuditor{pluginAPI: pluginAPI}
 	return tools.PluginBackends{
-		Agents:        &mcpAgentBackend{aud: aud, mgr: agentsMgr},
-		AutoReply:     &mcpAutoReplyBackend{aud: aud, channels: autoReplyChannels},
-		Conversations: &mcpConversationBackend{aud: aud, history: convHistory},
-		Skills:        &mcpSkillBackend{aud: aud, catalog: skillsCatalog},
+		Agents:        &mcpAgentBackend{aud: aud, mgr: domain.Agents},
+		AutoReply:     &mcpAutoReplyBackend{aud: aud, channels: domain.AutoReply},
+		Conversations: &mcpConversationBackend{aud: aud, history: domain.History},
+		Skills:        &mcpSkillBackend{aud: aud, catalog: domain.Skills},
 	}
 }
 
@@ -73,10 +66,7 @@ func (a mcpAuditor) run(ctx context.Context, event, userID string, fn func(conte
 	} else {
 		pluginCtx = &plugin.Context{SessionId: auth.SessionIDFromContext(ctx)}
 	}
-	rec := plugin.MakeAuditRecordWithContext(event, model.AuditStatusFail, pluginCtx, userID, "mcp:"+event)
-	if sc := trace.SpanFromContext(ctx).SpanContext(); sc.HasTraceID() {
-		rec.AddMeta(audit.MetaTraceID, sc.TraceID().String())
-	}
+	rec := api.NewAuditRecord(ctx, event, userID, "mcp:"+event, pluginCtx)
 
 	recorded := false
 	defer func() {
@@ -125,44 +115,13 @@ func (a mcpAuditor) sanitizeError(action string, err error) error {
 	return fmt.Errorf("%s failed due to an internal error", action)
 }
 
+// auditHTTPStatus is the status the MCP audit records carry: the REST status
+// of the same domain error, and 403 for a call a scoped run may not make.
 func auditHTTPStatus(err error) int {
-	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
+	if errors.Is(err, errScopedBackendDenied) {
 		return http.StatusForbidden
 	}
-	var appErr *model.AppError
-	switch {
-	case errors.Is(err, agents.ErrValidation),
-		errors.Is(err, skills.ErrValidation),
-		errors.Is(err, autoreply.ErrValidation),
-		errors.Is(err, autoreply.ErrUnsupportedChannel),
-		errors.Is(err, conversation.ErrInvalidTitle),
-		errors.Is(err, accesscontrol.ErrABACUnavailable):
-		return http.StatusBadRequest
-	case errors.Is(err, agents.ErrForbidden),
-		errors.Is(err, skills.ErrForbidden),
-		errors.Is(err, autoreply.ErrForbidden),
-		errors.Is(err, conversation.ErrForbidden),
-		errors.Is(err, accesscontrol.ErrAccessDenied),
-		errors.Is(err, errScopedBackendDenied):
-		return http.StatusForbidden
-	case errors.Is(err, agents.ErrNotFound),
-		errors.Is(err, agents.ErrVersionNotFound),
-		errors.Is(err, skills.ErrNotFound),
-		errors.Is(err, autoreply.ErrChannelNotFound),
-		errors.Is(err, store.ErrConversationNotFound),
-		errors.Is(err, accesscontrol.ErrPolicyNotFound):
-		return http.StatusNotFound
-	case errors.Is(err, agents.ErrConflict),
-		errors.Is(err, agents.ErrUsernameTaken),
-		errors.Is(err, agents.ErrUsernameHeldByDeactivatedBot),
-		errors.Is(err, skills.ErrStaleUpdate),
-		errors.Is(err, autoreply.ErrAmbientDisabled):
-		return http.StatusConflict
-	case errors.As(err, &appErr) && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError:
-		return appErr.StatusCode
-	default:
-		return http.StatusInternalServerError
-	}
+	return api.DomainErrorStatus(err)
 }
 
 type mcpAgentBackend struct {
@@ -424,11 +383,11 @@ func (b *mcpSkillBackend) SetPin(ctx context.Context, userID, skillID string, pi
 	return b.aud.sanitizeError("set_skill_pin", b.catalog.SetPin(ctx, userID, skillID, pinned))
 }
 
-func (b *mcpSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error) {
+func (b *mcpSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID string) (string, error) {
 	if err := checkUnscoped(ctx); err != nil {
 		return "", err
 	}
-	rendered, err := b.catalog.Render(ctx, userID, skillID, channelID, botID, botUsername)
+	rendered, err := b.catalog.Render(ctx, userID, skillID, channelID, botID, "")
 	if err != nil {
 		return "", b.aud.sanitizeError("render_skill", err)
 	}

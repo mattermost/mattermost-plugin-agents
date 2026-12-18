@@ -22,14 +22,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// enableScopedSessions gives e the context builder of a node whose server
-// passed the scoped session probe at activation.
+// enableScopedSessions gives e the MCP client manager and context builder of
+// a node whose server passed the scoped session probe at activation.
 func enableScopedSessions(t *testing.T, e *TestEnvironment) {
 	t.Helper()
 	e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 	manager := mcp.NewClientManager(mcp.Config{IdleTimeoutMinutes: 30}, e.client.Log, e.client, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
 	t.Cleanup(manager.Close)
 	manager.SetScopedSessions(&scopedBridgeMinter{})
+	e.api.mcpClientManager = manager
 	e.api.contextBuilder = llmcontext.NewLLMContextBuilder(e.client, &testLLMContextToolProvider{}, manager, &testLLMContextConfigProvider{})
 }
 

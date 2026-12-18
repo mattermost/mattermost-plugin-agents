@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
@@ -142,7 +143,7 @@ func doRequest(api *API, method, path string, body any, userID string) *httptest
 	return recorder
 }
 
-// createAgentBody returns a CreateAgentRequest populated via a JSON map.
+// createAgentBody returns a agents.CreateInput populated via a JSON map.
 // Callers may override any field via `overrides`. By default the agent auto-enables
 // every MCP tool, which matches the UI default for new agents.
 func createAgentBody(overrides map[string]any) map[string]any {
@@ -162,29 +163,28 @@ func createAgentBody(overrides map[string]any) map[string]any {
 // included so the request satisfies the full-replacement contract.
 func updateAgentBodyFromStored(cfg *llm.BotConfig, overrides map[string]any) map[string]any {
 	body := map[string]any{
-		"displayName":             cfg.DisplayName,
-		"username":                cfg.Name,
-		"serviceID":               cfg.ServiceID,
-		"customInstructions":      cfg.CustomInstructions,
-		"channelAccessLevel":      int(cfg.ChannelAccessLevel),
-		"channelIDs":              cfg.ChannelIDs,
-		"userAccessLevel":         int(cfg.UserAccessLevel),
-		"userIDs":                 cfg.UserIDs,
-		"teamIDs":                 cfg.TeamIDs,
-		"adminUserIDs":            cfg.AdminUserIDs,
-		"enabledMCPTools":         cfg.EnabledMCPTools,
-		"autoEnableNewMCPTools":   cfg.AutoEnableNewMCPTools,
-		"mcpDynamicToolLoading":   cfg.MCPDynamicToolLoading,
-		"useServiceAccountAuth":   cfg.UseServiceAccountAuth,
-		"model":                   cfg.Model,
-		"enableVision":            cfg.EnableVision,
-		"disableTools":            cfg.DisableTools,
-		"enabledNativeTools":      cfg.EnabledNativeTools,
-		"reasoningEnabled":        cfg.ReasoningEnabled,
-		"reasoningEffort":         cfg.ReasoningEffort,
-		"thinkingBudget":          cfg.ThinkingBudget,
-		"structuredOutputEnabled": cfg.StructuredOutputEnabled, //nolint:staticcheck // deprecated but still accepted on the wire
-		"maxToolTurns":            cfg.MaxToolTurns,
+		"displayName":           cfg.DisplayName,
+		"username":              cfg.Name,
+		"serviceID":             cfg.ServiceID,
+		"customInstructions":    cfg.CustomInstructions,
+		"channelAccessLevel":    int(cfg.ChannelAccessLevel),
+		"channelIDs":            cfg.ChannelIDs,
+		"userAccessLevel":       int(cfg.UserAccessLevel),
+		"userIDs":               cfg.UserIDs,
+		"teamIDs":               cfg.TeamIDs,
+		"adminUserIDs":          cfg.AdminUserIDs,
+		"enabledMCPTools":       cfg.EnabledMCPTools,
+		"autoEnableNewMCPTools": cfg.AutoEnableNewMCPTools,
+		"mcpDynamicToolLoading": cfg.MCPDynamicToolLoading,
+		"useServiceAccountAuth": cfg.UseServiceAccountAuth,
+		"model":                 cfg.Model,
+		"enableVision":          cfg.EnableVision,
+		"disableTools":          cfg.DisableTools,
+		"enabledNativeTools":    cfg.EnabledNativeTools,
+		"reasoningEnabled":      cfg.ReasoningEnabled,
+		"reasoningEffort":       cfg.ReasoningEffort,
+		"thinkingBudget":        cfg.ThinkingBudget,
+		"maxToolTurns":          cfg.MaxToolTurns,
 	}
 	maps.Copy(body, overrides)
 	return body
@@ -205,8 +205,7 @@ func TestCreateAgentWithPermission(t *testing.T) {
 	e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
 
 	body := createAgentBody(map[string]any{
-		"reasoningEnabled":        true,
-		"structuredOutputEnabled": false,
+		"reasoningEnabled": true,
 	})
 
 	recorder := doRequest(e.api, http.MethodPost, "/agents", body, testUserID)
@@ -243,13 +242,12 @@ func TestCreateAgentPersistsExplicitRequestValues(t *testing.T) {
 	// The backend no longer injects hidden defaults; whatever the client sends is
 	// what gets persisted verbatim.
 	body := createAgentBody(map[string]any{
-		"enableVision":            false,
-		"disableTools":            true,
-		"enabledNativeTools":      []string{},
-		"reasoningEnabled":        false,
-		"reasoningEffort":         "high",
-		"structuredOutputEnabled": false,
-		"useServiceAccountAuth":   true,
+		"enableVision":          false,
+		"disableTools":          true,
+		"enabledNativeTools":    []string{},
+		"reasoningEnabled":      false,
+		"reasoningEffort":       "high",
+		"useServiceAccountAuth": true,
 	})
 
 	recorder := doRequest(e.api, http.MethodPost, "/agents", body, testUserID)
@@ -265,6 +263,52 @@ func TestCreateAgentPersistsExplicitRequestValues(t *testing.T) {
 	assert.Empty(t, agent.EnabledNativeTools)
 	assert.True(t, agent.UseServiceAccountAuth)
 	assert.True(t, e.agentStore.agents[agent.ID].UseServiceAccountAuth)
+}
+
+// structuredOutputEnabled is deprecated: the activation migration reads it to
+// pin a service's structured-output policy, so a REST caller that could set it
+// would flip that service's policy on the next activation. Create and update
+// ignore it, and a save clears a stored value.
+func TestAgentSaveIgnoresStructuredOutputEnabled(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		stored *llm.BotConfig
+	}{
+		{name: "create", method: http.MethodPost, path: "/agents"},
+		{
+			name:   "update",
+			method: http.MethodPut,
+			path:   "/agents/agent-1",
+			stored: &llm.BotConfig{ID: "agent-1", CreatorID: testUserID, BotUserID: "bot-1", DisplayName: "My Agent", Name: "my-agent", ServiceID: "svc-1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupAgentTestEnvironment(t)
+			defer e.Cleanup(t)
+
+			mockLicensed(e.mockAPI)
+			e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOwnAgent).Return(true).Maybe()
+			e.mockAPI.On("CreateBot", mock.AnythingOfType("*model.Bot")).Return(&model.Bot{UserId: "bot-1", Username: "my-agent", DisplayName: "My Agent"}, nil).Maybe()
+			e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Return(&model.Bot{}, nil).Maybe()
+			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+			if tt.stored != nil {
+				e.agentStore.agents[tt.stored.ID] = tt.stored
+			}
+
+			body := createAgentBody(map[string]any{"structuredOutputEnabled": true})
+			recorder := doRequest(e.api, tt.method, tt.path, body, testUserID)
+			require.Less(t, recorder.Code, http.StatusBadRequest, recorder.Body.String())
+
+			var agent llm.BotConfig
+			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&agent))
+			stored := e.agentStore.agents[agent.ID]
+			require.NotNil(t, stored)
+			assert.False(t, stored.StructuredOutputEnabled) //nolint:staticcheck // the deprecated field is what this test checks
+		})
+	}
 }
 
 func TestCreateAgentMaxToolTurnsRoundTrip(t *testing.T) {
@@ -700,7 +744,7 @@ func TestListAgentsFiltersByAccess(t *testing.T) {
 	defer e.Cleanup(t)
 
 	mockLicensed(e.mockAPI)
-	// sanitizeAgentForUser → canManageAgent checks PermissionManageOthersAgent for each accessible agent.
+	// agents.ACL.SanitizeForUser → CanManage checks PermissionManageOthersAgent for each accessible agent.
 	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOthersAgent).Return(false).Maybe()
 	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Maybe()
 	e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
@@ -1295,7 +1339,7 @@ func TestListServicesNoSecrets(t *testing.T) {
 	resp := recorder.Result()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	var services []ServiceInfo
+	var services []agents.ProviderInfo
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&services))
 	require.Len(t, services, 1)
 	assert.Equal(t, "svc-1", services[0].ID)
@@ -2181,26 +2225,25 @@ func TestUpdateAgentFullReplacementOverwritesMutableFields(t *testing.T) {
 	}
 
 	body := map[string]any{
-		"displayName":             "Replaced",
-		"username":                "my-agent",
-		"serviceID":               "svc-1",
-		"customInstructions":      "",
-		"channelAccessLevel":      0,
-		"channelIDs":              []string{},
-		"userAccessLevel":         0,
-		"userIDs":                 []string{},
-		"teamIDs":                 []string{},
-		"adminUserIDs":            []string{},
-		"enabledMCPTools":         []llm.EnabledMCPTool{},
-		"autoEnableNewMCPTools":   false,
-		"model":                   "",
-		"enableVision":            false,
-		"disableTools":            false,
-		"enabledNativeTools":      []string{},
-		"reasoningEnabled":        false,
-		"reasoningEffort":         "",
-		"thinkingBudget":          0,
-		"structuredOutputEnabled": false,
+		"displayName":           "Replaced",
+		"username":              "my-agent",
+		"serviceID":             "svc-1",
+		"customInstructions":    "",
+		"channelAccessLevel":    0,
+		"channelIDs":            []string{},
+		"userAccessLevel":       0,
+		"userIDs":               []string{},
+		"teamIDs":               []string{},
+		"adminUserIDs":          []string{},
+		"enabledMCPTools":       []llm.EnabledMCPTool{},
+		"autoEnableNewMCPTools": false,
+		"model":                 "",
+		"enableVision":          false,
+		"disableTools":          false,
+		"enabledNativeTools":    []string{},
+		"reasoningEnabled":      false,
+		"reasoningEffort":       "",
+		"thinkingBudget":        0,
 	}
 
 	recorder := doRequest(e.api, http.MethodPut, "/agents/agent-1", body, testUserID)
@@ -2387,7 +2430,7 @@ func TestAgentSaveErrorsAreActionable(t *testing.T) {
 }
 
 func TestCreateAgentRequestJSONRoundTrip(t *testing.T) {
-	req := CreateAgentRequest{
+	req := agents.CreateInput{
 		DisplayName:           "My Agent",
 		ServiceID:             "svc-1",
 		CustomInstructions:    "Be brief",
@@ -2422,7 +2465,7 @@ func TestCreateAgentRequestJSONRoundTrip(t *testing.T) {
 	assert.NotContains(t, s, `"admin_user_ids"`)
 	assert.NotContains(t, s, `"enabled_tools"`)
 
-	var decoded CreateAgentRequest
+	var decoded agents.CreateInput
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	assert.Equal(t, req.DisplayName, decoded.DisplayName)
 	assert.Equal(t, req.ServiceID, decoded.ServiceID)

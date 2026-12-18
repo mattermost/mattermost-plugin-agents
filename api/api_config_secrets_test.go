@@ -142,6 +142,9 @@ type credentialField struct {
 	name string
 	get  func(cfg config.Config) string
 	set  func(cfg *config.Config, value string)
+	// legacyBot marks a credential of a legacy configuration bot, which a
+	// save can round-trip but not change.
+	legacyBot bool
 }
 
 func embeddingProviderParam(cfg config.Config, key string) string {
@@ -189,7 +192,8 @@ func credentialFields() []credentialField {
 			set:  func(cfg *config.Config, v string) { cfg.Services[0].VertexAuthCredentials = v },
 		},
 		{
-			name: "bots[0].service.apiKey",
+			name:      "bots[0].service.apiKey",
+			legacyBot: true,
 			get: func(cfg config.Config) string {
 				if cfg.Bots[0].Service == nil {
 					return ""
@@ -199,7 +203,8 @@ func credentialFields() []credentialField {
 			set: func(cfg *config.Config, v string) { cfg.Bots[0].Service.APIKey = v },
 		},
 		{
-			name: "bots[0].service.awsSecretAccessKey",
+			name:      "bots[0].service.awsSecretAccessKey",
+			legacyBot: true,
 			get: func(cfg config.Config) string {
 				if cfg.Bots[0].Service == nil {
 					return ""
@@ -209,7 +214,8 @@ func credentialFields() []credentialField {
 			set: func(cfg *config.Config, v string) { cfg.Bots[0].Service.AWSSecretAccessKey = v },
 		},
 		{
-			name: "bots[0].service.vertexAuthCredentials",
+			name:      "bots[0].service.vertexAuthCredentials",
+			legacyBot: true,
 			get: func(cfg config.Config) string {
 				if cfg.Bots[0].Service == nil {
 					return ""
@@ -416,6 +422,18 @@ func TestSaveConfigCredentialRoundTrip(t *testing.T) {
 			},
 		},
 		{
+			// A legacy bot credential gets the same 400 as any other value, so
+			// the response never confirms a guessed credential.
+			name: "the stored value sent in plain text is kept",
+			apply: func(cfg *config.Config, field credentialField) {
+				field.set(cfg, field.get(*storedCredentialConfig()))
+			},
+			expect: func(t *testing.T, field credentialField, originalValue, savedValue string) {
+				assert.Equal(t, originalValue, savedValue,
+					"the stored value of %s sent in plain text must be kept", field.name)
+			},
+		},
+		{
 			name: "empty value clears the stored credential",
 			apply: func(cfg *config.Config, field credentialField) {
 				field.set(cfg, "")
@@ -454,6 +472,11 @@ func TestSaveConfigCredentialRoundTrip(t *testing.T) {
 				req.Header.Set("Content-Type", "application/json")
 				w = httptest.NewRecorder()
 				router.ServeHTTP(w, req)
+				if field.legacyBot && tt.apply != nil {
+					require.Equal(t, http.StatusBadRequest, w.Code, "a save must not change a legacy bot")
+					assert.Equal(t, field.get(*original), field.get(*store.cfg))
+					return
+				}
 				require.Equal(t, http.StatusOK, w.Code)
 
 				require.NotNil(t, store.cfg)
@@ -795,8 +818,14 @@ func TestSaveConfigRejectsMaskWithNoStoredValue(t *testing.T) {
 			router.ServeHTTP(w, req)
 
 			require.Equal(t, http.StatusBadRequest, w.Code)
-			assert.Contains(t, w.Body.String(), "Reload the System Console")
-			assert.Contains(t, w.Body.String(), string(configErrorUnresolvedCredentials))
+			if field.legacyBot {
+				// The mask differs from the empty stored value, so it reads
+				// as a change to the read-only bots list.
+				assert.Contains(t, w.Body.String(), string(configErrorBotsReadOnly))
+			} else {
+				assert.Contains(t, w.Body.String(), "Reload the System Console")
+				assert.Contains(t, w.Body.String(), string(configErrorUnresolvedCredentials))
+			}
 			assert.Empty(t, field.get(*store.cfg), "the mask must not be persisted")
 			assert.Zero(t, updater.callCount, "the live configuration must not change")
 		})

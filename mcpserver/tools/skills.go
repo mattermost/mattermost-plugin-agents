@@ -99,9 +99,6 @@ func skillEntryFromModel(sk skills.Skill, pinned bool) format.SkillEntry {
 }
 
 func (p *MattermostToolProvider) toolListSkills(mcpContext *MCPToolContext, args ListSkillsArgs) (string, error) {
-	if p.pluginBackends.Skills == nil {
-		return "", fmt.Errorf("skills management is not available on this server")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -132,9 +129,6 @@ func (p *MattermostToolProvider) toolGetSkill(mcpContext *MCPToolContext, args G
 	if err := requireID("skill_id", args.SkillID); err != nil {
 		return "", err
 	}
-	if p.pluginBackends.Skills == nil {
-		return "", fmt.Errorf("skills management is not available on this server")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -154,9 +148,6 @@ func (p *MattermostToolProvider) toolCreateSkill(mcpContext *MCPToolContext, arg
 	if strings.TrimSpace(args.Template) == "" {
 		return "", fmt.Errorf("template is required")
 	}
-	if p.pluginBackends.Skills == nil {
-		return "", fmt.Errorf("skills management is not available on this server")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -175,9 +166,6 @@ func (p *MattermostToolProvider) toolUpdateSkill(mcpContext *MCPToolContext, arg
 	}
 	if args.Name == nil && args.Description == nil && args.Template == nil && args.IsShared == nil {
 		return "", fmt.Errorf("provide at least one of name, description, template, or is_shared to update")
-	}
-	if p.pluginBackends.Skills == nil {
-		return "", fmt.Errorf("skills management is not available on this server")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
@@ -201,9 +189,6 @@ func (p *MattermostToolProvider) toolDeleteSkill(mcpContext *MCPToolContext, arg
 	if err := requireID("skill_id", args.SkillID); err != nil {
 		return "", err
 	}
-	if p.pluginBackends.Skills == nil {
-		return "", fmt.Errorf("skills management is not available on this server")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -218,9 +203,6 @@ func (p *MattermostToolProvider) toolDeleteSkill(mcpContext *MCPToolContext, arg
 func (p *MattermostToolProvider) toolSetSkillPin(mcpContext *MCPToolContext, args SetSkillPinArgs) (string, error) {
 	if err := requireID("skill_id", args.SkillID); err != nil {
 		return "", err
-	}
-	if p.pluginBackends.Skills == nil {
-		return "", fmt.Errorf("skills management is not available on this server")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
@@ -246,15 +228,12 @@ func (p *MattermostToolProvider) toolRenderSkill(mcpContext *MCPToolContext, arg
 	if err := optionalID("bot_id", args.BotID); err != nil {
 		return "", err
 	}
-	if p.pluginBackends.Skills == nil {
-		return "", fmt.Errorf("skills management is not available on this server")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
 	}
 
-	rendered, err := p.pluginBackends.Skills.Render(mcpContext.Ctx, userID, args.SkillID, args.ChannelID, args.BotID, "")
+	rendered, err := p.pluginBackends.Skills.Render(mcpContext.Ctx, userID, args.SkillID, args.ChannelID, args.BotID)
 	if err != nil {
 		return "", fmt.Errorf("failed to render skill: %w", err)
 	}

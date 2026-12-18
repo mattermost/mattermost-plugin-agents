@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +66,17 @@ func setupAdminTestEnvironment(t *testing.T) (*API, *plugintest.API, *adminTestS
 		clusterNotifier: &testClusterNotifier{},
 	}
 
-	api := New(nil, nil, nil, nil, nil, client, noopMetrics, nil, cfg, nil, nil, nil, nil, nil, nil, &mockMCPClientManager{}, nil, nil, stores.configStore, nil, stores.configUpdater, stores.clusterNotifier, nil, nil, nil, nil, nil, nil, nil, newPassthroughAccessChecker())
+	api := New(Deps{
+		PluginAPI:        client,
+		Metrics:          noopMetrics,
+		Config:           cfg,
+		MCPClientManager: &mockMCPClientManager{},
+		ConfigStore:      stores.configStore,
+		ConfigUpdater:    stores.configUpdater,
+		ClusterNotifier:  stores.clusterNotifier,
+		AccessChecker:    newPassthroughAccessChecker(),
+	})
+	api.domain = func() Domain { return testDomain(api, nil, nil) }
 
 	// Admin routes are exercised at Enterprise; license gating has its own tests.
 	api.licenseChecker = enterprisetest.CheckerAt(enterprise.LevelEnterprise)
@@ -1661,7 +1672,7 @@ func TestAuditRebuildVectorIndex(t *testing.T) {
 	}
 }
 
-// toolsCacheMCPClientManager overrides GetToolsCache so the clear-cache
+// toolsCacheMCPClientManager overrides the tools cache so the clear-cache
 // success path can run against a real mcp.ToolsCache over the mocked KV store.
 type toolsCacheMCPClientManager struct {
 	*mockMCPClientManager
@@ -1669,6 +1680,8 @@ type toolsCacheMCPClientManager struct {
 }
 
 func (m *toolsCacheMCPClientManager) GetToolsCache() *mcp.ToolsCache { return m.cache }
+
+func (m *toolsCacheMCPClientManager) ClearToolsCache() (int, error) { return m.cache.ClearAll() }
 
 func TestAuditClearMCPToolsCache(t *testing.T) {
 	tests := []struct {
@@ -1703,9 +1716,30 @@ func TestAuditClearMCPToolsCache(t *testing.T) {
 			},
 		},
 		{
-			name: "missing tools cache records a 500 fail",
+			name: "cluster notify failure records a 500 fail",
 			setup: func(e *TestEnvironment) {
-				// The default mockMCPClientManager returns a nil tools cache.
+				e.mockAPI.On("KVList", 0, 1000).Return([]string{}, nil)
+				e.api.mcpClientManager = &toolsCacheMCPClientManager{
+					mockMCPClientManager: e.mcp,
+					cache:                mcp.NewToolsCache(&e.client.KV, &e.client.Log),
+				}
+				e.api.mcpClusterNotifier = &fakeMCPClusterNotifier{err: errors.New("cluster publish failed")}
+			},
+			expectedStatus: http.StatusInternalServerError,
+			validateRecord: func(t *testing.T, rec *model.AuditRecord) {
+				assert.Equal(t, model.AuditStatusFail, rec.Status)
+				assert.Equal(t, http.StatusInternalServerError, rec.Error.Code)
+				assert.Empty(t, rec.Error.Description)
+			},
+		},
+		{
+			name: "a failed cache clear records a 500 fail",
+			setup: func(e *TestEnvironment) {
+				e.mockAPI.On("KVList", 0, 1000).Return(nil, model.NewAppError("KVList", "test.kv_list", nil, "kv store unavailable", http.StatusInternalServerError))
+				e.api.mcpClientManager = &toolsCacheMCPClientManager{
+					mockMCPClientManager: e.mcp,
+					cache:                mcp.NewToolsCache(&e.client.KV, &e.client.Log),
+				}
 			},
 			expectedStatus: http.StatusInternalServerError,
 			validateRecord: func(t *testing.T, rec *model.AuditRecord) {
@@ -1921,4 +1955,65 @@ func TestHandleUpdatePluginServerLicenseGate(t *testing.T) {
 			})
 		}
 	}
+}
+
+// countingMCPServer is a remote MCP server that counts the sessions clients
+// open against it.
+func countingMCPServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	server := gomcp.NewServer(&gomcp.Implementation{Name: "counting", Version: "1.0"}, nil)
+	server.AddTool(&gomcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		return &gomcp.CallToolResult{}, nil
+	})
+	var initializes atomic.Int32
+	server.AddReceivingMiddleware(func(next gomcp.MethodHandler) gomcp.MethodHandler {
+		return func(ctx context.Context, method string, req gomcp.Request) (gomcp.Result, error) {
+			if method == "initialize" {
+				initializes.Add(1)
+			}
+			return next(ctx, method, req)
+		}
+	})
+	httpServer := httptest.NewServer(gomcp.NewStreamableHTTPHandler(func(*http.Request) *gomcp.Server { return server }, nil))
+	t.Cleanup(httpServer.Close)
+	return httpServer, &initializes
+}
+
+// Clear cache must drop live sessions too, or users keep stale tool lists
+// until the idle timeout.
+func TestClearMCPToolsCacheReconnectsLiveSessions(t *testing.T) {
+	e, _ := setupAdminAuditTest(t)
+	defer e.Cleanup(t)
+	notifier := &fakeMCPClusterNotifier{}
+	e.api.mcpClusterNotifier = notifier
+
+	remote, initializes := countingMCPServer(t)
+	e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+	e.mockAPI.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+	e.mockAPI.On("KVList", 0, 1000).Return([]string{"mcp_tools_cache_v1_Remote"}, nil).Maybe()
+	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true)
+
+	manager := mcp.NewClientManager(mcp.Config{
+		IdleTimeoutMinutes: 30,
+		Servers:            []mcp.ServerConfig{{Name: "Remote", BaseURL: remote.URL, Enabled: true}},
+	}, e.client.Log, e.client, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
+	t.Cleanup(manager.Close)
+	e.api.mcpClientManager = manager
+
+	access := manager.GetCatalogAccess(context.Background(), mcp.UserCatalogRequest(testUserID))
+	require.Nil(t, access.Errors)
+	require.Len(t, access.Tools, 1)
+	require.EqualValues(t, 1, initializes.Load())
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/mcp/tools/cache/clear", nil)
+	req.Header.Set("Mattermost-User-Id", testUserID)
+	recorder := httptest.NewRecorder()
+	e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	access = manager.GetCatalogAccess(context.Background(), mcp.UserCatalogRequest(testUserID))
+	require.Nil(t, access.Errors)
+	require.Len(t, access.Tools, 1)
+	require.EqualValues(t, 2, initializes.Load(), "the live session must reconnect after Clear cache")
+	require.Equal(t, 1, notifier.cacheClears, "peers must drop their live sessions too")
 }

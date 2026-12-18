@@ -1041,8 +1041,8 @@ func TestHandleDeleteUserMCPOAuth(t *testing.T) {
 
 	mcpMock := &mockMCPClientManager{}
 	e.api.mcpClientManager = mcpMock
-	clusterNotifier := &fakeMCPOAuthClusterNotifier{}
-	e.api.mcpOAuthNotifier = clusterNotifier
+	clusterNotifier := &fakeMCPClusterNotifier{}
+	e.api.mcpClusterNotifier = clusterNotifier
 
 	const testServerOrigin = "https://mcp.test/"
 	e.config.mcpConfig = mcp.Config{
@@ -1088,8 +1088,8 @@ func TestHandleDeleteUserMCPOAuthClusterPublishFailureStillSucceeds(t *testing.T
 	defer e.Cleanup(t)
 
 	e.api.mcpClientManager = &mockMCPClientManager{}
-	clusterNotifier := &fakeMCPOAuthClusterNotifier{err: errors.New("cluster publish failed")}
-	e.api.mcpOAuthNotifier = clusterNotifier
+	clusterNotifier := &fakeMCPClusterNotifier{err: errors.New("cluster publish failed")}
+	e.api.mcpClusterNotifier = clusterNotifier
 	e.mockAPI.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
 
 	request := httptest.NewRequest(http.MethodDelete, "/mcp/oauth/TestServer", nil)
@@ -1111,8 +1111,8 @@ func TestHandleDeleteUserMCPOAuthDisconnectError(t *testing.T) {
 
 	mcpMock := &mockMCPClientManager{disconnectErr: errors.New("oauth store unavailable")}
 	e.api.mcpClientManager = mcpMock
-	clusterNotifier := &fakeMCPOAuthClusterNotifier{}
-	e.api.mcpOAuthNotifier = clusterNotifier
+	clusterNotifier := &fakeMCPClusterNotifier{}
+	e.api.mcpClusterNotifier = clusterNotifier
 
 	request := httptest.NewRequest(http.MethodDelete, "/mcp/oauth/TestServer", nil)
 	request.Header.Add("Mattermost-User-Id", testUserID)
@@ -1133,8 +1133,8 @@ func TestHandleDeleteUserMCPOAuthDoesNotNotifyOnDisconnectFailure(t *testing.T) 
 	defer e.Cleanup(t)
 
 	e.api.mcpClientManager = &mockMCPClientManager{disconnectErr: errors.New("delete token failed")}
-	clusterNotifier := &fakeMCPOAuthClusterNotifier{}
-	e.api.mcpOAuthNotifier = clusterNotifier
+	clusterNotifier := &fakeMCPClusterNotifier{}
+	e.api.mcpClusterNotifier = clusterNotifier
 	e.mockAPI.On("LogError", mock.Anything).Return().Maybe()
 
 	request := httptest.NewRequest(http.MethodDelete, "/mcp/oauth/TestServer", nil)

@@ -19,12 +19,15 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Errors represents a collection of errors from MCP operations.
@@ -58,18 +61,7 @@ func DiscoverRemoteServerTools(
 	}
 	defer client.Close()
 
-	serverTools := client.Tools()
-	tools := make([]ToolInfo, 0, len(serverTools))
-	for _, tool := range serverTools {
-		tools = append(tools, ToolInfo{
-			Name:         tool.Name,
-			Description:  tool.Description,
-			InputSchema:  tool.InputSchema,
-			ReadOnlyHint: toolReadOnlyHint(tool),
-		})
-	}
-
-	return tools, nil
+	return toToolInfos(client.Tools()), nil
 }
 
 // DiscoverPluginServerTools lists tools from a plugin-registered MCP server
@@ -92,21 +84,11 @@ func DiscoverPluginServerTools(
 	}
 	defer func() { _ = session.Close() }()
 
-	remoteTools, err := ListSessionTools(ctx, session)
+	remoteTools, err := listAllTools(ctx, session)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list tools on plugin MCP server %s: %w", cfg.PluginID, err)
 	}
-
-	tools := make([]ToolInfo, 0, len(remoteTools))
-	for _, t := range remoteTools {
-		tools = append(tools, ToolInfo{
-			Name:         t.Name,
-			Description:  t.Description,
-			InputSchema:  t.InputSchema,
-			ReadOnlyHint: toolReadOnlyHint(t),
-		})
-	}
-	return tools, nil
+	return toToolInfos(dropInvalidSchemaTools(remoteTools, log, userID, config.PluginServerOrigin(cfg.PluginID))), nil
 }
 
 // DiscoverEmbeddedServerTools creates a temporary connection to an embedded MCP server and discovers its tools
@@ -114,7 +96,6 @@ func DiscoverEmbeddedServerTools(
 	ctx context.Context,
 	userID string,
 	sessionID string,
-	embeddedServerConfig EmbeddedServerConfig,
 	embeddedServer EmbeddedMCPServer,
 	log pluginapi.LogService,
 	pluginAPI *pluginapi.Client,
@@ -128,16 +109,21 @@ func DiscoverEmbeddedServerTools(
 	}
 	defer client.Close()
 
-	serverTools := client.Tools()
-	tools := make([]ToolInfo, 0, len(serverTools))
-	for _, tool := range serverTools {
-		tools = append(tools, ToolInfo{
+	return toToolInfos(client.Tools()), nil
+}
+
+// toToolInfos converts discovered tools to the admin discovery shape, in name
+// order.
+func toToolInfos(tools map[string]*mcp.Tool) []ToolInfo {
+	infos := make([]ToolInfo, 0, len(tools))
+	for _, name := range slices.Sorted(maps.Keys(tools)) {
+		tool := tools[name]
+		infos = append(infos, ToolInfo{
 			Name:         tool.Name,
 			Description:  tool.Description,
 			InputSchema:  tool.InputSchema,
 			ReadOnlyHint: toolReadOnlyHint(tool),
 		})
 	}
-
-	return tools, nil
+	return infos
 }

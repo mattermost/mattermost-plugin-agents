@@ -58,7 +58,7 @@ func (a *API) handleListAgentVersions(c *gin.Context) {
 		return
 	}
 
-	page, err := a.agents().ListVersions(c.Request.Context(), userID, agentID, before, limit)
+	page, err := a.domain().Agents.ListVersions(c.Request.Context(), userID, agentID, before, limit)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -76,7 +76,7 @@ func (a *API) handleGetAgentVersion(c *gin.Context) {
 		return
 	}
 
-	detail, err := a.agents().GetVersion(c.Request.Context(), userID, agentID, version)
+	detail, err := a.domain().Agents.GetVersion(c.Request.Context(), userID, agentID, version)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -95,7 +95,7 @@ func (a *API) handleRestoreAgentVersion(c *gin.Context) {
 		return
 	}
 
-	updated, err := a.agents().RestoreVersion(c.Request.Context(), userID, agentID, version)
+	updated, err := a.domain().Agents.RestoreVersion(c.Request.Context(), userID, agentID, version)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -119,7 +119,7 @@ func (a *API) handleDeleteAgentVersions(c *gin.Context) {
 	agentID := c.Param("agentid")
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	mgr := a.agents()
+	mgr := a.domain().Agents
 	if _, err := mgr.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to modify this agent", nil); err != nil {
 		abortAgentDomainError(c, err)
 		return

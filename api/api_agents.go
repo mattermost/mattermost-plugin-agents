@@ -12,13 +12,10 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
-	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
-	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // WebsocketEventBotsInvalidate is the event name for PublishWebSocketEvent (webapp: custom_mattermost-ai_<name>).
@@ -51,17 +48,6 @@ const (
 	agentErrorAgentModified                agentErrorCode = "agent_modified"
 )
 
-// AgentRequestFields, CreateAgentRequest, UpdateAgentRequest, and ServiceInfo
-// alias the canonical domain types in package agents.
-type (
-	AgentRequestFields = agents.Fields
-	CreateAgentRequest = agents.CreateInput
-	UpdateAgentRequest = agents.UpdateInput
-	ServiceInfo        = agents.ProviderInfo
-)
-
-var errServiceAccountAuthRequiresAdmin = agents.ErrServiceAccountAuthRequiresAdmin
-
 func abortAgentRequest(c *gin.Context, status int, err error) {
 	_ = c.Error(err)
 	publicMsg := err.Error()
@@ -76,7 +62,8 @@ func abortAgentRequestWithCode(c *gin.Context, status int, code agentErrorCode, 
 	c.AbortWithStatusJSON(status, agentErrorResponse{Error: err.Error(), Code: code})
 }
 
-// abortAgentDomainError maps domain errors from package agents to HTTP responses.
+// abortAgentDomainError answers a domain error from package agents with
+// DomainErrorStatus and, where the webapp acts on it, an error code.
 func abortAgentDomainError(c *gin.Context, err error) {
 	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
 		abortNotLicensed(c, err)
@@ -89,22 +76,10 @@ func abortAgentDomainError(c *gin.Context, err error) {
 		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorUsernameTaken, err)
 	case errors.Is(err, agents.ErrAgentModified):
 		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorAgentModified, err)
-	case errors.Is(err, agents.ErrConflict):
-		abortAgentRequest(c, http.StatusConflict, err)
 	case errors.Is(err, agents.ErrNotFound):
 		c.AbortWithStatus(http.StatusNotFound)
-	case errors.Is(err, agents.ErrVersionNotFound), errors.Is(err, accesscontrol.ErrPolicyNotFound):
-		abortAgentRequest(c, http.StatusNotFound, err)
-	case errors.Is(err, agents.ErrForbidden), errors.Is(err, accesscontrol.ErrAccessDenied):
-		abortAgentRequest(c, http.StatusForbidden, err)
-	case errors.Is(err, agents.ErrValidation), errors.Is(err, accesscontrol.ErrABACUnavailable):
-		abortAgentRequest(c, http.StatusBadRequest, err)
 	default:
-		if appErr, ok := errors.AsType[*model.AppError](err); ok && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError {
-			abortAgentRequest(c, appErr.StatusCode, err)
-			return
-		}
-		abortAgentRequest(c, http.StatusInternalServerError, err)
+		abortAgentRequest(c, DomainErrorStatus(err), err)
 	}
 }
 
@@ -121,31 +96,17 @@ func bindAgentRequestJSON(c *gin.Context, dst any) bool {
 	return true
 }
 
-// loadPluginConfigForAgents loads plugin config; used by api_access_control.go.
-func (a *API) loadPluginConfigForAgents(c *gin.Context) (*config.Config, bool) {
-	cfg, err := a.configStore.GetConfig()
-	if err != nil {
-		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to read config: %w", err))
-		return nil, false
-	}
-	if cfg == nil {
-		abortAgentRequest(c, http.StatusInternalServerError, errors.New("no plugin configuration available"))
-		return nil, false
-	}
-	return cfg, true
-}
-
 // handleCreateAgent handles POST /agents.
 func (a *API) handleCreateAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	mgr := a.agents()
+	mgr := a.domain().Agents
 
 	if err := mgr.CheckCreateAllowed(userID); err != nil {
 		abortAgentDomainError(c, err)
 		return
 	}
 
-	var req CreateAgentRequest
+	var req agents.CreateInput
 	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
@@ -162,7 +123,7 @@ func (a *API) handleCreateAgent(c *gin.Context) {
 func (a *API) handleListAgents(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	res, err := a.agents().List(c.Request.Context(), userID)
+	res, err := a.domain().Agents.List(c.Request.Context(), userID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -178,7 +139,7 @@ func (a *API) handleGetAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	agentID := c.Param("agentid")
 
-	cfg, err := a.agents().Get(c.Request.Context(), userID, agentID)
+	cfg, err := a.domain().Agents.Get(c.Request.Context(), userID, agentID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -192,14 +153,14 @@ func (a *API) handleUpdateAgent(c *gin.Context) {
 	agentID := c.Param("agentid")
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	mgr := a.agents()
+	mgr := a.domain().Agents
 	cfg, err := mgr.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to modify this agent", nil)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
 	}
 
-	var req UpdateAgentRequest
+	var req agents.UpdateInput
 	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
@@ -220,7 +181,7 @@ func (a *API) handleDeleteAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	agentID := c.Param("agentid")
 
-	_, deactivateErr, err := a.agents().Delete(c.Request.Context(), userID, agentID)
+	_, deactivateErr, err := a.domain().Agents.Delete(c.Request.Context(), userID, agentID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -237,7 +198,7 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	agentID := c.Param("agentid")
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	cfg, err := a.agents().LoadManageable(c.Request.Context(), agentID, userID, "not authorized to modify this agent", nil)
+	cfg, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to modify this agent", nil)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -280,15 +241,11 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-func (a *API) canBypassServicePolicies(userID string) bool {
-	return a.acl().CanBypassServicePolicies(userID)
-}
-
 // handleListServices handles GET /services (non-secret fields only).
 func (a *API) handleListServices(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	services, err := a.agents().ListProviders(c.Request.Context(), userID)
+	services, err := a.domain().Agents.ListProviders(c.Request.Context(), userID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -304,7 +261,7 @@ type FetchModelsForServiceRequest struct {
 // handleFetchModelsForService handles POST /agents/models/fetch.
 func (a *API) handleFetchModelsForService(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	mgr := a.agents()
+	mgr := a.domain().Agents
 	if !mgr.ACL.CanConfigureServices(userID) {
 		abortAgentRequest(c, http.StatusForbidden, errors.New("user does not have permission to fetch models"))
 		return

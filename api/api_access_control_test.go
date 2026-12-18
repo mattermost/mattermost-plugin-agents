@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -1477,7 +1478,7 @@ func TestListServicesAppliesServicePolicies(t *testing.T) {
 			recorder := doRequest(e.api, http.MethodGet, "/services", nil, userID)
 			require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
 
-			var services []ServiceInfo
+			var services []agents.ProviderInfo
 			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&services))
 			var gotIDs []string
 			for _, svc := range services {

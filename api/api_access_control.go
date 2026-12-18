@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -81,17 +82,9 @@ func (a *API) loadManagedAgent(c *gin.Context) *llm.BotConfig {
 	userID := c.GetHeader("Mattermost-User-Id")
 	agentID := c.Param("agentid")
 
-	cfg, err := a.agentStore.GetAgent(agentID)
+	cfg, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to manage this agent's access policy", nil)
 	if err != nil {
-		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to get agent: %w", err))
-		return nil
-	}
-	if cfg == nil {
-		c.AbortWithStatus(http.StatusNotFound)
-		return nil
-	}
-	if !a.canManageAgent(cfg, userID) {
-		abortAgentRequest(c, http.StatusForbidden, errors.New("not authorized to manage this agent's access policy"))
+		abortAgentDomainError(c, err)
 		return nil
 	}
 	return cfg
@@ -128,8 +121,8 @@ func (a *API) handlePutAgentPolicy(c *gin.Context) {
 		return
 	}
 	auditPolicyMutation(c, accesscontrol.ResourceTypeAgent, cfg.ID)
-	if serviceAccountPolicyWriteNeedsAdmin(cfg) && !a.canManageServiceAccounts(userID) {
-		abortAgentRequest(c, http.StatusForbidden, errServiceAccountAuthRequiresAdmin)
+	if agents.ServiceAccountPolicyWriteNeedsAdmin(cfg) && !a.acl().CanManageServiceAccounts(userID) {
+		abortAgentRequest(c, http.StatusForbidden, agents.ErrServiceAccountAuthRequiresAdmin)
 		return
 	}
 	if !policyWritableID(c, cfg.ID) {
@@ -154,8 +147,8 @@ func (a *API) handleDeleteAgentPolicy(c *gin.Context) {
 		return
 	}
 	auditPolicyMutation(c, accesscontrol.ResourceTypeAgent, cfg.ID)
-	if serviceAccountPolicyWriteNeedsAdmin(cfg) && !a.canManageServiceAccounts(userID) {
-		abortAgentRequest(c, http.StatusForbidden, errServiceAccountAuthRequiresAdmin)
+	if agents.ServiceAccountPolicyWriteNeedsAdmin(cfg) && !a.acl().CanManageServiceAccounts(userID) {
+		abortAgentRequest(c, http.StatusForbidden, agents.ErrServiceAccountAuthRequiresAdmin)
 		return
 	}
 	if !policyWritableID(c, cfg.ID) {
@@ -171,8 +164,9 @@ func (a *API) handleDeleteAgentPolicy(c *gin.Context) {
 // Existence doubles as the ID-validity gate: policies cannot be written against nonexistent resources.
 func (a *API) resolveServiceForPolicy(c *gin.Context) *llm.ServiceConfig {
 	serviceID := c.Param("serviceid")
-	cfg, ok := a.loadPluginConfigForAgents(c)
-	if !ok {
+	cfg, err := a.domain().Agents.LoadPluginConfig()
+	if err != nil {
+		abortAgentRequest(c, http.StatusInternalServerError, err)
 		return nil
 	}
 	for i := range cfg.Services {
@@ -245,8 +239,9 @@ func (a *API) handleDeleteServicePolicy(c *gin.Context) {
 // Embedded/plugin entries return a synthetic MCPServerConfig so handlers can reuse ID/Name.
 func (a *API) resolveMCPServerForPolicy(c *gin.Context) *config.MCPServerConfig {
 	serverID := c.Param("serverid")
-	cfg, ok := a.loadPluginConfigForAgents(c)
-	if !ok {
+	cfg, err := a.domain().Agents.LoadPluginConfig()
+	if err != nil {
+		abortAgentRequest(c, http.StatusInternalServerError, err)
 		return nil
 	}
 	for i := range cfg.MCP.Servers {
@@ -337,17 +332,16 @@ func (a *API) handleDeleteMCPPolicy(c *gin.Context) {
 }
 
 // canAuthorAgentCEL reports whether userID may author an agent access policy:
-// manage_own_agent / manage_others_agent / manage_system, or ?agent_id= plus
-// canManageAgent. Mirrors "anyone can create a channel" for agents.
+// manage_own_agent / manage_others_agent / manage_system, or ?agent_id= naming
+// an agent the user manages (agents.ACL.CanManage). Mirrors "anyone can create
+// a channel" for agents.
 func (a *API) canAuthorAgentCEL(c *gin.Context, userID string) bool {
-	if a.canConfigureAgentServices(userID) {
+	if a.acl().CanConfigureServices(userID) {
 		return true
 	}
 	if agentID := c.Query("agent_id"); agentID != "" {
-		cfg, err := a.agentStore.GetAgent(agentID)
-		if err == nil && cfg != nil && a.canManageAgent(cfg, userID) {
-			return true
-		}
+		_, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "", nil)
+		return err == nil
 	}
 	return false
 }
@@ -358,7 +352,7 @@ func (a *API) canAuthorAgentCEL(c *gin.Context, userID string) bool {
 // there, and the editor renders through these routes.
 func (a *API) celRouteAuthzRequired(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	if a.canAuthorAgentCEL(c, userID) || a.settingsAccessLevel(userID) == config.SettingsAccessWrite {
+	if a.canAuthorAgentCEL(c, userID) || a.acl().SettingsAccessLevel(userID) == config.SettingsAccessWrite {
 		c.Next()
 		return
 	}
@@ -373,7 +367,7 @@ func (a *API) canAuthorCELTest(c *gin.Context, userID, resourceType string) bool
 	case accesscontrol.ResourceTypeAgent:
 		return a.canAuthorAgentCEL(c, userID)
 	case accesscontrol.ResourceTypeService, accesscontrol.ResourceTypeMCP:
-		return a.settingsAccessLevel(userID) == config.SettingsAccessWrite
+		return a.acl().SettingsAccessLevel(userID) == config.SettingsAccessWrite
 	default:
 		return false
 	}
@@ -440,7 +434,7 @@ func (a *API) handleCELTest(c *gin.Context) {
 	// unrestricted match list. Delegated authors must match the expression
 	// first; a failed self-check returns an empty list (not 403), then a
 	// successful check still dumps every match, not self-only.
-	if !isSystemAdmin(a.pluginAPI, userID) {
+	if !a.acl().IsSystemAdmin(userID) {
 		matches, err := a.accessChecker.RequesterMatchesExpression(c.Request.Context(), userID, req.ResourceType, req.Expression)
 		if err != nil {
 			abortPolicyRequest(c, err)
@@ -477,7 +471,7 @@ func (a *API) handleCELTest(c *gin.Context) {
 // PermissionManageSystem. auth_data is never opted in, so Sanitize blanks it
 // for everyone.
 func (a *API) sanitizeUsersForHTTPResponse(users []*model.User, actingUserID string) {
-	asAdmin := isSystemAdmin(a.pluginAPI, actingUserID)
+	asAdmin := a.acl().IsSystemAdmin(actingUserID)
 	options := a.userProfileSanitizeOptions(asAdmin)
 	for _, user := range users {
 		if user == nil {

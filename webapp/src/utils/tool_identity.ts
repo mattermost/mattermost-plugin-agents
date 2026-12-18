@@ -11,7 +11,7 @@ import {stripWirePrefix} from '@/utils/tool_names';
 // Mirrors mcp.EmbeddedClientKey on the server.
 const EmbeddedServerOrigin = 'embedded://mattermost';
 
-// Mirrors mcp.pluginServerOriginKey ("plugin://<id>").
+// Mirrors config.PluginServerOrigin ("plugin://<id>").
 const PluginServerOriginPrefix = 'plugin://';
 
 export type ToolOriginKind = 'builtin' | 'embedded' | 'plugin' | 'external';

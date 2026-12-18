@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -190,53 +191,6 @@ func (c *UserClients) allowsRemote() bool {
 
 func (c *UserClients) allowsLocal() bool {
 	return c.kind == clientKindLocal
-}
-
-// ConnectToRemoteServers connects an explicitly constructed remote bag. The
-// manager normally narrows this list by request eligibility before calling the
-// same task machinery.
-func (c *UserClients) ConnectToRemoteServers(ctx context.Context, servers []ServerConfig, forceRefresh bool) *Errors {
-	if !c.allowsRemote() {
-		return &Errors{Errors: []error{fmt.Errorf("remote connect is only valid on remote client bags")}}
-	}
-
-	tasks := make([]connectTask, 0, len(servers))
-	for _, server := range servers {
-		if !server.Enabled || server.BaseURL == "" {
-			continue
-		}
-		if c.serviceAccount() && !server.HasServiceAccountAuth() {
-			continue
-		}
-		tasks = append(tasks, c.remoteConnectTask(ctx, server, RemoteConnectTimeout, forceRefresh))
-	}
-	return c.ensureConnections(ctx, tasks)
-}
-
-// ConnectToEmbeddedServerIfAvailable connects a local bag when the session has
-// changed. It delegates to the singleflight task path used by ClientManager.
-func (c *UserClients) ConnectToEmbeddedServerIfAvailable(ctx context.Context, sessionID string, embeddedClient *EmbeddedServerClient, embeddedConfig EmbeddedServerConfig) error {
-	if !c.allowsLocal() {
-		return fmt.Errorf("embedded connect is only valid on local client bags")
-	}
-	if !embeddedConfig.Enabled || embeddedClient == nil || !c.needsEmbeddedReconnect(sessionID) {
-		return nil
-	}
-
-	task := c.embeddedConnectTask(ctx, sessionID, nil, embeddedClient)
-	task.silent = false
-	return firstConnectError(c.ensureConnections(ctx, []connectTask{task}))
-}
-
-// ConnectToPluginServer connects a local bag through PluginHTTP using the
-// invoking user's identity.
-func (c *UserClients) ConnectToPluginServer(ctx context.Context, cfg PluginServerConfig, sourcePluginAPI mmapi.Client) error {
-	if !c.allowsLocal() {
-		return fmt.Errorf("plugin connect is only valid on local client bags")
-	}
-	return firstConnectError(c.ensureConnections(ctx, []connectTask{
-		c.pluginConnectTask(ctx, cfg, pluginConnectTimeout, sourcePluginAPI),
-	}))
 }
 
 func firstConnectError(mcpErrors *Errors) error {
@@ -501,7 +455,7 @@ func (c *UserClients) embeddedConnectTask(ctx context.Context, sessionID string,
 		retryable:  true,
 		silent:     true,
 		replaces:   true,
-		identity:   embeddedOriginIdentity(server, true),
+		identity:   embeddedOriginIdentity(server),
 		dial: func() (*Client, error) {
 			dialCtx, cancel := context.WithTimeout(ctx, embeddedConnectTimeout)
 			defer cancel()
@@ -532,7 +486,7 @@ func (c *UserClients) connectionContext() context.Context {
 // Failures stay retryable: a source plugin that is briefly unreachable must
 // come back on the next request without waiting for cache invalidation.
 func (c *UserClients) pluginConnectTask(ctx context.Context, cfg PluginServerConfig, budget time.Duration, sourcePluginAPI mmapi.Client) connectTask {
-	origin := pluginServerOriginKey(cfg.PluginID)
+	origin := config.PluginServerOrigin(cfg.PluginID)
 	return connectTask{
 		origin:     origin,
 		serverID:   origin,
@@ -601,6 +555,25 @@ func (c *UserClients) detachOrigins(origins ...string) []*Client {
 	return c.detachOriginsLocked(origins...)
 }
 
+// detachEveryOrigin removes every attempt and client but keeps the bag open,
+// so the next request dials each server again. Callers close the returned
+// clients after releasing manager locks.
+func (c *UserClients) detachEveryOrigin() []*Client {
+	c.clientsMu.Lock()
+	defer c.clientsMu.Unlock()
+	if c.closed {
+		return nil
+	}
+	return c.detachEveryOriginLocked()
+}
+
+func (c *UserClients) detachEveryOriginLocked() []*Client {
+	discarded := slices.Collect(maps.Values(c.clients))
+	clear(c.clients)
+	clear(c.attempts)
+	return discarded
+}
+
 func (c *UserClients) detachOriginsLocked(origins ...string) []*Client {
 	var discarded []*Client
 	for _, origin := range origins {
@@ -618,15 +591,8 @@ func (c *UserClients) detachOriginsLocked(origins ...string) []*Client {
 func (c *UserClients) detachAll() []*Client {
 	c.clientsMu.Lock()
 	defer c.clientsMu.Unlock()
-
-	discarded := make([]*Client, 0, len(c.clients))
-	for _, client := range c.clients {
-		discarded = append(discarded, client)
-	}
-	c.clients = make(map[string]*Client)
-	c.attempts = make(map[string]*originAttempt)
 	c.closed = true
-	return discarded
+	return c.detachEveryOriginLocked()
 }
 
 // closeDetachedClients closes sessions that have already been removed from
@@ -727,22 +693,6 @@ func collectToolsFromSnapshots(userID string, log pluginapi.LogService, snapshot
 		slices.Sort(toolNames)
 		for _, toolName := range toolNames {
 			tool := clientTools[toolName]
-			if invalidKey, invalid := findInvalidToolSchemaPropertyKey(tool.InputSchema); invalid {
-				if client.recordInvalidToolSchemaWarn(toolName) {
-					log.Warn("Skipping MCP tool with invalid input schema property key",
-						"userID", userID,
-						"serverID", serverID,
-						"tool", toolName,
-						"invalidKey", invalidKey)
-				} else {
-					log.Debug("Skipping MCP tool with invalid input schema property key",
-						"userID", userID,
-						"serverID", serverID,
-						"tool", toolName,
-						"invalidKey", invalidKey)
-				}
-				continue
-			}
 			runtimeToolName := llm.NamespaceMCPToolName(serverSlug, toolName)
 			if existingServerID, exists := seenTools[runtimeToolName]; exists {
 				log.Warn("Namespaced MCP tool name conflict detected",
@@ -945,10 +895,4 @@ func sanitizeMCPServerSlug(value string) string {
 func shortSlugHash(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])[:8]
-}
-
-// pluginServerOriginKey returns the synthetic origin string for plugin-server
-// tools. Must match the key used by filterToolsByConfig.
-func pluginServerOriginKey(pluginID string) string {
-	return config.PluginServerOrigin(pluginID)
 }

@@ -5,12 +5,9 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
-	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 )
 
 // ConversationResponse is the JSON shape returned by GET /conversations/{id}.
@@ -59,16 +56,9 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
 
-	view, err := a.history().GetForUser(c.Request.Context(), userID, conversationID)
+	view, err := a.domain().History.GetForUser(c.Request.Context(), userID, conversationID)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrConversationNotFound):
-			c.AbortWithError(http.StatusNotFound, errors.New("conversation not found"))
-		case errors.Is(err, conversation.ErrForbidden):
-			c.AbortWithError(http.StatusForbidden, err)
-		default:
-			c.AbortWithError(http.StatusInternalServerError, err)
-		}
+		abortDomainError(c, err)
 		return
 	}
 
@@ -123,46 +113,4 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, resp)
-}
-
-func (a *API) checkRootPost(conv *store.Conversation) error {
-	return a.history().CheckRootPost(conv)
-}
-
-// postBatchGetter returns a.dbClient as a PostBatchGetter, or a nil interface
-// when no DB client is wired (unit tests).
-func (a *API) postBatchGetter() conversation.PostBatchGetter {
-	if a.dbClient == nil {
-		return nil
-	}
-	return a.dbClient
-}
-
-// turnsToResponse adapts conversation.SanitizeTurnsForViewer for unit tests.
-func turnsToResponse(
-	turns []store.Turn,
-	filterForNonRequester bool,
-	agentUsername string,
-	anchored *conversation.AnchoredPosts,
-) ([]TurnResponse, bool, error) {
-	sanitized, states, openingChanged, err := conversation.SanitizeTurnsForViewer(turns, filterForNonRequester, agentUsername, anchored)
-	if err != nil {
-		return nil, false, err
-	}
-	out := make([]TurnResponse, len(sanitized))
-	for i, turn := range sanitized {
-		out[i] = TurnResponse{
-			ID:            turn.ID,
-			PostID:        turn.PostID,
-			Role:          turn.Role,
-			Content:       turn.Content,
-			TokensIn:      turn.TokensIn,
-			TokensOut:     turn.TokensOut,
-			Sequence:      turn.Sequence,
-			ApprovalState: states[i],
-			Status:        turn.Status,
-			RunPostID:     turn.RunPostID,
-		}
-	}
-	return out, openingChanged, nil
 }
