@@ -39,7 +39,6 @@ export interface CreateAgentRequest {
     reasoningEnabled?: boolean;
     reasoningEffort?: string;
     thinkingBudget?: number;
-    structuredOutputEnabled?: boolean;
     maxToolTurns?: number;
 }
 
@@ -170,7 +169,6 @@ export function mergeAgentIntoUpdate(
         reasoningEnabled: agent.reasoningEnabled,
         reasoningEffort: agent.reasoningEffort,
         thinkingBudget: agent.thinkingBudget,
-        structuredOutputEnabled: agent.structuredOutputEnabled,
         maxToolTurns: agent.maxToolTurns,
     };
     return { ...base, ...overrides };

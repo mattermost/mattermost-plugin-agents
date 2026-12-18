@@ -83,31 +83,30 @@ type ClusterAgentNotifier interface {
 
 // Fields are the mutable configuration fields common to agent create and update.
 type Fields struct {
-	DisplayName             string               `json:"displayName" binding:"required"`
-	ServiceID               string               `json:"serviceID" binding:"required"`
-	CustomInstructions      string               `json:"customInstructions"`
-	ChannelAccessLevel      int                  `json:"channelAccessLevel"`
-	ChannelIDs              []string             `json:"channelIDs"`
-	UserAccessLevel         int                  `json:"userAccessLevel"`
-	UserIDs                 []string             `json:"userIDs"`
-	TeamIDs                 []string             `json:"teamIDs"`
-	AdminUserIDs            []string             `json:"adminUserIDs"`
-	EnabledMCPTools         []llm.EnabledMCPTool `json:"enabledMCPTools"`
-	AutoEnableNewMCPTools   bool                 `json:"autoEnableNewMCPTools"`
-	MCPDynamicToolLoading   bool                 `json:"mcpDynamicToolLoading"`
-	UseServiceAccountAuth   bool                 `json:"useServiceAccountAuth"`
-	ScopedChannelMode       bool                 `json:"scopedChannelMode"`
-	ScopedExtraChannelIDs   []string             `json:"scopedExtraChannelIDs"`
-	Model                   string               `json:"model"`
-	EnableVision            bool                 `json:"enableVision"`
-	DisableTools            bool                 `json:"disableTools"`
-	EnabledNativeTools      []string             `json:"enabledNativeTools"`
-	ReasoningEnabled        bool                 `json:"reasoningEnabled"`
-	ReasoningEffort         string               `json:"reasoningEffort"`
-	ThinkingBudget          int                  `json:"thinkingBudget"`
-	StructuredOutputEnabled bool                 `json:"structuredOutputEnabled"`
-	MaxToolTurns            int                  `json:"maxToolTurns"`
-	Skills                  llm.SkillsConfig     `json:"skills"`
+	DisplayName           string               `json:"displayName" binding:"required"`
+	ServiceID             string               `json:"serviceID" binding:"required"`
+	CustomInstructions    string               `json:"customInstructions"`
+	ChannelAccessLevel    int                  `json:"channelAccessLevel"`
+	ChannelIDs            []string             `json:"channelIDs"`
+	UserAccessLevel       int                  `json:"userAccessLevel"`
+	UserIDs               []string             `json:"userIDs"`
+	TeamIDs               []string             `json:"teamIDs"`
+	AdminUserIDs          []string             `json:"adminUserIDs"`
+	EnabledMCPTools       []llm.EnabledMCPTool `json:"enabledMCPTools"`
+	AutoEnableNewMCPTools bool                 `json:"autoEnableNewMCPTools"`
+	MCPDynamicToolLoading bool                 `json:"mcpDynamicToolLoading"`
+	UseServiceAccountAuth bool                 `json:"useServiceAccountAuth"`
+	ScopedChannelMode     bool                 `json:"scopedChannelMode"`
+	ScopedExtraChannelIDs []string             `json:"scopedExtraChannelIDs"`
+	Model                 string               `json:"model"`
+	EnableVision          bool                 `json:"enableVision"`
+	DisableTools          bool                 `json:"disableTools"`
+	EnabledNativeTools    []string             `json:"enabledNativeTools"`
+	ReasoningEnabled      bool                 `json:"reasoningEnabled"`
+	ReasoningEffort       string               `json:"reasoningEffort"`
+	ThinkingBudget        int                  `json:"thinkingBudget"`
+	MaxToolTurns          int                  `json:"maxToolTurns"`
+	Skills                llm.SkillsConfig     `json:"skills"`
 }
 
 // ApplyTo overwrites the request-controlled fields on cfg.
@@ -138,7 +137,10 @@ func (f Fields) ApplyTo(cfg *llm.BotConfig) {
 	cfg.ReasoningEnabled = f.ReasoningEnabled
 	cfg.ReasoningEffort = f.ReasoningEffort
 	cfg.ThinkingBudget = f.ThinkingBudget
-	cfg.StructuredOutputEnabled = f.StructuredOutputEnabled //nolint:staticcheck // deprecated field is still persisted verbatim
+	// The deprecated flag is not request-controlled: the activation migration
+	// reads it to pin a service's structured-output policy. A save clears it
+	// once the migration has had its chance at activation.
+	cfg.StructuredOutputEnabled = false //nolint:staticcheck // deprecated field is still persisted for older nodes
 	cfg.MaxToolTurns = f.MaxToolTurns
 	cfg.Skills = f.Skills
 }
@@ -146,31 +148,30 @@ func (f Fields) ApplyTo(cfg *llm.BotConfig) {
 // FieldsFromConfig builds Fields reproducing cfg's request-controlled state.
 func FieldsFromConfig(cfg *llm.BotConfig) Fields {
 	return Fields{
-		DisplayName:             cfg.DisplayName,
-		ServiceID:               cfg.ServiceID,
-		CustomInstructions:      cfg.CustomInstructions,
-		ChannelAccessLevel:      int(cfg.ChannelAccessLevel),
-		ChannelIDs:              cfg.ChannelIDs,
-		UserAccessLevel:         int(cfg.UserAccessLevel),
-		UserIDs:                 cfg.UserIDs,
-		TeamIDs:                 cfg.TeamIDs,
-		AdminUserIDs:            cfg.AdminUserIDs,
-		EnabledMCPTools:         cfg.EnabledMCPTools,
-		AutoEnableNewMCPTools:   cfg.AutoEnableNewMCPTools,
-		MCPDynamicToolLoading:   cfg.MCPDynamicToolLoading,
-		UseServiceAccountAuth:   cfg.UseServiceAccountAuth,
-		ScopedChannelMode:       cfg.ScopedChannelMode,
-		ScopedExtraChannelIDs:   cfg.ScopedExtraChannelIDs,
-		Model:                   cfg.Model,
-		EnableVision:            cfg.EnableVision,
-		DisableTools:            cfg.DisableTools,
-		EnabledNativeTools:      cfg.EnabledNativeTools,
-		ReasoningEnabled:        cfg.ReasoningEnabled,
-		ReasoningEffort:         cfg.ReasoningEffort,
-		ThinkingBudget:          cfg.ThinkingBudget,
-		StructuredOutputEnabled: cfg.StructuredOutputEnabled, //nolint:staticcheck // deprecated field is still persisted verbatim
-		MaxToolTurns:            cfg.MaxToolTurns,
-		Skills:                  cfg.Skills,
+		DisplayName:           cfg.DisplayName,
+		ServiceID:             cfg.ServiceID,
+		CustomInstructions:    cfg.CustomInstructions,
+		ChannelAccessLevel:    int(cfg.ChannelAccessLevel),
+		ChannelIDs:            cfg.ChannelIDs,
+		UserAccessLevel:       int(cfg.UserAccessLevel),
+		UserIDs:               cfg.UserIDs,
+		TeamIDs:               cfg.TeamIDs,
+		AdminUserIDs:          cfg.AdminUserIDs,
+		EnabledMCPTools:       cfg.EnabledMCPTools,
+		AutoEnableNewMCPTools: cfg.AutoEnableNewMCPTools,
+		MCPDynamicToolLoading: cfg.MCPDynamicToolLoading,
+		UseServiceAccountAuth: cfg.UseServiceAccountAuth,
+		ScopedChannelMode:     cfg.ScopedChannelMode,
+		ScopedExtraChannelIDs: cfg.ScopedExtraChannelIDs,
+		Model:                 cfg.Model,
+		EnableVision:          cfg.EnableVision,
+		DisableTools:          cfg.DisableTools,
+		EnabledNativeTools:    cfg.EnabledNativeTools,
+		ReasoningEnabled:      cfg.ReasoningEnabled,
+		ReasoningEffort:       cfg.ReasoningEffort,
+		ThinkingBudget:        cfg.ThinkingBudget,
+		MaxToolTurns:          cfg.MaxToolTurns,
+		Skills:                cfg.Skills,
 	}
 }
 
