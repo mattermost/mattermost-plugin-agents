@@ -34,31 +34,36 @@ const mib = 1024 * 1024
 // size, or count, the corresponding field is 0 (no omission).
 const (
 	// https://platform.claude.com/docs/en/build-with-claude/vision
+	// https://platform.claude.com/docs/en/api/overview
 	// Per-image limit: 10 MB (10,485,760 base64 bytes) on first-party Anthropic
 	// API and Claude on Google Cloud; 5 MB (5,242,880 base64 bytes) on Bedrock.
 	// Image count: 100 for 200k-context models (600 for 1M-context models); we
 	// cap at 100 so every Claude model accepts the request.
-	// Total request payload: 128 MB on first-party Anthropic API (we reserve
-	// headroom for text/tools/JSON) and 32 MB on standard partner endpoints.
-	anthropicMaxImageDimension    = 8000
-	anthropicManyImageDimension   = 2000
-	anthropicManyImageThreshold   = 20
-	anthropicMaxImageBase64Bytes  = 10 * mib
-	anthropicMaxRequestImages     = 100
-	anthropicMaxRequestImageBytes = 100 * mib
-	// Claude on Vertex / Azure Messages endpoints share the 32 MB standard
-	// Messages request ceiling; reserve 4 MiB for conversation text and tools.
-	anthropicPartnerMaxRequestImageBytes = 28 * mib
+	// Total request payload: 128 MB on first-party Anthropic API, 32 MB on
+	// Microsoft Foundry (Azure), and 30 MB on Google-managed Vertex AI.
+	// Budgets are sized in MiB to leave >4 MB of headroom for conversation
+	// text, tools, and JSON even under decimal MB enforcement.
+	anthropicMaxImageDimension          = 8000
+	anthropicManyImageDimension         = 2000
+	anthropicManyImageThreshold         = 20
+	anthropicMaxImageBase64Bytes        = 10 * mib
+	anthropicMaxRequestImages           = 100
+	anthropicMaxRequestImageBytes       = 100 * mib
+	anthropicAzureMaxRequestImageBytes  = 26 * mib // under 32 MB (32,000,000 B) Microsoft Foundry limit
+	anthropicVertexMaxRequestImageBytes = 24 * mib // under 30 MB (30,000,000 B) Vertex Google-managed limit
 
 	// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html
 	// https://platform.claude.com/docs/en/build-with-claude/vision
-	// https://docs.aws.amazon.com/bedrock/latest/userguide/inference-api-restrictions.html
+	// https://platform.claude.com/docs/en/api/overview
+	// https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy
 	// Converse API caps each image at 3.75 MiB raw (== 5 MiB base64-encoded),
-	// 8000x8000 px, and 20 images per message. Bedrock runtime invocation
-	// payload quota is 25 MB; reserve 5 MiB for conversation text and tools.
+	// 8000x8000 px, and 20 images per message. Anthropic documents a 20 MB
+	// request payload ceiling on Bedrock (bedrock-runtime); 15 MiB
+	// (15,728,640 B) leaves >4.2 MB of headroom under a decimal 20 MB cap for
+	// conversation text, tools, and JSON.
 	bedrockMaxImageBase64Bytes  = 5 * mib
 	bedrockMaxRequestImages     = 20
-	bedrockMaxRequestImageBytes = 20 * mib
+	bedrockMaxRequestImageBytes = 15 * mib
 
 	// https://developers.openai.com/api/docs/guides/images-vision
 	// Newest models scale any longer side down to 65535 before the separate
@@ -93,9 +98,9 @@ const (
 
 	// https://docs.cohere.com/docs/image-inputs
 	// Cohere allows up to 20 images per request or 20 MB total data, whichever
-	// comes first (reserve 2 MiB for text/tools).
+	// comes first (16 MiB leaves >3.2 MB headroom under a decimal 20 MB cap).
 	cohereMaxRequestImages     = 20
-	cohereMaxRequestImageBytes = 18 * mib
+	cohereMaxRequestImageBytes = 16 * mib
 
 	// https://docs.mistral.ai/resources/known-limitations
 	// Mistral enforces 20 MB per image; image count depends on model and token
@@ -167,7 +172,7 @@ func imageLimitsFor(base, messagesAPI schemas.ModelProvider) imageLimits {
 				manyImageThreshold:  anthropicManyImageThreshold,
 				maxImageBase64Bytes: anthropicMaxImageBase64Bytes,
 				maxRequestImages:    anthropicMaxRequestImages,
-				maxRequestBytes:     anthropicPartnerMaxRequestImageBytes,
+				maxRequestBytes:     anthropicAzureMaxRequestImageBytes,
 			}
 		}
 		return imageLimits{
@@ -188,7 +193,7 @@ func imageLimitsFor(base, messagesAPI schemas.ModelProvider) imageLimits {
 				manyImageThreshold:  anthropicManyImageThreshold,
 				maxImageBase64Bytes: anthropicMaxImageBase64Bytes,
 				maxRequestImages:    anthropicMaxRequestImages,
-				maxRequestBytes:     anthropicPartnerMaxRequestImageBytes,
+				maxRequestBytes:     anthropicVertexMaxRequestImageBytes,
 			}
 		}
 		return imageLimits{
