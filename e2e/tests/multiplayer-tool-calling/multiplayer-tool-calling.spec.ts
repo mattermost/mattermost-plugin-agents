@@ -519,16 +519,31 @@ function createProviderTestSuite(provider: ProviderBundle) {
                 // Strategy: Accept+Share rounds until we see create_post being called,
                 // then Accept+Keep Private that final round.
                 let rounds = 0;
+                let keptPrivate = false;
                 const maxRounds = 10;
                 while (rounds < maxRounds) {
                     const firstDecisionButton = await waitForAnyButtonInThread(
                         invokerPage,
                         ['Accept', 'Share', 'Keep private'],
-                        120000,
+                        keptPrivate ? 10000 : 120000,
                         false,
                     );
                     if (!firstDecisionButton) {
                         break;
+                    }
+
+                    if (keptPrivate) {
+                        // After keeping the create_post result private, the LLM sees a redacted
+                        // result and may propose a follow-up tool call; dismiss it so the approval
+                        // UI can settle without duplicating the post.
+                        if (firstDecisionButton === 'Accept') {
+                            await clickAllButtonsInThread(invokerPage, 'Reject');
+                        } else {
+                            await clickAllButtonsInThread(invokerPage, 'Keep private');
+                        }
+                        await invokerPage.waitForTimeout(2000);
+                        rounds++;
+                        continue;
                     }
 
                     if (firstDecisionButton === 'Accept') {
@@ -550,13 +565,14 @@ function createProviderTestSuite(provider: ProviderBundle) {
                         // This is the create_post result — Keep Private
                         await clickAllButtonsInThread(invokerPage, 'Keep private');
                         await invokerPage.waitForTimeout(2000);
-                        break;
+                        keptPrivate = true;
                     } else {
                         // Intermediate round (e.g. get_channel_info) — Share so LLM can continue
                         await clickAllButtonsInThread(invokerPage, 'Share');
                         await invokerPage.waitForTimeout(2000);
                     }
                 }
+                expect(keptPrivate).toBe(true);
                 expect(rounds).toBeGreaterThanOrEqual(1);
 
                 // Wait for approval UI to settle after the final keep-private.
