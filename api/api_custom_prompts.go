@@ -14,13 +14,27 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
+// customPromptMaxRequestBodyBytes caps custom prompt create and update JSON request bodies.
+const customPromptMaxRequestBodyBytes = 512 << 10 // 512 KiB
+
+// abortCustomPromptBodyError aborts the request for a body that failed to bind,
+// returning 413 when the body exceeded the size cap.
+func abortCustomPromptBodyError(c *gin.Context, err error) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		c.AbortWithError(http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", err))
+		return
+	}
+	c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+}
+
 // handleCreateCustomPrompt creates a new custom prompt for the authenticated user.
 func (a *API) handleCreateCustomPrompt(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, customPromptMaxRequestBodyBytes)
 	var prompt customprompts.CustomPrompt
 	if err := c.ShouldBindJSON(&prompt); err != nil {
-		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		abortCustomPromptBodyError(c, err)
 		return
 	}
 
@@ -62,9 +76,10 @@ func (a *API) handleUpdateCustomPrompt(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, customPromptMaxRequestBodyBytes)
 	var prompt customprompts.CustomPrompt
 	if err := c.ShouldBindJSON(&prompt); err != nil {
-		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		abortCustomPromptBodyError(c, err)
 		return
 	}
 
@@ -218,6 +233,10 @@ func (a *API) handleRenderCustomPrompt(c *gin.Context) {
 	// Render the template with only whitelisted variables
 	rendered, renderErr := a.prompts.FormatString(prompt.Template, ctx.CustomPromptVars())
 	if renderErr != nil {
+		if errors.Is(renderErr, llm.ErrInvalidTemplate) {
+			c.AbortWithError(http.StatusBadRequest, fmt.Errorf("failed to render prompt: %w", renderErr))
+			return
+		}
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to render prompt: %w", renderErr))
 		return
 	}

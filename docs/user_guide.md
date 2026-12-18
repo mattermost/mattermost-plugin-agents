@@ -58,7 +58,7 @@ The **All Prompts** tab shows prompts you created plus shared prompts from other
 
 When you select a saved prompt from **Custom prompts**, Mattermost renders the template with the current context and inserts the result into your draft. If you use this menu outside a bot direct message, Mattermost adds the currently selected bot mention before the rendered text. Pinned prompts in the Agents pane render the current saved template and send it immediately as a message.
 
-Custom prompt templates support the following variables:
+Custom prompt templates support plain text, comments (`{{/* ... */}}`), and single-field variable placeholders (`{{.Variable}}`). Control structures, variables, pipelines, functions, nested field access, and nested template definitions or invocations aren't supported. Templates are limited to 65,536 characters, and rendered prompts are limited to 64 KiB. They support the following variables:
 
 | Variable | Inserts |
 |----------|---------|
