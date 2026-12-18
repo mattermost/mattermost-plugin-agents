@@ -1,0 +1,277 @@
+# Review-risk area index. Read README.md before editing.
+# Globs are matched against repository-relative paths: `*` stays inside one
+# path segment, `**` spans any number of segments, and both match names that
+# start with a dot. A file can match several areas; each one is assessed.
+# Extglobs exclude tests and test helpers from production areas so test-only
+# changes map solely to `low-risk-zones`.
+
+version: 2
+default_rubric: general.md
+
+# Generated files. They are dropped before mapping and inherit the tier of the
+# change that produced them.
+ignore:
+  - "**/mocks/**"
+
+areas:
+  - id: access-control
+    name: Permissions, ABAC and scoped access
+    owners: ["@crspeller", "@edgarbellot", "@nickmisasi"]
+    rubric: areas/access-control.md
+    floor: medium
+    paths:
+      - "accesscontrol/!(*_test|*_test_helper).go"
+      - "scopedsession/!(*_test|*_test_helper).go"
+      - "enterprise/!(*_test|*_test_helper).go"
+      - "files/!(*_test|*_test_helper).go"
+      - "agents/acl.go"
+      - "api/agent_acl.go"
+      - "api/api_access_control.go"
+      - "api/api_files.go"
+      - "api/api_scoped_access.go"
+      - "api/api_settings_access.go"
+      - "bots/fallback_access.go"
+      - "bots/permissions.go"
+      - "config/license_gates.go"
+      - "config/settings_access.go"
+      - "llmcontext/scoped_access.go"
+      - "mcpserver/auth/!(*_test|*_test_helper).go"
+      - "mcpserver/tools/access_mode.go"
+      - "mcpserver/tools/scoped_run.go"
+      - "mcpserver/tools/scoped_support.go"
+      - "mmapi/channel_access.go"
+      - "mmapi/file_access.go"
+      - "mmapi/file_policy.go"
+      - "mmtools/upload_policy.go"
+      - "server/scoped_sessions.go"
+
+  - id: untrusted-output
+    name: HTML artifacts and LLM output rendering
+    owners: ["@crspeller", "@edgarbellot"]
+    rubric: areas/untrusted-output.md
+    floor: medium
+    paths:
+      - "api/api_artifacts.go"
+      - "api/artifact_bridge.js"
+      - "config/link_domains.go"
+      - "mmtools/create_file.go"
+      - "mmtools/sandbox_files.go"
+      - "webapp/src/components/html_artifacts/!(*.test).{ts,tsx}"
+      - "webapp/src/components/citations/**/!(*.test).{ts,tsx}"
+      - "webapp/src/components/post_text.tsx"
+      - "webapp/src/utils/link_allowlist.ts"
+
+  - id: conversation-turns
+    name: Turn lifecycle, tool approval and streaming
+    owners: ["@crspeller", "@nickmisasi"]
+    rubric: areas/conversation-turns.md
+    floor: low
+    paths:
+      - "conversations/**/!(*_test|*_test_helper).go"
+      - "conversation/**/!(*_test|*_test_helper).go"
+      - "toolrunner/**/!(*_test|*_test_helper).go"
+      - "streaming/**/!(*_test|*_test_helper).go"
+      - "autoreply/**/!(*_test|*_test_helper).go"
+      - "threads/**/!(*_test|*_test_helper).go"
+      - "channels/**/!(*_test|*_test_helper).go"
+      - "meetings/**/!(*_test|*_test_helper).go"
+      - "server/stream_recovery.go"
+      - "store/conversations.go"
+      - "store/turns.go"
+
+  - id: mcp-client
+    name: MCP client, OAuth and tool policies
+    owners: ["@crspeller", "@nickmisasi", "@edgarbellot"]
+    rubric: areas/mcp-client.md
+    floor: low
+    paths:
+      - "mcp/**/!(*_test|*_test_helper).go"
+      - "config/mcp_config.go"
+      - "config/mcp_duplicates.go"
+      - "server/mcp_backends.go"
+      - "server/plugin_mcp_lifecycle.go"
+
+  - id: mattermost-tools
+    name: Built-in Mattermost tools and MCP server
+    owners: ["@crspeller", "@nickmisasi"]
+    rubric: areas/mattermost-tools.md
+    floor: low
+    paths:
+      - "mcpserver/!(*_test|*_test_helper).go"
+      - "mcpserver/auth/!(*_test|*_test_helper).go"
+      - "mcpserver/cmd/**/!(*_test|*_test_helper).go"
+      - "mcpserver/logger/!(*_test|*_test_helper).go"
+      - "mcpserver/tools/!(*_test|*_test_helper).go"
+      - "mmtools/**/!(*_test|*_test_helper).go"
+      - "external/pluginmcp/**/!(*_test|*_test_helper).go"
+      - "server/embedded_mcp_server.go"
+
+  - id: llm-providers
+    name: LLM providers and request building
+    owners: ["@crspeller", "@davidkrauser"]
+    rubric: areas/llm-providers.md
+    floor: low
+    paths:
+      - "bifrost/**/!(*_test|*_test_helper).go"
+      - "llm/!(*_test|*_test_helper).go"
+      - "websearch/**/!(*_test|*_test_helper).go"
+      - "dictation/**/!(*_test|*_test_helper).go"
+      - "subtitles/**/!(*_test|*_test_helper).go"
+      - "bots/service_llm.go"
+      - "bots/service_llm_registry.go"
+      - "server/dictation.go"
+
+  - id: prompts-and-context
+    name: Prompts, LLM context and skills
+    owners: ["@crspeller", "@nickmisasi"]
+    rubric: areas/prompts-and-context.md
+    floor: low
+    paths:
+      - "prompts/**/!(*_test|*_test_helper).go"
+      - "prompts/**/*.tmpl"
+      - "llmcontext/**/!(*_test|*_test_helper).go"
+      - "format/**/!(*_test|*_test_helper).go"
+      - "skills/**/!(*_test|*_test_helper).go"
+      - "react/**/!(*_test|*_test_helper).go"
+
+  - id: search-and-embeddings
+    name: Semantic search, embeddings and indexing
+    owners: ["@crspeller"]
+    rubric: areas/search-and-embeddings.md
+    floor: low
+    paths:
+      - "search/**/!(*_test|*_test_helper).go"
+      - "embeddings/!(*_test|*_test_helper|mock_provider).go"
+      - "indexer/**/!(*_test|*_test_helper).go"
+      - "chunking/**/!(*_test|*_test_helper).go"
+      - "postgres/**/!(*_test|*_test_helper).go"
+
+  - id: store-and-migrations
+    name: Database store, schema and data migrations
+    owners: ["@crspeller", "@nickmisasi"]
+    rubric: areas/store-and-migrations.md
+    floor: low
+    paths:
+      - "store/**/!(*_test|*_test_helper).go"
+      - "store/migrations/*.sql"
+      - "server/*migration!(*_test|*_test_helper).go"
+      - "server/migrated_plugin_settings.go"
+      - "config/*migration!(*_test|*_test_helper).go"
+
+  - id: config-and-secrets
+    name: Configuration, credentials and admin settings
+    owners: ["@crspeller", "@edgarbellot"]
+    rubric: areas/config-and-secrets.md
+    floor: low
+    paths:
+      - "config/**/!(*_test|*_test_helper).go"
+      - "plugin.json"
+      - "server/configuration.go"
+      - "webapp/src/components/system_console/**/!(*.test).{ts,tsx}"
+      - "webapp/src/components/agents/settings/**/!(*.test).{ts,tsx}"
+
+  - id: http-api
+    name: HTTP API, audit and the LLM Bridge client
+    owners: ["@crspeller", "@nickmisasi"]
+    rubric: areas/http-api.md
+    floor: low
+    paths:
+      - "api/**/!(*_test|*_test_helper).go"
+      - "api/artifact_bridge.js"
+      - "mmapi/!(*_test|*_test_helper).go"
+      - "public/**/!(*_test|*_test_helper).go"
+      - "audit/**/!(*_test|*_test_helper).go"
+
+  - id: plugin-lifecycle
+    name: Plugin lifecycle, bots and observability
+    owners: ["@crspeller", "@davidkrauser", "@carlisgg"]
+    rubric: areas/plugin-lifecycle.md
+    floor: low
+    paths:
+      - "server/**/!(*_test|*_test_helper).go"
+      - "lifecycle/**/!(*_test|*_test_helper).go"
+      - "bots/**/!(*_test|*_test_helper).go"
+      - "agents/**/!(*_test|*_test_helper).go"
+      - "telemetry/**/!(*_test|*_test_helper).go"
+      - "metrics/**/!(*_test|*_test_helper).go"
+      - "i18n/!(*_test|*_test_helper).go"
+
+  - id: webapp
+    name: Webapp
+    owners: ["@crspeller", "@matthewbirtch"]
+    rubric: areas/webapp.md
+    floor: low
+    paths:
+      - "webapp/src/**/!(*.test|test_support).{ts,tsx}"
+      - "webapp/src/**/*.css"
+
+  - id: build-and-ci
+    name: Build, dependencies and CI
+    owners: ["@crspeller", "@esarafianou"]
+    rubric: areas/build-and-ci.md
+    floor: low
+    paths:
+      - ".github/workflows/**"
+      - ".github/scripts/**"
+      - "build/custom.mk"
+      - "build/fips.mk"
+      - "build/setup.mk"
+      - "build/govet/main.go"
+      - "build/govet/httpclienttimeout/!(*_test|*_test_helper).go"
+      - "build/manifest/!(*_test|*_test_helper).go"
+      - "build/pluginctl/!(*_test|*_test_helper).go"
+      - "build/releasenotes/!(*_test|*_test_helper).go"
+      - "build/releasenotes/go.mod"
+      - "build/releasenotes/go.sum"
+      - "Makefile"
+      - "go.mod"
+      - "go.sum"
+      - "go.tools.mod"
+      - "go.tools.sum"
+      - "webapp/package.json"
+      - "webapp/package-lock.json"
+      - "webapp/eslint-plugin-agents/index.js"
+      - "webapp/eslint-plugin-agents/package.json"
+      - ".config/**"
+      - ".golangci.yml"
+      - ".mockery.yml"
+      - ".nvmrc"
+      - "scripts/**"
+      - "webapp/.npmrc"
+      - "server.json"
+      - "skills-lock.json"
+      - "webapp/*.{js,mjs,json}"
+      - "webapp/scripts/**"
+
+  - id: low-risk-zones
+    name: Docs, tests, evals and translations
+    owners: ["@crspeller", "@nickmisasi"]
+    rubric: areas/low-risk-zones.md
+    floor: low
+    paths:
+      - "docs/**"
+      - "e2e/**"
+      - "evals/**"
+      - "cmd/evalviewer/**"
+      - "loadtest/**"
+      - "internal/mmcontainer/**"
+      - "**/*_test.go"
+      - "**/*_test_helper.go"
+      - "**/llmtest/**"
+      - "**/enterprisetest/**"
+      - "**/scopedtest/**"
+      - "**/testhelpers/**"
+      - "**/testdata/**"
+      - "**/eval_*.json"
+      - "channels/developers_webapp.json"
+      - "conversations/attribution_long_thread.json"
+      - "embeddings/mock_provider.go"
+      - "webapp/**/*.test.ts"
+      - "webapp/**/*.test.tsx"
+      - "webapp/**/*.test.js"
+      - "webapp/**/test_support.ts"
+      - "webapp/tests/**"
+      - "i18n/*.json"
+      - "webapp/i18n/*.json"
+      - "webapp/src/i18n/*.json"
+      - "**/*.md"

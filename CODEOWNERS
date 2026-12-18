@@ -1,0 +1,17 @@
+# Review-risk policy. Any change under this folder rates a PR High in Corellia.
+/.claude/skills/review-risk/ @crspeller @nickmisasi
+/.claude/skills/review-risk/areas/access-control.md @crspeller @edgarbellot @nickmisasi
+/.claude/skills/review-risk/areas/untrusted-output.md @crspeller @edgarbellot
+/.claude/skills/review-risk/areas/conversation-turns.md @crspeller @nickmisasi
+/.claude/skills/review-risk/areas/mcp-client.md @crspeller @nickmisasi @edgarbellot
+/.claude/skills/review-risk/areas/mattermost-tools.md @crspeller @nickmisasi
+/.claude/skills/review-risk/areas/llm-providers.md @crspeller @davidkrauser
+/.claude/skills/review-risk/areas/prompts-and-context.md @crspeller @nickmisasi
+/.claude/skills/review-risk/areas/search-and-embeddings.md @crspeller
+/.claude/skills/review-risk/areas/store-and-migrations.md @crspeller @nickmisasi
+/.claude/skills/review-risk/areas/config-and-secrets.md @crspeller @edgarbellot
+/.claude/skills/review-risk/areas/http-api.md @crspeller @nickmisasi
+/.claude/skills/review-risk/areas/plugin-lifecycle.md @crspeller @davidkrauser @carlisgg
+/.claude/skills/review-risk/areas/webapp.md @crspeller @matthewbirtch
+/.claude/skills/review-risk/areas/build-and-ci.md @crspeller @esarafianou
+/.claude/skills/review-risk/areas/low-risk-zones.md @crspeller @nickmisasi
