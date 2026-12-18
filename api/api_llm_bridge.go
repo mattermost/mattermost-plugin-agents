@@ -19,6 +19,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
@@ -422,11 +423,14 @@ func (a *API) prepareAgentBridgeCompletion(
 }
 
 // bridgeScopedChannel resolves how an agent in scoped channel mode may serve a
-// bridge request. Such agents read through a scoped session bound to the
-// request's channel, so channel_id is required. DMs and group messages run
-// unscoped, as they do in conversations. When the mode is configured but
-// cannot take effect, tool requests are refused rather than run with the
-// requester's credentials.
+// bridge request, through the same decision as conversation turns
+// (conversations.ScopedChannelMode). Such agents read through a scoped session
+// bound to the request's channel, so channel_id is required. DMs and group
+// messages run unscoped, as they do in conversations. When the mode applies
+// but cannot take effect, tool requests are refused rather than run with the
+// requester's credentials. Unlike a channel turn, a channel request needs no
+// multiplayer-channels license: bridge callers are internal plugins that
+// enforce their own licensing.
 func (a *API) bridgeScopedChannel(bot *bots.Bot, userID, channelID string, toolsRequested bool) (*model.Channel, int, error) {
 	if !llmcontext.ScopedChannelModeConfigured(bot) {
 		return nil, 0, nil
@@ -438,14 +442,11 @@ func (a *API) bridgeScopedChannel(bot *bots.Bot, userID, channelID string, tools
 	if err != nil {
 		return nil, http.StatusBadRequest, fmt.Errorf("failed to get channel: %w", err)
 	}
-	if !llmcontext.ScopedChannelModeAppliesTo(channel) {
-		return nil, 0, nil
+	applies, active, err := conversations.ScopedChannelMode(a.contextBuilder, bot, userID, channel)
+	if err != nil {
+		return nil, http.StatusForbidden, err
 	}
-	active := a.contextBuilder != nil && a.contextBuilder.ScopedChannelModeActive(bot, channel)
-	if active && userID != "" && !a.contextBuilder.RequesterCanUseScopedChannelMode(userID, channel) {
-		return nil, http.StatusForbidden, llmcontext.ErrScopedRequesterCannotReadTeamChannels
-	}
-	if !toolsRequested {
+	if !applies || !toolsRequested {
 		return nil, 0, nil
 	}
 	// The scope grants the channel regardless of membership, so the caller's

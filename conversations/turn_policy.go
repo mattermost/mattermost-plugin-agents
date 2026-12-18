@@ -77,6 +77,7 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 	}
 	isDM := mmapi.IsDMWith(req.bot.GetMMBot().UserId, req.channel)
 
+	var scoped bool
 	if isDM {
 		if err := c.bots.CheckUsageRestrictionsForUser(ctx, req.bot, req.user.Id); err != nil {
 			return nil, err
@@ -85,12 +86,11 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 		if err := c.bots.CheckUsageRestrictions(ctx, req.user.Id, req.bot, req.channel); err != nil {
 			return nil, err
 		}
-		if llmcontext.ScopedChannelModeConfigured(req.bot) && llmcontext.ScopedChannelModeAppliesTo(req.channel) &&
-			(c.contextBuilder == nil ||
-				(c.contextBuilder.ScopedChannelModeActive(req.bot, req.channel) && !c.contextBuilder.RequesterCanUseScopedChannelMode(req.user.Id, req.channel))) {
-			return nil, llmcontext.ErrScopedRequesterCannotReadTeamChannels
+		var err error
+		if _, scoped, err = ScopedChannelMode(c.contextBuilder, req.bot, req.user.Id, req.channel); err != nil {
+			return nil, err
 		}
-		if err := c.licenseChecker.Check(enterprise.CapMultiplayerChannels); err != nil {
+		if err = c.licenseChecker.Check(enterprise.CapMultiplayerChannels); err != nil {
 			return nil, err
 		}
 	}
@@ -123,7 +123,7 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 		p.interactive = initiator != nil && initiatingUser != nil && !isAutomatedInvoker(initiator, initiatingUser)
 	} else {
 		p.setChannelRunTools(initiator, initiatingUser)
-		p.scoped = p.tools.Enabled && c.contextBuilder != nil && c.contextBuilder.ScopedChannelModeActive(req.bot, req.channel)
+		p.scoped = p.tools.Enabled && scoped
 	}
 	return p, nil
 }
