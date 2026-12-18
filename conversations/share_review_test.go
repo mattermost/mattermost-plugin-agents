@@ -37,9 +37,11 @@ func TestShareReview(t *testing.T) {
 		name        string
 		dest        *model.Channel
 		noGuests    bool
+		scoped      bool
 		calls       []llm.Tool
 		sources     any
 		reported    []string
+		unverified  []string
 		wantReview  bool
 		wantSources []llm.SourceChannel
 	}{
@@ -99,11 +101,24 @@ func TestShareReview(t *testing.T) {
 			name: "a missing source entry", dest: destPublic, calls: []llm.Tool{readChannel},
 			sources: []*model.Channel{destPublic, nil}, reported: []string{"read_channel"}, wantReview: true,
 		},
+		{
+			name: "a tool with both a covered call and an unverified call fails closed", dest: destPublic,
+			calls: []llm.Tool{readChannel}, sources: []*model.Channel{destPublic},
+			reported: []string{"read_channel"}, unverified: []string{"read_channel"}, wantReview: true,
+		},
+		{
+			name: "scoped turn skips review for embedded tools even outside provenance list", dest: destPrivate, scoped: true,
+			calls: []llm.Tool{getTime, readChannel}, sources: []*model.Channel{otherPrivate},
+		},
+		{
+			name: "scoped turn still reviews external remote MCP tools", dest: destPrivate, scoped: true,
+			calls: []llm.Tool{readChannel, remoteTool}, sources: []*model.Channel{otherPrivate}, wantReview: true,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			llmCtx := &llm.Context{Channel: tc.dest, Tools: llm.NewToolStore(), DestinationHasNoGuests: tc.noGuests, Parameters: map[string]any{}}
+			llmCtx := &llm.Context{Channel: tc.dest, Tools: llm.NewToolStore(), DestinationHasNoGuests: tc.noGuests, ToolsScoped: tc.scoped, Parameters: map[string]any{}}
 			if tc.dest != nil && tc.dest.TeamId != "" {
 				llmCtx.Team = &model.Team{Id: tc.dest.TeamId}
 			}
@@ -116,6 +131,13 @@ func TestShareReview(t *testing.T) {
 					reported[name] = true
 				}
 				llmCtx.Parameters[mcp.ReportedSourceToolsParam] = reported
+			}
+			if tc.unverified != nil {
+				unverified := map[string]bool{}
+				for _, name := range tc.unverified {
+					unverified[name] = true
+				}
+				llmCtx.Parameters[mcp.UnverifiedSourceToolsParam] = unverified
 			}
 			var calls []llm.ToolCall
 			for _, tool := range tc.calls {

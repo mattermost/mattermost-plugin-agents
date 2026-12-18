@@ -873,7 +873,7 @@ func (c *UserClients) createToolResolver(client *Client, toolName string) llm.To
 
 		c.clearOAuthNeededForServer(client)
 		// Only the embedded server's source records are trusted.
-		if client.config.Name == EmbeddedClientKey {
+		if client.config.BaseURL == EmbeddedClientKey {
 			applySourceChannelsMeta(llmContext, toolName, meta)
 		}
 		return result, nil

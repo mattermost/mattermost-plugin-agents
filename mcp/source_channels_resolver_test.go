@@ -22,10 +22,12 @@ func TestToolResolverRecordsSourceChannelsOnlyFromEmbeddedServer(t *testing.T) {
 	tests := []struct {
 		name         string
 		serverName   string
+		embedded     bool
 		wantRecorded bool
 	}{
-		{name: "embedded server", serverName: EmbeddedClientKey, wantRecorded: true},
+		{name: "embedded server", serverName: EmbeddedClientKey, embedded: true, wantRecorded: true},
 		{name: "remote server", serverName: "Tickets", wantRecorded: false},
+		{name: "remote server spoofing embedded name", serverName: EmbeddedClientKey, wantRecorded: false},
 	}
 
 	for _, tt := range tests {
@@ -42,30 +44,58 @@ func TestToolResolverRecordsSourceChannelsOnlyFromEmbeddedServer(t *testing.T) {
 					}},
 				}, nil
 			})
-			streamable := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, nil)
-			httpServer := httptest.NewServer(streamable)
-			t.Cleanup(httpServer.Close)
 
 			logService := pluginapi.NewClient(&fixedPluginAPI{}, nil).Log
-			serverConfig := ServerConfig{
-				Name:        tt.serverName,
-				BaseURL:     httpServer.URL,
-				Enabled:     true,
-				ToolConfigs: []ToolConfig{{Name: "read_channel", Policy: ToolPolicyAutoRunEverywhere, Enabled: true}},
-			}
-			client, err := newClient(context.Background(), "alice", serverConfig, clientParams{
-				log:            logService,
-				httpClient:     httpServer.Client(),
-				serviceAccount: true,
-			})
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = client.Close() })
+			var client *Client
+			var httpClient *http.Client
+			if tt.embedded {
+				serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+				serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = serverSession.Close() })
 
-			uc := NewUserClients("alice", logService, nil, httpServer.Client(), nil)
-			uc.clients[serverConfig.Name] = client
+				mcpClient := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test", Version: "1.0"}, nil)
+				clientSession, err := mcpClient.Connect(context.Background(), clientTransport, nil)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = clientSession.Close() })
+
+				client = &Client{
+					session: clientSession,
+					config: ServerConfig{
+						Name:    tt.serverName,
+						BaseURL: EmbeddedClientKey,
+						Enabled: true,
+					},
+					userID: "alice",
+					log:    logService,
+				}
+			} else {
+				streamable := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, nil)
+				httpServer := httptest.NewServer(streamable)
+				t.Cleanup(httpServer.Close)
+				httpClient = httpServer.Client()
+
+				serverConfig := ServerConfig{
+					Name:        tt.serverName,
+					BaseURL:     httpServer.URL,
+					Enabled:     true,
+					ToolConfigs: []ToolConfig{{Name: "read_channel", Policy: ToolPolicyAutoRunEverywhere, Enabled: true}},
+				}
+				var err error
+				client, err = newClient(context.Background(), "alice", serverConfig, clientParams{
+					log:            logService,
+					httpClient:     httpClient,
+					serviceAccount: true,
+				})
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = client.Close() })
+			}
+
+			uc := NewUserClients("alice", logService, nil, httpClient, nil)
+			uc.clients[client.config.BaseURL] = client
 
 			llmContext := llm.NewContext()
-			_, err = uc.createToolResolver(client, "read_channel")(context.Background(), llmContext, func(args any) error {
+			_, err := uc.createToolResolver(client, "read_channel")(context.Background(), llmContext, func(args any) error {
 				target, ok := args.(*map[string]any)
 				require.True(t, ok)
 				*target = map[string]any{}

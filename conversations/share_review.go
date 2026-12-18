@@ -22,6 +22,7 @@ func shareReview(llmCtx *llm.Context, calls []llm.ToolCall) *llm.ShareReview {
 	}
 	known := true
 	reported := reportedSourceToolSet(llmCtx)
+	unverified := unverifiedSourceToolSet(llmCtx)
 	for _, tc := range calls {
 		if isMCPMetaToolCall(tc, llmCtx) {
 			continue
@@ -42,12 +43,26 @@ func shareReview(llmCtx *llm.Context, calls []llm.ToolCall) *llm.ShareReview {
 			known = false
 			continue
 		}
-		if _, ok := provenanceReportingTools[lookup.BareName]; !ok || !reported[lookup.BareName] {
+		if llmCtx.ToolsScoped {
+			// Scoped sessions enforce channel boundaries server-side for embedded
+			// Mattermost tools and opted-in built-ins.
+			continue
+		}
+		if _, ok := provenanceReportingTools[lookup.BareName]; !ok || !reported[lookup.BareName] || unverified[lookup.BareName] {
 			known = false
 		}
 	}
 
+	if llmCtx.ToolsScoped {
+		mcp.ResetSourceChannels(llmCtx)
+		if known {
+			return nil
+		}
+		return &llm.ShareReview{}
+	}
+
 	uncovered, readable := uncoveredSources(llmCtx)
+	mcp.ResetSourceChannels(llmCtx)
 	if known && readable && len(uncovered) == 0 {
 		return nil
 	}
@@ -100,4 +115,9 @@ func sourceCoveredByDestination(src, dest *model.Channel, destTeamID string, des
 func reportedSourceToolSet(llmCtx *llm.Context) map[string]bool {
 	reported, _ := llmCtx.Parameters[mcp.ReportedSourceToolsParam].(map[string]bool)
 	return reported
+}
+
+func unverifiedSourceToolSet(llmCtx *llm.Context) map[string]bool {
+	unverified, _ := llmCtx.Parameters[mcp.UnverifiedSourceToolsParam].(map[string]bool)
+	return unverified
 }

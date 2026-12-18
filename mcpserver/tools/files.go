@@ -62,7 +62,7 @@ func (p *MattermostToolProvider) toolReadFile(mcpContext *MCPToolContext, args R
 		return "", fmt.Errorf("error reading file %s: %w", args.FileID, err)
 	}
 	if mcpContext.Client != nil {
-		if info, _, infoErr := mcpContext.Client.GetFileInfo(mcpContext.Ctx, args.FileID); infoErr == nil {
+		if info, _, infoErr := mcpContext.Client.GetFileInfo(mcpContext.Ctx, args.FileID); infoErr == nil && info != nil {
 			recordFileChannels(mcpContext, []*model.FileInfo{info})
 		}
 	}
@@ -179,7 +179,7 @@ func (p *MattermostToolProvider) toolGetFileLink(mcpContext *MCPToolContext, arg
 		return "", fmt.Errorf("error fetching file link (public links may be disabled on the server): %w", err)
 	}
 	if mcpContext.Client != nil {
-		if info, _, infoErr := mcpContext.Client.GetFileInfo(mcpContext.Ctx, args.FileID); infoErr == nil {
+		if info, _, infoErr := mcpContext.Client.GetFileInfo(mcpContext.Ctx, args.FileID); infoErr == nil && info != nil {
 			recordFileChannels(mcpContext, []*model.FileInfo{info})
 		}
 	}

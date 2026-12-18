@@ -18,9 +18,42 @@ const SourceChannelsParam = "source_channels"
 // channels. A tool missing from it has unknown sources.
 const ReportedSourceToolsParam = "source_channels_reported_tools"
 
+// UnverifiedSourceToolsParam is the llm.Context.Parameters key of the bare
+// names (map[string]bool) of embedded tools that returned without valid source
+// metadata. Tracking failures separately stops an earlier covered call of the
+// same tool from hiding a later call whose sources could not be confirmed.
+const UnverifiedSourceToolsParam = "source_channels_unverified_tools"
+
+// ResetSourceChannels clears accumulated per-round source-channel provenance on
+// llmContext so subsequent rounds evaluate only their own tool calls.
+func ResetSourceChannels(llmContext *llm.Context) {
+	if llmContext == nil || llmContext.Parameters == nil {
+		return
+	}
+	delete(llmContext.Parameters, SourceChannelsParam)
+	delete(llmContext.Parameters, ReportedSourceToolsParam)
+	delete(llmContext.Parameters, UnverifiedSourceToolsParam)
+}
+
 func applySourceChannelsMeta(llmContext *llm.Context, toolName string, meta sdkmcp.Meta) {
+	if llmContext == nil {
+		return
+	}
+	bareName := llm.BareMCPToolName(toolName)
 	channels, ok := sourceChannelsFromMeta(meta)
-	if !ok || llmContext == nil {
+	if !ok {
+		if bareName == "" {
+			return
+		}
+		if llmContext.Parameters == nil {
+			llmContext.Parameters = make(map[string]any)
+		}
+		unverified, _ := llmContext.Parameters[UnverifiedSourceToolsParam].(map[string]bool)
+		if unverified == nil {
+			unverified = map[string]bool{}
+		}
+		unverified[bareName] = true
+		llmContext.Parameters[UnverifiedSourceToolsParam] = unverified
 		return
 	}
 	if llmContext.Parameters == nil {
@@ -28,7 +61,6 @@ func applySourceChannelsMeta(llmContext *llm.Context, toolName string, meta sdkm
 	}
 	existing, _ := llmContext.Parameters[SourceChannelsParam].([]*model.Channel)
 	llmContext.Parameters[SourceChannelsParam] = mergeSourceChannels(existing, channels)
-	bareName := llm.BareMCPToolName(toolName)
 	if bareName == "" {
 		return
 	}

@@ -70,6 +70,7 @@ In a channel, the initiator chooses **Share** or **Keep private** for tool resul
 - Every call the initiator approved gets this step.
 - A call that ran without asking gets it when Mattermost can't confirm that every channel member can read the tool's sources. The agent stops after that round of tool calls and waits. The initiator sees which channels the results came from, and **Keep private** is the default. After the decision, the agent continues and can call more tools.
 - Sources are confirmed only for these Mattermost tools, which record the channels they read: `read_channel`, `read_post`, `search_posts`, `get_channel_info`, `get_channel_members`, `get_user_channels`, `read_file`, `get_file_info`, `get_post_files`, `get_file_link`, and `search_files`. A source is covered when it's the channel the agent replies in, or a public channel on the same team while the replying channel has no guest members. Results of every other tool, including every remote MCP tool, always wait for the decision in a channel. The tools without a policy, listed in [Approval policies](#approval-policies), never do.
+- In [scoped channel mode](mcp_integrations.md#scoped-channel-mode), Mattermost tools and built-ins bounded by the scoped session skip this step; external MCP tools still wait for it.
 - The decision is recorded once, and there's no unshare.
 - Direct messages skip it, because only the initiator is there.
 

@@ -731,7 +731,7 @@ func TestGetConversationShareReviewReachesOnlyRequester(t *testing.T) {
 				{ID: "turn-3", ConversationID: "conv-review", Role: "tool_result", Content: resultBlocks, Sequence: 3, RunPostID: &runPostID},
 			}
 			e.mockAPI.On("GetPost", runPostID).Return(&model.Post{Id: runPostID, UserId: testBotUserID, ChannelId: channelID}, nil).Maybe()
-			e.mockAPI.On("HasPermissionToChannel", tt.userID, channelID, model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", tt.userID, channelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("LogError", mock.Anything).Maybe()
 
 			body := string(getConversationBody(t, e, "conv-review", tt.userID))

@@ -246,18 +246,25 @@ func TestApplySourceChannelsMeta(t *testing.T) {
 		})
 	})
 
-	t.Run("unparseable meta leaves parameters untouched", func(t *testing.T) {
+	t.Run("unparseable meta records unverified tool and leaves source channels untouched", func(t *testing.T) {
 		ctx := &llm.Context{Parameters: map[string]any{"keep": true}}
 		applySourceChannelsMeta(ctx, "read_channel", sdkmcp.Meta{SourceChannelsParam: "bad"})
 		assert.Equal(t, true, ctx.Parameters["keep"])
 		_, present := ctx.Parameters[SourceChannelsParam]
 		assert.False(t, present)
+		unverified, ok := ctx.Parameters[UnverifiedSourceToolsParam].(map[string]bool)
+		require.True(t, ok)
+		assert.True(t, unverified["read_channel"])
 	})
 
-	t.Run("missing key leaves parameters untouched", func(t *testing.T) {
+	t.Run("missing key records unverified tool and leaves source channels untouched", func(t *testing.T) {
 		ctx := &llm.Context{}
 		applySourceChannelsMeta(ctx, "read_channel", sdkmcp.Meta{"other": 1})
-		assert.Nil(t, ctx.Parameters)
+		_, present := ctx.Parameters[SourceChannelsParam]
+		assert.False(t, present)
+		unverified, ok := ctx.Parameters[UnverifiedSourceToolsParam].(map[string]bool)
+		require.True(t, ok)
+		assert.True(t, unverified["read_channel"])
 	})
 
 	t.Run("creates parameters and stores parsed channels", func(t *testing.T) {
@@ -287,7 +294,7 @@ func TestApplySourceChannelsMeta(t *testing.T) {
 		assert.False(t, reported["mattermost__read_channel"])
 	})
 
-	t.Run("merges later tool results and skips a subsequent parse failure", func(t *testing.T) {
+	t.Run("merges later tool results and flags a subsequent parse failure as unverified", func(t *testing.T) {
 		ctx := &llm.Context{}
 		applySourceChannelsMeta(ctx, "read_channel", sdkmcp.Meta{SourceChannelsParam: []any{
 			map[string]any{"id": "ch-1", "type": string(model.ChannelTypeOpen), "team_id": "team-a"},
@@ -302,6 +309,33 @@ func TestApplySourceChannelsMeta(t *testing.T) {
 		require.Len(t, got, 2)
 		assert.Equal(t, "ch-1", got[0].Id)
 		assert.Equal(t, "ch-2", got[1].Id)
+		unverified, ok := ctx.Parameters[UnverifiedSourceToolsParam].(map[string]bool)
+		require.True(t, ok)
+		assert.True(t, unverified["read_channel"])
+	})
+
+	t.Run("a later valid call does not clear an earlier unverified flag", func(t *testing.T) {
+		ctx := &llm.Context{}
+		applySourceChannelsMeta(ctx, "read_file", nil)
+		applySourceChannelsMeta(ctx, "read_file", sdkmcp.Meta{SourceChannelsParam: []any{
+			map[string]any{"id": "ch-1", "type": string(model.ChannelTypeOpen), "team_id": "team-a"},
+		}})
+		unverified, ok := ctx.Parameters[UnverifiedSourceToolsParam].(map[string]bool)
+		require.True(t, ok)
+		assert.True(t, unverified["read_file"])
+	})
+
+	t.Run("reset clears all source-channel parameters", func(t *testing.T) {
+		ctx := &llm.Context{Parameters: map[string]any{"keep": "yes"}}
+		applySourceChannelsMeta(ctx, "read_file", sdkmcp.Meta{SourceChannelsParam: []any{
+			map[string]any{"id": "ch-1", "type": string(model.ChannelTypeOpen), "team_id": "team-a"},
+		}})
+		applySourceChannelsMeta(ctx, "read_file", nil)
+		ResetSourceChannels(ctx)
+		assert.Equal(t, "yes", ctx.Parameters["keep"])
+		assert.NotContains(t, ctx.Parameters, SourceChannelsParam)
+		assert.NotContains(t, ctx.Parameters, ReportedSourceToolsParam)
+		assert.NotContains(t, ctx.Parameters, UnverifiedSourceToolsParam)
 	})
 
 	t.Run("empty list still records an empty source list", func(t *testing.T) {

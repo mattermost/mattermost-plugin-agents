@@ -99,6 +99,9 @@ func recordFileChannels(mcpContext *MCPToolContext, infos []*model.FileInfo) {
 	var channels []*model.Channel
 	for _, info := range infos {
 		if info == nil || info.ChannelId == "" {
+			// Record an empty-ID placeholder so files without a known channel
+			// fail closed rather than looking like a channel-free result.
+			channels = append(channels, &model.Channel{})
 			continue
 		}
 		if mcpContext.Client == nil {

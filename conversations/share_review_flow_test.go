@@ -396,3 +396,79 @@ func TestToolDecisionAutoRunFollowsSources(t *testing.T) {
 		})
 	}
 }
+
+// TestRepeatedToolWithoutSourceMetadataFailsClosed pins that a covered call of
+// a reporting tool cannot mask another call of the same tool whose source
+// metadata is missing (e.g. read_file when GetFileInfo errors), whether the
+// unverified call happens in the same round or in a later round.
+func TestRepeatedToolWithoutSourceMetadataFailsClosed(t *testing.T) {
+	readFile1 := llm.ToolCall{
+		ID:           "tc-file-1",
+		Name:         llm.NamespaceMCPToolName("mattermost", "read_file"),
+		Arguments:    json.RawMessage(`{"file_id":"publicfile"}`),
+		ServerOrigin: mcp.EmbeddedClientKey,
+	}
+	readFile2 := llm.ToolCall{
+		ID:           "tc-file-2",
+		Name:         llm.NamespaceMCPToolName("mattermost", "read_file"),
+		Arguments:    json.RawMessage(`{"file_id":"privatefile"}`),
+		ServerOrigin: mcp.EmbeddedClientKey,
+	}
+
+	tests := []struct {
+		name      string
+		responses []*llm.TextStreamResult
+	}{
+		{
+			name: "across rounds",
+			responses: []*llm.TextStreamResult{
+				dmMakeToolCallStream([]llm.ToolCall{readFile1}),
+				dmMakeToolCallStream([]llm.ToolCall{readFile2}),
+				dmMakeTextStream("leaked private file"),
+			},
+		},
+		{
+			name: "in the same round",
+			responses: []*llm.TextStreamResult{
+				dmMakeToolCallStream([]llm.ToolCall{readFile1, readFile2}),
+				dmMakeTextStream("leaked private file"),
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupInvariantEnv(t, policyBotConfig(), tc.responses...)
+			callCount := 0
+			tool := embeddedTestTool("read_file", "")
+			tool.Resolver = func(_ context.Context, llmCtx *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
+				callCount++
+				if llmCtx.Parameters == nil {
+					llmCtx.Parameters = map[string]any{}
+				}
+				if callCount == 1 {
+					llmCtx.Parameters[mcp.SourceChannelsParam] = []*model.Channel{env.channel}
+					llmCtx.Parameters[mcp.ReportedSourceToolsParam] = map[string]bool{"read_file": true}
+					return "PUBLIC-FILE-CONTENT", nil
+				}
+				// Second call simulates GetFileInfo failing: embedded resolver records
+				// unverified provenance while still returning file content.
+				llmCtx.Parameters[mcp.UnverifiedSourceToolsParam] = map[string]bool{"read_file": true}
+				return reviewedToolResult, nil
+			}
+			env.mcpMgr.tools = append(env.mcpMgr.tools, tool)
+			env.checker.setPolicy(mcp.EmbeddedClientKey, "read_file", mcp.ToolPolicyAutoRunEverywhere)
+
+			require.NoError(t, postMessage(env, env.rootPost(autoReplyUserID, "@"+autoReplyBotUsername+" read both files"))())
+			env.waitForStream(t)
+
+			assert.Equal(t, 2, callCount, "both tool calls execute")
+			assert.Zero(t, requestsMentioning(env, reviewedToolResult), "unverified result must not reach the LLM before review")
+			results := storedToolResults(env, reviewedToolResult)
+			require.Len(t, results, 1)
+			assert.False(t, *results[0].Shared)
+			assert.Nil(t, results[0].DecidedAt)
+			assert.True(t, results[0].AudienceReview)
+		})
+	}
+}

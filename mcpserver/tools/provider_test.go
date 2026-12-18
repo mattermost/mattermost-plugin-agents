@@ -491,3 +491,44 @@ func TestSourceChannelsMeta(t *testing.T) {
 	require.True(t, ok)
 	assert.Empty(t, raw)
 }
+
+func TestRecordFileChannelsFailsClosedOnMissingChannelID(t *testing.T) {
+	cases := []struct {
+		name    string
+		infos   []*model.FileInfo
+		wantIDs []string
+	}{
+		{
+			name:    "empty file list records no channels",
+			infos:   nil,
+			wantIDs: nil,
+		},
+		{
+			name:    "file with empty channel id records empty-id sentinel",
+			infos:   []*model.FileInfo{{Id: "file-1", ChannelId: ""}},
+			wantIDs: []string{""},
+		},
+		{
+			name:    "nil file info records empty-id sentinel",
+			infos:   []*model.FileInfo{nil},
+			wantIDs: []string{""},
+		},
+		{
+			name:    "known channel followed by missing channel keeps both so provenance fails closed",
+			infos:   []*model.FileInfo{{Id: "file-1", ChannelId: "ch-1"}, {Id: "file-2", ChannelId: ""}},
+			wantIDs: []string{"ch-1", ""},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &MCPToolContext{}
+			recordFileChannels(ctx, tc.infos)
+			assert.True(t, ctx.sourceChannelsSet)
+			require.Len(t, ctx.sourceChannels, len(tc.wantIDs))
+			for i, wantID := range tc.wantIDs {
+				assert.Equal(t, wantID, ctx.sourceChannels[i].Id)
+			}
+		})
+	}
+}
