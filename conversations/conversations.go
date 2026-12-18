@@ -20,7 +20,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
-	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -157,7 +156,7 @@ func (c *Conversations) createOrGetDMConversation(
 
 	systemPrompt := ""
 	if c.prompts != nil {
-		sp, err := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmCtx)
+		sp, err := llmcontext.ConversationSystemPrompt(c.prompts, llmCtx, time.Now())
 		if err != nil {
 			return nil, fmt.Errorf("failed to format system prompt: %w", err)
 		}

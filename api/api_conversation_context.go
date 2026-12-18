@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -93,7 +94,7 @@ func (a *API) buildContextForConversation(ctx context.Context, userID string, co
 	// get, so token estimates include user-interaction tools. DirectMessage
 	// adds DM-only servers only when channel is the viewer's DM with the
 	// agent, as a DM turn there would.
-	return a.contextBuilder.BuildLLMContextUserRequest(
+	llmCtx := a.contextBuilder.BuildLLMContextUserRequest(
 		bot,
 		user,
 		channel,
@@ -102,6 +103,10 @@ func (a *API) buildContextForConversation(ctx context.Context, userID string, co
 		a.contextBuilder.WithLLMContextDirectMessage(),
 		a.contextBuilder.WithLLMContextTools(ctx, bot),
 	)
+	// Count the system prompt a turn sends now, not the copy stored when the
+	// conversation was created.
+	llmcontext.SetConversationSystemPrompt(a.prompts, llmCtx)
+	return llmCtx
 }
 
 // attachmentConfigForBot reads the bot's EnableVision and MaxFileSize, with

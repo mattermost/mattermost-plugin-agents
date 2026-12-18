@@ -967,7 +967,8 @@ func (s *ToolStore) RetainOnlyMCPTools(allowlist []EnabledMCPTool) {
 	}
 }
 
-// GetToolsInfo returns basic information (name and description) about all tools in the store.
+// GetToolsInfo returns basic information (name and description) about all tools in the store,
+// sorted by name like GetTools, so a prompt that lists them is the same from turn to turn.
 // This is useful for informing LLMs about tools that are available in other contexts
 // (e.g., DM-only tools when in a channel).
 func (s *ToolStore) GetToolsInfo() []ToolInfo {
@@ -975,7 +976,7 @@ func (s *ToolStore) GetToolsInfo() []ToolInfo {
 		return nil
 	}
 	result := make([]ToolInfo, 0, len(s.tools))
-	for _, tool := range s.tools {
+	for _, tool := range s.GetTools() {
 		result = append(result, ToolInfo{
 			Name:         tool.Name,
 			Description:  tool.Description,

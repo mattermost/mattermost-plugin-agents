@@ -177,10 +177,8 @@ func (b *Builder) WithLLMContextRequestingUser(user *model.User) llm.ContextOpti
 			sanitizedUser.Nickname = sanitizeUserProfileField(user.Nickname)
 			c.RequestingUser = &sanitizedUser
 
-			tz := user.GetPreferredTimezone()
-			loc, err := time.LoadLocation(tz)
-			if err == nil && loc != nil {
-				c.Time = time.Now().In(loc).Format(time.RFC1123)
+			if at, ok := promptTime(user, time.Now()); ok {
+				c.Time = at
 			}
 		}
 	}

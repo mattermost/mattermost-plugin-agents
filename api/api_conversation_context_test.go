@@ -607,6 +607,52 @@ func TestHandleGetConversationContextCountsDMOnlyToolsOnlyInDM(t *testing.T) {
 	}
 }
 
+// TestHandleGetConversationContextCountsTheCurrentSystemPrompt pins that the
+// composition endpoint counts the system prompt a turn sends now, rendered
+// from the current context, not the copy stored when the conversation was
+// created.
+func TestHandleGetConversationContextCountsTheCurrentSystemPrompt(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+	const storedPrompt = "prompt stored when the conversation was created"
+
+	e := SetupTestEnvironment(t)
+	defer e.Cleanup(t)
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
+	e.setupBridgeMCPProvider(nil)
+
+	fake := &FakeLLM{TokenCount: 100, TokenLimit: 200000}
+	mmBot := &model.Bot{UserId: testBotUserID, Username: "ai", DisplayName: "Renamed Agent"}
+	e.setBots(bots.NewBot(llm.BotConfig{Name: "ai", DisplayName: "Renamed Agent"}, llm.ServiceConfig{}, mmBot, fake))
+
+	channelID := testChannelID
+	e.conversationStore.conversations["conv-prompt"] = &store.Conversation{
+		ID: "conv-prompt", UserID: testUserID, BotID: testBotUserID, ChannelID: &channelID,
+		Operation: llm.OperationConversation, SystemPrompt: storedPrompt,
+	}
+	e.conversationStore.turns["conv-prompt"] = []store.Turn{{
+		ID: "turn-1", ConversationID: "conv-prompt", Role: "user", Sequence: 1,
+		Content: mustMarshalBlocks(t, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: "hello"}}),
+	}}
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true)
+	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID}, nil).Maybe()
+	e.mockAPI.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypeOpen}, nil).Maybe()
+	e.mockAPI.On("GetTeam", mock.AnythingOfType("string")).Return(&model.Team{}, nil).Maybe()
+
+	request := httptest.NewRequest(http.MethodGet, "/conversations/conv-prompt/context", nil)
+	request.Header.Add("Mattermost-User-ID", testUserID)
+	recorder := httptest.NewRecorder()
+	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
+
+	counted := fake.LastRequest()
+	require.NotEmpty(t, counted.Posts)
+	systemPost := counted.Posts[0]
+	require.Equal(t, llm.PostRoleSystem, systemPost.Role)
+	assert.NotEqual(t, storedPrompt, systemPost.Message)
+	assert.Contains(t, systemPost.Message, "Renamed Agent")
+}
+
 func TestHandleGetConversationContextReconcilesAnchoredPosts(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard

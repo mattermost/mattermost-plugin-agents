@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 
@@ -22,7 +23,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
-	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -315,7 +315,7 @@ func (c *Conversations) handleMentionViaConversation(
 	}()
 	progress.Advance(responseProgressLoadingConversation)
 
-	systemPrompt, fmtErr := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmContext)
+	systemPrompt, fmtErr := llmcontext.ConversationSystemPrompt(c.prompts, llmContext, time.Now())
 	if fmtErr != nil {
 		return fmt.Errorf("failed to format system prompt: %w", fmtErr)
 	}

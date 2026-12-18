@@ -97,6 +97,15 @@ type Context struct {
 	// tools can run, so tools gated on that flag may rely on it.
 	ResponsePostID string
 
+	// ConversationSystemPrompt, when set, renders the system prompt of an
+	// ordinary conversation from this turn's context, dated startedAt, the
+	// time the conversation started. Request assembly sends it in place of
+	// the copy stored when the conversation was created, so later turns
+	// describe the tools, skills and scope the turn has now. The fixed date
+	// keeps the prompt the same from turn to turn, which provider prompt
+	// caching relies on.
+	ConversationSystemPrompt func(startedAt time.Time) (string, error)
+
 	// ToolCatalog holds request-scoped inputs used while building the tool store.
 	ToolCatalog ToolCatalogContext
 	// ToolRuntime holds non-prompt tool execution state for this turn.
@@ -364,11 +373,9 @@ func (c *Context) CallableToolsInfo() []ToolInfo {
 	if c == nil || c.Tools == nil {
 		return nil
 	}
-	infos := slices.DeleteFunc(c.Tools.GetToolsInfo(), func(info ToolInfo) bool {
+	return slices.DeleteFunc(c.Tools.GetToolsInfo(), func(info ToolInfo) bool {
 		return c.isToolDisabled(info.Name)
 	})
-	slices.SortFunc(infos, func(a, b ToolInfo) int { return strings.Compare(a.Name, b.Name) })
-	return infos
 }
 
 // DisableTools records tools as unavailable in the current context.

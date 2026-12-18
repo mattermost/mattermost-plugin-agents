@@ -376,6 +376,7 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 	case p.tools.UnattendedOnly:
 		llmContext.Tools.KeepToolsIf(p.tools.KeepUnattended)
 	}
+	llmcontext.SetConversationSystemPrompt(p.c.prompts, llmContext)
 	return llmContext, nil
 }
 

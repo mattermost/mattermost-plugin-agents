@@ -705,6 +705,20 @@ func (s *Service) appendUserTurnBlocks(conversationID string, blocks []ContentBl
 	return turnID, nil
 }
 
+// conversationSystemPrompt returns the system prompt a request for conv
+// sends: for an ordinary conversation, the prompt rendered from the turn's
+// context when it can render one, otherwise the copy stored at creation.
+func conversationSystemPrompt(conv *store.Conversation, context *llm.Context) (string, error) {
+	if conv.Operation != llm.OperationConversation || context == nil || context.ConversationSystemPrompt == nil {
+		return conv.SystemPrompt, nil
+	}
+	prompt, err := context.ConversationSystemPrompt(time.UnixMilli(conv.CreatedAt))
+	if err != nil {
+		return "", fmt.Errorf("failed to render the conversation's system prompt: %w", err)
+	}
+	return prompt, nil
+}
+
 // BuildOptions controls optional behavior of BuildCompletionRequest.
 type BuildOptions struct {
 	ExcludeAfterPostID string
@@ -839,12 +853,16 @@ func AssembleRequest(
 
 	approvalSnap := newApprovalSnapshot(turnsForActivity)
 
+	systemPrompt, err := conversationSystemPrompt(conv, context)
+	if err != nil {
+		return nil, err
+	}
 	posts := make([]llm.Post, 0, len(turns)+2)
 
 	// System prompt is always first.
 	posts = append(posts, llm.Post{
 		Role:    llm.PostRoleSystem,
-		Message: conv.SystemPrompt,
+		Message: systemPrompt,
 	})
 
 	conversionOpts := PostConversionOptions{
@@ -1445,12 +1463,16 @@ func (s *Service) BuildChannelMentionRequest(
 		}
 	}
 
+	systemPrompt, err := conversationSystemPrompt(conv, context)
+	if err != nil {
+		return nil, err
+	}
 	posts := make([]llm.Post, 0, len(turns)+len(threadData.Posts)+1)
 
 	// System prompt is always first.
 	posts = append(posts, llm.Post{
 		Role:    llm.PostRoleSystem,
-		Message: conv.SystemPrompt,
+		Message: systemPrompt,
 	})
 
 	// Emit any non-post turns that precede all post-linked turns
