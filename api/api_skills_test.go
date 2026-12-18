@@ -359,40 +359,55 @@ func TestSkillPinValidation(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	t.Run("missing skill_id returns 400", func(t *testing.T) {
-		e := SetupTestEnvironment(t)
-		defer e.Cleanup(t)
-		e.mockAPI.On("LogError", mock.Anything).Maybe()
+	e, skillsStore := setupSkillsTestEnvironment(t)
+	defer e.Cleanup(t)
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-		req := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(`{"pinned":true}`))
-		req.Header.Set("Mattermost-User-Id", testUserID)
-		recorder := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
-		require.Equal(t, http.StatusBadRequest, recorder.Code)
-	})
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		body       func(skillID string) string
+		wantStatus int
+	}{
+		{
+			name:       "missing skill_id returns 400",
+			method:     http.MethodPut,
+			path:       "/skills/pins",
+			body:       func(string) string { return `{"pinned":true}` },
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "the removed /custom-prompts route is not served",
+			method:     http.MethodPost,
+			path:       "/custom-prompts",
+			body:       func(string) string { return `{"name":"Legacy","description":"d","template":"hi"}` },
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "the removed prompt_id pin field is rejected",
+			method:     http.MethodPut,
+			path:       "/skills/pins",
+			body:       func(skillID string) string { return fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, skillID) },
+			wantStatus: http.StatusBadRequest,
+		},
+	}
 
-	t.Run("the removed /custom-prompts routes and prompt_id field are not served", func(t *testing.T) {
-		e, skillsStore := setupSkillsTestEnvironment(t)
-		defer e.Cleanup(t)
-		e.mockAPI.On("LogError", mock.Anything).Maybe()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			created := createTestSkill(t, skillsStore, testUserID, false)
 
-		createReq := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(`{"name":"Legacy","description":"d","template":"hi"}`))
-		createReq.Header.Set("Mattermost-User-Id", testUserID)
-		createRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, createRec, createReq)
-		require.Equal(t, http.StatusNotFound, createRec.Code)
+			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body(created.ID)))
+			req.Header.Set("Mattermost-User-Id", testUserID)
+			recorder := httptest.NewRecorder()
+			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+			require.Equal(t, tt.wantStatus, recorder.Code)
 
-		created := createTestSkill(t, skillsStore, testUserID, false)
-		pinReq := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, created.ID)))
-		pinReq.Header.Set("Mattermost-User-Id", testUserID)
-		pinRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, pinRec, pinReq)
-		require.Equal(t, http.StatusBadRequest, pinRec.Code)
-
-		pins, err := skillsStore.GetPinnedIDs(testUserID, true)
-		require.NoError(t, err)
-		assert.NotContains(t, pins, created.ID)
-	})
+			pins, err := skillsStore.GetPinnedIDs(testUserID, true)
+			require.NoError(t, err)
+			assert.NotContains(t, pins, created.ID)
+		})
+	}
 }
 
 func TestAuditSkills(t *testing.T) {
