@@ -397,10 +397,10 @@ func (p *turnPolicy) scopedTurn() llm.ScopedTurn {
 		if p.conv.RootPostID != nil {
 			turn.ThreadRootID = *p.conv.RootPostID
 		}
-	} else {
-		turn.ConversationID = p.c.existingThreadConversationID(p.bot, p.user, turn.ThreadRootID)
 	}
-	turn.ConversationPending = turn.ConversationID == ""
+	// A new turn finds or creates its conversation after its context is
+	// built; the session's grant record waits for it.
+	turn.ConversationPending = p.conv == nil
 	return turn
 }
 

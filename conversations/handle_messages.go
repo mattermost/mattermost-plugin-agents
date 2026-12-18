@@ -330,23 +330,6 @@ func (c *Conversations) respondToMention(ctx context.Context, policy *turnPolicy
 	})
 }
 
-// existingThreadConversationID returns the ID of the conversation the thread
-// rooted at rootID already has with bot, or "" when there is none yet.
-func (c *Conversations) existingThreadConversationID(bot *bots.Bot, user *model.User, rootID string) string {
-	if c.convService == nil || rootID == "" {
-		return ""
-	}
-	conv, err := c.convService.GetConversationByThread(rootID, bot.GetMMBot().UserId, user.Id)
-	if err != nil {
-		c.mmClient.LogWarn("Failed to look up the thread's conversation for a scoped turn", "root_id", rootID, "error", err.Error())
-		return ""
-	}
-	if conv == nil {
-		return ""
-	}
-	return conv.ID
-}
-
 func (c *Conversations) handleDMs(ctx context.Context, bot *bots.Bot, channel *model.Channel, postingUser *model.User, post *model.Post) (err error) {
 	policy, policyErr := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: postingUser, channel: channel, trigger: post})
 	if errors.Is(policyErr, bots.ErrUsageRestriction) {
