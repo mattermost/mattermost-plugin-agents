@@ -307,14 +307,14 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 
 	// The approval runs in the same context as the run it resumes, so a
 	// click cannot reach tools the run itself could not have been offered.
+	// The follow-up streams on it too, so a decision mints one scoped
+	// session, released when the run ends.
 	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences for tool approval")
 	if err != nil {
 		return err
 	}
+	d.run.Defer(llmContext.ReleaseScopedSession)
 	llmContext.ResponsePostID = post.Id
-	// Approved tools run below, before this returns; the follow-up builds its
-	// own context and session.
-	defer llmContext.ReleaseScopedSession()
 	// The clicked post may already carry attachments from an earlier round.
 	llmContext.SetResponseAttachmentBudget(maxResponseAttachments - len(post.FileIds))
 
@@ -602,7 +602,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		return nil
 	}
 
-	err = c.streamToolFollowUp(d.run, policy, post, d.conv, followUpOptions{UserRejected: userRejected, ApprovalContext: llmContext})
+	err = c.streamToolFollowUp(d.run, policy, post, d.conv, followUpOptions{UserRejected: userRejected, Context: llmContext})
 	followUpStarted = err == nil
 	return err
 }
@@ -852,8 +852,8 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 		return nil
 	}
 
-	// Channel second-stage follow-up rebuilds a fresh llmContext without in-request
-	// WebSearch data; citation decoration is DM-only via HandleToolCall's llmContext.
+	// The share follow-up builds its own context; it cites the web search
+	// results the requester shared, from the saved turns.
 	err = c.streamToolFollowUp(d.run, policy, post, d.conv, followUpOptions{UserRejected: clickedPostUserRejected})
 	followUpStarted = err == nil
 	return err
@@ -865,9 +865,11 @@ type followUpOptions struct {
 	Unattended bool
 	// UserRejected appends rejection guidance so the model does not retry.
 	UserRejected bool
-	// ApprovalContext is the in-request context whose created files and web
-	// search data decorate the stream; nil on the channel second-stage path.
-	ApprovalContext *llm.Context
+	// Context, when set, is the tool decision's context: the follow-up runs
+	// on it, with its tools, scoped session, created files and web search
+	// results, instead of building its own. The caller has registered its
+	// release with the run.
+	Context *llm.Context
 }
 
 // streamToolFollowUp rebuilds the completion request from the conversation and
@@ -894,14 +896,18 @@ func (c *Conversations) streamToolFollowUp(
 		unattended.interactive = false
 		policy = &unattended
 	}
-	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences for tool follow-up")
-	if err != nil {
-		return err
+	llmContext := opts.Context
+	if llmContext == nil {
+		var err error
+		llmContext, err = policy.buildContext(ctx, "Failed to load user tool preferences for tool follow-up")
+		if err != nil {
+			return err
+		}
+		llmContext.ResponsePostID = post.Id
+		run.Defer(llmContext.ReleaseScopedSession)
+		// The continuation post may already carry attachments from an earlier round.
+		llmContext.SetResponseAttachmentBudget(maxResponseAttachments - len(post.FileIds))
 	}
-	llmContext.ResponsePostID = post.Id
-	run.Defer(llmContext.ReleaseScopedSession)
-	// The continuation post may already carry attachments from an earlier round.
-	llmContext.SetResponseAttachmentBudget(maxResponseAttachments - len(post.FileIds))
 
 	// Channel thread posts aren't stored as turns, so rebuild with thread context.
 	completionReq, err := c.buildToolFollowUpRequest(conv, llmContext, policy.isDM, conversation.BuildOptions{
@@ -924,15 +930,14 @@ func (c *Conversations) streamToolFollowUp(
 	// Stream onto the same post; finalize demotes the prior anchor so
 	// resolved tool cards remain visible alongside the new round.
 	return c.streamTurn(ctx, run, turnStream{
-		policy:          policy,
-		llmContext:      llmContext,
-		convID:          conv.ID,
-		request:         completionReq,
-		post:            post,
-		continuation:    true,
-		approvalContext: opts.ApprovalContext,
-		extraFileIDs:    c.collectCreatedFileIDsFromTurns(conv.ID, post.Id),
-		writeFailMsg:    "Failed to write tool turns on follow-up",
+		policy:       policy,
+		llmContext:   llmContext,
+		convID:       conv.ID,
+		request:      completionReq,
+		post:         post,
+		continuation: true,
+		extraFileIDs: c.collectCreatedFileIDsFromTurns(conv.ID, post.Id),
+		writeFailMsg: "Failed to write tool turns on follow-up",
 	})
 }
 

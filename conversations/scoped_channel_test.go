@@ -582,8 +582,8 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 		<-env.streaming.finished
 
 		assert.Equal(t, 3, env.runs(), "the resumed call runs on the re-derived scoped catalog")
-		// One session executes the decision, one streams the follow-up.
-		requireAllRevoked(t, 4)
+		// The decision and its follow-up share one session.
+		requireAllRevoked(t, 3)
 		assert.Len(t, env.auditRecords(audit.EventAgentScopedToolCall), 3)
 		assert.Equal(t, 0, env.catalog.unscoped)
 	})

@@ -174,7 +174,13 @@ func TestStreamToolFollowUpDecoratesWebSearchAnnotations(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = c.streamToolFollowUp(acquireTestRun(t, c, post.Id), policy, post, conv, followUpOptions{ApprovalContext: testWebSearchApprovalContext()})
+	// The decision's web search ran on the context the follow-up reuses.
+	run := acquireTestRun(t, c, post.Id)
+	decision, err := policy.buildContext(context.Background(), "")
+	require.NoError(t, err)
+	run.Defer(decision.ReleaseScopedSession)
+	decision.Parameters = testWebSearchApprovalContext().Parameters
+	err = c.streamToolFollowUp(run, policy, post, conv, followUpOptions{Context: decision})
 	require.NoError(t, err)
 	streamingService.waitForStreaming()
 

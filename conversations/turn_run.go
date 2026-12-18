@@ -145,9 +145,6 @@ type turnStream struct {
 	// continuation streams a follow-up round onto a post that already has
 	// an answer (see streamingService.StreamContinuationToPost).
 	continuation bool
-	// approvalContext is the tool decision's context, whose web search
-	// results and created files count as the run's too.
-	approvalContext *llm.Context
 	// extraFileIDs are files created earlier in the run, recovered from its
 	// saved turns, to attach to the post.
 	extraFileIDs []string
@@ -169,7 +166,7 @@ func (c *Conversations) streamTurn(ctx context.Context, run *postrun.Run, t turn
 	stream := c.decorateRunStream(ctx, result.Stream, runDecoration{
 		bot:          t.policy.bot,
 		post:         t.post,
-		contexts:     []*llm.Context{t.llmContext, t.approvalContext},
+		contexts:     []*llm.Context{t.llmContext},
 		sandbox:      t.llmContext,
 		extraFileIDs: t.extraFileIDs,
 		convID:       t.convID,
