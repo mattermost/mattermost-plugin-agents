@@ -92,7 +92,7 @@ func (m *Manager) RestoreVersion(ctx context.Context, userID, agentID string, ve
 	}
 
 	input := UpdateInput{Fields: FieldsFromConfig(&detail.Config)}
-	return m.UpdateLoaded(ctx, userID, cfg, input, store.AgentVersionMeta{
+	return m.updateLoaded(ctx, userID, cfg, pluginCfg, input, store.AgentVersionMeta{
 		ActorID:             userID,
 		Source:              store.AgentVersionSourceRestore,
 		RestoredFromVersion: version,

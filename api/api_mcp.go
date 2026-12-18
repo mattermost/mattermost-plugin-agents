@@ -128,17 +128,9 @@ func (a *API) resolveMCPToolsCatalog(c *gin.Context, userID string) (mcp.Catalog
 		return mcp.ServiceAccountCatalogRequest(userID, userID), true
 	}
 
-	cfg, err := a.agentStore.GetAgent(agentID)
+	cfg, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to view this agent's catalog", nil)
 	if err != nil {
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to get agent: %w", err))
-		return mcp.CatalogRequest{}, false
-	}
-	if cfg == nil {
-		c.AbortWithStatus(http.StatusNotFound)
-		return mcp.CatalogRequest{}, false
-	}
-	if !a.acl().CanManage(cfg, userID) {
-		c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view this agent's catalog"))
+		abortAgentDomainError(c, err)
 		return mcp.CatalogRequest{}, false
 	}
 	if !cfg.UseServiceAccountAuth && !a.acl().CanManageServiceAccounts(userID) {

@@ -96,22 +96,13 @@ func (a ACL) CanCreate(userID string) bool {
 	if a.PluginAPI == nil || userID == "" {
 		return false
 	}
-	return a.PluginAPI.User.HasPermissionTo(userID, model.PermissionManageOwnAgent) ||
-		a.PluginAPI.User.HasPermissionTo(userID, model.PermissionManageSystem)
+	return a.PluginAPI.User.HasPermissionTo(userID, model.PermissionManageOwnAgent) || a.IsSystemAdmin(userID)
 }
 
-// CanConfigureServices reports whether userID may list services or fetch models.
+// CanConfigureServices reports whether userID may list services or fetch
+// models: anyone who may create an agent or manage others' agents.
 func (a ACL) CanConfigureServices(userID string) bool {
-	if a.PluginAPI == nil || userID == "" {
-		return false
-	}
-	if a.PluginAPI.User.HasPermissionTo(userID, model.PermissionManageOwnAgent) {
-		return true
-	}
-	if a.CanManageOthers(userID) {
-		return true
-	}
-	return a.PluginAPI.User.HasPermissionTo(userID, model.PermissionManageSystem)
+	return a.CanCreate(userID) || a.CanManageOthers(userID)
 }
 
 // CanBypassServicePolicies reports whether userID bypasses service ABAC policies.

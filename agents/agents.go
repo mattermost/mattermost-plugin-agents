@@ -298,17 +298,6 @@ func (m *Manager) logError(msg string, kv ...any) {
 	}
 }
 
-func (m *Manager) pluginConfigOrEmpty() *config.Config {
-	if m.ConfigStore == nil {
-		return &config.Config{}
-	}
-	cfg, err := m.ConfigStore.GetConfig()
-	if err != nil || cfg == nil {
-		return &config.Config{}
-	}
-	return cfg
-}
-
 // LoadPluginConfig reads the stored plugin configuration. A missing
 // configuration is an error.
 func (m *Manager) LoadPluginConfig() (*config.Config, error) {
@@ -334,15 +323,11 @@ func serviceIDExistsInConfig(cfg *config.Config, serviceID string) bool {
 	return false
 }
 
-func (m *Manager) validateServiceID(serviceID string) (*config.Config, error) {
-	cfg, err := m.LoadPluginConfig()
-	if err != nil {
-		return nil, err
+func validateServiceID(pluginCfg *config.Config, serviceID string) error {
+	if !serviceIDExistsInConfig(pluginCfg, serviceID) {
+		return fmt.Errorf("%w: service %q not found in configuration", ErrValidation, serviceID)
 	}
-	if !serviceIDExistsInConfig(cfg, serviceID) {
-		return nil, fmt.Errorf("%w: service %q not found in configuration", ErrValidation, serviceID)
-	}
-	return cfg, nil
+	return nil
 }
 
 func (m *Manager) agentPoolStatus(dbAgents []*llm.BotConfig) ([]llm.BotConfig, []config.AgentInactiveReason, error) {
@@ -398,7 +383,7 @@ func (m *Manager) CheckCreateAllowed(userID string) error {
 	return nil
 }
 
-func (m *Manager) checkLicenseGates(proposed llm.BotConfig, prev *llm.BotConfig) error {
+func (m *Manager) checkLicenseGates(pluginCfg *config.Config, proposed llm.BotConfig, prev *llm.BotConfig) error {
 	var before llm.BotConfig
 	if prev != nil {
 		before = *prev
@@ -408,7 +393,7 @@ func (m *Manager) checkLicenseGates(proposed llm.BotConfig, prev *llm.BotConfig)
 		return err
 	}
 	if !m.allows(enterprise.CapMultipleLLMServices) && (prev == nil || prev.ServiceID != proposed.ServiceID) {
-		if !slices.Contains(config.ActiveServiceIDs(m.pluginConfigOrEmpty(), level), proposed.ServiceID) {
+		if !slices.Contains(config.ActiveServiceIDs(pluginCfg, level), proposed.ServiceID) {
 			return enterprise.NewLicenseError(enterprise.CapMultipleLLMServices, level)
 		}
 	}
@@ -675,12 +660,16 @@ func (m *Manager) CreatePrechecked(ctx context.Context, userID string, input Cre
 	if !validUsernameRe.MatchString(input.Username) {
 		return nil, fmt.Errorf("%w: %w", ErrValidation, ErrInvalidUsername)
 	}
-	if _, err := m.validateServiceID(input.ServiceID); err != nil {
+	pluginCfg, err := m.LoadPluginConfig()
+	if err != nil {
+		return nil, err
+	}
+	if err := validateServiceID(pluginCfg, input.ServiceID); err != nil {
 		return nil, err
 	}
 
 	proposed := buildConfigForCreate(input, userID, "")
-	if err := m.checkLicenseGates(*proposed, nil); err != nil {
+	if err := m.checkLicenseGates(pluginCfg, *proposed, nil); err != nil {
 		return nil, err
 	}
 	if err := m.checkScopedChannelMode(userID, *proposed, nil); err != nil {
@@ -748,6 +737,16 @@ func (m *Manager) staleUpdateError(agentID, userID string) error {
 // UpdateLoaded updates an already-loaded manageable agent (avoiding a second
 // store lookup when the caller authorized before reading the request body).
 func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotConfig, input UpdateInput, meta store.AgentVersionMeta) (*llm.BotConfig, error) {
+	pluginCfg, err := m.LoadPluginConfig()
+	if err != nil {
+		return nil, err
+	}
+	return m.updateLoaded(ctx, userID, cfg, pluginCfg, input, meta)
+}
+
+// updateLoaded is UpdateLoaded with the plugin configuration already read,
+// so a caller that checks it first does not read it twice.
+func (m *Manager) updateLoaded(ctx context.Context, userID string, cfg *llm.BotConfig, pluginCfg *config.Config, input UpdateInput, meta store.AgentVersionMeta) (*llm.BotConfig, error) {
 	if input.UpdateAt != 0 && input.UpdateAt != cfg.UpdateAt {
 		return nil, fmt.Errorf("%w: %w", ErrConflict, ErrAgentModified)
 	}
@@ -774,10 +773,10 @@ func (m *Manager) UpdateLoaded(ctx context.Context, userID string, cfg *llm.BotC
 			return nil, fmt.Errorf("%w: this agent has no bot account to rename", ErrValidation)
 		}
 	}
-	if _, err := m.validateServiceID(input.ServiceID); err != nil {
+	if err := validateServiceID(pluginCfg, input.ServiceID); err != nil {
 		return nil, err
 	}
-	if err := m.checkLicenseGates(proposed, cfg); err != nil {
+	if err := m.checkLicenseGates(pluginCfg, proposed, cfg); err != nil {
 		return nil, err
 	}
 	if err := m.checkScopedChannelMode(userID, proposed, cfg); err != nil {
@@ -984,9 +983,8 @@ func (m *Manager) Patch(ctx context.Context, userID, agentID string, patch Patch
 	}
 
 	return m.UpdateLoaded(ctx, userID, cfg, input, store.AgentVersionMeta{
-		ActorID:          userID,
-		Source:           store.AgentVersionSourceUpdate,
-		ExpectedUpdateAt: cfg.UpdateAt,
+		ActorID: userID,
+		Source:  store.AgentVersionSourceUpdate,
 	})
 }
 

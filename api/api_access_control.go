@@ -82,17 +82,9 @@ func (a *API) loadManagedAgent(c *gin.Context) *llm.BotConfig {
 	userID := c.GetHeader("Mattermost-User-Id")
 	agentID := c.Param("agentid")
 
-	cfg, err := a.agentStore.GetAgent(agentID)
+	cfg, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to manage this agent's access policy", nil)
 	if err != nil {
-		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to get agent: %w", err))
-		return nil
-	}
-	if cfg == nil {
-		c.AbortWithStatus(http.StatusNotFound)
-		return nil
-	}
-	if !a.acl().CanManage(cfg, userID) {
-		abortAgentRequest(c, http.StatusForbidden, errors.New("not authorized to manage this agent's access policy"))
+		abortAgentDomainError(c, err)
 		return nil
 	}
 	return cfg
@@ -348,10 +340,8 @@ func (a *API) canAuthorAgentCEL(c *gin.Context, userID string) bool {
 		return true
 	}
 	if agentID := c.Query("agent_id"); agentID != "" {
-		cfg, err := a.agentStore.GetAgent(agentID)
-		if err == nil && cfg != nil && a.acl().CanManage(cfg, userID) {
-			return true
-		}
+		_, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "", nil)
+		return err == nil
 	}
 	return false
 }

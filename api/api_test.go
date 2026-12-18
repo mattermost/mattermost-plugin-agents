@@ -900,11 +900,7 @@ func (m *mockAgentStore) UpdateAgent(cfg *llm.BotConfig, meta store.AgentVersion
 	if !ok || existing.DeleteAt != 0 {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
-	expected := meta.ExpectedUpdateAt
-	if expected == 0 {
-		expected = cfg.UpdateAt
-	}
-	if expected != existing.UpdateAt {
+	if cfg.UpdateAt != existing.UpdateAt {
 		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, store.ErrAgentStaleUpdate)
 	}
 	cfg.UpdateAt = max(time.Now().UnixMilli(), existing.UpdateAt+1)

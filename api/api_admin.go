@@ -19,7 +19,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/indexer"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
-	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // ReindexRequest represents the request body for reindexing
@@ -260,7 +259,7 @@ func (a *API) notConfiguredHealthCheck() indexer.HealthCheckResult {
 func (a *API) mattermostAdminAuthorizationRequired(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	if !a.pluginAPI.User.HasPermissionTo(userID, model.PermissionManageSystem) {
+	if !a.acl().IsSystemAdmin(userID) {
 		c.AbortWithError(http.StatusForbidden, errors.New("must be a system admin"))
 		return
 	}
