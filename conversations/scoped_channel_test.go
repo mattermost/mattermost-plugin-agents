@@ -611,7 +611,8 @@ func TestScopedChannelTurnStopsAutoRunningWhenRevoked(t *testing.T) {
 }
 
 // A guest cannot browse the public channels a scoped session reads, so the
-// agent refuses their mention outright rather than falling back to approvals.
+// agent refuses their mention outright rather than falling back to approvals,
+// and tells only them why.
 func TestScopedChannelTurnRefusesGuestRequester(t *testing.T) {
 	toolCall := []llm.ToolCall{{ID: "call-1", Name: scopedToolName, ServerOrigin: scopedEmbedded, Arguments: json.RawMessage(`{}`)}}
 
@@ -640,6 +641,12 @@ func TestScopedChannelTurnRefusesGuestRequester(t *testing.T) {
 					require.Fail(t, "a refused turn must not stream a response")
 				default:
 				}
+				require.Len(t, env.mm.ephemeralPosts, 1, "the requester learns why the agent did not answer")
+				assert.Equal(t, []string{scopedUserID}, env.mm.ephemeralPostUserIDs, "only the requester sees the refusal")
+				refusal := env.mm.ephemeralPosts[0]
+				assert.Equal(t, scopedBotUserID, refusal.UserId)
+				assert.Equal(t, env.trigger.Id, refusal.RootId, "the refusal answers in the mention's thread")
+				assert.Empty(t, env.mm.createdPosts, "the channel sees no reply")
 			})
 		}
 	}
@@ -780,6 +787,41 @@ func TestScopedChannelTurnStopsAutoRunningRemovedTool(t *testing.T) {
 			toolUse, _ := scopedToolBlocks(t, env)
 			require.Len(t, toolUse, 1, "the call after the removal waits for approval")
 			assert.Equal(t, "call-1", toolUse[0].ID)
+		})
+	}
+}
+
+// A guest replying in a thread a scoped agent answered is not offered to loop
+// the agent in, since the turn it would start refuses them.
+func TestScopedAgentMentionReminderSkipsRefusedRequester(t *testing.T) {
+	tests := []struct {
+		name         string
+		opts         scopedEnvOpts
+		wantReminder bool
+	}{
+		{name: "member who can read the team's channels", opts: scopedEnvOpts{expectRun: true}, wantReminder: true},
+		{name: "guest", opts: scopedEnvOpts{guestRequester: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "town-square"}
+			env := setupScopedTestEnv(t, channel, tt.opts, dmMakeTextStream("done"))
+			env.mm.ephemeralPosts, env.mm.ephemeralPostUserIDs = nil, nil
+
+			agentReply := &model.Post{Id: model.NewId(), ChannelId: channel.Id, RootId: env.trigger.Id, UserId: scopedBotUserID, CreateAt: 200, Message: "done"}
+			reply := &model.Post{Id: model.NewId(), ChannelId: channel.Id, RootId: env.trigger.Id, UserId: scopedUserID, CreateAt: 300, Message: "and the other one?"}
+			env.mm.postThreads[env.trigger.Id] = &model.PostList{
+				Order: []string{env.trigger.Id, agentReply.Id, reply.Id},
+				Posts: map[string]*model.Post{env.trigger.Id: env.trigger, agentReply.Id: agentReply, reply.Id: reply},
+			}
+			env.mm.posts[reply.Id] = reply
+
+			env.conversations.MessageHasBeenPosted(nil, reply)
+
+			reminded := slices.ContainsFunc(env.mm.ephemeralPosts, func(post *model.Post) bool {
+				return post.GetProp("type") == conversations.AgentMentionReminderPostType
+			})
+			assert.Equal(t, tt.wantReminder, reminded)
 		})
 	}
 }

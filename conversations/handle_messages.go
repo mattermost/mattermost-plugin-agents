@@ -4,6 +4,7 @@
 package conversations
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -218,7 +219,13 @@ func (c *Conversations) handleMessages(ctx context.Context, post *model.Post) er
 	// different agent there is a mention of that agent.
 	dmBot := c.bots.GetBotForDMChannel(channel)
 	if bot := c.bots.GetBotMentioned(post.Message); bot != nil && (dmBot == nil || bot.GetMMBot().UserId != dmBot.GetMMBot().UserId) {
-		return c.handleMentions(ctx, bot, post, postingUser, channel)
+		err = c.handleMentions(ctx, bot, post, postingUser, channel)
+		if errors.Is(err, llmcontext.ErrScopedRequesterCannotReadTeamChannels) {
+			// A loop-in is refused by its route's status; a mention has no
+			// response, so only the requester is told why.
+			c.sendScopedRequesterRefusal(bot, postingUser, post)
+		}
+		return err
 	}
 
 	if dmBot != nil {
@@ -240,19 +247,19 @@ func (c *Conversations) handleMessages(ctx context.Context, post *model.Post) er
 			if errors.Is(autoReplyErr, errAmbientDeclined) {
 				skipBotID = setting.BotID
 			}
-			c.maybeNotifyAgentMentionNeeded(ctx, post, channel, skipBotID)
+			c.maybeNotifyAgentMentionNeeded(ctx, post, postingUser, channel, skipBotID)
 		}
 		return autoReplyErr
 	}
 
 	// Reply in a thread that did not @mention an agent: when the previous post
 	// was authored by an agent, nudge the user with an ephemeral reminder.
-	c.maybeNotifyAgentMentionNeeded(ctx, post, channel, "")
+	c.maybeNotifyAgentMentionNeeded(ctx, post, postingUser, channel, "")
 
 	return nil
 }
 
-func (c *Conversations) handleMentions(ctx context.Context, bot *bots.Bot, post *model.Post, postingUser *model.User, channel *model.Channel) (err error) {
+func (c *Conversations) handleMentions(ctx context.Context, bot *bots.Bot, post *model.Post, postingUser *model.User, channel *model.Channel) error {
 	policy, policyErr := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: postingUser, channel: channel, trigger: post})
 	if policyErr != nil {
 		if _, ok := errors.AsType[*enterprise.LicenseError](policyErr); ok {
@@ -264,7 +271,13 @@ func (c *Conversations) handleMentions(ctx context.Context, bot *bots.Bot, post 
 		}
 		return policyErr
 	}
+	return c.respondToMention(ctx, policy, post)
+}
 
+// respondToMention answers post, which mentions policy's agent, in its
+// thread. The policy must have been resolved for post.
+func (c *Conversations) respondToMention(ctx context.Context, policy *turnPolicy, post *model.Post) (err error) {
+	bot, postingUser, channel := policy.bot, policy.user, policy.channel
 	responseRootID := post.Id
 	if post.RootId != "" {
 		responseRootID = post.RootId
@@ -782,6 +795,28 @@ func (c *Conversations) postMultiplayerChannelsUnavailable(bot *bots.Bot, channe
 	if err := c.mmClient.CreatePost(reply); err != nil {
 		c.mmClient.LogError("Failed to post multiplayer availability reply", "error", err.Error())
 	}
+}
+
+// sendScopedRequesterRefusal tells the requester, and only them, why the
+// agent did not answer their mention: in scoped channel mode it serves only
+// people who can read the team's public channels.
+func (c *Conversations) sendScopedRequesterRefusal(bot *bots.Bot, requester *model.User, post *model.Post) {
+	if c.mmClient == nil || bot == nil || requester == nil || post == nil {
+		return
+	}
+	fallback := "I can't answer you in this channel. Here I only work for people who can read the team's public channels."
+	message := fallback
+	if c.i18n != nil {
+		T := i18n.LocalizerFunc(c.i18n, c.fallbackLocale(requester.Locale))
+		message = T("agents.scoped_requester_cannot_read_team_channels", fallback)
+	}
+	reply := &model.Post{
+		UserId:    bot.GetMMBot().UserId,
+		ChannelId: post.ChannelId,
+		RootId:    cmp.Or(post.RootId, post.Id),
+		Message:   message,
+	}
+	c.mmClient.SendEphemeralPost(requester.Id, reply)
 }
 
 func (c *Conversations) fallbackLocale(userLocale string) string {

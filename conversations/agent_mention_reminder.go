@@ -6,8 +6,6 @@ package conversations
 import (
 	"context"
 
-	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
-
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost/server/public/model"
 )
@@ -30,21 +28,17 @@ const (
 // post type so the webapp can render an inline "click here to loop in" link.
 //
 // This is a no-op for top-level posts, DM channels, threads whose previous
-// post was authored by a human, and threads whose previous post was authored
-// by the agent with user ID skipBotID (when non-empty).
-func (c *Conversations) maybeNotifyAgentMentionNeeded(ctx context.Context, post *model.Post, channel *model.Channel, skipBotID string) {
-	if post == nil || channel == nil {
+// post was authored by a human, threads whose previous post was authored by
+// the agent with user ID skipBotID (when non-empty), and agents the turn
+// policy would not let the poster use here.
+func (c *Conversations) maybeNotifyAgentMentionNeeded(ctx context.Context, post *model.Post, postingUser *model.User, channel *model.Channel, skipBotID string) {
+	if post == nil || postingUser == nil || channel == nil {
 		return
 	}
 	if post.RootId == "" {
 		return
 	}
 	if channel.Type == model.ChannelTypeDirect || channel.Type == model.ChannelTypeGroup {
-		return
-	}
-	// The reminder points at channel mentions and loop-in, which are
-	// available at Professional and above.
-	if !c.licenseChecker.Allows(enterprise.CapMultiplayerChannels) {
 		return
 	}
 
@@ -66,7 +60,9 @@ func (c *Conversations) maybeNotifyAgentMentionNeeded(ctx context.Context, post 
 	if mmBot == nil {
 		return
 	}
-	if err := c.bots.CheckUsageRestrictions(ctx, post.UserId, bot, channel); err != nil {
+	// The reminder offers a mention and loop-in, so it is shown only when the
+	// turn they would start passes the same gates.
+	if _, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: postingUser, channel: channel, trigger: post}); err != nil {
 		c.mmClient.LogDebug(
 			"agent mention reminder: bot unavailable for user/channel",
 			"error", err.Error(),
