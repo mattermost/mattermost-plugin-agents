@@ -115,11 +115,9 @@ func (a *API) handleGetSkillPins(c *gin.Context) {
 }
 
 // SetSkillPinRequest represents the request body for pinning/unpinning a skill.
-// PromptID is accepted as a legacy fallback when SkillID is empty.
 type SetSkillPinRequest struct {
-	SkillID  string `json:"skill_id"`
-	PromptID string `json:"prompt_id"`
-	Pinned   bool   `json:"pinned"`
+	SkillID string `json:"skill_id"`
+	Pinned  bool   `json:"pinned"`
 }
 
 // handleSetSkillPin pins or unpins a skill for the authenticated user.
@@ -132,12 +130,7 @@ func (a *API) handleSetSkillPin(c *gin.Context) {
 		return
 	}
 
-	skillID := req.SkillID
-	if skillID == "" {
-		skillID = req.PromptID
-	}
-
-	if err := a.domain().Skills.SetPin(c.Request.Context(), userID, skillID, req.Pinned); err != nil {
+	if err := a.domain().Skills.SetPin(c.Request.Context(), userID, req.SkillID, req.Pinned); err != nil {
 		abortDomainError(c, err)
 		return
 	}

@@ -503,17 +503,14 @@ func (a *API) newRouter() *gin.Engine {
 	router.POST("/files/content", a.handleRawFileContent)
 
 	// Skills routes — available to all authenticated users.
-	// /custom-prompts stays aliased to the same handlers for backwards compatibility.
-	for _, prefix := range []string{"/skills", "/custom-prompts"} {
-		skillsRouter := router.Group(prefix)
-		skillsRouter.POST("", a.handleCreateSkill)
-		skillsRouter.GET("", a.handleListSkills)
-		skillsRouter.PUT("/:id", a.handleUpdateSkill)
-		skillsRouter.DELETE("/:id", a.handleDeleteSkill)
-		skillsRouter.GET("/pins", a.handleGetSkillPins)
-		skillsRouter.PUT("/pins", a.handleSetSkillPin)
-		skillsRouter.POST("/:id/render", a.handleRenderSkill)
-	}
+	skillsRouter := router.Group("/skills")
+	skillsRouter.POST("", a.handleCreateSkill)
+	skillsRouter.GET("", a.handleListSkills)
+	skillsRouter.PUT("/:id", a.handleUpdateSkill)
+	skillsRouter.DELETE("/:id", a.handleDeleteSkill)
+	skillsRouter.GET("/pins", a.handleGetSkillPins)
+	skillsRouter.PUT("/pins", a.handleSetSkillPin)
+	skillsRouter.POST("/:id/render", a.handleRenderSkill)
 
 	botRequiredRouter := router.Group("")
 	botRequiredRouter.Use(a.aiBotRequired)

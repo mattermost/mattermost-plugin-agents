@@ -355,67 +355,43 @@ func TestSkillRenderVisibility(t *testing.T) {
 	})
 }
 
-func TestSkillPinValidationAndCompatibility(t *testing.T) {
+func TestSkillPinValidation(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
-	t.Run("missing both skill_id and prompt_id returns 400", func(t *testing.T) {
+	t.Run("missing skill_id returns 400", func(t *testing.T) {
 		e := SetupTestEnvironment(t)
 		defer e.Cleanup(t)
 		e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-		for _, path := range []string{"/skills/pins", "/custom-prompts/pins"} {
-			req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"pinned":true}`))
-			req.Header.Set("Mattermost-User-Id", testUserID)
-			recorder := httptest.NewRecorder()
-			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
-			require.Equal(t, http.StatusBadRequest, recorder.Code, path)
-		}
+		req := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(`{"pinned":true}`))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		recorder := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+		require.Equal(t, http.StatusBadRequest, recorder.Code)
 	})
 
-	t.Run("legacy /custom-prompts routes and prompt_id payload remain supported", func(t *testing.T) {
+	t.Run("the removed /custom-prompts routes and prompt_id field are not served", func(t *testing.T) {
 		e, skillsStore := setupSkillsTestEnvironment(t)
 		defer e.Cleanup(t)
 		e.mockAPI.On("LogError", mock.Anything).Maybe()
 
-		// Create via legacy /custom-prompts route
 		createReq := httptest.NewRequest(http.MethodPost, "/custom-prompts", strings.NewReader(`{"name":"Legacy","description":"d","template":"hi"}`))
 		createReq.Header.Set("Mattermost-User-Id", testUserID)
 		createRec := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, createRec, createReq)
-		require.Equal(t, http.StatusCreated, createRec.Code)
+		require.Equal(t, http.StatusNotFound, createRec.Code)
 
-		var created skills.Skill
-		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
-		require.NotEmpty(t, created.ID)
-
-		// Pin using legacy prompt_id field on /custom-prompts/pins
-		pinReq := httptest.NewRequest(http.MethodPut, "/custom-prompts/pins", strings.NewReader(fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, created.ID)))
+		created := createTestSkill(t, skillsStore, testUserID, false)
+		pinReq := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(fmt.Sprintf(`{"prompt_id":%q,"pinned":true}`, created.ID)))
 		pinReq.Header.Set("Mattermost-User-Id", testUserID)
 		pinRec := httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, pinRec, pinReq)
-		require.Equal(t, http.StatusOK, pinRec.Code)
+		require.Equal(t, http.StatusBadRequest, pinRec.Code)
 
-		// Verify pin visible via canonical /skills/pins
-		getPinsReq := httptest.NewRequest(http.MethodGet, "/skills/pins", nil)
-		getPinsReq.Header.Set("Mattermost-User-Id", testUserID)
-		getPinsRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, getPinsRec, getPinsReq)
-		require.Equal(t, http.StatusOK, getPinsRec.Code)
-		var pins []string
-		require.NoError(t, json.Unmarshal(getPinsRec.Body.Bytes(), &pins))
-		assert.Contains(t, pins, created.ID)
-
-		// Unpin using canonical skill_id on /skills/pins
-		unpinReq := httptest.NewRequest(http.MethodPut, "/skills/pins", strings.NewReader(fmt.Sprintf(`{"skill_id":%q,"pinned":false}`, created.ID)))
-		unpinReq.Header.Set("Mattermost-User-Id", testUserID)
-		unpinRec := httptest.NewRecorder()
-		e.api.ServeHTTP(&plugin.Context{}, unpinRec, unpinReq)
-		require.Equal(t, http.StatusOK, unpinRec.Code)
-
-		pinsAfter, err := skillsStore.GetPinnedIDs(testUserID, true)
+		pins, err := skillsStore.GetPinnedIDs(testUserID, true)
 		require.NoError(t, err)
-		assert.NotContains(t, pinsAfter, created.ID)
+		assert.NotContains(t, pins, created.ID)
 	})
 }
 
@@ -764,9 +740,9 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus: http.StatusRequestEntityTooLarge,
 		},
 		{
-			name:       "create rejects variable assignment and printf template on /custom-prompts",
+			name:       "create rejects variable assignment and printf template",
 			method:     http.MethodPost,
-			pathPrefix: "/custom-prompts",
+			pathPrefix: "/skills",
 			actorID:    testUserID,
 			body:       `{"name":"VarAssign","description":"d","template":"{{$a := \"A\"}}{{$a = printf \"%s%s\" $a $a}}{{$a}}"}`,
 			wantStatus: http.StatusBadRequest,
@@ -781,9 +757,9 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus:     http.StatusBadRequest,
 		},
 		{
-			name:           "update rejects if template on /custom-prompts",
+			name:           "update rejects if template",
 			method:         http.MethodPut,
-			pathPrefix:     "/custom-prompts",
+			pathPrefix:     "/skills",
 			actorID:        testUserID,
 			storedTemplate: "hello",
 			body:           `{"name":"Branch","description":"d","template":"{{if .Username}}hi{{end}}"}`,
@@ -833,9 +809,9 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus:     http.StatusBadRequest,
 		},
 		{
-			name:           "render returns 400 for stored variable assignment and printf template on /custom-prompts",
+			name:           "render returns 400 for stored variable assignment and printf template",
 			method:         http.MethodPost,
-			pathPrefix:     "/custom-prompts",
+			pathPrefix:     "/skills",
 			actorID:        testUserID,
 			storedTemplate: `{{$a := "AA"}}{{$a = printf "%s%s" $a $a}}{{$a}}`,
 			body:           `{}`,
@@ -853,17 +829,17 @@ func TestSkillTemplateAndBodyLimits(t *testing.T) {
 			wantStatus:     http.StatusBadRequest,
 		},
 		{
-			name:       "create returns 413 for oversized body on /custom-prompts",
+			name:       "create returns 413 for oversized body",
 			method:     http.MethodPost,
-			pathPrefix: "/custom-prompts",
+			pathPrefix: "/skills",
 			actorID:    testUserID,
 			body:       oversizedBody,
 			wantStatus: http.StatusRequestEntityTooLarge,
 		},
 		{
-			name:           "update returns 413 for oversized body on /custom-prompts",
+			name:           "update returns 413 for oversized body",
 			method:         http.MethodPut,
-			pathPrefix:     "/custom-prompts",
+			pathPrefix:     "/skills",
 			actorID:        testUserID,
 			storedTemplate: "hello",
 			body:           oversizedBody,
