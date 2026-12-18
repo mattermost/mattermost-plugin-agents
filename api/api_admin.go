@@ -426,7 +426,7 @@ func (a *API) buildMCPDiscoveryRows(ctx context.Context, userID string) []mcpDis
 		row := mcpDiscoveryRow{
 			info: MCPServerInfo{
 				Name:        cfg.Name,
-				URL:         fmt.Sprintf("plugin://%s%s", cfg.PluginID, cfg.Path),
+				URL:         config.PluginServerOrigin(cfg.PluginID) + cfg.Path,
 				Tools:       []MCPToolInfo{},
 				ServerType:  "plugin",
 				Enabled:     cfg.Enabled,

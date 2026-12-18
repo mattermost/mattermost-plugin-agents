@@ -405,7 +405,7 @@ func (m *ClientManager) resolveEligibleServers(cfg Config, embeddedClient *Embed
 		if !remoteAllowed {
 			continue
 		}
-		origin := pluginServerOriginKey(pluginCfg.PluginID)
+		origin := config.PluginServerOrigin(pluginCfg.PluginID)
 		if deniedOrigins[origin] || !selection.Allows(origin) {
 			continue
 		}
@@ -607,7 +607,7 @@ func (m *ClientManager) deniedMCPServerOrigins(ctx context.Context, userID strin
 		check(EmbeddedClientKey, cfg.EmbeddedServer.ID, EmbeddedClientKey)
 	}
 	for _, server := range plugins {
-		check(pluginServerOriginKey(server.PluginID), server.ID, server.Name)
+		check(config.PluginServerOrigin(server.PluginID), server.ID, server.Name)
 	}
 	return denied
 }
@@ -785,7 +785,7 @@ func (m *ClientManager) GetToolRetrievalOverrides() map[string]ToolRetrievalOver
 			continue
 		}
 		for _, toolConfig := range server.ToolConfigs {
-			addOverride(pluginServerOriginKey(server.PluginID), toolConfig)
+			addOverride(config.PluginServerOrigin(server.PluginID), toolConfig)
 		}
 	}
 	for _, server := range m.ListPluginServers() {
@@ -793,7 +793,7 @@ func (m *ClientManager) GetToolRetrievalOverrides() map[string]ToolRetrievalOver
 			continue
 		}
 		for _, toolConfig := range server.ToolConfigs {
-			addOverride(pluginServerOriginKey(server.PluginID), toolConfig)
+			addOverride(config.PluginServerOrigin(server.PluginID), toolConfig)
 		}
 	}
 
@@ -980,7 +980,7 @@ func (m *ClientManager) liveOriginIdentities(cfg Config, embeddedClient *Embedde
 		if pluginID == "" {
 			continue
 		}
-		identities[pluginServerOriginKey(pluginID)] = m.pluginIdentityLocked(pluginID)
+		identities[config.PluginServerOrigin(pluginID)] = m.pluginIdentityLocked(pluginID)
 	}
 	return identities
 }
@@ -1175,7 +1175,7 @@ func (m *ClientManager) updatePluginRegistry(pluginID string, mutate func()) {
 
 	var discarded []*Client
 	if before != after {
-		origin := pluginServerOriginKey(pluginID)
+		origin := config.PluginServerOrigin(pluginID)
 		for _, userClients := range m.snapshotUserClients() {
 			discarded = append(discarded, userClients.detachOrigins(origin)...)
 		}

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/scopedsession"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -375,7 +376,7 @@ func (m *ClientManager) ServerSummary(origin string) (ServerSummary, bool) {
 		return ServerSummary{Name: EmbeddedServerName, Kind: kind}, embeddedClient != nil
 	case ServerKindPlugin:
 		for _, server := range m.snapshotEnabledPluginServers() {
-			if pluginServerOriginKey(server.PluginID) == origin {
+			if config.PluginServerOrigin(server.PluginID) == origin {
 				return ServerSummary{Name: server.Name, Kind: kind}, true
 			}
 		}

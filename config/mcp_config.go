@@ -25,7 +25,16 @@ const (
 // PluginServerOrigin returns the runtime ServerOrigin for a plugin-registered
 // MCP server. Identity is keyed by PluginID only — Path is not part of the origin.
 func PluginServerOrigin(pluginID string) string {
-	return "plugin://" + pluginID
+	return pluginServerOriginPrefix + pluginID
+}
+
+const pluginServerOriginPrefix = "plugin://"
+
+// PluginIDFromOrigin returns the plugin ID of a PluginServerOrigin, and false
+// for any other origin.
+func PluginIDFromOrigin(origin string) (string, bool) {
+	pluginID, ok := strings.CutPrefix(origin, pluginServerOriginPrefix)
+	return pluginID, ok && pluginID != ""
 }
 
 // MCPToolConfig represents per-tool configuration for an MCP server.

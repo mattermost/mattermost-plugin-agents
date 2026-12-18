@@ -533,7 +533,7 @@ func (c *UserClients) connectionContext() context.Context {
 // Failures stay retryable: a source plugin that is briefly unreachable must
 // come back on the next request without waiting for cache invalidation.
 func (c *UserClients) pluginConnectTask(ctx context.Context, cfg PluginServerConfig, budget time.Duration, sourcePluginAPI mmapi.Client) connectTask {
-	origin := pluginServerOriginKey(cfg.PluginID)
+	origin := config.PluginServerOrigin(cfg.PluginID)
 	return connectTask{
 		origin:     origin,
 		serverID:   origin,
@@ -942,10 +942,4 @@ func sanitizeMCPServerSlug(value string) string {
 func shortSlugHash(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])[:8]
-}
-
-// pluginServerOriginKey returns the synthetic origin string for plugin-server
-// tools. Must match the key used by filterToolsByConfig.
-func pluginServerOriginKey(pluginID string) string {
-	return config.PluginServerOrigin(pluginID)
 }

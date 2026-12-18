@@ -4,8 +4,6 @@
 package mcp
 
 import (
-	"strings"
-
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -68,7 +66,7 @@ func (r PolicyResolver) Default(origin, toolName string, plugin *PluginServerCon
 // defaults, plugin servers use their declared defaults, and nothing is raised
 // when tool-approval policies are not licensed.
 func (r PolicyResolver) Suggested(origin, toolName string, readOnlyHint bool, plugin *PluginServerConfig) string {
-	_, isPlugin := pluginIDFromOrigin(origin)
+	_, isPlugin := config.PluginIDFromOrigin(origin)
 	if plugin != nil || !r.PoliciesLicensed || !readOnlyHint || origin == EmbeddedClientKey || isPlugin {
 		return r.Default(origin, toolName, plugin)
 	}
@@ -135,11 +133,6 @@ func ToolPolicyLookupName(sc *ServerConfig, toolName string) string {
 	return llm.BareMCPToolName(toolName)
 }
 
-func pluginIDFromOrigin(serverBaseURL string) (string, bool) {
-	pluginID, ok := strings.CutPrefix(serverBaseURL, pluginServerOriginKey(""))
-	return pluginID, ok && pluginID != ""
-}
-
 // DefaultToolPolicy returns the policy for a tool that has no stored policy:
 // the server's vetted seed policy when it has one, and ask otherwise.
 // Plugin-declared defaults are resolved by PolicyResolver.Default.
@@ -197,7 +190,7 @@ func lookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool)
 		}
 	}
 
-	pluginID, isPluginOrigin := pluginIDFromOrigin(serverBaseURL)
+	pluginID, isPluginOrigin := config.PluginIDFromOrigin(serverBaseURL)
 	if !isPluginOrigin {
 		return ToolPolicyAsk, false
 	}

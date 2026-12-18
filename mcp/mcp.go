@@ -88,7 +88,7 @@ func DiscoverPluginServerTools(
 	if err != nil {
 		return nil, fmt.Errorf("failed to list tools on plugin MCP server %s: %w", cfg.PluginID, err)
 	}
-	return toToolInfos(dropInvalidSchemaTools(remoteTools, log, userID, pluginServerOriginKey(cfg.PluginID))), nil
+	return toToolInfos(dropInvalidSchemaTools(remoteTools, log, userID, config.PluginServerOrigin(cfg.PluginID))), nil
 }
 
 // DiscoverEmbeddedServerTools creates a temporary connection to an embedded MCP server and discovers its tools

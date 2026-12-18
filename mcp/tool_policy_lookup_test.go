@@ -6,6 +6,7 @@ package mcp
 import (
 	"testing"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/stretchr/testify/require"
@@ -375,7 +376,7 @@ func TestPolicyResolverEffective(t *testing.T) {
 func TestConfigToolPolicyCheckerDefaults(t *testing.T) {
 	const remoteURL = "https://mcp.example.com/mcp"
 	const figmaURL = "https://mcp.figma.com/mcp"
-	pluginOrigin := pluginServerOriginKey("com.example.plugin")
+	pluginOrigin := config.PluginServerOrigin("com.example.plugin")
 
 	cfg := Config{
 		Servers: []ServerConfig{
@@ -443,7 +444,7 @@ func TestConfigToolPolicyCheckerDefaults(t *testing.T) {
 		{"explicit plugin auto_run_everywhere overrides undeclared default", pluginOrigin, "com_example_plugin__explicit_everywhere", true, ToolPolicyAutoRunEverywhere, true},
 		{"plugin empty policy toggled off keeps declared default and stays disabled", pluginOrigin, "com_example_plugin__toggled_off_default", true, ToolPolicyAutoRunInDM, false},
 		{"plugin empty policy with retrieval override keeps declared default", pluginOrigin, "com_example_plugin__override_only_default", true, ToolPolicyAutoRunEverywhere, true},
-		{"disabled plugin server never auto-runs even with declared default", pluginServerOriginKey("com.example.disabled"), "com_example_disabled__list_things", true, ToolPolicyAsk, false},
+		{"disabled plugin server never auto-runs even with declared default", config.PluginServerOrigin("com.example.disabled"), "com_example_disabled__list_things", true, ToolPolicyAsk, false},
 		{"disabled server never auto-runs", "https://off.example.com", "list_things", true, ToolPolicyAsk, false},
 		{"unknown origin never auto-runs", "https://unknown.example.com", "list_things", true, ToolPolicyAsk, false},
 		{"unlicensed policies cap stored auto-run", remoteURL, "configured_dm", false, ToolPolicyAsk, true},
@@ -518,7 +519,7 @@ func TestPolicyResolverPluginDefault(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, PolicyResolver{PoliciesLicensed: tt.licensed}.Default(pluginServerOriginKey("com.example.plugin"), tt.toolName, tt.ps))
+			require.Equal(t, tt.want, PolicyResolver{PoliciesLicensed: tt.licensed}.Default(config.PluginServerOrigin("com.example.plugin"), tt.toolName, tt.ps))
 		})
 	}
 }
@@ -541,7 +542,7 @@ func TestPolicyResolverSuggested(t *testing.T) {
 		{"read-only remote tool suggests auto-run in DMs", remoteURL, "list_things", true, true, ToolPolicyAutoRunInDM},
 		{"remote tool without the hint suggests ask", remoteURL, "delete_things", false, true, ToolPolicyAsk},
 		{"vetted seed is suggested without the hint", figmaURL, "whoami", false, true, ToolPolicyAutoRunInDM},
-		{"plugin origin ignores readOnlyHint", pluginServerOriginKey("com.example.plugin"), "list_things", true, true, ToolPolicyAsk},
+		{"plugin origin ignores readOnlyHint", config.PluginServerOrigin("com.example.plugin"), "list_things", true, true, ToolPolicyAsk},
 		{"embedded server ignores the hint", EmbeddedClientKey, "get_file_link", true, true, ToolPolicyAsk},
 		{"embedded server suggests its seed", EmbeddedClientKey, "read_post", false, true, ToolPolicyAutoRunInDM},
 		{"unlicensed policies suggest ask", remoteURL, "list_things", true, false, ToolPolicyAsk},

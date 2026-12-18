@@ -533,7 +533,7 @@ func NewPluginClient(ctx context.Context, userID string, cfg PluginServerConfig,
 		return nil, fmt.Errorf("sourcePluginAPI is nil; plugin MCP server %s cannot be reached", cfg.PluginID)
 	}
 
-	originKey := pluginServerOriginKey(cfg.PluginID)
+	originKey := config.PluginServerOrigin(cfg.PluginID)
 	httpClient := PluginServerHTTPClient(NewPluginHTTPRoundTripper(cfg.PluginID, cfg.Path, sourcePluginAPI), userID)
 
 	pluginCfg := ServerConfig{

@@ -6,8 +6,8 @@ package mcp
 import (
 	"errors"
 	"slices"
-	"strings"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 )
 
@@ -130,9 +130,14 @@ func ServerKind(origin string) string {
 		return ServerKindEmbedded
 	case origin == llm.BuiltinToolsOrigin:
 		return ServerKindBuiltin
-	case strings.HasPrefix(origin, "plugin://"):
+	case isPluginOrigin(origin):
 		return ServerKindPlugin
 	default:
 		return ServerKindRemote
 	}
+}
+
+func isPluginOrigin(origin string) bool {
+	_, ok := config.PluginIDFromOrigin(origin)
+	return ok
 }
