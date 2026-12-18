@@ -95,7 +95,7 @@ async function setupAdminUser(mattermost: MattermostContainer): Promise<void> {
  * @param config Plugin configuration (services, bots, etc.)
  * @returns Configured MattermostContainer
  */
-export async function RunSystemConsoleContainer(config: SystemConsolePluginConfig): Promise<MattermostContainer> {
+export async function RunSystemConsoleContainer(config: SystemConsolePluginConfig, allowedConnections: string[] = []): Promise<MattermostContainer> {
     const filename = findPluginFile();
     const mcpServers = config.mcp?.servers === undefined ? [] : config.mcp.servers;
 
@@ -133,7 +133,7 @@ export async function RunSystemConsoleContainer(config: SystemConsolePluginConfi
     }
 
     const mattermost = await new MattermostContainer()
-        .withEnv('MM_SERVICESETTINGS_ALLOWEDUNTRUSTEDINTERNALCONNECTIONS', 'openai')
+        .withEnv('MM_SERVICESETTINGS_ALLOWEDUNTRUSTEDINTERNALCONNECTIONS', ['openai', ...allowedConnections].join(','))
         .withPlugin(filename, 'mattermost-ai', pluginConfig)
         .start();
 
