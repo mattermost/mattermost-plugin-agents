@@ -213,9 +213,9 @@ func TestSetChannelRunTools(t *testing.T) {
 			c := &Conversations{configProvider: &channelFollowUpTestConfig{enableChannelMentionToolCalling: tt.configEnabled}}
 			p := &turnPolicy{c: c}
 			p.setChannelRunTools(tt.initiator, tt.initiatingUser)
-			assert.Equal(t, tt.wantTools, p.toolsEnabled, "toolsEnabled")
+			assert.Equal(t, tt.wantTools, p.tools.Enabled, "tools.Enabled")
 			assert.Equal(t, tt.wantInteractive, p.interactive, "interactive")
-			assert.Equal(t, tt.wantAutoEverywhere, p.autoEverywhereOnly, "autoEverywhereOnly")
+			assert.Equal(t, tt.wantAutoEverywhere, p.tools.UnattendedOnly, "tools.UnattendedOnly")
 		})
 	}
 }

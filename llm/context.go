@@ -307,6 +307,12 @@ func (c *Context) ScopedSessionReleased() bool {
 	return c.ToolRuntime.scopedSession.released()
 }
 
+// ScopedRunEnded reports whether this turn's tools ran on a scoped session
+// that has since ended, after which nothing may run without approval.
+func (c *Context) ScopedRunEnded() bool {
+	return c != nil && c.ToolsScoped && c.ScopedSessionReleased()
+}
+
 type MCPDynamicToolTelemetry interface {
 	ObserveMCPDynamicToolEvent(botName, event, result string)
 }

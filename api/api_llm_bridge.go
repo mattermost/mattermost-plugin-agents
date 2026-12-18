@@ -404,7 +404,7 @@ func (a *API) prepareAgentBridgeCompletion(
 		shouldExecute = func(tc llm.ToolCall) bool {
 			// A scoped run whose session has ended, because the response
 			// finished or the agent's scoped mode lapsed, runs nothing unasked.
-			if runContext.ToolsScoped && runContext.ScopedSessionReleased() {
+			if runContext.ScopedRunEnded() {
 				return false
 			}
 			_, ok := autoRunNames[tc.Name]
@@ -782,7 +782,7 @@ func (a *API) handleNonStreamingLLMResponse(c *gin.Context, model llm.LanguageMo
 		})
 		return
 	}
-	if unresolvedTools && llmRequest.Context != nil && llmRequest.Context.ToolsScoped && llmRequest.Context.ScopedSessionReleased() {
+	if unresolvedTools && llmRequest.Context.ScopedRunEnded() {
 		c.JSON(http.StatusConflict, bridgeclient.ErrorResponse{
 			Error: "scoped session ended before completing tool calls",
 		})

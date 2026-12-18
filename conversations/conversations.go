@@ -364,20 +364,3 @@ func (c *Conversations) channelMentionToolCallingEnabled() bool {
 func (c *Conversations) ambientAutoReplyEnabled() bool {
 	return c.configProvider != nil && c.configProvider.EnableAmbientAutoReply()
 }
-
-// isAutoExecuteBuiltIn reports whether the tool is a built-in flagged to run
-// without user approval. The AutoExecute flag is only honored for built-ins
-// (empty ServerOrigin) — MCP tools must always go through policy.
-func isAutoExecuteBuiltIn(tool llm.Tool) bool {
-	return tool.AutoExecute && tool.ServerOrigin == ""
-}
-
-func isMCPMetaToolCall(tc llm.ToolCall, llmCtx *llm.Context) bool {
-	if !mcp.IsMCPMetaTool(tc.Name) || tc.ServerOrigin != "" {
-		return false
-	}
-	if llmCtx == nil || llmCtx.Tools == nil {
-		return true
-	}
-	return llmCtx.Tools.GetServerOrigin(tc.Name) == ""
-}
