@@ -52,6 +52,7 @@ async function shot(target: Page | Locator, name: string) {
 
 type SavedMCPServer = {
     name: string;
+    oauthTrustID?: string;
     description?: string;
     serviceAccountHeaders?: Record<string, string>;
     tool_configs?: Array<{name: string; policy: string; enabled: boolean}>;
@@ -321,5 +322,22 @@ editTest.describe('MCP server editing', () => {
         await expect.poll(async () => (await savedServer(page, renamed))?.name).toBe(renamed);
         expect(await savedToolConfigs(page, renamed)).toEqual(reviewedTools);
         await expect(list.getByText(renamed, {exact: true})).toBeVisible();
+
+        // A provider migration keeps the server and its policies. Nothing
+        // changes until the admin confirms the impact on existing sign-ins.
+        await list.getByRole('button', {name: `Edit ${renamed}`}).click();
+        await renamedDialog.getByRole('checkbox', {name: 'Reset OAuth trust'}).check();
+        await renamedDialog.getByRole('button', {name: 'Save', exact: true}).click();
+        await expect(renamedDialog.getByText(/register a new client/)).toBeVisible();
+        expect((await savedServer(page, renamed))?.oauthTrustID).toBeFalsy();
+        await shot(renamedDialog, 'oauth_trust_confirmation');
+        await renamedDialog.getByRole('button', {name: 'Save and sign in again'}).click();
+        await expect(renamedDialog.getByRole('group', {name: 'Read-only tools'})).toBeVisible({timeout: 30000});
+        const trustID = (await savedServer(page, renamed))?.oauthTrustID;
+        expect(trustID).toBeTruthy();
+        await renamedDialog.getByRole('button', {name: 'Accept and save'}).click();
+        await expect(renamedDialog).toBeHidden({timeout: 30000});
+        expect((await savedServer(page, renamed))?.oauthTrustID).toBe(trustID);
+        expect(await savedToolConfigs(page, renamed)).toEqual(reviewedTools);
     });
 });
