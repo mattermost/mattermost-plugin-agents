@@ -244,35 +244,6 @@ func (a *API) handleThreadAnalysis(c *gin.Context) {
 	})
 }
 
-func (a *API) handleTranscribeFile(c *gin.Context) {
-	userID := c.GetHeader("Mattermost-User-Id")
-	post := c.MustGet(ContextPostKey).(*model.Post)
-	channel := c.MustGet(ContextChannelKey).(*model.Channel)
-	fileID := c.Param("fileid")
-	bot := c.MustGet(ContextBotKey).(*bots.Bot)
-
-	if err := a.enforceEmptyBody(c); err != nil {
-		c.AbortWithError(http.StatusBadRequest, err)
-		return
-	}
-
-	result, err := a.meetingsService.HandleTranscribeFile(userID, bot, post, channel, fileID, auth.SessionIDFromContext(c.Request.Context()))
-	if err != nil {
-		if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
-			abortNotLicensed(c, err)
-			return
-		}
-		if errors.Is(err, mmapi.ErrFileActionForbidden) {
-			c.AbortWithError(http.StatusForbidden, err)
-			return
-		}
-		c.AbortWithError(http.StatusInternalServerError, err)
-		return
-	}
-
-	c.Render(http.StatusOK, render.JSON{Data: result})
-}
-
 func (a *API) handleSummarizeTranscription(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	post := c.MustGet(ContextPostKey).(*model.Post)

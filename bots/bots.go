@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,7 +21,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/loadtest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
-	"github.com/mattermost/mattermost-plugin-agents/v2/subtitles"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
@@ -39,19 +37,12 @@ type Config interface {
 	EnableTokenUsageLogging() bool
 	EnableTokenUsageLogToPlugin() bool
 	EnableTokenUsageLogToFile() bool
-	GetTranscriptGenerator() string
-	GetTranscriptBotUserID() string
 }
 
 // AgentStore provides read access to user-created agents from the database.
 // This is a subset of the full store.AgentStore — only read methods needed here.
 type AgentStore interface {
 	ListAgents() ([]*llm.BotConfig, error)
-}
-
-// Transcriber interface defines the contract for transcription services
-type Transcriber interface {
-	Transcribe(file io.Reader) (*subtitles.Subtitles, error)
 }
 
 type MMBots struct {
@@ -952,43 +943,6 @@ func (b *MMBots) newProviderClient(serviceConfig llm.ServiceConfig, fallbackServ
 	return &providerClient{model: serviceClient.LLM(), bifrost: serviceClient, shutdown: serviceClient.Shutdown}, nil
 }
 
-// TODO: This really doesn't belong here. Figure out where to put this.
-func (b *MMBots) GetTranscribe() Transcriber {
-	// Get the configured transcript generator bot
-	bot := b.getTranscriberBot()
-	if bot == nil {
-		b.pluginAPI.Log.Error("No transcript generator bot found")
-		return nil
-	}
-
-	service := bot.service
-
-	provider, err := bifrost.ProviderForServiceType(service.Type, bifrost.TranscriptionServiceTypes)
-	if err != nil {
-		b.pluginAPI.Log.Error("Unsupported service type for transcript generator",
-			"bot_name", bot.GetMMBot().Username,
-			"service_type", service.Type)
-		return nil
-	}
-
-	transcriptModel := "whisper-1"
-
-	transcriber, err := bifrost.NewTranscriber(bifrost.TranscriptionConfig{
-		Provider: provider,
-		APIKey:   service.APIKey,
-		APIURL:   service.APIURL,
-		Model:    transcriptModel,
-	})
-	if err != nil {
-		b.pluginAPI.Log.Error("Failed to create Bifrost transcriber",
-			"bot_name", bot.GetMMBot().Username,
-			"error", err.Error())
-		return nil
-	}
-
-	return transcriber
-}
-
 // findBot returns the first bot matching pred, or nil.
 func (b *MMBots) findBot(pred func(*Bot) bool) *Bot {
 	b.botsLock.RLock()
@@ -999,10 +953,6 @@ func (b *MMBots) findBot(pred func(*Bot) bool) *Bot {
 		}
 	}
 	return nil
-}
-
-func (b *MMBots) getTranscriberBot() *Bot {
-	return b.GetBotByIDOrUsername(b.config.GetTranscriptBotUserID(), b.config.GetTranscriptGenerator())
 }
 
 // GetBotByIDOrUsername resolves a stored or requested agent reference: by its

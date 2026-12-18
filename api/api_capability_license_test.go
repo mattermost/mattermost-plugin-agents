@@ -103,15 +103,6 @@ func capabilityRouteTests() []capabilityRouteTest {
 			setup:    setupPostRoute,
 		},
 		{
-			name:     "transcribe file",
-			method:   http.MethodPost,
-			path:     "/post/postid/transcribe/file/fileid?botUsername=permtest",
-			body:     `{`,
-			cap:      enterprise.CapMeetings,
-			minLevel: enterprise.LevelEnterprise,
-			setup:    setupPostRoute,
-		},
-		{
 			name:     "summarize transcription",
 			method:   http.MethodPost,
 			path:     "/post/postid/summarize_transcription?botUsername=permtest",

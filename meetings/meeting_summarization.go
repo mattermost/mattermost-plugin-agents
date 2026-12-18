@@ -7,8 +7,6 @@ import (
 	stdcontext "context"
 	"errors"
 	"fmt"
-	"io"
-	"os/exec"
 	"strings"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
@@ -30,8 +28,6 @@ import (
 
 const (
 	ContextTokenMargin = 1000
-	WhisperAPILimit    = 25 * 1000 * 1000 // 25 MB
-
 )
 
 func GetCaptionsFileIDFromProps(post *model.Post) (fileID string, err error) {
@@ -52,90 +48,6 @@ func GetCaptionsFileIDFromProps(post *model.Post) (fileID string, err error) {
 
 	// Calls will only ever have one for now.
 	return captions[0].(map[string]any)["file_id"].(string), nil
-}
-
-func (s *Service) createTranscription(mm mmapi.Client, recordingFileID string) (*subtitles.Subtitles, error) {
-	if s.ffmpegPath == "" {
-		return nil, errors.New("ffmpeg not installed")
-	}
-
-	recordingFileInfo, err := mm.GetFileInfo(recordingFileID)
-	if err != nil {
-		return nil, fmt.Errorf("unable to get calls file info: %w", err)
-	}
-
-	fileReader, err := mm.GetFile(recordingFileID)
-	if err != nil {
-		return nil, fmt.Errorf("unable to read calls file: %w", err)
-	}
-
-	inputArgs := []string{
-		"-protocol_whitelist", "pipe",
-		"-format_whitelist", "mov,matroska,ogg,mp3,wav,flac,aac",
-		"-i", "pipe:0",
-	}
-
-	var cmd *exec.Cmd
-	if recordingFileInfo.Size > WhisperAPILimit {
-		args := append(append([]string{}, inputArgs...), "-ac", "1", "-map", "0:a:0", "-b:a", "32k", "-ar", "16000", "-f", "mp3", "pipe:1")
-		cmd = exec.Command(s.ffmpegPath, args...) //nolint:gosec
-	} else {
-		args := append(append([]string{}, inputArgs...), "-f", "mp3", "pipe:1")
-		cmd = exec.Command(s.ffmpegPath, args...) //nolint:gosec
-	}
-
-	cmd.Stdin = fileReader
-
-	audioReader, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("couldn't create stdout pipe: %w", err)
-	}
-
-	errorReader, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, fmt.Errorf("couldn't create stderr pipe: %w", err)
-	}
-
-	if err = cmd.Start(); err != nil {
-		return nil, fmt.Errorf("couldn't run ffmpeg: %w", err)
-	}
-
-	transcriber := s.bots.GetTranscribe()
-	// Limit reader should probably error out instead of just silently failing
-	transcription, err := transcriber.Transcribe(io.LimitReader(audioReader, WhisperAPILimit))
-	if err != nil {
-		return nil, fmt.Errorf("unable to transcribe: %w", err)
-	}
-
-	errout, err := io.ReadAll(errorReader)
-	if err != nil {
-		return nil, fmt.Errorf("unable to read stderr from ffmpeg: %w", err)
-	}
-
-	if err := cmd.Wait(); err != nil {
-		s.pluginAPI.Log.Debug("ffmpeg stderr: " + string(errout))
-		return nil, fmt.Errorf("error while waiting for ffmpeg: %w", err)
-	}
-
-	return transcription, nil
-}
-
-func (s *Service) newCallRecordingThread(bot *bots.Bot, requestingUser *model.User, recordingPost *model.Post, channel *model.Channel, fileID string, mm mmapi.Client, sessionID string) (*model.Post, error) {
-	siteURL := s.pluginAPI.Configuration.GetConfig().ServiceSettings.SiteURL
-	T := i18n.LocalizerFunc(s.i18n, requestingUser.Locale)
-	surePost := &model.Post{
-		Message: T("agents.summarize_recording", "Sure, I will summarize this recording: %s/_redirect/pl/%s\n", *siteURL, recordingPost.Id),
-	}
-	surePost.AddProp(streaming.NoRegen, "true")
-	if err := s.botDMNonResponse(bot.GetMMBot().UserId, requestingUser.Id, surePost); err != nil {
-		return nil, err
-	}
-
-	if err := s.summarizeCallRecording(bot, surePost.Id, requestingUser, fileID, channel, mm, sessionID); err != nil {
-		return nil, err
-	}
-
-	return surePost, nil
 }
 
 func (s *Service) newCallTranscriptionSummaryThread(bot *bots.Bot, requestingUser *model.User, transcriptionPost *model.Post, channel *model.Channel, mm mmapi.Client, sessionID string) (*model.Post, error) {
@@ -233,93 +145,6 @@ func (s *Service) newCallTranscriptionSummaryThread(bot *bots.Bot, requestingUse
 	return surePost, nil
 }
 
-func (s *Service) summarizeCallRecording(bot *bots.Bot, rootID string, requestingUser *model.User, recordingFileID string, channel *model.Channel, mm mmapi.Client, sessionID string) error {
-	if err := s.checkMeetingsLicense(); err != nil {
-		return err
-	}
-
-	T := i18n.LocalizerFunc(s.i18n, requestingUser.Locale)
-
-	transcriptPost := &model.Post{
-		RootId:  rootID,
-		Message: T("agents.summarize_call_recording_processing", "Processing audio into transcription. This will take some time..."),
-	}
-	transcriptPost.AddProp(ReferencedRecordingFileID, recordingFileID)
-	if err := s.botDMNonResponse(bot.GetMMBot().UserId, requestingUser.Id, transcriptPost); err != nil {
-		return err
-	}
-
-	go func() (reterr error) {
-		// Update to an error if we return one.
-		defer func() {
-			if reterr != nil {
-				transcriptPost.Message = T("agents.summarize_call_recording_processing_error", "Sorry! Something went wrong. Check the server logs for details.")
-				if err := s.pluginAPI.Post.UpdatePost(transcriptPost); err != nil {
-					s.pluginAPI.Log.Error("Failed to update post in error handling handleCallRecordingPost", "error", err)
-				}
-				s.pluginAPI.Log.Error("Error in call recording post", "error", reterr)
-			}
-		}()
-		defer func() {
-			if r := recover(); r != nil {
-				reterr = fmt.Errorf("panic summarizing call recording: %v", r)
-			}
-		}()
-
-		transcription, err := s.createTranscription(mm, recordingFileID)
-		if err != nil {
-			return fmt.Errorf("failed to create transcription: %w", err)
-		}
-
-		transcriptFileInfo, err := s.pluginAPI.File.Upload(strings.NewReader(transcription.FormatVTT()), "transcript.txt", channel.Id)
-		if err != nil {
-			return fmt.Errorf("unable to upload transcript: %w", err)
-		}
-
-		// The summary conversation references the transcript file, which
-		// must be attached to its post before it can be stored and re-read.
-		if err = s.attachFile(transcriptPost, transcriptFileInfo); err != nil {
-			return fmt.Errorf("unable to attach transcript: %w", err)
-		}
-
-		llmContext := s.contextBuilder.BuildLLMContextUserRequest(
-			bot,
-			requestingUser,
-			channel,
-			s.contextBuilder.WithLLMContextNoTools(),
-		)
-		summary, err := s.SummarizeTranscription(lifecycle.Context(), bot, transcription, llmContext, SummaryParams{
-			UserID:           requestingUser.Id,
-			RootPostID:       rootID,
-			TranscriptFileID: transcriptFileInfo.Id,
-			SessionID:        sessionID,
-		})
-		if err != nil {
-			return fmt.Errorf("unable to summarize transcription: %w", err)
-		}
-
-		// Persist the conversation before streaming so the error path also
-		// leaves a conversation-backed post.
-		transcriptPost.AddProp(streaming.ConversationIDProp, summary.ConversationID)
-		transcriptPost.Message = ""
-		if err = s.pluginAPI.Post.UpdatePost(transcriptPost); err != nil {
-			return fmt.Errorf("unable to update transcript post: %w", err)
-		}
-
-		ctx, err := s.streamingService.GetStreamingContext(lifecycle.Context(), transcriptPost.Id)
-		if err != nil {
-			return fmt.Errorf("unable to get post streaming context: %w", err)
-		}
-		defer s.streamingService.FinishStreaming(transcriptPost.Id)
-
-		s.streamingService.StreamToPost(ctx, summary.Stream, transcriptPost, requestingUser.Locale, requestingUser.Id)
-
-		return nil
-	}() //nolint:errcheck
-
-	return nil
-}
-
 // readTranscript reads and parses a transcript file through mm, returning the
 // post it is attached to. Zoom chat exports are parsed by their post type;
 // everything else is WebVTT.
@@ -371,16 +196,6 @@ type SummaryParams struct {
 // summaryUserMessage is the stored first user turn of a meeting summary
 // conversation; the transcript itself is attached as a file.
 const summaryUserMessage = "Summarize the attached meeting transcript."
-
-// SummarizeTranscription prepares the summary of transcription and starts
-// streaming it.
-func (s *Service) SummarizeTranscription(ctx stdcontext.Context, bot *bots.Bot, transcription *subtitles.Subtitles, context *llm.Context, params SummaryParams) (*SummaryResult, error) {
-	request, err := s.prepareSummary(ctx, bot, transcription, context, params)
-	if err != nil {
-		return nil, err
-	}
-	return s.startSummary(ctx, bot, request, params)
-}
 
 // prepareSummary checks that params.SessionID may summarize the transcript
 // file and builds the request that summarizes transcription, summarizing a
@@ -587,18 +402,6 @@ func (s *Service) buildSummaryRequest(ctx stdcontext.Context, bot *bots.Bot, tra
 		Operation:        llm.OperationMeetingSummary,
 		OperationSubType: operationSubType,
 	}, nil
-}
-
-// attachFile attaches fileinfo to post.
-func (s *Service) attachFile(post *model.Post, fileinfo *model.FileInfo) error {
-	// The server's UpdatePost attaches the still-unattached file (uploaded
-	// via the plugin API, CreatorId "nouser") when it appears in FileIds.
-	post.FileIds = []string{fileinfo.Id}
-	if err := s.pluginAPI.Post.UpdatePost(post); err != nil {
-		return fmt.Errorf("unable to update post: %w", err)
-	}
-
-	return nil
 }
 
 func (s *Service) botDMNonResponse(botid string, userID string, post *model.Post) error {

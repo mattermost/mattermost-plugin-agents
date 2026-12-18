@@ -259,7 +259,7 @@ func TestSummarizeTranscriptionCreatesConversation(t *testing.T) {
 			lm := &summaryLLM{inputLimit: tt.inputLimit}
 			s := newSummaryService(t, convStore, mm)
 
-			result, err := s.SummarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
+			result, err := s.summarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
 				UserID:           summaryUserID,
 				RootPostID:       rootPostID,
 				TranscriptFileID: file.id,
@@ -331,7 +331,7 @@ func startSummary(t *testing.T, s *Service, convStore *store.Store, lm *summaryL
 	transcription, err := parse(strings.NewReader(file.content))
 	require.NoError(t, err)
 
-	result, err := s.SummarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
+	result, err := s.summarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
 		UserID:           summaryUserID,
 		RootPostID:       model.NewId(),
 		TranscriptFileID: file.id,
@@ -560,4 +560,14 @@ func TestMeetingSummaryFollowUpReferencesTranscriptFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// summarizeTranscription prepares and starts the summary of transcription,
+// as a summarize request does once its answer post exists.
+func (s *Service) summarizeTranscription(ctx context.Context, bot *bots.Bot, transcription *subtitles.Subtitles, llmContext *llm.Context, params SummaryParams) (*SummaryResult, error) {
+	request, err := s.prepareSummary(ctx, bot, transcription, llmContext, params)
+	if err != nil {
+		return nil, err
+	}
+	return s.startSummary(ctx, bot, request, params)
 }

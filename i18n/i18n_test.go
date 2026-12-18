@@ -41,10 +41,10 @@ func TestLocalizerFunc(t *testing.T) {
 			name:           "Spanish translation formats sprintf parameters",
 			bundle:         bundle,
 			lang:           "es-ES",
-			id:             "agents.summarize_recording",
-			defaultMessage: "Sure, I will summarize this recording: %s/_redirect/pl/%s\n",
+			id:             "agents.summarize_transcription",
+			defaultMessage: "Sure, I will summarize this transcription: %s/_redirect/pl/%s\n",
 			params:         []any{"https://mm.example.com", "post123"},
-			want:           "Claro, resumiré esta grabación: https://mm.example.com/_redirect/pl/post123\n",
+			want:           "Claro, resumiré esta transcripción: https://mm.example.com/_redirect/pl/post123\n",
 		},
 		{
 			name:           "Unknown translation ID falls back to default message",

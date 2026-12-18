@@ -622,10 +622,7 @@ func TestProviderForServiceType(t *testing.T) {
 		allowed     []string
 		wantErr     bool
 	}{
-		{llm.ServiceTypeOpenAI, TranscriptionServiceTypes, false},
-		{llm.ServiceTypeOpenAICompatible, TranscriptionServiceTypes, false},
-		{llm.ServiceTypeAzure, TranscriptionServiceTypes, false},
-		{llm.ServiceTypeAnthropic, TranscriptionServiceTypes, true},
+		{llm.ServiceTypeAnthropic, RealtimeSessionServiceTypes, true},
 		{llm.ServiceTypeOpenAI, RealtimeSessionServiceTypes, false},
 		{llm.ServiceTypeAzure, RealtimeSessionServiceTypes, false},
 		{llm.ServiceTypeOpenAICompatible, RealtimeSessionServiceTypes, true},

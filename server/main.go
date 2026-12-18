@@ -603,7 +603,6 @@ func (p *Plugin) OnActivate() error {
 	meetingsService := meetings.NewService(
 		pluginAPI,
 		mmClient,
-		streamingService,
 		prompts,
 		bots,
 		i18nBundle,

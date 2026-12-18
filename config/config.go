@@ -142,14 +142,6 @@ func (c *Container) Config() *Config {
 	return &Config{}
 }
 
-func (c *Container) GetTranscriptGenerator() string {
-	return c.Config().TranscriptGenerator
-}
-
-func (c *Container) GetTranscriptBotUserID() string {
-	return c.Config().TranscriptBotUserID
-}
-
 func (c *Container) GetBots() []llm.BotConfig {
 	return c.Config().Bots
 }

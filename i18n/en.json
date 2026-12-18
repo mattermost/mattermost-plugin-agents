@@ -32,18 +32,6 @@
     "translation": "Sorry! Something went wrong. Check the server logs for details."
   },
   {
-    "id": "agents.summarize_call_recording_processing",
-    "translation": "Processing audio into transcription. This will take some time..."
-  },
-  {
-    "id": "agents.summarize_call_recording_processing_error",
-    "translation": "Sorry! Something went wrong. Check the server logs for details."
-  },
-  {
-    "id": "agents.summarize_recording",
-    "translation": "Sure, I will summarize this recording: %s/_redirect/pl/%s\n"
-  },
-  {
     "id": "agents.summarize_transcription",
     "translation": "Sure, I will summarize this transcription: %s/_redirect/pl/%s\n"
   },

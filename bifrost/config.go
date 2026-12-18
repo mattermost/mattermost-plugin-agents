@@ -23,10 +23,6 @@ func MapServiceTypeToProvider(serviceType string) (schemas.ModelProvider, error)
 	return caps.provider, nil
 }
 
-// TranscriptionServiceTypes are the service types that can transcribe
-// recorded audio files (Meetings).
-var TranscriptionServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure}
-
 // RealtimeSessionServiceTypes are the service types whose realtime calls
 // (WebRTC SDP exchange, sideband and hangup) are supported for dictation.
 var RealtimeSessionServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeAzure}

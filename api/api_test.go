@@ -1298,7 +1298,6 @@ func TestBotRequiredRoutesAcceptBotID(t *testing.T) {
 	routes := map[string]string{
 		"react":                   "/post/postid/react",
 		"analyze post":            "/post/postid/analyze",
-		"transcribe":              "/post/postid/transcribe/file/fileid",
 		"summarize_transcription": "/post/postid/summarize_transcription",
 		"postback_summary":        "/post/postid/postback_summary",
 		"loop_in_agent":           "/post/postid/loop_in_agent",
@@ -1474,7 +1473,6 @@ func TestPostRouter(t *testing.T) {
 	for urlName, url := range map[string]string{
 		"react":                   "/post/postid/react",
 		"summarize":               "/post/postid/analyze",
-		"transcribe":              "/post/postid/transcribe/file/fileid",
 		"summarize_transcription": "/post/postid/summarize_transcription",
 		"stop":                    "/post/postid/stop",
 		"regenerate":              "/post/postid/regenerate",
@@ -1671,7 +1669,6 @@ func TestEmptyBodyCheckerInApi(t *testing.T) {
 
 	for urlName, url := range map[string]string{
 		"react":                   "/post/postid/react?botUsername=thebot",
-		"transcribe file":         "/post/postid/transcribe/file/fileid?botUsername=thebot",
 		"summarize transcription": "/post/postid/summarize_transcription?botUsername=thebot",
 		"regen":                   "/post/postid/regenerate",
 		"postback summary":        "/post/postid/postback_summary",

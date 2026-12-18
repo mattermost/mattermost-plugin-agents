@@ -15,7 +15,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
-	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
@@ -27,19 +26,16 @@ var MeetingBotUsernames = []string{"calls", "zoom", "google-meet"}
 
 // Service handles meeting summarization and transcription functionality
 type Service struct {
-	pluginAPI        *pluginapi.Client
-	mmClient         mmapi.Client
-	streamingService streaming.Service
-	prompts          *llm.Prompts
-	bots             *bots.MMBots
-	i18n             *i18n.Bundle
-	metricsService   metrics.Metrics
-	contextBuilder   *llmcontext.Builder
-	convService      *conversation.Service
-	licenseChecker   *enterprise.LicenseChecker
-	operations       OperationStarter
-
-	ffmpegPath string
+	pluginAPI      *pluginapi.Client
+	mmClient       mmapi.Client
+	prompts        *llm.Prompts
+	bots           *bots.MMBots
+	i18n           *i18n.Bundle
+	metricsService metrics.Metrics
+	contextBuilder *llmcontext.Builder
+	convService    *conversation.Service
+	licenseChecker *enterprise.LicenseChecker
+	operations     OperationStarter
 }
 
 // OperationStarter starts an analysis on a run of its answer post (see
@@ -52,7 +48,6 @@ type OperationStarter interface {
 func NewService(
 	pluginAPI *pluginapi.Client,
 	mmClient mmapi.Client,
-	streamingService streaming.Service,
 	prompts *llm.Prompts,
 	bots *bots.MMBots,
 	i18n *i18n.Bundle,
@@ -62,26 +57,18 @@ func NewService(
 	licenseChecker *enterprise.LicenseChecker,
 	operations OperationStarter,
 ) *Service {
-	service := &Service{
-		pluginAPI:        pluginAPI,
-		mmClient:         mmClient,
-		streamingService: streamingService,
-		prompts:          prompts,
-		bots:             bots,
-		i18n:             i18n,
-		metricsService:   metricsService,
-		contextBuilder:   contextBuilder,
-		convService:      convService,
-		licenseChecker:   licenseChecker,
-		operations:       operations,
+	return &Service{
+		pluginAPI:      pluginAPI,
+		mmClient:       mmClient,
+		prompts:        prompts,
+		bots:           bots,
+		i18n:           i18n,
+		metricsService: metricsService,
+		contextBuilder: contextBuilder,
+		convService:    convService,
+		licenseChecker: licenseChecker,
+		operations:     operations,
 	}
-
-	service.ffmpegPath = resolveFFMPEGPath()
-	if service.ffmpegPath == "" {
-		service.pluginAPI.Log.Info("ffmpeg not installed, transcriptions will be disabled.")
-	}
-
-	return service
 }
 
 // checkMeetingsLicense returns a *enterprise.LicenseError when meeting

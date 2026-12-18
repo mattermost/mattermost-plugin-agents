@@ -562,7 +562,6 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	postRouter.Use(a.postAuthorizationRequired)
 	postRouter.POST("/react", a.handleReact)
 	postRouter.POST("/analyze", a.handleThreadAnalysis)
-	postRouter.POST("/transcribe/file/:fileid", a.capabilityRequired(enterprise.CapMeetings), a.handleTranscribeFile)
 	postRouter.POST("/summarize_transcription", a.capabilityRequired(enterprise.CapMeetings), a.handleSummarizeTranscription)
 	postRouter.POST("/postback_summary", a.handlePostbackSummary)
 	postRouter.POST("/loop_in_agent", a.handleLoopInAgent)
