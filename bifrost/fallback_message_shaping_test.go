@@ -254,7 +254,7 @@ func TestMessageShapingIsBuiltPerFallbackHop(t *testing.T) {
 			}
 
 			llmInstance, bodies := captureFailover(t, tt.hops, bot, request)
-			require.Equal(t, !tt.chatPath, llmInstance.shouldUseResponsesAPI(llmInstance.GetDefaultConfig()), "row must exercise the intended API path")
+			require.Equal(t, !tt.chatPath, llmInstance.apiMode == apiResponses, "row must exercise the intended API path")
 
 			for i, h := range tt.hops {
 				label := fmt.Sprintf("hop %d (%s)", i, h.svc.Type)

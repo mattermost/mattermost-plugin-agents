@@ -124,7 +124,7 @@ func (b *LLM) startStream(ctx context.Context, path string, request llm.Completi
 	span := telemetry.SpanFromContext(ctx)
 	span.SetAttributes(
 		telemetry.LLMPath.String(path),
-		telemetry.LLMUseResponsesAPI.Bool(b.useResponsesAPI),
+		telemetry.LLMUseResponsesAPI.Bool(b.apiMode == apiResponses),
 	)
 	bifrostCtx, cancel := schemas.NewBifrostContextWithTimeout(ctx, b.streamingTimeout*10)
 	request = bufferFiles(request)

@@ -70,15 +70,6 @@ func SupportsNativeTools(serviceType string) bool {
 	return len(SupportedNativeToolsForServiceType(serviceType)) > 0
 }
 
-func supportsNativeToolsProvider(provider schemas.ModelProvider) bool {
-	switch provider {
-	case schemas.OpenAI, schemas.Azure, schemas.Anthropic, schemas.Gemini, schemas.Vertex:
-		return true
-	default:
-		return false
-	}
-}
-
 // SupportsProviderFileDownload is independent of sandbox execution: OpenAI can
 // run code_interpreter, but its container files use an endpoint Bifrost does
 // not surface yet. Anthropic's GET /v1/files/{id}/content is supported.
@@ -170,8 +161,33 @@ func WithErrorLogger(log func(msg string, keyValuePairs ...any)) ServiceClientOp
 	}
 }
 
-// shouldServiceChainUseResponsesAPI reports whether a service and its fallback
-// chain should route through Bifrost's Responses API path.
+// apiMode is how a client's requests reach a service and its fallback chain.
+type apiMode int
+
+const (
+	// apiChat sends Chat Completions requests. An agent with provider-native
+	// tools moves to apiResponses, since native tools need the Responses API.
+	apiChat apiMode = iota
+	// apiChatOnly sends Chat Completions requests whatever the agent: a
+	// service in the chain must never receive a Responses API request.
+	apiChatOnly
+	// apiResponses sends Responses API requests.
+	apiResponses
+)
+
+// withNativeTools returns the mode for an agent that sends the provider-native
+// tools tools. They need the Responses API, so a chain otherwise on Chat
+// Completions moves to it.
+func (m apiMode) withNativeTools(tools []string) apiMode {
+	if m == apiChat && len(tools) > 0 {
+		return apiResponses
+	}
+	return m
+}
+
+// chainAPIMode is the one decision of how a service and its fallback chain
+// are reached, before any agent settings. blockedBy is the fallback service
+// that keeps the chain on Chat Completions for every agent, if one does.
 //
 // Services that already use Responses (OpenAI, North, and OpenAI-compatible or
 // Azure with UseResponsesAPI on) always use it. When a primary that Bifrost
@@ -187,25 +203,36 @@ func WithErrorLogger(log func(msg string, keyValuePairs ...any)) ServiceClientOp
 // fallback in such a chain gets Chat Completions too, so a model there that
 // only takes the Responses API fails. A chain that uses the Responses API
 // anyway, because its primary does or an agent enables provider-native tools,
-// still loses parallel tool calls on its downgraded hops; see
-// DowngradedFallbacks.
-func shouldServiceChainUseResponsesAPI(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig) bool {
-	if llm.ServiceUsesResponsesAPI(primary) {
-		return true
+// still loses parallel tool calls on its downgraded hops (see
+// AgentRouting.DowngradedFallbacks).
+//
+// An Azure fallback set to chat must never receive a Responses request: Azure
+// cannot take a chat-only custom-provider slot, and Bifrost sends a Responses
+// request for an unknown deployment to /responses. Behind a primary that does
+// not use the Responses API, it keeps the chain on chat even for an agent with
+// native tools, which are then not sent.
+func chainAPIMode(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig) (mode apiMode, blockedBy string) {
+	switch {
+	case llm.ServiceUsesResponsesAPI(primary):
+		return apiResponses, ""
+	case needsChatCompletions(primary):
+		return apiChatOnly, ""
 	}
-	if needsChatCompletions(primary) {
-		return false
-	}
-	wantsResponses := false
+	wantsResponses, hasChatHop := false, false
 	for _, fb := range fallbacks {
-		if needsChatCompletions(fb) {
-			return false
-		}
-		if llm.ServiceUsesResponsesAPI(fb) {
+		switch {
+		case fb.Type == llm.ServiceTypeAzure && !llm.ServiceUsesResponsesAPI(fb):
+			return apiChatOnly, fb.ID
+		case needsChatCompletions(fb):
+			hasChatHop = true
+		case llm.ServiceUsesResponsesAPI(fb):
 			wantsResponses = true
 		}
 	}
-	return wantsResponses
+	if wantsResponses && !hasChatHop {
+		return apiResponses, ""
+	}
+	return apiChat, ""
 }
 
 // needsChatCompletions reports whether svc must be sent Chat Completions
@@ -231,48 +258,46 @@ func needsChatCompletions(svc llm.ServiceConfig) bool {
 	}
 }
 
-// NativeToolsBlockedBy returns the ID of the fallback service that keeps the
-// chain of primary on Chat Completions, where provider-native tools cannot be
-// sent, or "" when nothing does. Native tools need the Responses API on a
-// primary that does not already use it, and an Azure fallback set to chat must
-// never receive a Responses request: Azure cannot take a chat-only
-// custom-provider slot, and Bifrost sends a Responses request for an unknown
-// deployment to /responses. Such a chain drops the agent's native tools, so
-// Mattermost's own tools stand in for them.
-func NativeToolsBlockedBy(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig) string {
-	if llm.ServiceUsesResponsesAPI(primary) {
-		return ""
-	}
-	for _, fb := range fallbacks {
-		if fb.Type == llm.ServiceTypeAzure && !llm.ServiceUsesResponsesAPI(fb) {
-			return fb.ID
-		}
-	}
-	return ""
+// AgentRouting is how an agent's requests reach its service and fallback
+// chain. RoutingForAgent decides it for the request path and the bot registry
+// alike.
+type AgentRouting struct {
+	// NativeTools are the agent's provider-native tools that reach the
+	// provider: those its service type supports, unless the chain stays on
+	// Chat Completions, where they cannot be sent.
+	NativeTools []string
+	// NativeToolsBlockedBy is the fallback service that keeps the chain on
+	// Chat Completions and so drops native tools the agent enables; empty
+	// when none does.
+	NativeToolsBlockedBy string
+	// DowngradedFallbacks are the Mistral and chat-only OpenAI-compatible
+	// fallback services of a chain that uses the Responses API for the agent.
+	// Bifrost serves them by downgrading the request to chat, and its
+	// downgrade in core v1.20.0 (schemas/mux.go) keeps only the first tool
+	// call of each streamed chunk.
+	DowngradedFallbacks []string
 }
 
-// DowngradedFallbacks returns the IDs of the fallback services that keep only
-// the first of several parallel tool calls for an agent that enables
-// nativeTools: Mistral and chat-only OpenAI-compatible fallbacks of a chain
-// that uses the Responses API for that agent, because its primary does or the
-// agent's native tools need it. Bifrost serves those hops by downgrading the
-// request to chat, and its downgrade in core v1.20.0 (schemas/mux.go) keeps
-// only the first tool call of each streamed chunk. Nil when the chain stays on
-// Chat Completions.
-func DowngradedFallbacks(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig, nativeTools []string) []string {
-	onResponses := llm.ServiceUsesResponsesAPI(primary) ||
-		(!needsChatCompletions(primary) && NativeToolsBlockedBy(primary, fallbacks) == "" &&
-			len(filterNativeToolsForServiceType(primary.Type, nativeTools)) > 0)
-	if !onResponses {
-		return nil
+// RoutingForAgent decides how the requests of an agent that enables
+// enabledNativeTools reach primary and its fallback chain.
+func RoutingForAgent(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig, enabledNativeTools []string) AgentRouting {
+	mode, blockedBy := chainAPIMode(primary, fallbacks)
+	var routing AgentRouting
+	tools := filterNativeToolsForServiceType(primary.Type, enabledNativeTools)
+	if mode == apiChatOnly && len(tools) > 0 {
+		// Native tools need the Responses API, which this chain never uses.
+		routing.NativeToolsBlockedBy = blockedBy
+		tools = nil
 	}
-	var ids []string
-	for _, fb := range fallbacks {
-		if fb.Type == llm.ServiceTypeMistral || (fb.Type == llm.ServiceTypeOpenAICompatible && !llm.ServiceUsesResponsesAPI(fb)) {
-			ids = append(ids, fb.ID)
+	routing.NativeTools = tools
+	if mode.withNativeTools(tools) == apiResponses {
+		for _, fb := range fallbacks {
+			if fb.Type == llm.ServiceTypeMistral || (fb.Type == llm.ServiceTypeOpenAICompatible && !llm.ServiceUsesResponsesAPI(fb)) {
+				routing.DowngradedFallbacks = append(routing.DowngradedFallbacks, fb.ID)
+			}
 		}
 	}
-	return ids
+	return routing
 }
 
 // NewServiceClient builds the Bifrost client for a service and its fallback
@@ -292,7 +317,6 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 		ProviderSettings: settings,
 		InputTokenLimit:  serviceConfig.InputTokenLimit,
 		OutputTokenLimit: serviceConfig.OutputTokenLimit,
-		UseResponsesAPI:  shouldServiceChainUseResponsesAPI(serviceConfig, fallbackServices),
 		limits:           newModelLimitResolver(serviceConfig),
 	}
 	defer func() {
@@ -328,7 +352,7 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 	if err != nil {
 		return nil, err
 	}
-	model.chatPinned = NativeToolsBlockedBy(serviceConfig, fallbackServices) != ""
+	model.apiMode, _ = chainAPIMode(serviceConfig, fallbackServices)
 	return &ServiceClient{
 		model:            model,
 		serviceConfig:    serviceConfig,
@@ -367,10 +391,7 @@ type ModelTokenLimits struct {
 // tools, and reasoning settings over the service's client. Every agent setting
 // is per request, so no worker pool is started. Shut down c, never the result.
 func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
-	nativeTools := filterNativeToolsForServiceType(c.serviceConfig.Type, botConfig.EnabledNativeTools)
-	if c.model.chatPinned {
-		nativeTools = nil
-	}
+	nativeTools := RoutingForAgent(c.serviceConfig, c.fallbackServices, botConfig.EnabledNativeTools).NativeTools
 	if len(nativeTools) > 0 {
 		for _, fbSvc := range c.fallbackServices {
 			if fbSvc.Type == llm.ServiceTypeNorth {
@@ -384,11 +405,18 @@ func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 		agent.defaultModel = botConfig.Model
 		agent.isModelOverride = botConfig.Model != c.serviceConfig.DefaultModel
 	}
-	agent.enabledNativeTools = nativeTools
+	agent.setNativeTools(nativeTools)
 	agent.reasoningEnabled = botConfig.ReasoningEnabled
 	agent.reasoningEffort = botConfig.ReasoningEffort
 	agent.thinkingBudget = botConfig.ThinkingBudget
 	return &agent, nil
+}
+
+// setNativeTools enables provider-native tools on an agent's model. They need
+// the Responses API, so a chain otherwise on Chat Completions moves to it.
+func (b *LLM) setNativeTools(tools []string) {
+	b.enabledNativeTools = tools
+	b.apiMode = b.apiMode.withNativeTools(tools)
 }
 
 // providerSettingsFromService maps a ServiceConfig's provider connection fields

@@ -72,12 +72,9 @@ type LLM struct {
 	reasoningEffort    string
 	thinkingBudget     int
 
-	// UseResponsesAPI enables OpenAI Responses API for native tools support
-	useResponsesAPI bool
-	// chatPinned keeps every request on Chat Completions because a service in
-	// the chain must never receive a Responses API request (see
-	// NativeToolsBlockedBy), so native tools cannot move a request onto it.
-	chatPinned bool
+	// apiMode is how this client's requests reach the chain: Chat Completions
+	// or the Responses API. It is decided once, by chainAPIMode and ForAgent.
+	apiMode apiMode
 
 	// fallbacks is attached to every outgoing request so Bifrost retries with
 	// alternative providers when the primary fails.
@@ -144,9 +141,6 @@ type Config struct {
 	ReasoningEnabled   bool
 	ReasoningEffort    string
 	ThinkingBudget     int
-
-	// UseResponsesAPI enables OpenAI Responses API for native tools support
-	UseResponsesAPI bool
 
 	// Fallbacks is the ordered list of providers Bifrost tries sequentially
 	// when the primary provider fails.
@@ -316,7 +310,7 @@ func New(cfg Config) (*LLM, error) {
 		reasoningEnabled:   cfg.ReasoningEnabled,
 		reasoningEffort:    cfg.ReasoningEffort,
 		thinkingBudget:     cfg.ThinkingBudget,
-		useResponsesAPI:    cfg.UseResponsesAPI,
+		apiMode:            apiChat.withNativeTools(cfg.EnabledNativeTools),
 		fallbacks:          fallbacks,
 		account:            account,
 		errorLogger:        cfg.ErrorLogger,
@@ -401,7 +395,7 @@ func (b *LLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest,
 
 	go func() {
 		defer close(providerStream)
-		if b.shouldUseResponsesAPI(cfg) {
+		if b.apiMode == apiResponses {
 			b.streamResponses(ctx, request, cfg, fbCfg, providerStream)
 		} else {
 			b.streamChat(ctx, request, cfg, fbCfg, providerStream)
@@ -779,36 +773,6 @@ func hasToolUseHistory(posts []llm.Post) bool {
 		if len(post.ToolUse) > 0 {
 			return true
 		}
-	}
-	return false
-}
-
-func (b *LLM) providerSupportsNativeTools() bool {
-	return supportsNativeToolsProvider(b.provider)
-}
-
-// shouldUseResponsesAPI determines if the Responses API should be used for this request.
-func (b *LLM) shouldUseResponsesAPI(cfg llm.LanguageModelConfig) bool {
-	if b.useResponsesAPI {
-		return true
-	}
-	if b.chatPinned {
-		return false
-	}
-
-	// Direct OpenAI always sets useResponsesAPI during service construction.
-	// A false value for OpenAI-base or Azure providers therefore represents an
-	// explicit operator choice to use Chat Completions and must not be overridden
-	// by native tool configuration.
-	if b.provider == schemas.OpenAI || b.provider == schemas.Azure {
-		return false
-	}
-
-	if b.providerSupportsNativeTools() && len(b.enabledNativeTools) > 0 {
-		return true
-	}
-	if b.providerSupportsNativeTools() && cfg.NativeWebSearchAllowed && !cfg.SkipNativeWebSearch {
-		return true
 	}
 	return false
 }

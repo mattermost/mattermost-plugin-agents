@@ -186,7 +186,7 @@ func TestNewFromServiceConfigOpenAIForcesResponsesAPI(t *testing.T) {
 		{"North with flag true", llm.ServiceTypeNorth, true, true},
 		{"OpenAI Compatible respects flag false", llm.ServiceTypeOpenAICompatible, false, false},
 		{"OpenAI Compatible respects flag true", llm.ServiceTypeOpenAICompatible, true, true},
-		{"Anthropic respects flag false", llm.ServiceTypeAnthropic, false, false},
+		{"Anthropic with native tools uses Responses", llm.ServiceTypeAnthropic, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -203,7 +203,8 @@ func TestNewFromServiceConfigOpenAIForcesResponsesAPI(t *testing.T) {
 			}
 			llmInstance, err := NewFromServiceConfig(service, bot, nil)
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantUseResponsesAPI, llmInstance.useResponsesAPI)
+			defer llmInstance.Shutdown()
+			assert.Equal(t, tt.wantUseResponsesAPI, llmInstance.apiMode == apiResponses)
 		})
 	}
 }
@@ -275,7 +276,7 @@ func TestNewFromServiceConfigFiltersNativeTools(t *testing.T) {
 			if tt.wantTools {
 				assert.Equal(t, []string{"web_search"}, llmInstance.enabledNativeTools)
 			} else {
-				assert.Equal(t, []string{}, llmInstance.enabledNativeTools)
+				assert.Empty(t, llmInstance.enabledNativeTools)
 			}
 		})
 	}
@@ -517,7 +518,7 @@ func TestNewFromServiceConfigNorthFallbackCompatibility(t *testing.T) {
 	}
 }
 
-func TestShouldServiceChainUseResponsesAPI(t *testing.T) {
+func TestChainAPIMode(t *testing.T) {
 	openaiSvc := llm.ServiceConfig{ID: "openai", Type: llm.ServiceTypeOpenAI, APIKey: "k", DefaultModel: "gpt-5.2"}
 	anthropicSvc := llm.ServiceConfig{ID: "anthropic", Type: llm.ServiceTypeAnthropic, APIKey: "k", DefaultModel: "claude-opus-5-5"}
 	geminiSvc := llm.ServiceConfig{ID: "gemini", Type: llm.ServiceTypeGemini, APIKey: "k", DefaultModel: "gemini-2.5-flash"}
@@ -529,41 +530,46 @@ func TestShouldServiceChainUseResponsesAPI(t *testing.T) {
 	azureResponses := llm.ServiceConfig{ID: "azure-resp", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://example.openai.azure.com", DefaultModel: "gpt-4o", UseResponsesAPI: true}
 
 	tests := []struct {
-		name      string
-		primary   llm.ServiceConfig
-		fallbacks []llm.ServiceConfig
-		want      bool
+		name          string
+		primary       llm.ServiceConfig
+		fallbacks     []llm.ServiceConfig
+		want          apiMode
+		wantBlockedBy string
 	}{
-		{name: "Anthropic alone uses chat", primary: anthropicSvc, want: false},
-		{name: "Anthropic with OpenAI fallback uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: true},
-		{name: "Anthropic with OpenAI and chat-only Ollama stays on chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc, compatChat}, want: false},
-		{name: "Mistral with OpenAI fallback stays on chat", primary: mistralSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: false},
-		{name: "Anthropic with Mistral and OpenAI stays on chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{mistralSvc, openaiSvc}, want: false},
-		{name: "Bedrock with OpenAI fallback uses Responses", primary: bedrockSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: true},
-		{name: "OpenAI primary keeps Responses with a Mistral fallback", primary: openaiSvc, fallbacks: []llm.ServiceConfig{mistralSvc}, want: true},
-		{name: "Anthropic with chat-only OpenAI-compatible uses chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{compatChat}, want: false},
-		{name: "Anthropic with Responses OpenAI-compatible uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{compatResponses}, want: true},
-		{name: "Anthropic with Responses Azure uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{azureResponses}, want: true},
-		{name: "Anthropic with OpenAI and chat-only Azure stays on chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc, azureChat}, want: false},
-		{name: "Gemini with OpenAI fallback uses Responses", primary: geminiSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: true},
-		{name: "explicit chat-only OpenAI-compatible primary stays on chat", primary: compatChat, fallbacks: []llm.ServiceConfig{openaiSvc}, want: false},
-		{name: "explicit chat-only Azure primary stays on chat", primary: azureChat, fallbacks: []llm.ServiceConfig{openaiSvc}, want: false},
+		{name: "Anthropic alone uses chat", primary: anthropicSvc, want: apiChat},
+		{name: "Anthropic with OpenAI fallback uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: apiResponses},
+		{name: "Anthropic with OpenAI and chat-only Ollama stays on chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc, compatChat}, want: apiChat},
+		{name: "Mistral with OpenAI fallback stays on chat", primary: mistralSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: apiChatOnly},
+		{name: "Anthropic with Mistral and OpenAI stays on chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{mistralSvc, openaiSvc}, want: apiChat},
+		{name: "Bedrock with OpenAI fallback uses Responses", primary: bedrockSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: apiResponses},
+		{name: "OpenAI primary keeps Responses with a Mistral fallback", primary: openaiSvc, fallbacks: []llm.ServiceConfig{mistralSvc}, want: apiResponses},
+		{name: "OpenAI primary keeps Responses with a chat-only Azure fallback", primary: openaiSvc, fallbacks: []llm.ServiceConfig{azureChat}, want: apiResponses},
+		{name: "Anthropic with chat-only OpenAI-compatible uses chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{compatChat}, want: apiChat},
+		{name: "Anthropic with Responses OpenAI-compatible uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{compatResponses}, want: apiResponses},
+		{name: "Anthropic with Responses Azure uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{azureResponses}, want: apiResponses},
+		{name: "Anthropic with OpenAI and chat-only Azure stays on chat for every agent", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc, azureChat}, want: apiChatOnly, wantBlockedBy: "azure-chat"},
+		{name: "Gemini with OpenAI fallback uses Responses", primary: geminiSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: apiResponses},
+		{name: "explicit chat-only OpenAI-compatible primary stays on chat", primary: compatChat, fallbacks: []llm.ServiceConfig{openaiSvc}, want: apiChatOnly},
+		{name: "explicit chat-only Azure primary stays on chat", primary: azureChat, fallbacks: []llm.ServiceConfig{openaiSvc}, want: apiChatOnly},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, shouldServiceChainUseResponsesAPI(tt.primary, tt.fallbacks))
+			mode, blockedBy := chainAPIMode(tt.primary, tt.fallbacks)
+			assert.Equal(t, tt.want, mode)
+			assert.Equal(t, tt.wantBlockedBy, blockedBy)
 		})
 	}
 }
 
-func TestDowngradedFallbacks(t *testing.T) {
+func TestRoutingForAgent(t *testing.T) {
 	openaiSvc := llm.ServiceConfig{ID: "openai", Type: llm.ServiceTypeOpenAI, APIKey: "k", DefaultModel: "gpt-5.2"}
 	anthropicSvc := llm.ServiceConfig{ID: "anthropic", Type: llm.ServiceTypeAnthropic, APIKey: "k", DefaultModel: "claude-opus-5-5"}
 	bedrockSvc := llm.ServiceConfig{ID: "bedrock", Type: llm.ServiceTypeBedrock, Region: "us-east-1", DefaultModel: "anthropic.claude-sonnet-4-6"}
 	mistralSvc := llm.ServiceConfig{ID: "mistral", Type: llm.ServiceTypeMistral, APIKey: "k", DefaultModel: "mistral-large-latest"}
 	compatChat := llm.ServiceConfig{ID: "compat-chat", Type: llm.ServiceTypeOpenAICompatible, APIURL: "http://localhost", DefaultModel: "llama3"}
 	compatResponses := llm.ServiceConfig{ID: "compat-resp", Type: llm.ServiceTypeOpenAICompatible, APIURL: "http://localhost", DefaultModel: "gpt-oss", UseResponsesAPI: true}
+	azureChat := llm.ServiceConfig{ID: "azure-chat", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://example.openai.azure.com", DefaultModel: "gpt-4o"}
 	webSearch := []string{llm.NativeToolWebSearch}
 
 	tests := []struct {
@@ -571,17 +577,28 @@ func TestDowngradedFallbacks(t *testing.T) {
 		primary     llm.ServiceConfig
 		fallbacks   []llm.ServiceConfig
 		nativeTools []string
-		want        []string
+		want        AgentRouting
 	}{
 		{name: "chain on chat loses nothing", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{mistralSvc, compatChat}},
-		{name: "native tools put the chain on Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{mistralSvc, openaiSvc, compatChat}, nativeTools: webSearch, want: []string{"mistral", "compat-chat"}},
-		{name: "Responses primary", primary: openaiSvc, fallbacks: []llm.ServiceConfig{mistralSvc, compatResponses}, want: []string{"mistral"}},
+		{
+			name: "native tools put the chain on Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{mistralSvc, openaiSvc, compatChat}, nativeTools: webSearch,
+			want: AgentRouting{NativeTools: webSearch, DowngradedFallbacks: []string{"mistral", "compat-chat"}},
+		},
+		{name: "Responses primary", primary: openaiSvc, fallbacks: []llm.ServiceConfig{mistralSvc, compatResponses}, want: AgentRouting{DowngradedFallbacks: []string{"mistral"}}},
 		{name: "native tools the primary cannot send", primary: bedrockSvc, fallbacks: []llm.ServiceConfig{mistralSvc}, nativeTools: webSearch},
-		{name: "chat-only primary with native tools", primary: compatChat, fallbacks: []llm.ServiceConfig{mistralSvc}, nativeTools: webSearch},
+		{name: "chat-only primary drops native tools", primary: compatChat, fallbacks: []llm.ServiceConfig{mistralSvc}, nativeTools: webSearch},
+		{
+			name: "chat-only Azure fallback drops native tools", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{mistralSvc, azureChat}, nativeTools: webSearch,
+			want: AgentRouting{NativeToolsBlockedBy: "azure-chat"},
+		},
+		{name: "chat-only Azure fallback with no native tools enabled", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{azureChat}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, DowngradedFallbacks(tt.primary, tt.fallbacks, tt.nativeTools))
+			got := RoutingForAgent(tt.primary, tt.fallbacks, tt.nativeTools)
+			assert.ElementsMatch(t, tt.want.NativeTools, got.NativeTools)
+			assert.Equal(t, tt.want.NativeToolsBlockedBy, got.NativeToolsBlockedBy)
+			assert.Equal(t, tt.want.DowngradedFallbacks, got.DowngradedFallbacks)
 		})
 	}
 }
