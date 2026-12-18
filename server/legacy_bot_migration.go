@@ -43,8 +43,8 @@ func migrateLegacyConfigBotsToUserAgents(api plugin.API, pluginAPI *pluginapi.Cl
 	}
 	if dbCfg == nil || len(dbCfg.Bots) == 0 {
 		// Do not mark migration complete when there are no config bots yet.
-		// Plugin enable can run before initial admin config is applied (e.g. e2e installs),
-		// and bots may arrive on a later configuration update.
+		// A save on this version can't add bots, but one on an older node in a
+		// rolling upgrade can, and they arrive on a later configuration update.
 		return false, nil
 	}
 

@@ -32,7 +32,7 @@ The legacy bot migration waits when a bot's Mattermost account isn't registered 
 
 ## Breaking changes
 
-- **`config.bots` is no longer the source of agents.** Editing it does nothing after migration. Tooling that wrote agents there must use the Agents page or the [agent API](backup_and_automation.md#agent-api).
+- **`config.bots` is no longer the source of agents.** The migration moves its entries into the agents table and clears it. A configuration save that omits `bots`, sends it empty, or sends it back unchanged keeps the stored list. Any other `bots` value is rejected. Tooling that wrote agents there must use the Agents page or the [agent API](backup_and_automation.md#agent-api).
 - **The `LLM_PostMeta` table is gone.** Anything that read it breaks.
 - **MCP can't be turned off globally.** The **Enable MCP Client** and **Enable Embedded Server** toggles are removed, and both are on as soon as v2 starts, whatever the migrated configuration stores. If v1 had the embedded Mattermost MCP server off, its tools reach agents right after the upgrade. To limit MCP, disable individual tools or servers on the **Tools** tab, or restrict an agent's tools. See [Connect agents to MCP servers](mcp_integrations.md).
 - **OpenAI always uses the Responses API.** For Chat Completions behavior, use an **OpenAI Compatible** service with **Use Responses API** off.

@@ -1,6 +1,6 @@
 import { Client4 } from '@mattermost/client';
 import MattermostContainer from './mmcontainer';
-import { mergeAgentIntoUpdate, type AgentResponse, type UpdateAgentRequest } from './agent-api';
+import { createAgentRequestFromConfigBot, mergeAgentIntoUpdate, type AgentResponse, type UpdateAgentRequest } from './agent-api';
 import {
     mattermostAIAdminConfigApiFromClient,
     mattermostAIPluginRoutes,
@@ -179,26 +179,14 @@ export class BotConfigHelper {
     }
 
     /**
-     * Update a bot configuration
+     * Update an agent. The plugin configuration no longer accepts bot changes,
+     * so this goes through the agent API.
      */
     async updateBot(botId: string, updates: Partial<BotConfig>): Promise<void> {
-        const config = await this.getPluginConfig();
-        const botIndex = config.config.bots.findIndex(bot => bot.id === botId);
-
-        if (botIndex !== -1) {
-            config.config.bots[botIndex] = {
-                ...config.config.bots[botIndex],
-                ...updates,
-            };
-            await this.updatePluginConfig(config);
-            return;
-        }
-
-        // Legacy config bots were migrated to Agents_UserAgents; update via user-agent API.
         // PUT /agents/:id requires a full replacement body; partial JSON is rejected with 400.
         const overrides = botConfigPartialToUpdateOverrides(updates);
         if (Object.keys(overrides).length === 0) {
-            throw new Error(`Bot with ID ${botId} not found and no migratable fields to update`);
+            throw new Error(`No updatable fields given for bot ${botId}`);
         }
         const token = this.client.getToken();
         const current = (await this.routes.getJson(
@@ -210,21 +198,23 @@ export class BotConfigHelper {
     }
 
     /**
-     * Add a new bot
+     * Create an agent through the agent API and return its ID. The plugin
+     * configuration no longer accepts new bots.
      */
-    async addBot(bot: BotConfig): Promise<void> {
-        const config = await this.getPluginConfig();
-        config.config.bots.push(bot);
-        await this.updatePluginConfig(config);
+    async addBot(bot: Omit<BotConfig, 'id'>): Promise<string> {
+        const request = createAgentRequestFromConfigBot(bot);
+        const created = (await this.routes.postJson('agents', this.client.getToken(), request)) as AgentResponse;
+        return created.id;
     }
 
     /**
-     * Delete a bot
+     * Delete an agent through the agent API.
      */
     async deleteBot(botId: string): Promise<void> {
-        const config = await this.getPluginConfig();
-        config.config.bots = config.config.bots.filter(bot => bot.id !== botId);
-        await this.updatePluginConfig(config);
+        const response = await this.routes.request('DELETE', `agents/${botId}`, this.client.getToken());
+        if (!response.ok) {
+            throw new Error(`DELETE agents/${botId} failed: ${response.status}`);
+        }
     }
 
     /**

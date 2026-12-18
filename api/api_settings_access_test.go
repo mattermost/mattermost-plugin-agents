@@ -290,20 +290,31 @@ func TestSaveConfigKeepsDelegationLists(t *testing.T) {
 	assert.NotContains(t, recorder.Body.String(), "settingsAccess")
 }
 
-func TestSaveConfigLegacyBotsAreSystemAdminOnly(t *testing.T) {
-	stored := []llm.BotConfig{{ID: "legacy1", Name: "legacy", ServiceID: "service1"}}
+// Legacy file bots are live agents, but the configuration no longer manages
+// them: a save that adds or changes one would create an agent that skips the
+// agent API's checks. Only an unchanged round-trip, or no bots at all, saves.
+func TestSaveConfigRejectsLegacyBotChanges(t *testing.T) {
+	// AdminUserIDs is omitted from JSON when empty, so its empty list comes
+	// back as nil on a round trip.
+	stored := []llm.BotConfig{{ID: "legacy1", Name: "legacy", ServiceID: "service1", AdminUserIDs: []string{}, ChannelIDs: []string{}}}
 	planted := []llm.BotConfig{
 		{ID: "legacy1", Name: "legacy", ServiceID: "service1", UseServiceAccountAuth: true},
 		{ID: "planted", Name: "planted", ServiceID: "service1", UseServiceAccountAuth: true},
 	}
+	emptyListsAsNull := []llm.BotConfig{{ID: "legacy1", Name: "legacy", ServiceID: "service1"}}
 
 	tests := []struct {
-		name     string
-		role     string
-		wantBots []llm.BotConfig
+		name       string
+		role       string
+		bots       []llm.BotConfig
+		wantStatus int
 	}{
-		{name: "a read/write delegate cannot add or change them", role: "readWrite", wantBots: stored},
-		{name: "a system admin can", role: "admin", wantBots: planted},
+		{name: "a system admin cannot add or change them", role: "admin", bots: planted, wantStatus: http.StatusBadRequest},
+		{name: "a read/write delegate cannot add or change them", role: "readWrite", bots: planted, wantStatus: http.StatusBadRequest},
+		{name: "an unchanged round-trip saves", role: "admin", bots: stored, wantStatus: http.StatusOK},
+		{name: "empty lists sent as null save", role: "admin", bots: emptyListsAsNull, wantStatus: http.StatusOK},
+		{name: "omitting them keeps them", role: "readWrite", wantStatus: http.StatusOK},
+		{name: "an empty list keeps them", role: "admin", bots: []llm.BotConfig{}, wantStatus: http.StatusOK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -314,15 +325,15 @@ func TestSaveConfigLegacyBotsAreSystemAdminOnly(t *testing.T) {
 			defer e.Cleanup(t)
 			userID := map[string]string{"admin": users.admin, "readWrite": users.readWrite}[tt.role]
 
-			body := map[string]any{
-				"services": store.cfg.Services,
-				"bots":     planted,
+			body := map[string]any{"services": store.cfg.Services}
+			if tt.bots != nil {
+				body["bots"] = tt.bots
 			}
 			recorder := doRequest(e.api, http.MethodPut, "/admin/config", body, userID)
-			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Equal(t, tt.wantStatus, recorder.Code)
 
-			require.Len(t, store.cfg.Bots, len(tt.wantBots))
-			for i, bot := range tt.wantBots {
+			require.Len(t, store.cfg.Bots, len(stored))
+			for i, bot := range stored {
 				assert.Equal(t, bot.ID, store.cfg.Bots[i].ID)
 				assert.Equal(t, bot.UseServiceAccountAuth, store.cfg.Bots[i].UseServiceAccountAuth)
 			}

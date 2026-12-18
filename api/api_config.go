@@ -5,9 +5,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -50,6 +52,64 @@ const configErrorUnresolvedCredentials agentErrorCode = "unresolved_credentials"
 // configErrorInvalidDictation: dictation is enabled without a supported
 // transcription service or a model.
 const configErrorInvalidDictation agentErrorCode = "invalid_dictation"
+
+// configErrorBotsReadOnly: the request sends a legacy configuration bot list
+// other than the stored one. Agents are managed through the agent API.
+const configErrorBotsReadOnly agentErrorCode = "bots_read_only"
+
+var errConfigBotsReadOnly = errors.New("the bots list can't be changed through the plugin configuration; manage agents on the Agents page or through the agent API")
+
+// legacyBotsUnchanged reports whether requested is the stored legacy bot list
+// as GET /admin/config returns it. The stored side has its credentials masked,
+// and the request's are not restored first, so a credential sent in plain text
+// is a change whether or not it matches the stored one. Empty lists and
+// objects count as null, so a list that GET omitted or a client turned from
+// empty into null still matches.
+func legacyBotsUnchanged(requested, stored []llm.BotConfig) (bool, error) {
+	got, err := jsonWithEmptyAsNull(requested)
+	if err != nil {
+		return false, err
+	}
+	want, err := jsonWithEmptyAsNull(config.RedactSecrets(config.Config{Bots: stored}).Bots)
+	if err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(got, want), nil
+}
+
+// jsonWithEmptyAsNull decodes the JSON form of v with every empty list or
+// object replaced by null.
+func jsonWithEmptyAsNull(v any) (any, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, err
+	}
+	return emptyAsNull(decoded), nil
+}
+
+func emptyAsNull(v any) any {
+	switch t := v.(type) {
+	case []any:
+		if len(t) == 0 {
+			return nil
+		}
+		for i := range t {
+			t[i] = emptyAsNull(t[i])
+		}
+	case map[string]any:
+		if len(t) == 0 {
+			return nil
+		}
+		for k, child := range t {
+			t[k] = emptyAsNull(child)
+		}
+	}
+	return v
+}
 
 // validateServiceStructuredOutputPolicies rejects a service whose
 // structured-output policy is not a value the runtime understands. Persisting a
@@ -181,7 +241,6 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		return
 	}
 	resolvedAgentNames := a.resolveAgentReferenceUsernames(cfg)
-	systemAdmin := settingsCallerIsSystemAdmin(c)
 
 	// Read-previous → identity checks → mint empty IDs → save runs atomically
 	// under the config advisory lock. Duplicate IDs and embedded ID mismatch
@@ -190,6 +249,25 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 	var changedKeys []string
 	var prevServers []config.MCPServerConfig
 	outcome, err := a.configStore.UpdateConfigWithOutcome(func(prev *config.Config) (config.Config, error) {
+		var prevBots []llm.BotConfig
+		if prev != nil {
+			prevBots = prev.Bots
+		}
+		// Legacy file bots are live agents that the activation migration moves
+		// to the agents table. A save may omit the list, send it empty or send
+		// it back unchanged, and always keeps the stored one: a bot written here
+		// would skip the agent API's checks. This runs before the request's
+		// credentials are restored, so the answer never confirms a credential.
+		if len(cfg.Bots) > 0 {
+			unchanged, err := legacyBotsUnchanged(cfg.Bots, prevBots)
+			if err != nil {
+				return config.Config{}, fmt.Errorf("failed to compare the bots list: %w", err)
+			}
+			if !unchanged {
+				return config.Config{}, errConfigBotsReadOnly
+			}
+		}
+
 		// A masked credential means "keep the stored one"; any other value is what
 		// the admin typed, including an empty one that clears it.
 		restored := config.RestoreSecrets(cfg, prev)
@@ -212,19 +290,12 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		}
 		next.MCP = reconciledMCP
 		normalized := mintEmptyAdminIDs(normalizeAdminConfig(next))
-		// The delegation lists change only through their own route. Legacy
-		// file bots are live agents whose access, ownership and service
-		// account use are system admin decisions, so delegates cannot change them.
+		// The delegation lists change only through their own route.
 		normalized.SettingsAccess = nil
 		if prev != nil {
 			normalized.SettingsAccess = prev.SettingsAccess
 		}
-		if !systemAdmin {
-			normalized.Bots = nil
-			if prev != nil {
-				normalized.Bots = slices.Clone(prev.Bots)
-			}
-		}
+		normalized.Bots = slices.Clone(prevBots)
 		if remaps := mcp.ServerURLRemaps(prevServers, normalized.MCP.Servers); len(remaps) > 0 {
 			for i := range normalized.Bots {
 				if remapped, changed := llm.RemapEnabledMCPTools(normalized.Bots[i].EnabledMCPTools, remaps); changed {
@@ -254,6 +325,9 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 	case errors.Is(err, config.ErrServiceIDConflict), errors.Is(err, config.ErrMCPServerIDConflict):
 		// Duplicate payload IDs, or an embedded server ID that does not match storage.
 		c.AbortWithError(http.StatusConflict, fmt.Errorf("configuration payload has duplicate service or MCP server IDs, or an embedded server ID that does not match the stored identity: %w", err))
+		return
+	case errors.Is(err, errConfigBotsReadOnly):
+		abortAgentRequestWithCode(c, http.StatusBadRequest, configErrorBotsReadOnly, err)
 		return
 	case errors.Is(err, config.ErrInvalidDictationConfig):
 		abortAgentRequestWithCode(c, http.StatusBadRequest, configErrorInvalidDictation, err)

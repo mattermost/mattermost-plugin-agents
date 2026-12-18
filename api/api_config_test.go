@@ -135,11 +135,6 @@ func setupConfigTestRouter(a *API) *gin.Engine {
 	router := gin.New()
 
 	adminRouter := router.Group("/admin")
-	// These tests act as a caller the settings authorization middleware
-	// admitted with full access; api_settings_access_test.go covers the levels.
-	adminRouter.Use(func(c *gin.Context) {
-		c.Set(settingsAccessSystemAdminKey, true)
-	})
 	adminRouter.GET("/config", a.handleGetConfig)
 	adminRouter.PUT("/config", a.handleSaveConfig)
 
@@ -324,9 +319,6 @@ func TestHandleSaveConfig(t *testing.T) {
 				Services: []llm.ServiceConfig{
 					{ID: "svc-1", Name: "OpenAI", Type: "openai"},
 				},
-				Bots: []llm.BotConfig{
-					{ID: "bot-1", Name: "ai", ServiceID: "svc-1"},
-				},
 			},
 			clusterErr:     errors.New("cluster publish failed"),
 			expectedStatus: http.StatusInternalServerError,
@@ -359,13 +351,6 @@ func TestHandleSaveConfig(t *testing.T) {
 						Type: "openai",
 					},
 				},
-				Bots: []llm.BotConfig{
-					{
-						ID:        "bot-1",
-						Name:      "ai",
-						ServiceID: "svc-1",
-					},
-				},
 			},
 			expectedStatus: http.StatusOK,
 			validateStore: func(t *testing.T, store *testConfigStore) {
@@ -374,8 +359,6 @@ func TestHandleSaveConfig(t *testing.T) {
 				require.Len(t, store.cfg.Services, 1)
 				assert.Equal(t, "svc-1", store.cfg.Services[0].ID)
 				assert.True(t, store.cfg.Services[0].UseResponsesAPI)
-				require.Len(t, store.cfg.Bots, 1)
-				assert.Equal(t, "bot-1", store.cfg.Bots[0].ID)
 				assert.True(t, store.cfg.MCP.Enabled)
 				assert.True(t, store.cfg.MCP.EmbeddedServer.Enabled)
 			},
@@ -534,7 +517,6 @@ func TestHandleSaveConfig(t *testing.T) {
 					{ID: "svc-anthropic", Name: "Claude", Type: llm.ServiceTypeAnthropic},
 					{ID: "svc-openai", Name: "OpenAI", Type: llm.ServiceTypeOpenAI, APIKey: "sk-openai"},
 				},
-				Bots:      []llm.BotConfig{{ID: "bot-1", Name: "ai", ServiceID: "svc-anthropic"}},
 				Dictation: config.DictationConfig{Enabled: true, ServiceID: "svc-openai", Model: "gpt-live-transcribe"},
 			},
 			expectedStatus: http.StatusOK,
@@ -794,9 +776,6 @@ func TestSaveAndGetConfigRoundTrip(t *testing.T) {
 		Services: []llm.ServiceConfig{
 			{Name: "OpenAI", Type: "openai", APIKey: "sk-test"},
 		},
-		Bots: []llm.BotConfig{
-			{ID: "bot-1", Name: "ai", ServiceID: "svc-1"},
-		},
 		MCP: config.MCPConfig{
 			Servers: []config.MCPServerConfig{
 				{
@@ -832,8 +811,6 @@ func TestSaveAndGetConfigRoundTrip(t *testing.T) {
 	assert.Equal(t, config.SecretPlaceholder, loadedCfg.Services[0].APIKey, "the read response carries the placeholder, not the stored credential")
 	assert.Equal(t, "sk-test", store.cfg.Services[0].APIKey, "the credential stays in the store")
 	assert.True(t, loadedCfg.Services[0].UseResponsesAPI)
-	require.Len(t, loadedCfg.Bots, 1)
-	assert.Equal(t, "bot-1", loadedCfg.Bots[0].ID)
 	assert.True(t, loadedCfg.MCP.Enabled)
 	assert.True(t, loadedCfg.MCP.EmbeddedServer.Enabled)
 	require.Len(t, loadedCfg.MCP.Servers, 1)

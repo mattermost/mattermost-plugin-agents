@@ -3,6 +3,7 @@
 
 import {test, expect, Page} from '@playwright/test';
 
+import {AgentAPIHelper} from 'helpers/agent-api';
 import {AgentPageHelper} from 'helpers/agent-page';
 import {chooseCompassOption} from 'helpers/compass-select';
 import {containerTest} from 'helpers/container-fixture';
@@ -114,7 +115,7 @@ const compatibleMigrationTest = providerTest({
             useResponsesAPI: false,
         }),
     ],
-    bots: [
+    legacyBots: [
         {
             id: 'legacy-openai-bot',
             name: 'legacyresponsesbot',
@@ -134,7 +135,7 @@ const anthropicMigrationTest = providerTest({
     services: [
         createAnthropicService(),
     ],
-    bots: [
+    legacyBots: [
         {
             id: 'legacy-anthropic-bot',
             name: 'legacyanthropicbot',
@@ -215,6 +216,15 @@ test.describe('Agent provider configuration', () => {
 
     compatibleMigrationTest('edits migrated OpenAI-compatible settings from the agent builder', async ({page, containers: {mattermost: mm}}) => {
         test.setTimeout(providerConfigTestTimeoutMs);
+
+        // The activation migration made the agent and recorded its first version.
+        const agentApi = new AgentAPIHelper(mm.url());
+        const token = (await mm.getClient(adminUsername, adminPassword)).getToken();
+        const migrated = (await agentApi.getAgents(token)).find((agent) => agent.name === 'legacyresponsesbot');
+        expect(migrated).toBeDefined();
+        expect(migrated!.creatorID ?? '').toBe('');
+        const history = await agentApi.getAgentVersions(token, migrated!.id);
+        expect(history.versions[history.versions.length - 1]).toMatchObject({version: 1, source: 'system'});
 
         const mmPage = new MattermostPage(page);
         const agentPage = new AgentPageHelper(page);

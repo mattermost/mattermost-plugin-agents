@@ -13,10 +13,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 )
 
-const (
-	settingsAccessSystemAdminKey = "settings_access_system_admin"
-)
-
 // settingsAccessLevel returns how much of the plugin configuration userID may
 // reach: system admins everything, other users what the delegation lists grant.
 func (a *API) settingsAccessLevel(userID string) config.SettingsAccessLevel {
@@ -29,19 +25,12 @@ func (a *API) settingsAccess(userID string) (config.SettingsAccessLevel, bool) {
 	return a.acl().ResolveSettingsAccess(userID)
 }
 
-// settingsCallerIsSystemAdmin reports whether the authorization middleware
-// admitted this request as a system admin, false when it did not run.
-func settingsCallerIsSystemAdmin(c *gin.Context) bool {
-	return c.GetBool(settingsAccessSystemAdminKey)
-}
-
 func (a *API) requireSettingsAccess(c *gin.Context, minimum config.SettingsAccessLevel) {
-	level, systemAdmin := a.settingsAccess(c.GetHeader("Mattermost-User-Id"))
+	level, _ := a.settingsAccess(c.GetHeader("Mattermost-User-Id"))
 	if level < minimum {
 		c.AbortWithError(http.StatusForbidden, fmt.Errorf("must be a system admin or have %s access to the Agents settings", minimum))
 		return
 	}
-	c.Set(settingsAccessSystemAdminKey, systemAdmin)
 }
 
 // settingsWriteAuthorizationRequired admits system admins and users with

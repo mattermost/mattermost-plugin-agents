@@ -581,18 +581,6 @@ test.describe('Agent versioning, export and import', () => {
         await expect(page.getByRole('heading', { name: 'New Agent' })).toHaveCount(0);
     });
 
-    test('a bot migrated from the plugin config has a version', async () => {
-        test.setTimeout(60000);
-        const agentApi = new AgentAPIHelper(mattermost.url());
-        const token = await adminToken();
-
-        const legacy = await findAgentByName(agentApi, token, 'mock');
-        expect(legacy).toBeDefined();
-        const history = await agentApi.getAgentVersions(token, legacy!.id);
-        expect(history.versions.length).toBeGreaterThanOrEqual(1);
-        expect(history.versions[history.versions.length - 1].version).toBe(1);
-    });
-
     test('deleting versions from the row menu, by multi-select, and all previous from the list menu', async ({ page }) => {
         test.setTimeout(90000);
         const agentApi = new AgentAPIHelper(mattermost.url());

@@ -83,6 +83,64 @@ export interface AgentResponse {
     deleteAt?: number;
 }
 
+/**
+ * A bot in the legacy `bots` list of the plugin configuration. The admin
+ * configuration API rejects new or changed ones, so test setup creates them
+ * through the agent API with {@link createAgentRequestFromConfigBot}.
+ */
+export interface ConfigBot {
+    name: string;
+    displayName: string;
+    serviceID: string;
+    customInstructions?: string;
+    channelAccessLevel?: number;
+    channelIDs?: string[];
+    userAccessLevel?: number;
+    userIDs?: string[];
+    teamIDs?: string[];
+    mcpDynamicToolLoading?: boolean;
+    useServiceAccountAuth?: boolean;
+    enabledNativeTools?: string[];
+    model?: string;
+    enableVision?: boolean;
+    disableTools?: boolean;
+    reasoningEnabled?: boolean;
+    reasoningEffort?: string;
+    thinkingBudget?: number;
+    maxToolTurns?: number;
+}
+
+/**
+ * Builds the agent the plugin's legacy bot migration makes from a config bot
+ * (legacyBotAsUserAgent in server/legacy_bot_migration.go): the same settings,
+ * every MCP tool, no scoped channel mode, and dynamic tool loading on unless
+ * the bot sets it (a config bot defaults it on; the agent API defaults it off).
+ */
+export function createAgentRequestFromConfigBot(bot: ConfigBot): CreateAgentRequest {
+    return {
+        username: bot.name,
+        displayName: bot.displayName,
+        serviceID: bot.serviceID,
+        customInstructions: bot.customInstructions ?? '',
+        channelAccessLevel: bot.channelAccessLevel,
+        channelIDs: bot.channelIDs,
+        userAccessLevel: bot.userAccessLevel,
+        userIDs: bot.userIDs,
+        teamIDs: bot.teamIDs,
+        autoEnableNewMCPTools: true,
+        mcpDynamicToolLoading: bot.mcpDynamicToolLoading ?? true,
+        useServiceAccountAuth: bot.useServiceAccountAuth,
+        enabledNativeTools: bot.enabledNativeTools,
+        model: bot.model,
+        enableVision: bot.enableVision,
+        disableTools: bot.disableTools,
+        reasoningEnabled: bot.reasoningEnabled,
+        reasoningEffort: bot.reasoningEffort,
+        thinkingBudget: bot.thinkingBudget,
+        maxToolTurns: bot.maxToolTurns,
+    };
+}
+
 /** Build a full UpdateAgentRequest payload from an existing agent response, merging
  * in the caller's overrides. This matches the backend's full-replacement contract:
  * every mutable field is sent on every update. */

@@ -822,10 +822,6 @@ func TestMCPServerQueryEditEndToEndThroughAdminConfigSave(t *testing.T) {
 
 			gin.SetMode(gin.TestMode)
 			router := gin.New()
-			router.Use(func(c *gin.Context) {
-				c.Set(settingsAccessSystemAdminKey, true)
-				c.Next()
-			})
 			router.PUT("/admin/config", apiInstance.handleSaveConfig)
 			router.GET("/mcp/oauth/:serverName/start", apiInstance.handleOAuthStart)
 			router.GET("/oauth/callback", apiInstance.handleOAuthCallback)

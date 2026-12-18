@@ -32,7 +32,7 @@ function createTestSuite() {
         test('should allow reasoning config on OpenAI Compatible service without Responses API', async () => {
             const botConfig = await createBotConfigHelper(mattermost);
             const serviceId = 'no-responses-api-service';
-            const botId = generateBotId();
+            const suffix = generateBotId();
 
             // Create an OpenAI Compatible service without Responses API
             // (OpenAI direct always uses Responses API)
@@ -45,9 +45,8 @@ function createTestSuite() {
                 useResponsesAPI: false,
             });
 
-            await botConfig.addBot({
-                id: botId,
-                name: `reasoningbot-${botId}`,
+            const botId = await botConfig.addBot({
+                name: `reasoningbot-${suffix}`,
                 displayName: 'Reasoning Bot',
                 customInstructions: 'You use advanced reasoning.',
                 serviceID: serviceId,
@@ -102,9 +101,7 @@ function createTestSuite() {
             });
 
             // Create bot using OpenAI service
-            const botId = generateBotId();
-            await botConfig.addBot({
-                id: botId,
+            const botId = await botConfig.addBot({
                 name: 'reasoningbot',
                 displayName: 'Reasoning Bot',
                 customInstructions: 'You use advanced reasoning.',
@@ -136,7 +133,7 @@ function createTestSuite() {
         test('should persist reasoning configuration across service updates', async () => {
             const botConfig = await createBotConfigHelper(mattermost);
             const serviceId = 'reasoning-persist-test';
-            const botId = generateBotId();
+            const suffix = generateBotId();
 
             // Create service
             await botConfig.addService({
@@ -148,9 +145,8 @@ function createTestSuite() {
                 useResponsesAPI: true,
             });
 
-            await botConfig.addBot({
-                id: botId,
-                name: `reasoningbot-${botId}`,
+            const botId = await botConfig.addBot({
+                name: `reasoningbot-${suffix}`,
                 displayName: 'Reasoning Persist Bot',
                 customInstructions: 'You use advanced reasoning.',
                 serviceID: serviceId,
