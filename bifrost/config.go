@@ -16,30 +16,11 @@ import (
 
 // MapServiceTypeToProvider maps our service type strings to Bifrost provider constants.
 func MapServiceTypeToProvider(serviceType string) (schemas.ModelProvider, error) {
-	switch serviceType {
-	case llm.ServiceTypeOpenAI:
-		return schemas.OpenAI, nil
-	case llm.ServiceTypeOpenAICompatible:
-		return schemas.OpenAI, nil // Uses OpenAI with custom base URL
-	case llm.ServiceTypeNorth:
-		return schemas.OpenAI, nil // Responses API-compatible with a custom base URL
-	case llm.ServiceTypeAzure:
-		return schemas.Azure, nil
-	case llm.ServiceTypeAnthropic:
-		return schemas.Anthropic, nil
-	case llm.ServiceTypeBedrock:
-		return schemas.Bedrock, nil
-	case llm.ServiceTypeCohere:
-		return schemas.Cohere, nil
-	case llm.ServiceTypeMistral:
-		return schemas.Mistral, nil
-	case llm.ServiceTypeGemini:
-		return schemas.Gemini, nil
-	case llm.ServiceTypeVertex:
-		return schemas.Vertex, nil
-	default:
+	caps, ok := serviceTypeCapabilities[serviceType]
+	if !ok {
 		return "", fmt.Errorf("unsupported service type: %s", serviceType)
 	}
+	return caps.provider, nil
 }
 
 // TranscriptionServiceTypes are the service types that can transcribe
@@ -95,30 +76,13 @@ func supportsProviderFileDownloadProvider(provider schemas.ModelProvider) bool {
 // of truth for request-time filtering, mirrored by the webapp's
 // NativeToolsItem checklist.
 //
-// file_search is intentionally withheld from the OpenAI family: OpenAI
-// requires vector_store_ids on the tool definition and the plugin has no
-// vector-store configuration surface yet, so sending the bare tool would 400
-// every completion.
-//
 // Bifrost strips unsupported native tools per Bifrost provider, not per
 // plugin service type. Service types that share a Bifrost provider but
 // lack its tools (North, registered as OpenAI) must therefore be rejected
 // as fallbacks in NewServiceClient and ForAgent; per-hop stripping would otherwise
 // treat them as OpenAI and forward web_search/code_interpreter.
 func SupportedNativeToolsForServiceType(serviceType string) []string {
-	switch serviceType {
-	case llm.ServiceTypeAnthropic:
-		return []string{llm.NativeToolWebSearch, llm.NativeToolWebFetch, llm.NativeToolCodeInterpreter}
-	case llm.ServiceTypeOpenAI, llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
-		return []string{llm.NativeToolWebSearch, llm.NativeToolCodeInterpreter}
-	case llm.ServiceTypeGemini, llm.ServiceTypeVertex:
-		return []string{llm.NativeToolWebSearch}
-	case llm.ServiceTypeNorth:
-		// North does not expose provider-native tools (web_search, code_interpreter, ...).
-		return nil
-	default:
-		return nil
-	}
+	return slices.Clone(serviceTypeCapabilities[serviceType].nativeTools)
 }
 
 // filterNativeToolsForServiceType keeps only the native tool ids the service
@@ -129,7 +93,7 @@ func filterNativeToolsForServiceType(serviceType string, tools []string) []strin
 		return tools
 	}
 
-	supported := SupportedNativeToolsForServiceType(serviceType)
+	supported := serviceTypeCapabilities[serviceType].nativeTools
 	filtered := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		if slices.Contains(supported, tool) {
@@ -517,19 +481,6 @@ func normalizeOpenAIBaseURL(provider schemas.ModelProvider, apiURL string) strin
 
 // IsSupported returns true if the service type is supported by Bifrost.
 func IsSupported(serviceType string) bool {
-	switch serviceType {
-	case llm.ServiceTypeOpenAI,
-		llm.ServiceTypeOpenAICompatible,
-		llm.ServiceTypeAzure,
-		llm.ServiceTypeAnthropic,
-		llm.ServiceTypeBedrock,
-		llm.ServiceTypeCohere,
-		llm.ServiceTypeMistral,
-		llm.ServiceTypeGemini,
-		llm.ServiceTypeVertex,
-		llm.ServiceTypeNorth:
-		return true
-	default:
-		return false
-	}
+	_, ok := serviceTypeCapabilities[serviceType]
+	return ok
 }

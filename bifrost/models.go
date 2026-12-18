@@ -133,20 +133,7 @@ func convertBifrostModels(in []schemas.Model) []llm.ModelInfo {
 // SupportsModelLimitAutoDetect reports whether svc is a valid service whose
 // model-listing endpoint can publish input or output token limits.
 func SupportsModelLimitAutoDetect(svc llm.ServiceConfig) bool {
-	if !llm.IsValidService(svc) {
-		return false
-	}
-	switch svc.Type {
-	case llm.ServiceTypeAnthropic,
-		llm.ServiceTypeGemini,
-		llm.ServiceTypeNorth,
-		llm.ServiceTypeOpenAICompatible,
-		llm.ServiceTypeCohere,
-		llm.ServiceTypeMistral:
-		return true
-	default:
-		return false
-	}
+	return serviceTypeCapabilities[svc.Type].modelLimits && llm.IsValidService(svc)
 }
 
 // FindModelTokenLimits returns the reported input and output token limits for

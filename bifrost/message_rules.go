@@ -5,8 +5,6 @@ package bifrost
 
 import (
 	"github.com/maximhq/bifrost/core/schemas"
-
-	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 )
 
 // messageRules are the message rules of one hop: one Bifrost registration
@@ -59,20 +57,11 @@ func (b *LLM) serviceTypeFor(name schemas.ModelProvider) string {
 
 func supportsMidConversationSystem(base schemas.ModelProvider, serviceType string) bool {
 	if serviceType != "" {
-		switch serviceType {
-		case llm.ServiceTypeAnthropic,
-			llm.ServiceTypeBedrock,
-			llm.ServiceTypeGemini,
-			llm.ServiceTypeVertex,
-			llm.ServiceTypeOpenAI,
-			llm.ServiceTypeAzure:
-			return true
-		default:
-			return false
-		}
+		return serviceTypeCapabilities[serviceType].midConversationSystem
 	}
-	// OpenAI is shared by openaicompatible and north, so an empty service type
-	// on OpenAI fails safe to inlining alongside Mistral and Cohere.
+	// A registration without a service type goes by its base provider. OpenAI
+	// is shared by openaicompatible and north, so an empty service type on
+	// OpenAI fails safe to inlining alongside Mistral and Cohere.
 	switch base {
 	case schemas.Anthropic, schemas.Bedrock, schemas.BedrockMantle,
 		schemas.Gemini, schemas.Vertex, schemas.Azure:
