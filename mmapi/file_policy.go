@@ -9,9 +9,10 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-// WithFilePolicy returns a Client whose GetFile and GetFileInfo calls are
-// gated by the requesting session's download-file policy. Other methods
-// delegate unchanged. An empty or denied session fails closed.
+// WithFilePolicy returns a Client whose GetFile, GetFilePreview, and
+// GetFileInfo calls are gated by the requesting session's download-file
+// policy. Other methods delegate unchanged. An empty or denied session fails
+// closed.
 func WithFilePolicy(mm Client, sessionID string) Client {
 	if mm == nil {
 		return nil
@@ -39,4 +40,11 @@ func (p *policyClient) GetFile(fileID string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	return p.Client.GetFile(fileID)
+}
+
+func (p *policyClient) GetFilePreview(fileID string) (io.ReadCloser, error) {
+	if err := checkFileDownloadPermission(p.Client, p.sessionID, fileID); err != nil {
+		return nil, err
+	}
+	return p.Client.GetFilePreview(fileID)
 }

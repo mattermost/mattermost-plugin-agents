@@ -362,21 +362,26 @@ func TestBlocksToPost_LazyResolvesAttachments(t *testing.T) {
 		assert       func(t *testing.T, m *mmapimocks.MockClient, post llm.Post)
 	}{
 		{
-			name:         "image block with EnableVision=true populates Files",
+			name:         "image block with EnableVision=true populates Files from preview",
 			enableVision: true,
 			setup: func(m *mmapimocks.MockClient) {
 				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
-					ChannelId: convertTestChannelID, Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 1234,
+					ChannelId: convertTestChannelID, Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 1234, Width: 1920, Height: 1080,
 				}, nil)
-				m.On("GetFile", "img1").Return(newFakeReadCloser("PNGDATA"), nil)
+				m.On("GetFilePreview", "img1").Return(newFakeReadCloser("PNGDATA"), nil)
 			},
 			blocks: []ContentBlock{
 				{Type: BlockTypeImage, FileID: "img1", Filename: "shot.png", MimeType: "image/png"},
 			},
-			assert: func(t *testing.T, _ *mmapimocks.MockClient, post llm.Post) {
+			assert: func(t *testing.T, m *mmapimocks.MockClient, post llm.Post) {
+				m.AssertNotCalled(t, "GetFile", "img1")
 				require.Len(t, post.Files, 1, "an image block with vision enabled must produce exactly one entry in Post.Files")
+				assert.Equal(t, "img1", post.Files[0].FileID)
+				assert.Equal(t, "shot.png", post.Files[0].Name)
 				assert.Equal(t, "image/png", post.Files[0].MimeType)
 				assert.Equal(t, int64(1234), post.Files[0].Size)
+				assert.Equal(t, 1920, post.Files[0].Width)
+				assert.Equal(t, 1080, post.Files[0].Height)
 				assert.Equal(t, []byte("PNGDATA"), post.Files[0].Data)
 				require.NotNil(t, post.Files[0].Reader)
 
@@ -386,7 +391,7 @@ func TestBlocksToPost_LazyResolvesAttachments(t *testing.T) {
 				bytesBack, readErr := io.ReadAll(post.Files[0].Reader)
 				require.NoError(t, readErr)
 				assert.Equal(t, "PNGDATA", string(bytesBack),
-					"the Reader bound to Post.Files must yield the bytes that mmClient.GetFile returned for that exact FileID")
+					"the Reader bound to Post.Files must yield the bytes that mmClient.GetFilePreview returned for that exact FileID")
 				assert.Equal(t, "[Image attached: shot.png (File ID: img1)]", post.Message)
 			},
 		},
@@ -620,7 +625,7 @@ func TestBlocksToPost_LazyResolvesAttachments(t *testing.T) {
 				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
 					ChannelId: convertTestChannelID, Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 500,
 				}, nil)
-				m.On("GetFile", "img1").Return(newFakeReadCloser("PNGDATA"), nil)
+				m.On("GetFilePreview", "img1").Return(newFakeReadCloser("PNGDATA"), nil)
 				m.On("GetFileInfo", "doc1").Return(&model.FileInfo{
 					ChannelId: convertTestChannelID, Id: "doc1", Name: "foo.txt", MimeType: "text/plain", Size: 5,
 				}, nil)
@@ -679,12 +684,13 @@ func TestBlocksToPost_LazyResolvesAttachments(t *testing.T) {
 			},
 		},
 		{
-			name:         "GetFile error on image is logged and skipped, conversation continues",
+			name:         "GetFile error on image after preview not found is logged and skipped, conversation continues",
 			enableVision: true,
 			setup: func(m *mmapimocks.MockClient) {
 				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
 					ChannelId: convertTestChannelID, Id: "img1", Name: "broken.png", MimeType: "image/png",
 				}, nil)
+				m.On("GetFilePreview", "img1").Return(nil, mmapi.ErrFilePreviewNotFound)
 				m.On("GetFile", "img1").Return(nil, errors.New("file store offline"))
 				// LogError must actually be invoked — without .Maybe() this fails
 				// if production silently swallows the error (the broken behavior).
@@ -699,6 +705,7 @@ func TestBlocksToPost_LazyResolvesAttachments(t *testing.T) {
 				// dropping the image without trying to fetch it would still leave
 				// post.Files empty, so the previous broken behavior would pass
 				// without this AssertCalled.
+				m.AssertCalled(t, "GetFilePreview", "img1")
 				m.AssertCalled(t, "GetFile", "img1")
 				assert.Empty(t, post.Files, "GetFile errors must drop the entry, not abort the request")
 				assert.Equal(t, "still here\n[Attachment broken.png could not be loaded.]", post.Message,
@@ -913,8 +920,11 @@ func TestBlocksToPost_RequiresFileChannelReadAccess(t *testing.T) {
 			mmClient.On("HasPermissionToChannel", convertTestUserID, readableChannelID, model.PermissionReadChannelContent).Return(true).Maybe()
 			mmClient.On("HasPermissionToChannel", convertTestUserID, unreadableChannelID, model.PermissionReadChannelContent).Return(false).Maybe()
 			mmClient.On("GetChannel", unreadableChannelID).Return(&model.Channel{Id: unreadableChannelID, Type: model.ChannelTypePrivate}, nil).Maybe()
-			if tt.wantInlined || tt.wantImage {
+			if tt.wantInlined {
 				mmClient.On("GetFile", tt.block.FileID).Return(newFakeReadCloser("SECRET"), nil)
+			}
+			if tt.wantImage {
+				mmClient.On("GetFilePreview", tt.block.FileID).Return(newFakeReadCloser("SECRET"), nil)
 			}
 
 			blocks := []ContentBlock{{Type: BlockTypeText, Text: "question"}, tt.block}
@@ -936,6 +946,97 @@ func TestBlocksToPost_RequiresFileChannelReadAccess(t *testing.T) {
 			}
 			if !tt.wantInlined && !tt.wantImage {
 				mmClient.AssertNotCalled(t, "GetFile", mock.Anything)
+			}
+		})
+	}
+}
+
+func TestBlocksToPost_ImagePreviewFallback(t *testing.T) {
+	tests := []struct {
+		name         string
+		setup        func(m *mmapimocks.MockClient)
+		wantData     []byte
+		wantMessage  string
+		wantGetFile  bool
+		wantLogError bool
+	}{
+		{
+			name: "uses preview when available without reading original",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					ChannelId: convertTestChannelID, Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 9000, Width: 3840, Height: 2160,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(newFakeReadCloser("PREVIEW"), nil)
+			},
+			wantData:    []byte("PREVIEW"),
+			wantMessage: "[Image attached: shot.png (File ID: img1)]",
+			wantGetFile: false,
+		},
+		{
+			name: "falls back to original only when preview is not found",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					ChannelId: convertTestChannelID, Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 9000, Width: 800, Height: 600,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(nil, mmapi.ErrFilePreviewNotFound)
+				m.On("GetFile", "img1").Return(newFakeReadCloser("ORIGINAL"), nil)
+			},
+			wantData:    []byte("ORIGINAL"),
+			wantMessage: "[Image attached: shot.png (File ID: img1)]",
+			wantGetFile: true,
+		},
+		{
+			name: "does not fall back to original on permission error",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					ChannelId: convertTestChannelID, Id: "img1", Name: "secret.png", MimeType: "image/png", Size: 9000,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(nil, mmapi.ErrFileActionForbidden)
+			},
+			wantMessage: format.UnavailableAttachment("", format.AttachmentForbidden),
+			wantGetFile: false,
+		},
+		{
+			name: "does not fall back to original on storage error",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					ChannelId: convertTestChannelID, Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 9000,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(nil, errors.New("s3 timeout"))
+				m.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return()
+			},
+			wantMessage:  format.UnavailableAttachment("shot.png", format.AttachmentLoadFailed),
+			wantGetFile:  false,
+			wantLogError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mmClient := mmapimocks.NewMockClient(t)
+			mmClient.On("HasPermissionToChannel", convertTestUserID, convertTestChannelID, model.PermissionReadChannelContent).Return(true)
+			tt.setup(mmClient)
+
+			post := BlocksToPost(
+				[]ContentBlock{{Type: BlockTypeImage, FileID: "img1", Filename: "shot.png", MimeType: "image/png"}},
+				"user",
+				PostConversionOptions{MMClient: mmClient, UserID: convertTestUserID, EnableVision: true},
+			)
+
+			assert.Equal(t, tt.wantMessage, post.Message)
+			if tt.wantData != nil {
+				require.Len(t, post.Files, 1)
+				assert.Equal(t, tt.wantData, post.Files[0].Data)
+				assert.Equal(t, "img1", post.Files[0].FileID)
+				assert.Equal(t, "shot.png", post.Files[0].Name)
+			} else {
+				assert.Empty(t, post.Files)
+			}
+			if !tt.wantGetFile {
+				mmClient.AssertNotCalled(t, "GetFile", mock.Anything)
+			}
+			if !tt.wantLogError {
+				mmClient.AssertNotCalled(t, "LogError", mock.Anything, mock.Anything, mock.Anything)
 			}
 		})
 	}

@@ -29,7 +29,7 @@ func TestBuildCompletionRequestComposition(t *testing.T) {
 	mmClient.On("GetFileInfo", "img1").Return(&model.FileInfo{
 		ChannelId: attachmentTestChannelID, Id: "img1", Name: "diagram.png", MimeType: "image/png", Size: 100,
 	}, nil)
-	mmClient.On("GetFile", "img1").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
+	mmClient.On("GetFilePreview", "img1").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
 	mmClient.On("GetFileInfo", "doc1").Return(&model.FileInfo{
 		ChannelId: attachmentTestChannelID, Id: "doc1", Name: "notes.txt", MimeType: "text/plain", Size: 5,
 	}, nil)

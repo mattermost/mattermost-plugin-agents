@@ -2642,7 +2642,7 @@ func TestBuildCompletionRequest_AttachmentsResolveLazily(t *testing.T) {
 		mmClient.On("GetFileInfo", "img1").Return(&model.FileInfo{
 			ChannelId: attachmentTestChannelID, Id: "img1", Name: "pic.png", MimeType: "image/png", Size: 100,
 		}, nil)
-		mmClient.On("GetFile", "img1").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
+		mmClient.On("GetFilePreview", "img1").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
 		mmClient.On("GetFileInfo", "doc1").Return(&model.FileInfo{
 			ChannelId: attachmentTestChannelID, Id: "doc1", Name: "notes.txt", MimeType: "text/plain", Size: 5,
 		}, nil)
@@ -2825,7 +2825,7 @@ func TestBuildChannelMentionRequest_AttachmentsResolveLazily(t *testing.T) {
 		mmClient.On("GetFileInfo", "img1").Return(&model.FileInfo{
 			ChannelId: attachmentTestChannelID, Id: "img1", Name: "pic.png", MimeType: "image/png", Size: 100,
 		}, nil)
-		mmClient.On("GetFile", "img1").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
+		mmClient.On("GetFilePreview", "img1").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
 		mmClient.On("GetFileInfo", "doc1").Return(&model.FileInfo{
 			ChannelId: attachmentTestChannelID, Id: "doc1", Name: "notes.txt", MimeType: "text/plain", Size: 5,
 		}, nil)
@@ -2957,7 +2957,7 @@ func TestBuildChannelMentionRequest_AttachmentsResolveLazily(t *testing.T) {
 		mmClient.On("GetFileInfo", "img-root").Return(&model.FileInfo{
 			ChannelId: attachmentTestChannelID, Id: "img-root", Name: "screenshot.png", MimeType: "image/png", Size: 100,
 		}, nil)
-		mmClient.On("GetFile", "img-root").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
+		mmClient.On("GetFilePreview", "img-root").Return(io.NopCloser(strings.NewReader("PNGDATA")), nil)
 
 		botID := model.NewId()
 		userID := model.NewId()

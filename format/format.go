@@ -1088,6 +1088,93 @@ func AttachedImage(fileInfo *model.FileInfo, visionEnabled bool) string {
 	return fmt.Sprintf("[%s]", subject)
 }
 
+// OmittedImage holds metadata for an image omitted from an LLM request.
+type OmittedImage struct {
+	Name   string
+	FileID string
+	Width  int
+	Height int
+}
+
+// UnsupportedImageType formats a placeholder for an image whose media type is
+// not accepted by the vision pipeline.
+func UnsupportedImageType(mimeType string) string {
+	return fmt.Sprintf("[Unsupported image type: %s]", sanitizeAttachmentName(mimeType))
+}
+
+// UnreadableImage formats a placeholder for an image whose bytes could not be
+// read when building an LLM request.
+func UnreadableImage() string {
+	return "[Error reading image data]"
+}
+
+// OmittedImageDimensions formats a placeholder for an image omitted because
+// its pixel dimensions exceed the provider's per-side limit.
+func OmittedImageDimensions(img OmittedImage, width, height, maxDim int) string {
+	detail := formatOmittedImageIdentity(img, false)
+	if detail != "" {
+		return fmt.Sprintf(
+			"[Image omitted because its dimensions (%dx%d) exceed the maximum allowed size of %d pixels per dimension: %s.]",
+			width, height, maxDim, detail,
+		)
+	}
+	return fmt.Sprintf(
+		"[Image omitted because its dimensions (%dx%d) exceed the maximum allowed size of %d pixels per dimension.]",
+		width, height, maxDim,
+	)
+}
+
+// OmittedImageSize formats a placeholder for an image omitted because its
+// base64-encoded size exceeds the provider's per-image byte limit.
+func OmittedImageSize(img OmittedImage, encodedBytes, maxBytes int) string {
+	detail := formatOmittedImageIdentity(img, true)
+	if detail != "" {
+		return fmt.Sprintf(
+			"[Image omitted because its encoded size (%d bytes) exceeds the maximum allowed size of %d bytes: %s.]",
+			encodedBytes, maxBytes, detail,
+		)
+	}
+	return fmt.Sprintf(
+		"[Image omitted because its encoded size (%d bytes) exceeds the maximum allowed size of %d bytes.]",
+		encodedBytes, maxBytes,
+	)
+}
+
+// OmittedImageBudget formats a descriptor for an image omitted to stay within
+// the request's image count or total byte budget. It includes the file name,
+// dimensions, and File ID when available so a future tool can fetch it.
+func OmittedImageBudget(img OmittedImage) string {
+	detail := formatOmittedImageIdentity(img, true)
+	if detail != "" {
+		return fmt.Sprintf("[Image omitted to fit request image budget: %s.]", detail)
+	}
+	return "[Image omitted to fit request image budget.]"
+}
+
+func formatOmittedImageIdentity(img OmittedImage, includeDims bool) string {
+	name := sanitizeAttachmentName(img.Name)
+	id := sanitizeAttachmentName(img.FileID)
+
+	var meta []string
+	if includeDims && img.Width > 0 && img.Height > 0 {
+		meta = append(meta, fmt.Sprintf("%dx%d", img.Width, img.Height))
+	}
+	if id != "" {
+		meta = append(meta, "File ID: "+id)
+	}
+
+	switch {
+	case name != "" && len(meta) > 0:
+		return fmt.Sprintf("%s (%s)", name, strings.Join(meta, ", "))
+	case name != "":
+		return name
+	case len(meta) > 0:
+		return strings.Join(meta, ", ")
+	default:
+		return ""
+	}
+}
+
 // UnavailableAttachmentReason says why an attachment's content is not in the
 // conversation.
 type UnavailableAttachmentReason int

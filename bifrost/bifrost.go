@@ -12,12 +12,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"image"
-
-	// Register standard image decoders for image.DecodeConfig.
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"net/http"
 	"slices"
@@ -28,9 +22,6 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
-
-	// Register the WebP decoder for image.DecodeConfig.
-	_ "golang.org/x/image/webp"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -649,58 +640,34 @@ func functionToolsForCount(tools []schemas.ResponsesTool) []schemas.ResponsesToo
 	return out
 }
 
-// multimodalContent creates content blocks for a message with images: the
-// message text first, then one block per file — the image as a base64 data URL
-// when supported and readable, a placeholder text block otherwise. The block
-// type differs between the chat and Responses APIs, so callers supply the
-// text- and image-block constructors.
-func multimodalContent[T any](post llm.Post, maxDim int, textBlock func(string) T, imageBlock func(dataURL string) T) []T {
-	parts := make([]T, 0, len(post.Files)+1)
+// renderMultimodalContent creates content blocks for a message with images from
+// its pre-evaluated image decisions: the message text first, then one block per
+// file — the image as a base64 data URL when included, or its formatted
+// placeholder text block otherwise. The block type differs between the chat and
+// Responses APIs, so callers supply the text- and image-block constructors.
+func renderMultimodalContent[T any](post llm.Post, prepared []preparedImage, textBlock func(string) T, imageBlock func(dataURL string) T) []T {
+	parts := make([]T, 0, len(prepared)+1)
 
 	if !isBlank(post.Message) {
 		parts = append(parts, textBlock(post.Message))
 	}
 
-	for _, file := range post.Files {
-		if !llm.IsSupportedImageMimeType(file.MimeType) {
-			parts = append(parts, textBlock(fmt.Sprintf("[Unsupported image type: %s]", file.MimeType)))
+	for _, item := range prepared {
+		if item.placeholder != "" {
+			parts = append(parts, textBlock(item.placeholder))
 			continue
 		}
-
-		data, err := readFileData(file)
-		if err != nil {
-			parts = append(parts, textBlock("[Error reading image data]"))
-			continue
-		}
-
-		// The declared type comes from the file extension, not the bytes. A
-		// mislabeled image (e.g. a PNG saved as .jpg) is rejected by providers
-		// such as Anthropic, which breaks every later turn of the thread, so
-		// label the image with the type sniffed from its content instead.
-		mimeType := sniffImageMimeType(data)
-		if !llm.IsSupportedImageMimeType(mimeType) {
-			parts = append(parts, textBlock(fmt.Sprintf("[Unsupported image type: %s]", mimeType)))
-			continue
-		}
-
-		if maxDim > 0 {
-			if imageConfig, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil &&
-				(imageConfig.Width > maxDim || imageConfig.Height > maxDim) {
-				parts = append(parts, textBlock(fmt.Sprintf(
-					"[Image omitted because its dimensions (%dx%d) exceed the maximum allowed size of %d pixels per dimension.]",
-					imageConfig.Width,
-					imageConfig.Height,
-					maxDim,
-				)))
-				continue
-			}
-		}
-
-		encoded := base64.StdEncoding.EncodeToString(data)
-		parts = append(parts, imageBlock(fmt.Sprintf("data:%s;base64,%s", mimeType, encoded)))
+		encoded := base64.StdEncoding.EncodeToString(item.data)
+		parts = append(parts, imageBlock(fmt.Sprintf("data:%s;base64,%s", item.mimeType, encoded)))
 	}
 
 	return parts
+}
+
+// multimodalContent evaluates and renders a single post's files against limits.
+func multimodalContent[T any](post llm.Post, limits imageLimits, textBlock func(string) T, imageBlock func(dataURL string) T) []T {
+	prepared := prepareRequestImages([]llm.Post{post}, limits)[0]
+	return renderMultimodalContent(post, prepared, textBlock, imageBlock)
 }
 
 // sniffImageMimeType returns the media type detected from the content, without

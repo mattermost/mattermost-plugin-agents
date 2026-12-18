@@ -504,8 +504,8 @@ func TestCreateMultimodalContentUsesReusableFileData(t *testing.T) {
 		}},
 	}
 
-	first := createMultimodalContent(post, 0)
-	second := createMultimodalContent(post, 0)
+	first := createMultimodalContent(post, imageLimits{})
+	second := createMultimodalContent(post, imageLimits{})
 
 	require.Len(t, first, 2)
 	require.Len(t, second, 2)
@@ -547,9 +547,9 @@ func TestMultimodalContentUsesSniffedImageType(t *testing.T) {
 				Files: []llm.File{{MimeType: tt.declared, Data: tt.data}},
 			}
 
-			chatParts := createMultimodalContent(post, 0)
+			chatParts := createMultimodalContent(post, imageLimits{})
 			require.Len(t, chatParts, 1)
-			responsesParts := multimodalContent(post, 0,
+			responsesParts := multimodalContent(post, imageLimits{},
 				func(text string) string { return "text:" + text },
 				func(dataURL string) string { return "image:" + dataURL },
 			)
@@ -658,7 +658,7 @@ func TestCreateMultimodalContentOmitsOversizedImages(t *testing.T) {
 					Size:     int64(len(data)),
 					Data:     data,
 				}},
-			}, tt.maxDim)
+			}, imageLimits{maxDimension: tt.maxDim})
 
 			require.Len(t, parts, 2)
 			if tt.wantOmitted {
@@ -690,7 +690,7 @@ func TestCreateMultimodalContentOmitsOversizedImages(t *testing.T) {
 				{MimeType: "image/png", Data: oversizedPNG},
 				{MimeType: "image/jpeg", Data: validJPEG},
 			},
-		}, anthropicMaxImageDimension)
+		}, imageLimits{maxDimension: anthropicMaxImageDimension})
 
 		require.Len(t, parts, 4)
 		assert.Equal(t, schemas.ChatContentBlockType("image_url"), parts[1].Type)

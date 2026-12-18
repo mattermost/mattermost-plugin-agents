@@ -60,6 +60,7 @@ type fakeMMClient struct {
 	ephemeralPostUserIDs []string
 	fileInfos            map[string]*model.FileInfo
 	files                map[string][]byte
+	filePreviews         map[string][]byte
 	onUpdatePost         func(*model.Post)
 	// wsMu guards websocketEvents: title generation publishes from a
 	// background goroutine.
@@ -393,6 +394,13 @@ func (c *fakeMMClient) GetFile(fileID string) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(data)), nil
 	}
 	return nil, errors.New("not implemented")
+}
+
+func (c *fakeMMClient) GetFilePreview(fileID string) (io.ReadCloser, error) {
+	if data, ok := c.filePreviews[fileID]; ok {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	return nil, mmapi.ErrFilePreviewNotFound
 }
 
 func (c *fakeMMClient) UploadFile(io.Reader, string, string) (*model.FileInfo, error) {
