@@ -1733,9 +1733,13 @@ func TestAuditClearMCPToolsCache(t *testing.T) {
 			},
 		},
 		{
-			name: "missing tools cache records a 500 fail",
+			name: "a failed cache clear records a 500 fail",
 			setup: func(e *TestEnvironment) {
-				// The default mockMCPClientManager has no tools cache.
+				e.mockAPI.On("KVList", 0, 1000).Return(nil, model.NewAppError("KVList", "test.kv_list", nil, "kv store unavailable", http.StatusInternalServerError))
+				e.api.mcpClientManager = &toolsCacheMCPClientManager{
+					mockMCPClientManager: e.mcp,
+					cache:                mcp.NewToolsCache(&e.client.KV, &e.client.Log),
+				}
 			},
 			expectedStatus: http.StatusInternalServerError,
 			validateRecord: func(t *testing.T, rec *model.AuditRecord) {

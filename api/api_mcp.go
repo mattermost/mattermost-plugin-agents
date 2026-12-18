@@ -65,7 +65,7 @@ func (a *API) resolveMCPToolsRequest(c *gin.Context, userID string) (mcp.Catalog
 	if !ok {
 		return mcp.CatalogRequest{}, false
 	}
-	req.IgnoreAccessPolicy = purpose == mcpToolsPurposeAgentConfig && a.canBypassServicePolicies(userID)
+	req.IgnoreAccessPolicy = purpose == mcpToolsPurposeAgentConfig && a.acl().CanBypassServicePolicies(userID)
 	req.IncludeDisabledTools = purpose == mcpToolsPurposeAgentConfig
 	return req, true
 }

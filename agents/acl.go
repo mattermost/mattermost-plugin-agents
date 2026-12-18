@@ -39,22 +39,16 @@ func (a ACL) IsSystemAdmin(userID string) bool {
 	return a.PluginAPI != nil && userID != "" && a.PluginAPI.User.HasPermissionTo(userID, model.PermissionManageSystem)
 }
 
-// ResolveSettingsAccess returns userID's settings access level and whether it
-// comes from being a system admin rather than from delegation lists.
-func (a ACL) ResolveSettingsAccess(userID string) (config.SettingsAccessLevel, bool) {
+// SettingsAccessLevel returns how much of the plugin configuration userID may
+// reach: system admins everything, other users what the delegation lists grant.
+func (a ACL) SettingsAccessLevel(userID string) config.SettingsAccessLevel {
 	if userID == "" {
-		return config.SettingsAccessNone, false
+		return config.SettingsAccessNone
 	}
 	if a.IsSystemAdmin(userID) {
-		return config.SettingsAccessWrite, true
+		return config.SettingsAccessWrite
 	}
-	return a.settingsAccessConfig().LevelFor(userID), false
-}
-
-// SettingsAccessLevel returns how much of the plugin configuration userID may reach.
-func (a ACL) SettingsAccessLevel(userID string) config.SettingsAccessLevel {
-	level, _ := a.ResolveSettingsAccess(userID)
-	return level
+	return a.settingsAccessConfig().LevelFor(userID)
 }
 
 // CanManageOthers reports whether userID may edit and delete any agent.

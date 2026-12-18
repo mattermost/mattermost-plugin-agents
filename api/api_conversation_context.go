@@ -40,10 +40,11 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 	// Anthropic's alternating-role requirement, which CountTokens enforces).
 	enableVision, maxFileSize := a.attachmentConfigForBot(conv.BotID)
 	llmCtx := a.buildContextForConversation(c.Request.Context(), userID, conv)
-	req, err := conversation.AssembleRequest(conv, turns, llmCtx, a.mmClient, enableVision, maxFileSize, conversation.BuildOptions{
-		SessionID:       auth.SessionIDFromContext(c.Request.Context()),
-		PostBatchGetter: a.postBatchGetter(),
-	})
+	opts := conversation.BuildOptions{SessionID: auth.SessionIDFromContext(c.Request.Context())}
+	if a.dbClient != nil {
+		opts.PostBatchGetter = a.dbClient
+	}
+	req, err := conversation.AssembleRequest(conv, turns, llmCtx, a.mmClient, enableVision, maxFileSize, opts)
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to build composition: %w", err))
 		return

@@ -241,10 +241,6 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-func (a *API) canBypassServicePolicies(userID string) bool {
-	return a.acl().CanBypassServicePolicies(userID)
-}
-
 // handleListServices handles GET /services (non-secret fields only).
 func (a *API) handleListServices(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")

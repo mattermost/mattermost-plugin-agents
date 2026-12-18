@@ -531,7 +531,7 @@ func (a *API) isConversationOwner(post *model.Post, userID string) bool {
 	default:
 		return false
 	}
-	if err != nil || a.checkRootPost(conv) != nil {
+	if err != nil || a.domain().History.CheckRootPost(conv) != nil {
 		return false
 	}
 	return conv.UserID == userID

@@ -113,7 +113,7 @@ func createTestSkill(t *testing.T, skillsStore *skills.Store, creatorID string, 
 	return skill
 }
 
-func TestRenderRequestBot(t *testing.T) {
+func TestResolveRenderBot(t *testing.T) {
 	const namedID = "namedbotuserid123456789012"
 	const otherID = "otherbotuserid123456789012"
 	named := bots.NewBot(llm.BotConfig{Name: "named"}, llm.ServiceConfig{},
@@ -144,7 +144,7 @@ func TestRenderRequestBot(t *testing.T) {
 				Return(nil, model.NewAppError("GetUserByUsername", "app.user.missing_account.const", nil, "", http.StatusNotFound)).Maybe()
 			e.setBots(named, other)
 
-			bot, err := e.api.renderRequestBot(tc.req)
+			bot, err := e.api.domain().Skills.ResolveRenderBot(tc.req.BotID, tc.req.BotUsername)
 			if tc.expectErr {
 				require.Error(t, err)
 				return

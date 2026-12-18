@@ -242,7 +242,7 @@ func (m *mockMCPClientManager) GetToolsCache() *mcp.ToolsCache {
 }
 
 func (m *mockMCPClientManager) ClearToolsCache() (int, error) {
-	return 0, mcp.ErrToolsCacheUnavailable
+	return 0, nil
 }
 
 func (m *mockMCPClientManager) ProcessOAuthCallback(ctx context.Context, loggedInUserID, state, code, iss string) (*mcp.OAuthSession, error) {

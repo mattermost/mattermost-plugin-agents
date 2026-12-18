@@ -19,9 +19,6 @@ import (
 // The record carries the trace ID of ctx's span so an auditor can pivot from
 // the record to the full trace.
 func NewAuditRecord(ctx context.Context, event, userID, path string, pluginCtx *plugin.Context) *model.AuditRecord {
-	if pluginCtx == nil {
-		pluginCtx = &plugin.Context{}
-	}
 	rec := plugin.MakeAuditRecordWithContext(event, model.AuditStatusFail, pluginCtx, userID, path)
 	if sc := trace.SpanFromContext(ctx).SpanContext(); sc.HasTraceID() {
 		rec.AddMeta(audit.MetaTraceID, sc.TraceID().String())

@@ -13,21 +13,8 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 )
 
-// settingsAccessLevel returns how much of the plugin configuration userID may
-// reach: system admins everything, other users what the delegation lists grant.
-func (a *API) settingsAccessLevel(userID string) config.SettingsAccessLevel {
-	return a.acl().SettingsAccessLevel(userID)
-}
-
-// settingsAccess returns userID's level and whether that level comes from
-// being a system admin rather than from the delegation lists.
-func (a *API) settingsAccess(userID string) (config.SettingsAccessLevel, bool) {
-	return a.acl().ResolveSettingsAccess(userID)
-}
-
 func (a *API) requireSettingsAccess(c *gin.Context, minimum config.SettingsAccessLevel) {
-	level, _ := a.settingsAccess(c.GetHeader("Mattermost-User-Id"))
-	if level < minimum {
+	if a.acl().SettingsAccessLevel(c.GetHeader("Mattermost-User-Id")) < minimum {
 		c.AbortWithError(http.StatusForbidden, fmt.Errorf("must be a system admin or have %s access to the Agents settings", minimum))
 		return
 	}
@@ -55,7 +42,7 @@ type mySettingsAccessResponse struct {
 func (a *API) handleGetMySettingsAccess(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	c.JSON(http.StatusOK, mySettingsAccessResponse{
-		Level:              a.settingsAccessLevel(userID).String(),
+		Level:              a.acl().SettingsAccessLevel(userID).String(),
 		ManageOthersAgents: a.acl().CanManageOthers(userID),
 	})
 }

@@ -673,18 +673,12 @@ func (m *ClientManager) RefreshCatalogAccess(ctx context.Context, req CatalogReq
 	return m.getCatalogAccess(ctx, req, ToolSelection{}, true), nil
 }
 
-// ErrToolsCacheUnavailable means the manager has no shared tools cache.
-var ErrToolsCacheUnavailable = errors.New("MCP tools cache not available")
-
 // ClearToolsCache removes every shared tool list from the KV store and closes
 // every pooled session on this node, so the next request rediscovers each
 // server's tools. It reports how many shared tool lists it removed. The KV
 // store is shared, but sessions are per node: callers broadcast the change so
 // peers call DetachAllSessions.
 func (m *ClientManager) ClearToolsCache() (int, error) {
-	if m.toolsCache == nil {
-		return 0, ErrToolsCacheUnavailable
-	}
 	// Clear the shared lists first so a session dialed after the detach
 	// cannot pick up a stale list.
 	cleared, err := m.toolsCache.ClearAll()

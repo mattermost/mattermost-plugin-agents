@@ -8,8 +8,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
-	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 )
 
 // ConversationResponse is the JSON shape returned by GET /conversations/{id}.
@@ -115,17 +113,4 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, resp)
-}
-
-func (a *API) checkRootPost(conv *store.Conversation) error {
-	return a.domain().History.CheckRootPost(conv)
-}
-
-// postBatchGetter returns a.dbClient as a PostBatchGetter, or a nil interface
-// when no DB client is wired (unit tests).
-func (a *API) postBatchGetter() conversation.PostBatchGetter {
-	if a.dbClient == nil {
-		return nil
-	}
-	return a.dbClient
 }

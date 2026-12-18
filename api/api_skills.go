@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
-	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 )
 
@@ -146,12 +145,6 @@ type RenderRequest struct {
 	// BotUsername is deprecated: it selects only the agent whose account
 	// currently holds the name.
 	BotUsername string `json:"bot_username"`
-}
-
-// renderRequestBot returns the agent a render request selects, or nil when it
-// selects none or the agent is not available.
-func (a *API) renderRequestBot(req RenderRequest) (*bots.Bot, error) {
-	return a.domain().Skills.ResolveRenderBot(req.BotID, req.BotUsername)
 }
 
 // handleRenderSkill renders a skill template with the current context.

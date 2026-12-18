@@ -352,7 +352,7 @@ func (a *API) canAuthorAgentCEL(c *gin.Context, userID string) bool {
 // there, and the editor renders through these routes.
 func (a *API) celRouteAuthzRequired(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	if a.canAuthorAgentCEL(c, userID) || a.settingsAccessLevel(userID) == config.SettingsAccessWrite {
+	if a.canAuthorAgentCEL(c, userID) || a.acl().SettingsAccessLevel(userID) == config.SettingsAccessWrite {
 		c.Next()
 		return
 	}
@@ -367,7 +367,7 @@ func (a *API) canAuthorCELTest(c *gin.Context, userID, resourceType string) bool
 	case accesscontrol.ResourceTypeAgent:
 		return a.canAuthorAgentCEL(c, userID)
 	case accesscontrol.ResourceTypeService, accesscontrol.ResourceTypeMCP:
-		return a.settingsAccessLevel(userID) == config.SettingsAccessWrite
+		return a.acl().SettingsAccessLevel(userID) == config.SettingsAccessWrite
 	default:
 		return false
 	}
