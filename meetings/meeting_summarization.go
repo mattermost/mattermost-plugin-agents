@@ -414,12 +414,14 @@ func (s *Service) SummarizeTranscription(ctx stdcontext.Context, bot *bots.Bot, 
 	}, nil
 }
 
-// RegenerateSummary re-runs the meeting summary answered by post. The
-// transcript is re-read from the file referenced by the conversation's first
-// user turn, and the prior response turns anchored to post are scrubbed. The
-// requester must still pass the download policy and channel read check for the
-// transcript and, for a call recording, for the recording it was made from.
-func (s *Service) RegenerateSummary(ctx stdcontext.Context, bot *bots.Bot, llmContext *llm.Context, conv *store.Conversation, post *model.Post) (*llm.TextStreamResult, error) {
+// BuildRegenerateRequest builds the request that re-runs the meeting summary
+// answered by post. The transcript is re-read from the file referenced by the
+// conversation's first user turn. The requester must still pass the download
+// policy and channel read check for the transcript and, for a call recording,
+// for the recording it was made from. The conversation is left unchanged; the
+// caller scrubs the prior response turns anchored to post before running the
+// request with tools disabled.
+func (s *Service) BuildRegenerateRequest(ctx stdcontext.Context, bot *bots.Bot, llmContext *llm.Context, conv *store.Conversation, post *model.Post) (*llm.CompletionRequest, error) {
 	if err := s.checkMeetingsLicense(); err != nil {
 		return nil, err
 	}
@@ -449,12 +451,7 @@ func (s *Service) RegenerateSummary(ctx stdcontext.Context, bot *bots.Bot, llmCo
 		return nil, err
 	}
 	request.OperationSubType = llm.SubTypeRegenerate
-
-	if err := s.convService.DeleteResponseTurns(conv.ID, post.Id); err != nil {
-		return nil, fmt.Errorf("unable to scrub prior meeting summary: %w", err)
-	}
-
-	return bot.LLM().ChatCompletion(ctx, *request, llm.WithToolsDisabled())
+	return request, nil
 }
 
 // transcriptFileID returns the transcript file referenced by the first user

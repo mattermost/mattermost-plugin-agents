@@ -328,6 +328,19 @@ func startSummary(t *testing.T, s *Service, convStore *store.Store, lm *summaryL
 	return conv, postID
 }
 
+// regenerateSummary runs a meeting summary regenerate as HandleRegenerate
+// does: build the request, scrub the prior response, then stream the request.
+func regenerateSummary(ctx context.Context, s *Service, bot *bots.Bot, llmContext *llm.Context, conv *store.Conversation, post *model.Post) (*llm.TextStreamResult, error) {
+	request, err := s.BuildRegenerateRequest(ctx, bot, llmContext, conv, post)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.convService.DeleteResponseTurns(conv.ID, post.Id); err != nil {
+		return nil, err
+	}
+	return bot.LLM().ChatCompletion(ctx, *request, llm.WithToolsDisabled())
+}
+
 func TestRegenerateSummary(t *testing.T) {
 	convStore := newSummaryStore(t)
 
@@ -358,7 +371,7 @@ func TestRegenerateSummary(t *testing.T) {
 			conv, postID := startSummary(t, s, convStore, lm, file)
 			readsBefore := file.reads
 
-			stream, err := s.RegenerateSummary(auth.WithSessionID(t.Context(), regenSession), summaryBot(lm), summaryContext(), conv, &model.Post{Id: postID})
+			stream, err := regenerateSummary(auth.WithSessionID(t.Context(), regenSession), s, summaryBot(lm), summaryContext(), conv, &model.Post{Id: postID})
 
 			turns, turnsErr := convStore.GetTurnsForConversation(conv.ID)
 			require.NoError(t, turnsErr)
@@ -427,7 +440,7 @@ func TestRegenerateSummaryChecksRecordingSource(t *testing.T) {
 			post := &model.Post{Id: postID}
 			post.AddProp(ReferencedRecordingFileID, recording.id)
 
-			stream, err := s.RegenerateSummary(auth.WithSessionID(t.Context(), regenSession), summaryBot(lm), summaryContext(), conv, post)
+			stream, err := regenerateSummary(auth.WithSessionID(t.Context(), regenSession), s, summaryBot(lm), summaryContext(), conv, post)
 
 			turns, turnsErr := convStore.GetTurnsForConversation(conv.ID)
 			require.NoError(t, turnsErr)

@@ -195,7 +195,7 @@ func (c *Channels) AnalyzeChannelWithRequest(
 	}
 	completionRequest.OperationSubType = operationSubType
 
-	stream, _, err := c.runAnalysis(ctx, *completionRequest, convResult.ConversationID, "")
+	stream, _, err := c.RunAnalysis(ctx, *completionRequest, convResult.ConversationID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -206,35 +206,29 @@ func (c *Channels) AnalyzeChannelWithRequest(
 	}, nil
 }
 
-// RegenerateAnalysis re-runs a channel analysis inside its existing
-// conversation: the stored system prompt and user turn are reused, the prior
-// response turns anchored to postID are scrubbed, and the tools are re-bound
-// to channelID. The context must carry the unscoped tool store. The returned
-// channel closes once the tool runner has exited.
-func (c *Channels) RegenerateAnalysis(
-	ctx stdcontext.Context,
+// BuildRegenerateRequest builds the request that re-runs a channel analysis
+// inside its existing conversation from its stored system prompt and user
+// turn, with the tools re-bound to channelID. The context must carry the
+// unscoped tool store. The conversation is left unchanged; the caller scrubs
+// the prior response turns anchored to postID before RunAnalysis.
+func (c *Channels) BuildRegenerateRequest(
 	context *llm.Context,
 	conv *store.Conversation,
 	channelID string,
 	postID string,
 	sessionID string,
-) (*llm.TextStreamResult, <-chan struct{}, error) {
+) (*llm.CompletionRequest, error) {
 	if err := bindChannelTools(context, channelID); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-
-	completionRequest, err := c.convSvc.BuildRegenerateRequest(conv, context, postID, conversation.BuildOptions{SessionID: sessionID})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	stream, done, err := c.runAnalysis(ctx, *completionRequest, conv.ID, postID)
-	return stream, done, err
+	return c.convSvc.BuildRegenerateRequest(conv, context, postID, conversation.BuildOptions{SessionID: sessionID})
 }
 
-// runAnalysis runs the ToolRunner loop, always approving the bound tools and
-// persisting tool turns to the conversation.
-func (c *Channels) runAnalysis(ctx stdcontext.Context, request llm.CompletionRequest, conversationID, runPostID string) (*llm.TextStreamResult, <-chan struct{}, error) {
+// RunAnalysis runs a channel analysis request in conversationID through the
+// ToolRunner loop, always approving the bound tools and persisting its tool
+// turns, anchored to runPostID. The returned channel closes once the tool
+// runner has exited.
+func (c *Channels) RunAnalysis(ctx stdcontext.Context, request llm.CompletionRequest, conversationID, runPostID string) (*llm.TextStreamResult, <-chan struct{}, error) {
 	runner := toolrunner.New(c.llm)
 	runResult, err := runner.Run(
 		ctx,

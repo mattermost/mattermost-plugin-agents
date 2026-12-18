@@ -88,7 +88,7 @@ type fakeMeetingRegenerator struct {
 	err     error
 }
 
-func (f *fakeMeetingRegenerator) RegenerateSummary(ctx context.Context, _ *bots.Bot, _ *llm.Context, _ *store.Conversation, post *model.Post) (*llm.TextStreamResult, error) {
+func (f *fakeMeetingRegenerator) BuildRegenerateRequest(ctx context.Context, _ *bots.Bot, llmContext *llm.Context, _ *store.Conversation, post *model.Post) (*llm.CompletionRequest, error) {
 	f.postIDs = append(f.postIDs, post.Id)
 	if f.during != nil {
 		f.during(ctx)
@@ -96,7 +96,35 @@ func (f *fakeMeetingRegenerator) RegenerateSummary(ctx context.Context, _ *bots.
 	if f.err != nil {
 		return nil, f.err
 	}
-	return llm.NewStreamFromString("regenerated summary"), nil
+	return &llm.CompletionRequest{
+		Posts: []llm.Post{
+			{Role: llm.PostRoleSystem, Message: "summarize the meeting"},
+			{Role: llm.PostRoleUser, Message: "the transcript"},
+		},
+		Context:          llmContext,
+		Operation:        llm.OperationMeetingSummary,
+		OperationSubType: llm.SubTypeRegenerate,
+	}, nil
+}
+
+// regenerateConversation prepares, scrubs and runs a conversation regenerate
+// of post as HandleRegenerate does, returning its stream and the release of
+// what the run holds.
+func (c *Conversations) regenerateConversation(ctx context.Context, policy *turnPolicy, post *model.Post) (*llm.TextStreamResult, func(), error) {
+	prepared, err := c.prepareConversationRegenerate(ctx, policy, post)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = c.convService.DeleteResponseTurns(policy.conv.ID, post.Id); err != nil {
+		prepared.release()
+		return nil, nil, err
+	}
+	stream, _, err := prepared.run(ctx)
+	if err != nil {
+		prepared.release()
+		return nil, nil, err
+	}
+	return stream, prepared.release, nil
 }
 
 // regenChannelTool is an embedded channel tool that records the channel_id it
@@ -653,7 +681,9 @@ func TestHandleRegenerate(t *testing.T) {
 
 			if tt.wantPath == pathMeeting {
 				require.Equal(t, []string{regenPostID}, meetingRegen.postIDs)
-				require.Empty(t, lm.requests)
+				require.Len(t, lm.requests, 1)
+				require.Equal(t, llm.OperationMeetingSummary, lm.requests[0].Operation)
+				require.Len(t, turns, 1, "the old response anchor must be scrubbed")
 				require.Equal(t, model.StringArray{keptFileID}, post.FileIds, "meeting regenerate must keep the transcript attached")
 				return
 			}

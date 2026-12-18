@@ -919,7 +919,10 @@ func TestRegenerateAnalysisReusesConversation(t *testing.T) {
 	require.NoError(t, err)
 
 	readChannelID = ""
-	stream, _, err := ch.RegenerateAnalysis(context.Background(), newContext(), conv, "chanBound", postID, "")
+	regenReq, err := ch.BuildRegenerateRequest(newContext(), conv, "chanBound", postID, "")
+	require.NoError(t, err)
+	require.NoError(t, convSvc.DeleteResponseTurns(conv.ID, postID))
+	stream, _, err := ch.RunAnalysis(context.Background(), *regenReq, conv.ID, postID)
 	require.NoError(t, err)
 	text, err := stream.ReadAll()
 	require.NoError(t, err)
@@ -929,7 +932,7 @@ func TestRegenerateAnalysisReusesConversation(t *testing.T) {
 	require.Len(t, memStore.conversations, 1, "regenerate must not create a new conversation")
 
 	// The regenerated request starts from the stored system prompt and user turn only.
-	regenReq := fakeLM.requests[2]
+	regenReq = &fakeLM.requests[2]
 	require.Len(t, regenReq.Posts, 2)
 	require.Equal(t, conv.SystemPrompt, regenReq.Posts[0].Message)
 	require.Equal(t, llm.SubTypeRegenerate, regenReq.OperationSubType)

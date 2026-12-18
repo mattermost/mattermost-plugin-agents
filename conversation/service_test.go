@@ -3579,6 +3579,7 @@ func TestRegenerateCarriesInterruptedApprovedCalls(t *testing.T) {
 	req, err := svc.BuildRegenerateRequest(conv, &llm.Context{}, "post-a", BuildOptions{AllowUnsharedToolContent: true})
 	require.NoError(t, err)
 	assert.Equal(t, InterruptedToolResult, callResults(req)["tc1"], "the interrupted call must reach the regenerated request")
+	require.NoError(t, svc.DeleteResponseTurns(convID, "post-a"))
 
 	turns, err := s.GetTurnsForConversation(convID)
 	require.NoError(t, err)
@@ -3602,6 +3603,7 @@ func TestRegenerateCarriesInterruptedApprovedCalls(t *testing.T) {
 	later, err := svc.BuildRegenerateRequest(conv, &llm.Context{}, "post-a", BuildOptions{AllowUnsharedToolContent: true})
 	require.NoError(t, err)
 	assert.Equal(t, InterruptedToolResult, callResults(later)["tc1"], "a later regenerate still knows the call may have run")
+	require.NoError(t, svc.DeleteResponseTurns(convID, "post-a"))
 	turns, err = s.GetTurnsForConversation(convID)
 	require.NoError(t, err)
 	require.Len(t, turns, 2, "the later scrub removes the old answer but keeps the interrupted call")
@@ -3830,7 +3832,7 @@ func (f failingPostClient) GetPost(string) (*model.Post, error) {
 	return nil, f.err
 }
 
-func TestBuildRegenerateRequest_RefusesDeletedRootBeforeScrubbing(t *testing.T) {
+func TestBuildRegenerateRequest_RefusesDeletedRoot(t *testing.T) {
 	lookupErr := errors.New("post store unavailable")
 	tests := []struct {
 		name    string
