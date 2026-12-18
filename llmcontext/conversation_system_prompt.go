@@ -13,12 +13,16 @@ import (
 )
 
 // ConversationSystemPrompt renders the system prompt of an ordinary
-// conversation from llmContext, dated at in the requesting user's time zone.
+// conversation from llmContext, dated at in the requesting user's time zone,
+// or in UTC when that zone cannot be loaded. It never uses the current time,
+// so every turn of a conversation renders the same date.
 func ConversationSystemPrompt(p *llm.Prompts, llmContext *llm.Context, at time.Time) (string, error) {
 	dated := *llmContext
-	if formatted, ok := promptTime(dated.RequestingUser, at); ok {
-		dated.Time = formatted
+	formatted, ok := promptTime(dated.RequestingUser, at)
+	if !ok {
+		formatted = at.UTC().Format(time.RFC1123)
 	}
+	dated.Time = formatted
 	return p.Format(prompts.PromptDirectMessageQuestionSystem, &dated)
 }
 

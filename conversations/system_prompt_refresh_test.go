@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -40,9 +41,16 @@ func TestFollowUpTurnSystemPromptFollowsCurrentTools(t *testing.T) {
 		name          string
 		firstEnabled  bool
 		secondEnabled bool
-		samePrompt    bool
-		contains      []string
-		notContains   []string
+		// userTimezone, when set, is the requesting user's stored time zone.
+		userTimezone model.StringMap
+		// turnGap is how long the follow-up waits after the first turn ends.
+		turnGap    time.Duration
+		samePrompt bool
+		// utcStartTime expects the prompt to date the conversation by its
+		// start time in UTC.
+		utcStartTime bool
+		contains     []string
+		notContains  []string
 	}{
 		{
 			name:         "tool calling turned off",
@@ -71,6 +79,18 @@ func TestFollowUpTurnSystemPromptFollowsCurrentTools(t *testing.T) {
 			samePrompt: true,
 			contains:   []string{outsideDMSection},
 		},
+		{
+			// A zone that can't be loaded must not date the prompt by the
+			// current time, which changes every second.
+			name:          "requester's time zone can't be loaded",
+			firstEnabled:  true,
+			secondEnabled: true,
+			userTimezone:  model.StringMap{"useAutomaticTimezone": "false", "manualTimezone": "Not/AZone"},
+			turnGap:       1100 * time.Millisecond,
+			samePrompt:    true,
+			utcStartTime:  true,
+			contains:      []string{createFileGuidance},
+		},
 	}
 
 	for _, tt := range tests {
@@ -82,6 +102,9 @@ func TestFollowUpTurnSystemPromptFollowsCurrentTools(t *testing.T) {
 				dmMakeTextStream("first"),
 				dmMakeTextStream("second"),
 			)
+			if tt.userTimezone != nil {
+				env.mmClient.users[autoReplyUserID].Timezone = tt.userTimezone
+			}
 			env.conversations.MessageHasBeenPosted(nil, env.rootPost(autoReplyUserID, mention))
 			require.Len(t, env.fakeLLM.requests, 1)
 			// The first run ends, releasing its reservation, before the
@@ -96,6 +119,7 @@ func TestFollowUpTurnSystemPromptFollowsCurrentTools(t *testing.T) {
 				}
 				return true
 			}, 5*time.Second, 10*time.Millisecond)
+			time.Sleep(tt.turnGap)
 
 			env.config.enableChannelMentionToolCalling = tt.secondEnabled
 			env.conversations.MessageHasBeenPosted(nil, env.threadReply(autoReplyUserID, mention, true))
@@ -104,7 +128,8 @@ func TestFollowUpTurnSystemPromptFollowsCurrentTools(t *testing.T) {
 				defer env.fakeLLM.mu.Unlock()
 				return len(env.fakeLLM.requests) == 2
 			}, 5*time.Second, 10*time.Millisecond, "the follow-up mention must reach the model")
-			require.Len(t, allConversations(env.convStore), 1, "both mentions continue one conversation")
+			convs := allConversations(env.convStore)
+			require.Len(t, convs, 1, "both mentions continue one conversation")
 
 			systemPost := env.fakeLLM.requests[1].Posts[0]
 			require.Equal(t, llm.PostRoleSystem, systemPost.Role)
@@ -116,6 +141,10 @@ func TestFollowUpTurnSystemPromptFollowsCurrentTools(t *testing.T) {
 			}
 			if tt.samePrompt {
 				assert.Equal(t, env.fakeLLM.requests[0].Posts[0].Message, systemPost.Message)
+			}
+			if tt.utcStartTime {
+				startedAt := time.UnixMilli(convs[0].CreatedAt).UTC().Format(time.RFC1123)
+				assert.Contains(t, systemPost.Message, "Current date and time in the user's location: "+startedAt)
 			}
 		})
 	}
