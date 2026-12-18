@@ -196,6 +196,29 @@ func TestParallelToolCallsReachTheCaller(t *testing.T) {
 			},
 		},
 		{
+			name: "Mistral with an OpenAI fallback",
+			hops: []parallelToolCallHop{
+				{svc: ptcMistral, respond: chatTwoToolCallsOneChunkSSE},
+				{svc: ptcOpenAI, respond: responsesTwoToolCallsSSE},
+			},
+		},
+		{
+			name: "Anthropic failing over to Mistral, with an OpenAI fallback after it",
+			hops: []parallelToolCallHop{
+				{svc: ptcAnthropic, respond: unauthorized},
+				{svc: ptcMistral, respond: chatTwoToolCallsOneChunkSSE},
+				{svc: ptcOpenAI, respond: responsesTwoToolCallsSSE},
+			},
+		},
+		{
+			name: "Anthropic failing over to OpenAI, then to a chat-only OpenAI-compatible server",
+			hops: []parallelToolCallHop{
+				{svc: ptcAnthropic, respond: unauthorized},
+				{svc: ptcOpenAI, respond: unauthorized},
+				{svc: ptcCompatChat, respond: chatTwoToolCallsOneChunkSSE},
+			},
+		},
+		{
 			name: "Anthropic with an OpenAI fallback answering itself",
 			hops: []parallelToolCallHop{
 				{svc: ptcAnthropic, respond: anthropicTwoToolCallsSSE},

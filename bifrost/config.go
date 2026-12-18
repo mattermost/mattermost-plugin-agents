@@ -174,27 +174,31 @@ func WithErrorLogger(log func(msg string, keyValuePairs ...any)) ServiceClientOp
 // chain should route through Bifrost's Responses API path.
 //
 // Services that already use Responses (OpenAI, North, and OpenAI-compatible or
-// Azure with UseResponsesAPI on) always use it. When a non-OpenAI/non-Azure
-// primary (Anthropic, Gemini, Vertex, Bedrock, Cohere, Mistral) — where
-// Bifrost translates Responses onto the provider's native API anyway — has a
-// Responses-API fallback (such as direct OpenAI), using Responses lets that
-// fallback hit /v1/responses instead of /v1/chat/completions (which enforces
-// the legacy 128-tool cap and rejects Responses-only models). Chat-only
-// OpenAI-compatible fallbacks still downgrade via their ChatOnly slot.
+// Azure with UseResponsesAPI on) always use it. When a primary that Bifrost
+// translates from Responses onto its own native API (Anthropic, Gemini,
+// Vertex, Bedrock, Cohere) has a Responses-API fallback (such as direct
+// OpenAI), using Responses lets that fallback hit /v1/responses instead of
+// /v1/chat/completions (which enforces the legacy 128-tool cap and rejects
+// Responses-only models).
 //
-// An explicit UseResponsesAPI=false on an OpenAI-compatible or Azure primary,
-// or on an Azure fallback (which cannot use a ChatOnly custom-provider slot),
-// keeps the chain on Chat Completions so operator chat-only choices hold.
+// A chain that includes a service needing Chat Completions (see
+// needsChatCompletions) stays on chat, so an operator's chat choice holds and
+// a hop Bifrost would downgrade keeps its parallel tool calls. An OpenAI
+// fallback in such a chain gets Chat Completions too, so a model there that
+// only takes the Responses API fails. A chain that uses the Responses API
+// anyway, because its primary does or an agent enables provider-native tools,
+// still loses parallel tool calls on its downgraded hops; see
+// DowngradedFallbacks.
 func shouldServiceChainUseResponsesAPI(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig) bool {
 	if llm.ServiceUsesResponsesAPI(primary) {
 		return true
 	}
-	if primary.Type == llm.ServiceTypeOpenAICompatible || primary.Type == llm.ServiceTypeAzure {
+	if needsChatCompletions(primary) {
 		return false
 	}
 	wantsResponses := false
 	for _, fb := range fallbacks {
-		if fb.Type == llm.ServiceTypeAzure && !llm.ServiceUsesResponsesAPI(fb) {
+		if needsChatCompletions(fb) {
 			return false
 		}
 		if llm.ServiceUsesResponsesAPI(fb) {
@@ -202,6 +206,52 @@ func shouldServiceChainUseResponsesAPI(primary llm.ServiceConfig, fallbacks []ll
 		}
 	}
 	return wantsResponses
+}
+
+// needsChatCompletions reports whether svc must be sent Chat Completions
+// requests rather than Responses API ones:
+//   - An OpenAI-compatible or Azure service the operator set to chat. Azure
+//     cannot take a chat-only custom-provider slot, and Bifrost sends a
+//     Responses request for an unknown Azure deployment to /responses.
+//   - Mistral, which Bifrost serves by downgrading a Responses request to
+//     chat. The downgrade in Bifrost core v1.20.0 (schemas/mux.go) keeps only
+//     the first tool call of each streamed chunk, and Mistral streams parallel
+//     tool calls in one chunk. A chat-only OpenAI-compatible fallback is
+//     downgraded the same way.
+//
+// Keep this until Bifrost keeps every tool call of a chunk in that downgrade.
+func needsChatCompletions(svc llm.ServiceConfig) bool {
+	switch svc.Type {
+	case llm.ServiceTypeMistral:
+		return true
+	case llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
+		return !llm.ServiceUsesResponsesAPI(svc)
+	default:
+		return false
+	}
+}
+
+// DowngradedFallbacks returns the IDs of the fallback services that keep only
+// the first of several parallel tool calls for an agent that enables
+// nativeTools: Mistral and chat-only OpenAI-compatible fallbacks of a chain
+// that uses the Responses API for that agent, because its primary does or the
+// agent's native tools need it. Bifrost serves those hops by downgrading the
+// request to chat, and its downgrade in core v1.20.0 (schemas/mux.go) keeps
+// only the first tool call of each streamed chunk. Nil when the chain stays on
+// Chat Completions.
+func DowngradedFallbacks(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig, nativeTools []string) []string {
+	onResponses := llm.ServiceUsesResponsesAPI(primary) ||
+		(!needsChatCompletions(primary) && len(filterNativeToolsForServiceType(primary.Type, nativeTools)) > 0)
+	if !onResponses {
+		return nil
+	}
+	var ids []string
+	for _, fb := range fallbacks {
+		if fb.Type == llm.ServiceTypeMistral || (fb.Type == llm.ServiceTypeOpenAICompatible && !llm.ServiceUsesResponsesAPI(fb)) {
+			ids = append(ids, fb.ID)
+		}
+	}
+	return ids
 }
 
 // NewServiceClient builds the Bifrost client for a service and its fallback

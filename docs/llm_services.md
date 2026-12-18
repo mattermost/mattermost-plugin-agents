@@ -46,6 +46,8 @@ Set **Fallback Service** on a service to name a backup. A request that fails on 
 - A chain with a cycle or a missing service fails visibly when the agent starts.
 - A fallback changes only which service answers. It doesn't change user permissions, channel scope, or tool execution.
 - Local or on-premises OpenAI Compatible services work as fallbacks, including chat-only endpoints when the primary uses the Responses API.
+- Every service in a chain gets the same request format. A chain whose primary uses the Responses API sends Responses API requests to every fallback. A chain with any other primary uses the Responses API when the agent has provider-native tools enabled, or when a fallback uses it and no service in the chain is Mistral, or an OpenAI Compatible or Azure service with **Use Responses API** off. Otherwise the whole chain uses Chat Completions, including an OpenAI fallback, where OpenAI accepts at most 128 tools and a model that only supports the Responses API fails.
+- A chain on the Responses API can lose all but the first of several tool calls the model makes at once on a Mistral or chat-only OpenAI Compatible fallback. The server log names those fallback services when the agent starts. Behind a primary that uses the Responses API, an Azure fallback with **Use Responses API** off still receives Responses API requests.
 - Cohere North can be a fallback only for a primary that uses the Responses API and has no provider-native tools enabled. Otherwise the agent fails to start with a configuration error.
 - Without an Enterprise Advanced license, a configured fallback is stored but ignored.
 
