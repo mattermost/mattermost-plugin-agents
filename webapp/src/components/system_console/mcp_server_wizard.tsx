@@ -114,7 +114,7 @@ type Props = {
     // Names of the other configured servers, which a new server must not reuse.
     existingNames: string[];
     onPersist: PersistMCPServer;
-    onClose: () => void;
+    onClose: (connectedServerName?: string) => void;
 };
 
 type Step = 'loading' | 'details' | 'skip' | 'reauth' | 'connect' | 'review';
@@ -403,8 +403,8 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
         setSaving(true);
         setSaveError(null);
         try {
-            await onPersist({...savedServer, tool_configs: review.tool_configs}, 'tool_configs');
-            onClose();
+            const saved = await onPersist({...savedServer, tool_configs: review.tool_configs}, 'tool_configs');
+            onClose(saved.name);
         } catch (err) {
             setSaveError(errorMessage(err, intl.formatMessage({defaultMessage: 'Failed to save the tool policies.'})));
         } finally {
