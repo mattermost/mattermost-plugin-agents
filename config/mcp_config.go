@@ -82,6 +82,8 @@ type MCPEmbeddedServerConfig struct {
 
 // MCPConfig contains the configuration for the MCP servers
 type MCPConfig struct {
+	// Enabled is a legacy toggle nothing reads: MCP cannot be turned off.
+	// Admin saves still write true for older plugin versions.
 	Enabled            bool                    `json:"enabled"`
 	EnablePluginServer bool                    `json:"enablePluginServer"`
 	Servers            []MCPServerConfig       `json:"servers"`

@@ -153,7 +153,9 @@ func buildSupportPacket(store agentCounter, cfg *config.Config, version string) 
 		TotalLLMServices: len(cfg.Services),
 		LLMServiceTypes:  serviceTypes,
 
-		MCPEnabled:        cfg.MCP.Enabled,
+		// MCP cannot be turned off; the stored toggle is a legacy value
+		// older configurations may still hold as false.
+		MCPEnabled:        true,
 		TotalMCPServers:   len(cfg.MCP.Servers),
 		EnabledMCPServers: enabledMCPServers,
 

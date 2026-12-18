@@ -90,6 +90,26 @@ func TestBuildSupportPacket(t *testing.T) {
 		assert.NotContains(t, string(body), "total_agents")
 	})
 
+	t.Run("MCP is always on, whatever a legacy config stores", func(t *testing.T) {
+		tests := []struct {
+			name          string
+			storedEnabled bool
+		}{
+			{"stored on", true},
+			{"stored off", false},
+		}
+
+		store := stubAgentCounter{}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				cfg := &config.Config{MCP: config.MCPConfig{Enabled: tt.storedEnabled}}
+				packet, err := buildSupportPacket(store, cfg, "1.0.0-test")
+				require.NoError(t, err)
+				assert.True(t, packet.MCPEnabled)
+			})
+		}
+	})
+
 	t.Run("telemetry enabled flag", func(t *testing.T) {
 		tests := []struct {
 			name            string
