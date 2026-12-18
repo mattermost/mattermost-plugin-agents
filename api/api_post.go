@@ -139,7 +139,7 @@ func (a *API) handleReact(c *gin.Context) {
 	)
 
 	emojiName, err := react.New(
-		bot.LLM(),
+		conversations.LicensedModel(bot.LLM(), a.licenseChecker),
 		a.prompts,
 	).Resolve(c.Request.Context(), post.Message, context)
 	if err != nil {
@@ -206,7 +206,7 @@ func (a *API) handleThreadAnalysis(c *gin.Context) {
 
 	// Create thread analyzer with conversation service
 	botUserID := bot.GetMMBot().UserId
-	analyzer := threads.New(bot.LLM(), a.prompts, a.mmClient, a.convService)
+	analyzer := threads.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), a.prompts, a.mmClient, a.convService)
 	var analyzeResult *threads.AnalyzeResult
 	var title string
 	switch data.AnalysisType {

@@ -411,7 +411,7 @@ func (c *Conversations) prepareThreadAnalysisRegenerate(
 	}
 
 	return &preparedRegenerate{run: func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
-		stream, err := bot.LLM().ChatCompletion(ctx, *completionReq, llm.WithToolsDisabled())
+		stream, err := LicensedModel(bot.LLM(), c.licenseChecker).ChatCompletion(ctx, *completionReq, llm.WithToolsDisabled())
 		return stream, nil, err
 	}}, nil
 }
@@ -435,7 +435,7 @@ func (c *Conversations) prepareMeetingSummaryRegenerate(
 		return nil, err
 	}
 	return &preparedRegenerate{run: func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
-		stream, err := bot.LLM().ChatCompletion(ctx, *completionReq, llm.WithToolsDisabled())
+		stream, err := LicensedModel(bot.LLM(), c.licenseChecker).ChatCompletion(ctx, *completionReq, llm.WithToolsDisabled())
 		return stream, nil, err
 	}}, nil
 }
@@ -474,7 +474,7 @@ func (c *Conversations) prepareChannelAnalysisRegenerate(
 		c.contextBuilder.WithLLMContextTools(ctx, toolBot),
 	)
 
-	analyzer := channels.New(bot.LLM(), bot.GetConfig().EffectiveMaxToolTurns(), c.prompts, c.mmClient, c.convService)
+	analyzer := channels.New(LicensedModel(bot.LLM(), c.licenseChecker), bot.GetConfig().EffectiveMaxToolTurns(), c.prompts, c.mmClient, c.convService)
 	completionReq, err := analyzer.BuildRegenerateRequest(llmContext, conv, analyzedChannelID, post.Id, auth.SessionIDFromContext(ctx))
 	if err != nil {
 		return nil, err

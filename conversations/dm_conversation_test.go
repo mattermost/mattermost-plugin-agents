@@ -467,6 +467,8 @@ type dmTestLLM struct {
 	lastNoStreamReq llm.CompletionRequest
 	lastNoStreamCfg llm.LanguageModelConfig
 	classifierCalls int
+	// titleCfg is the config of the latest title call.
+	titleCfg llm.LanguageModelConfig
 }
 
 func newDMTestLLM(responses ...*llm.TextStreamResult) *dmTestLLM {
@@ -517,6 +519,9 @@ func (f *dmTestLLM) ChatCompletionNoStream(ctx context.Context, request llm.Comp
 		f.lastNoStreamReq = request
 		f.lastNoStreamCfg = cfg
 		f.classifierCalls++
+	}
+	if request.Operation == llm.OperationTitleGeneration {
+		f.titleCfg = cfg
 	}
 	opErr := f.noStreamErrByOp[request.Operation]
 	resp, hasResp := f.noStreamResponseByOp[request.Operation]

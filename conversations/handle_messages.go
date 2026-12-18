@@ -418,7 +418,7 @@ func (c *Conversations) handleMentionViaConversation(
 			if genErr := c.convService.GenerateTitle(
 				titleCtx,
 				convResult.Conversation.ID,
-				bot.LLM(),
+				LicensedModel(bot.LLM(), c.licenseChecker),
 				post.Message,
 				llmContext,
 			); genErr != nil {
@@ -568,7 +568,7 @@ func (c *Conversations) streamDMConversation(
 	if convResult.IsNew {
 		titleCtx := telemetry.DetachContext(ctx)
 		go func() {
-			if titleErr := c.convService.GenerateTitle(titleCtx, convResult.ConversationID, bot.LLM(), post.Message, llmContext); titleErr != nil {
+			if titleErr := c.convService.GenerateTitle(titleCtx, convResult.ConversationID, LicensedModel(bot.LLM(), c.licenseChecker), post.Message, llmContext); titleErr != nil {
 				c.mmClient.LogError("Failed to generate title", "error", titleErr.Error())
 			}
 		}()

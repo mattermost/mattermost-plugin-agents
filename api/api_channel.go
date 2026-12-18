@@ -143,7 +143,7 @@ func (a *API) handleChannelAnalysis(c *gin.Context) {
 	}
 
 	// Create channels analyzer with conversation service
-	analyzer := channels.New(bot.LLM(), bot.GetConfig().EffectiveMaxToolTurns(), a.prompts, a.mmClient, a.convService)
+	analyzer := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), bot.GetConfig().EffectiveMaxToolTurns(), a.prompts, a.mmClient, a.convService)
 
 	// Prepare analysis data for the prompt
 	analysisData := map[string]any{
@@ -264,7 +264,7 @@ func (a *API) handleInterval(c *gin.Context) {
 	}
 
 	// Call channels interval processing with conversation entity
-	result, err := channels.New(bot.LLM(), bot.GetConfig().EffectiveMaxToolTurns(), a.prompts, a.mmClient, a.convService).Interval(
+	result, err := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), bot.GetConfig().EffectiveMaxToolTurns(), a.prompts, a.mmClient, a.convService).Interval(
 		c.Request.Context(), context, channel.Id, userID, bot.GetMMBot().UserId, data.StartTime, promptPreset,
 	)
 	if err != nil {

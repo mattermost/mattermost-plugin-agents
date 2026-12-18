@@ -520,7 +520,7 @@ func (s *Service) buildSummaryRequest(ctx stdcontext.Context, bot *bots.Bot, tra
 				OperationSubType: llm.SubTypeTranscriptionChunk,
 			}
 
-			summarizedChunk, err := bot.LLM().ChatCompletionNoStream(ctx, request)
+			summarizedChunk, err := bot.LLM().ChatCompletionNoStream(ctx, request, llm.WithToolsDisabled(), llm.WithSkipNativeWebSearch())
 			if err != nil {
 				return nil, fmt.Errorf("unable to get summarized chunk: %w", err)
 			}
