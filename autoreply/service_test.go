@@ -5,7 +5,6 @@ package autoreply
 
 import (
 	"errors"
-	"net/http"
 	"runtime"
 	"slices"
 	"strings"
@@ -55,7 +54,7 @@ func newTestService(t *testing.T, dbClient *mmapi.DBClient, notifier ClusterNoti
 
 	mockAPI := &plugintest.API{}
 	client := pluginapi.NewClient(mockAPI, nil)
-	botsService := bots.New(mockAPI, client, enterprise.NewLicenseChecker(client), nil, nil, accesscontrol.New(accesscontrol.PassthroughClient{}, nil, accesscontrol.NoMCPServerIDs, nil), &http.Client{}, nil)
+	botsService := bots.New(mockAPI, client, enterprise.NewLicenseChecker(client), nil, nil, accesscontrol.New(accesscontrol.PassthroughClient{}, nil, accesscontrol.NoMCPServerIDs, nil), nil)
 	botsService.SetBotsForTesting(botList)
 
 	return NewService(NewStore(dbClient), botsService, mmClient, notifier)

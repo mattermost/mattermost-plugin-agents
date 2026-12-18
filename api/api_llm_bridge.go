@@ -173,19 +173,23 @@ func (a *API) convertAgentBridgeRequestToInternal(ctx stdcontext.Context, bot *b
 		return llm.CompletionRequest{}, err
 	}
 
-	bridgeContext := llm.NewContext()
+	contextOpts := []llm.ContextOption{func(c *llm.Context) {
+		c.RequestingUser = &model.User{Id: req.UserID}
+	}}
 	if a.contextBuilder != nil {
 		// Populate bot identity for token-usage attribution and embedded MCP metadata.
-		a.contextBuilder.WithLLMContextBot(bot)(bridgeContext)
+		contextOpts = append(contextOpts, a.contextBuilder.WithLLMContextBot(bot))
 	}
-	bridgeContext.RequestingUser = &model.User{Id: req.UserID}
 	if includeTools && a.contextBuilder != nil {
 		if scopedChannel != nil {
-			bridgeContext.Channel = scopedChannel
-			a.contextBuilder.WithLLMContextScopedChannelTurn(llm.ScopedTurn{})(bridgeContext)
+			contextOpts = append(contextOpts,
+				func(c *llm.Context) { c.Channel = scopedChannel },
+				a.contextBuilder.WithLLMContextScopedChannelTurn(llm.ScopedTurn{}),
+			)
 		}
-		a.contextBuilder.WithLLMContextConcreteTools(ctx, bot)(bridgeContext)
+		contextOpts = append(contextOpts, a.contextBuilder.WithLLMContextConcreteTools(ctx, bot))
 	}
+	bridgeContext := llm.NewContext(contextOpts...)
 
 	resolvedOperation := operation
 	if req.Operation != "" {
@@ -400,7 +404,7 @@ func (a *API) prepareAgentBridgeCompletion(
 		shouldExecute = func(tc llm.ToolCall) bool {
 			// A scoped run whose session has ended, because the response
 			// finished or the agent's scoped mode lapsed, runs nothing unasked.
-			if runContext.ToolsScoped && runContext.ScopedSessionReleased() {
+			if runContext.ScopedRunEnded() {
 				return false
 			}
 			_, ok := autoRunNames[tc.Name]
@@ -778,7 +782,7 @@ func (a *API) handleNonStreamingLLMResponse(c *gin.Context, model llm.LanguageMo
 		})
 		return
 	}
-	if unresolvedTools && llmRequest.Context != nil && llmRequest.Context.ToolsScoped && llmRequest.Context.ScopedSessionReleased() {
+	if unresolvedTools && llmRequest.Context.ScopedRunEnded() {
 		c.JSON(http.StatusConflict, bridgeclient.ErrorResponse{
 			Error: "scoped session ended before completing tool calls",
 		})
@@ -859,11 +863,13 @@ func (a *API) handleGetAgentTools(c *gin.Context) {
 	}
 
 	// Build a minimal context just to resolve the bot's available tools.
-	toolContext := llm.NewContext()
-	toolContext.RequestingUser = &model.User{Id: userID}
+	toolContextOpts := []llm.ContextOption{func(c *llm.Context) {
+		c.RequestingUser = &model.User{Id: userID}
+	}}
 	if a.contextBuilder != nil {
-		a.contextBuilder.WithLLMContextConcreteTools(c.Request.Context(), bot)(toolContext)
+		toolContextOpts = append(toolContextOpts, a.contextBuilder.WithLLMContextConcreteTools(c.Request.Context(), bot))
 	}
+	toolContext := llm.NewContext(toolContextOpts...)
 
 	var catalog []llm.Tool
 	if toolContext.Tools != nil {

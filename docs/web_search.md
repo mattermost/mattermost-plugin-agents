@@ -35,6 +35,7 @@ OpenAI agents have **Code Interpreter**, which runs code in OpenAI's sandbox.
 - On Claude models older than 4.6, turning on web search or web fetch together with code execution leaves the sandbox unavailable.
 - An Anthropic agent can share files it creates in the sandbox. It copies them to the sandbox's output directory, and they're attached to its reply. Files written elsewhere stay in the sandbox. The server's file attachment settings, size limits, the per-post cap, and the user's upload permission apply. OpenAI code interpreter files can't be retrieved yet.
 - Later requests see native tool activity as a labeled summary, not the provider's original result blocks. Long commands and output are truncated, and the sandbox isn't reused.
+- Native tools need the Responses API. An agent whose service doesn't use it and has an Azure fallback with **Use Responses API** off sends no native tools, so built-in web search is offered instead where it's set up. The server log names the fallback service.
 
 ## Built-in web search
 

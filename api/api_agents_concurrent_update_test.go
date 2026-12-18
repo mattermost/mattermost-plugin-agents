@@ -451,7 +451,7 @@ func TestUpdateAgentRenameConflictKeepsConcurrentName(t *testing.T) {
 
 	botsCfg := &config.Container{}
 	botsCfg.Update(e.api.configStore.(*mockConfigStore).cfg)
-	e.bots = bots.New(e.mockAPI, e.client, enterprise.NewLicenseChecker(e.client), botsCfg, e.agentStore, newPassthroughAccessChecker(), &http.Client{}, nil)
+	e.bots = bots.New(e.mockAPI, e.client, enterprise.NewLicenseChecker(e.client), botsCfg, e.agentStore, newPassthroughAccessChecker(), nil)
 	e.api.bots = e.bots
 	e.installServiceLLM(&FakeLLM{})
 

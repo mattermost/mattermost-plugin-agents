@@ -7,19 +7,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestFormatString(t *testing.T) {
-	prompts, err := NewPrompts(fstest.MapFS{
-		"empty.tmpl": &fstest.MapFile{Data: []byte("")},
-	})
-	require.NoError(t, err)
-
+func TestRenderSimpleTemplate(t *testing.T) {
 	tests := []struct {
 		name         string
 		template     string
@@ -44,7 +38,7 @@ func TestFormatString(t *testing.T) {
 			vars: map[string]string{
 				"Username": "johndoe",
 			},
-			expected: "Hello johndoe, team is",
+			expected: "Hello johndoe, team is ",
 		},
 		{
 			name:     "non-whitelisted key silently produces empty string",
@@ -52,7 +46,7 @@ func TestFormatString(t *testing.T) {
 			vars: map[string]string{
 				"Username": "johndoe",
 			},
-			expected: "Secret:",
+			expected: "Secret: ",
 		},
 		{
 			name:     "all variables render",
@@ -321,7 +315,7 @@ func TestFormatString(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := prompts.FormatString(tt.template, tt.vars)
+			result, err := RenderSimpleTemplate(tt.template, tt.vars, MaxRenderedPromptBytes)
 			if tt.wantErr {
 				require.Error(t, err)
 				for _, target := range tt.wantErrIs {
@@ -425,12 +419,7 @@ func TestRenderSimpleTemplateLimits(t *testing.T) {
 		})
 	}
 
-	t.Run("concurrent FormatString repeated placeholder expansion stays bounded", func(t *testing.T) {
-		prompts, err := NewPrompts(fstest.MapFS{
-			"empty.tmpl": &fstest.MapFile{Data: []byte("")},
-		})
-		require.NoError(t, err)
-
+	t.Run("concurrent repeated placeholder expansion stays bounded", func(t *testing.T) {
 		const concurrency = 20
 		template := strings.Repeat("{{.Channel}}", 5000)
 		vars := map[string]string{"Channel": strings.Repeat("a", 64)}
@@ -441,7 +430,7 @@ func TestRenderSimpleTemplateLimits(t *testing.T) {
 		var wg sync.WaitGroup
 		for range concurrency {
 			wg.Go(func() {
-				_, formatErr := prompts.FormatString(template, vars)
+				_, formatErr := RenderSimpleTemplate(template, vars, MaxRenderedPromptBytes)
 				errs <- formatErr
 			})
 		}

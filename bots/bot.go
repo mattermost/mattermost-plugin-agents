@@ -29,6 +29,8 @@ type Bot struct {
 	mmBot            *model.Bot
 	llm              llm.LanguageModel
 	providerServices *llm.ProviderServices
+	// fallbackServices is the fallback chain the bot's LLM was built with.
+	fallbackServices []llm.ServiceConfig
 }
 
 func (b *Bot) GetConfig() llm.BotConfig {
@@ -71,23 +73,12 @@ func (b *Bot) WithConfig(cfg llm.BotConfig) *Bot {
 	return &derived
 }
 
-// hasNativeToolEnabled is true only if the tool is enabled and the resolved
-// provider can actually deliver it. Callers use this to suppress Mattermost
-// fallbacks; trusting persisted config alone would leave them with neither.
+// hasNativeToolEnabled is true only if the tool is enabled and reaches the
+// provider through the bot's fallback chain, by the rule the request path
+// uses. Callers use this to suppress Mattermost fallbacks; trusting persisted
+// config alone would leave them with neither.
 func (b *Bot) hasNativeToolEnabled(name string) bool {
-	// SupportedNativeToolsForServiceType is the single source of truth for
-	// which providers deliver native tools; it is empty for the rest.
-	if !slices.Contains(bifrost.SupportedNativeToolsForServiceType(b.service.Type), name) {
-		return false
-	}
-	switch b.service.Type {
-	case llm.ServiceTypeOpenAICompatible, llm.ServiceTypeAzure:
-		// Native tools only reach these providers over the Responses API.
-		if !llm.ServiceUsesResponsesAPI(b.service) {
-			return false
-		}
-	}
-	return slices.Contains(b.cfg.EnabledNativeTools, name)
+	return slices.Contains(bifrost.RoutingForAgent(b.service, b.fallbackServices, b.cfg.EnabledNativeTools).NativeTools, name)
 }
 
 // HasNativeWebSearchEnabled is used to suppress Mattermost's built-in web search fallback.

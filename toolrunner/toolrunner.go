@@ -12,13 +12,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
-	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner/limits"
 )
-
-// MaxToolRounds is the maximum number of tool-call-execute-recall iterations
-// before the runner gives up and returns whatever it has. This prevents
-// infinite loops from models that keep requesting tools.
-const MaxToolRounds = limits.MaxToolRounds
 
 // ToolRunner manages the call-execute-recall loop for LLM tool use.
 // It calls the LLM, checks for tool calls in the stream, executes

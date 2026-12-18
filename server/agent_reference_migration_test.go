@@ -182,7 +182,7 @@ func TestMigrateAgentReferences(t *testing.T) {
 			).Return(nil).Run(func(mock.Arguments) { published++ }).Maybe()
 
 			registry := bots.New(mockAPI, client, nil, nil, nil,
-				accesscontrol.New(accesscontrol.PassthroughClient{}, nil, accesscontrol.NoMCPServerIDs, nil), nil, nil)
+				accesscontrol.New(accesscontrol.PassthroughClient{}, nil, accesscontrol.NoMCPServerIDs, nil), nil)
 			if !tc.emptyRegistry {
 				registry.SetBotsForTesting([]*bots.Bot{
 					bots.NewBot(llm.BotConfig{Name: "ai"}, llm.ServiceConfig{}, &model.Bot{UserId: aiID, Username: "ai"}, nil),

@@ -5,6 +5,7 @@ package bifrost
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"maps"
@@ -71,7 +72,10 @@ func setCompositionSpanAttributes(span trace.Span, request llm.CompletionRequest
 	span.SetAttributes(attrs...)
 }
 
-func convertChatUsage(u *schemas.BifrostLLMUsage) llm.TokenUsage {
+// convertUsage converts Bifrost's usage, on either API path, to llm.TokenUsage.
+// Responses API usage goes through Bifrost's own conversion to the chat shape,
+// so both paths report the same fields the same way.
+func convertUsage(u *schemas.BifrostLLMUsage) llm.TokenUsage {
 	if u == nil {
 		return llm.TokenUsage{}
 	}
@@ -92,25 +96,51 @@ func convertChatUsage(u *schemas.BifrostLLMUsage) llm.TokenUsage {
 	return usage
 }
 
-func convertResponsesUsage(u *schemas.ResponsesResponseUsage) llm.TokenUsage {
-	if u == nil {
-		return llm.TokenUsage{}
+// sendEvent sends event downstream unless ctx ends first.
+func sendEvent(ctx context.Context, output chan<- llm.TextStreamEvent, event llm.TextStreamEvent) {
+	select {
+	case output <- event:
+	case <-ctx.Done():
 	}
-	usage := llm.TokenUsage{
-		InputTokens:  int64(u.InputTokens),
-		OutputTokens: int64(u.OutputTokens),
+}
+
+// emitUsage records a round's usage on the span and sends it downstream,
+// unless the provider reported no tokens.
+func emitUsage(ctx context.Context, span trace.Span, request llm.CompletionRequest, u *schemas.BifrostLLMUsage, output chan<- llm.TextStreamEvent) {
+	usage := convertUsage(u)
+	if usage.InputTokens <= 0 && usage.OutputTokens <= 0 {
+		return
 	}
-	if u.InputTokensDetails != nil {
-		usage.CachedReadTokens = int64(u.InputTokensDetails.CachedReadTokens)
-		usage.CachedWriteTokens = int64(u.InputTokensDetails.CachedWriteTokens)
+	setTokenUsageSpanAttributes(span, usage)
+	setCompositionSpanAttributes(span, request, usage)
+	sendEvent(ctx, output, llm.TextStreamEvent{Type: llm.EventTypeUsage, Value: usage})
+}
+
+// startStream prepares a streaming request on either API path: it labels the
+// span, bounds the request, buffers file contents so every fallback hop can
+// read them, and attaches the per-hop request rebuilder and attempt tracking.
+// The caller must call cancel.
+func (b *LLM) startStream(ctx context.Context, path string, request llm.CompletionRequest, fallbackCfg llm.LanguageModelConfig) (trace.Span, *schemas.BifrostContext, context.CancelFunc, llm.CompletionRequest) {
+	span := telemetry.SpanFromContext(ctx)
+	span.SetAttributes(
+		telemetry.LLMPath.String(path),
+		telemetry.LLMUseResponsesAPI.Bool(b.apiMode == apiResponses),
+	)
+	bifrostCtx, cancel := schemas.NewBifrostContextWithTimeout(ctx, b.streamingTimeout*10)
+	request = bufferFiles(request)
+	b.withHopRequest(bifrostCtx, request, fallbackCfg)
+	trackAttemptErrors(bifrostCtx)
+	return span, bifrostCtx, cancel, request
+}
+
+// finishStream ends a stream with its tool calls, when the turn made any, or
+// with an end event.
+func finishStream(ctx context.Context, output chan<- llm.TextStreamEvent, toolCalls []llm.ToolCall) {
+	if len(toolCalls) > 0 {
+		sendEvent(ctx, output, llm.TextStreamEvent{Type: llm.EventTypeToolCalls, Value: toolCalls})
+		return
 	}
-	if u.OutputTokensDetails != nil {
-		usage.ReasoningTokens = int64(u.OutputTokensDetails.ReasoningTokens)
-	}
-	if u.Cost != nil {
-		usage.Cost = u.Cost.TotalCost
-	}
-	return usage
+	sendEvent(ctx, output, llm.TextStreamEvent{Type: llm.EventTypeEnd})
 }
 
 // startStreamWatchdog starts a timer goroutine that calls cancel when no chunk

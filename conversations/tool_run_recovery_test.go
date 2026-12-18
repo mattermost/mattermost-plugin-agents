@@ -123,7 +123,7 @@ func TestApprovalRunOnDeadNodeIsRecovered(t *testing.T) {
 	mockAPI := &plugintest.API{}
 	mockLicenseState(mockAPI, true)
 	licenseChecker := toolLicenseChecker(t, true)
-	botsService := bots.New(mockAPI, pluginapi.NewClient(mockAPI, nil), licenseChecker, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	botsService := bots.New(mockAPI, pluginapi.NewClient(mockAPI, nil), licenseChecker, nil, nil, newPassthroughAccessChecker(), nil)
 	botsService.SetBotsForTesting([]*bots.Bot{bots.NewBot(
 		llm.BotConfig{
 			ID:                    botID,

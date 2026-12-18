@@ -6,7 +6,6 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -125,7 +124,7 @@ func TestResolveToolUsesUniqueBareMCPToolName(t *testing.T) {
 		},
 	}})
 
-	result, err := store.ResolveTool(context.Background(), "get_issue", rawArgsGetter(`{}`), &Context{})
+	result, err := store.ResolveToolCall(context.Background(), "get_issue", ToolCallInfo{}, rawArgsGetter(`{}`), &Context{})
 
 	require.NoError(t, err)
 	assert.Equal(t, "issue result", result)
@@ -150,7 +149,7 @@ func TestResolveToolBareMCPToolNameAmbiguous(t *testing.T) {
 		},
 	})
 
-	_, err := store.ResolveTool(context.Background(), "search", rawArgsGetter(`{}`), &Context{})
+	_, err := store.ResolveToolCall(context.Background(), "search", ToolCallInfo{}, rawArgsGetter(`{}`), &Context{})
 
 	require.EqualError(t, err, "unknown tool search")
 }
@@ -677,176 +676,6 @@ func TestRemapEnabledMCPTools(t *testing.T) {
 	}
 }
 
-func TestRetainOnlyMCPTools(t *testing.T) {
-	tests := []struct {
-		name          string
-		tools         []Tool
-		allowlist     []EnabledMCPTool
-		wantToolNames []string
-	}{
-		{
-			name: "empty allowlist removes all MCP tools but keeps built-in",
-			tools: []Tool{
-				{Name: "builtin_search", ServerOrigin: ""},
-				{Name: "jira_get", ServerOrigin: "https://mcp.atlassian.com"},
-			},
-			allowlist:     []EnabledMCPTool{},
-			wantToolNames: []string{"builtin_search"},
-		},
-		{
-			name: "nil allowlist removes all MCP tools but keeps built-in",
-			tools: []Tool{
-				{Name: "builtin_search", ServerOrigin: ""},
-				{Name: "jira_get", ServerOrigin: "https://mcp.atlassian.com"},
-			},
-			allowlist:     nil,
-			wantToolNames: []string{"builtin_search"},
-		},
-		{
-			name: "allowlist retains only matching MCP tools",
-			tools: []Tool{
-				{Name: "builtin_search", ServerOrigin: ""},
-				{Name: "jira_get", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "jira_create", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "slack_post", ServerOrigin: "https://mcp.slack.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.atlassian.com", ToolName: "jira_get"},
-				{ServerOrigin: "https://mcp.slack.com", ToolName: "slack_post"},
-			},
-			wantToolNames: []string{"builtin_search", "jira_get", "slack_post"},
-		},
-		{
-			name: "allowlist with non-matching entries filters correctly",
-			tools: []Tool{
-				{Name: "jira_get", ServerOrigin: "https://mcp.atlassian.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.slack.com", ToolName: "slack_post"},
-			},
-			wantToolNames: []string{},
-		},
-		{
-			name: "namespaced tools with same bare name are retained independently per origin",
-			tools: []Tool{
-				{Name: "jira__search", ServerOrigin: "https://server-a.com"},
-				{Name: "github__search", ServerOrigin: "https://server-b.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://server-a.com", ToolName: "search"},
-			},
-			wantToolNames: []string{"jira__search"},
-		},
-		{
-			name: "bare allowlist retains namespaced runtime tool",
-			tools: []Tool{
-				{Name: "jira__get_issue", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "jira__create_issue", ServerOrigin: "https://mcp.atlassian.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.atlassian.com", ToolName: "get_issue"},
-			},
-			wantToolNames: []string{"jira__get_issue"},
-		},
-		{
-			name: "namespaced allowlist retains namespaced runtime tool",
-			tools: []Tool{
-				{Name: "jira__get_issue", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "jira__create_issue", ServerOrigin: "https://mcp.atlassian.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.atlassian.com", ToolName: "jira__get_issue"},
-			},
-			wantToolNames: []string{"jira__get_issue"},
-		},
-		{
-			name: "server wildcard entry retains every tool from that origin",
-			tools: []Tool{
-				{Name: "builtin_search", ServerOrigin: ""},
-				{Name: "jira_get", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "jira_create", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "slack_post", ServerOrigin: "https://mcp.slack.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.atlassian.com", ToolName: MCPServerToolWildcard},
-			},
-			wantToolNames: []string{"builtin_search", "jira_get", "jira_create"},
-		},
-		{
-			name: "server wildcard combines with explicit tool entries from other origins",
-			tools: []Tool{
-				{Name: "jira_get", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "jira_create", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "slack_post", ServerOrigin: "https://mcp.slack.com"},
-				{Name: "slack_edit", ServerOrigin: "https://mcp.slack.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.atlassian.com", ToolName: MCPServerToolWildcard},
-				{ServerOrigin: "https://mcp.slack.com", ToolName: "slack_post"},
-			},
-			wantToolNames: []string{"jira_get", "jira_create", "slack_post"},
-		},
-		{
-			name: "server wildcard retains namespaced runtime tools",
-			tools: []Tool{
-				{Name: "builtin_search", ServerOrigin: ""},
-				{Name: "jira__get_issue", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "jira__create_issue", ServerOrigin: "https://mcp.atlassian.com"},
-				{Name: "github__search", ServerOrigin: "https://api.githubcopilot.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.atlassian.com", ToolName: MCPServerToolWildcard},
-			},
-			wantToolNames: []string{"builtin_search", "jira__get_issue", "jira__create_issue"},
-		},
-		{
-			name: "normalizes server origins before matching",
-			tools: []Tool{
-				{Name: "builtin_search", ServerOrigin: ""},
-				{Name: "jira__get_issue", ServerOrigin: "https://mcp.atlassian.com/"},
-				{Name: "github__search", ServerOrigin: "https://api.githubcopilot.com"},
-			},
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: " https://mcp.atlassian.com ", ToolName: "get_issue"},
-			},
-			wantToolNames: []string{"builtin_search", "jira__get_issue"},
-		},
-		{
-			name:  "nil ToolStore is safe",
-			tools: nil, // will test on nil *ToolStore
-			allowlist: []EnabledMCPTool{
-				{ServerOrigin: "https://mcp.example.com", ToolName: "foo"},
-			},
-			wantToolNames: nil, // special case: test on nil receiver
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.tools == nil {
-				// Test nil receiver safety
-				var s *ToolStore
-				s.RetainOnlyMCPTools(tt.allowlist) // must not panic
-				return
-			}
-
-			s := NewToolStore()
-			s.AddTools(tt.tools)
-			s.RetainOnlyMCPTools(tt.allowlist)
-
-			got := s.GetTools()
-			gotNames := make([]string, 0, len(got))
-			for _, tool := range got {
-				gotNames = append(gotNames, tool.Name)
-			}
-			// Sort for deterministic comparison (map iteration order)
-			slices.Sort(gotNames)
-			slices.Sort(tt.wantToolNames)
-			assert.Equal(t, tt.wantToolNames, gotNames)
-		})
-	}
-}
-
 func TestFilterMCPToolsByAllowlist(t *testing.T) {
 	builtin := Tool{Name: "builtin_search", ServerOrigin: ""}
 	atlassianGet := Tool{Name: "jira_get", ServerOrigin: "https://mcp.atlassian.com"}
@@ -962,8 +791,6 @@ func TestToolStoreUnloadedMCPTools(t *testing.T) {
 	nilStore.SetUnloadedMCPTools([]Tool{{Name: "jira__get_issue"}})
 	assert.False(t, nilStore.HasUnloadedMCPTools())
 	assert.False(t, nilStore.IsUnloadedMCPTool("jira__get_issue"))
-	_, ok := nilStore.GetUnloadedMCPToolInfo("jira__get_issue")
-	assert.False(t, ok)
 
 	store := NewToolStore()
 	store.SetUnloadedMCPTools([]Tool{
@@ -973,18 +800,10 @@ func TestToolStoreUnloadedMCPTools(t *testing.T) {
 
 	assert.True(t, store.HasUnloadedMCPTools())
 	assert.True(t, store.IsUnloadedMCPTool("jira__get_issue"))
-	info, ok := store.GetUnloadedMCPToolInfo("jira__get_issue")
-	require.True(t, ok)
-	assert.Equal(t, ToolInfo{Name: "jira__get_issue", Description: "Get a Jira issue", ServerOrigin: "https://jira.example.com"}, info)
 	assert.True(t, store.IsUnloadedMCPTool("get_issue"))
-	info, ok = store.GetUnloadedMCPToolInfo("get_issue")
-	require.True(t, ok)
-	assert.Equal(t, ToolInfo{Name: "jira__get_issue", Description: "Get a Jira issue", ServerOrigin: "https://jira.example.com"}, info)
 
 	store.AddTools([]Tool{{Name: "jira__get_issue", Description: "loaded", ServerOrigin: "https://jira.example.com"}})
 	assert.False(t, store.IsUnloadedMCPTool("jira__get_issue"))
-	_, ok = store.GetUnloadedMCPToolInfo("jira__get_issue")
-	assert.False(t, ok)
 
 	store.SetUnloadedMCPTools([]Tool{{Name: "github__search", Description: "Search GitHub"}})
 	assert.True(t, store.IsUnloadedMCPTool("github__search"))

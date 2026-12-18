@@ -7,6 +7,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -151,7 +152,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 		expectedLogFields  map[string]any
 	}{
 		{
-			name:     "aggregates usage and emits rich dimensions",
+			name:     "forwards and aggregates usage and emits rich dimensions",
 			identity: agentIdentity,
 			request: CompletionRequest{
 				Context: &Context{
@@ -176,7 +177,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 				TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 2, OutputTokens: 3}},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeText, EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeText, EventTypeUsage, EventTypeUsage, EventTypeEnd},
 			expectedMetrics: []observedTokenUsage{
 				{
 					botName:      "testbot",
@@ -227,7 +228,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 				TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 4, OutputTokens: 6}},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeUsage, EventTypeEnd},
 			expectedMetrics: []observedTokenUsage{
 				{
 					botName:      "testbot",
@@ -254,7 +255,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 				TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 1, OutputTokens: 2}},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeUsage, EventTypeEnd},
 			expectedMetrics: []observedTokenUsage{
 				{
 					botName:      "fallback-bot",
@@ -299,7 +300,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 				TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 1, OutputTokens: 1}},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeUsage, EventTypeEnd},
 			expectedMetrics: []observedTokenUsage{
 				{
 					botName:      "agentbot",
@@ -336,7 +337,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 				TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 7, OutputTokens: 8}},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeUsage, EventTypeEnd},
 			expectedMetrics: []observedTokenUsage{
 				{
 					botName:      "",
@@ -371,7 +372,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 				TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 1, OutputTokens: 1}},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeUsage, EventTypeEnd},
 			expectedMetrics: []observedTokenUsage{
 				{
 					botName:      "",
@@ -403,7 +404,7 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 				TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 3, OutputTokens: 4}},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeUsage, EventTypeEnd},
 			expectedMetrics: []observedTokenUsage{
 				{
 					botName:      "dm-bot",
@@ -420,14 +421,14 @@ func TestTokenTrackingWrapper_ChatCompletion_TableDriven(t *testing.T) {
 			},
 		},
 		{
-			name:     "ignores invalid usage payloads",
+			name:     "forwards but does not log invalid usage payloads",
 			identity: TokenUsageIdentity{BotUsername: "fallback-bot"},
 			request:  CompletionRequest{},
 			stream: makeStream(
 				TextStreamEvent{Type: EventTypeUsage, Value: "invalid-usage"},
 				TextStreamEvent{Type: EventTypeEnd, Value: nil},
 			),
-			expectedEventTypes: []EventType{EventTypeEnd},
+			expectedEventTypes: []EventType{EventTypeUsage, EventTypeEnd},
 		},
 	}
 
@@ -816,4 +817,37 @@ func TestTokenTrackingWrapper_AccountingDisabledEmitsNothing(t *testing.T) {
 	assert.Empty(t, pluginLogger.Entries())
 	assert.Empty(t, metrics.Calls())
 	mockLLM.AssertExpectations(t)
+}
+
+// TestTokenTrackingWrapper_AbandonedStreamEndsTheRelay pins that a caller that
+// stops reading a stream and cancels its context leaves neither the wrapper's
+// relay nor the wrapped model's producer blocked, and that the usage the
+// provider still reported is recorded.
+func TestTokenTrackingWrapper_AbandonedStreamEndsTheRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mockLLM := &MockLanguageModel{}
+		metrics := &observedMetrics{}
+		wrapper := NewTokenUsageLoggingWrapper(mockLLM, TokenUsageIdentity{BotUsername: "test-bot"}, makeTestTokenUsageSinks(false, nil, nil), metrics)
+
+		stream := make(chan TextStreamEvent)
+		go func() {
+			defer close(stream)
+			stream <- TextStreamEvent{Type: EventTypeText, Value: "hello"}
+			stream <- TextStreamEvent{Type: EventTypeText, Value: " world"}
+			stream <- TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 2, OutputTokens: 3}}
+			stream <- TextStreamEvent{Type: EventTypeEnd}
+		}()
+		mockLLM.On("ChatCompletion", mock.Anything, mock.Anything, mock.Anything).Return(&TextStreamResult{Stream: stream}, nil).Once()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		result, err := wrapper.ChatCompletion(ctx, CompletionRequest{Context: &Context{}})
+		require.NoError(t, err)
+		first := <-result.Stream
+		assert.Equal(t, "hello", first.Value)
+		cancel()
+
+		// Nobody reads the rest of the stream; every goroutine must still end.
+		synctest.Wait()
+		assert.Equal(t, []observedTokenUsage{{botName: "test-bot", teamID: TokenUsageUnknown, userID: TokenUsageUnknown, inputTokens: 2, outputTokens: 3}}, metrics.Calls())
+	})
 }

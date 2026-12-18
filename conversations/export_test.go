@@ -6,9 +6,17 @@ package conversations
 import (
 	"context"
 
+	"github.com/mattermost/mattermost/server/public/model"
+
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 )
+
+// CreateOrGetDMConversation runs createOrGetDMConversation without a
+// session, so attachments fail closed.
+func (c *Conversations) CreateOrGetDMConversation(botID string, postingUser *model.User, channel *model.Channel, post *model.Post, llmCtx *llm.Context) (*DMConversationResult, error) {
+	return c.createOrGetDMConversation("", botID, postingUser, channel, post, llmCtx)
+}
 
 // ProcessDMRequest runs processDMRequest for convID as a DM turn of bot
 // whose requester is present.

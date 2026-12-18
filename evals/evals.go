@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +31,11 @@ const (
 	DefaultMistralModel = "mistral-large-latest"
 	DefaultBedrockModel = "global.anthropic.claude-sonnet-5-5"
 	DefaultCohereModel  = "command-a-plus-05-2026"
+	DefaultGeminiModel  = "gemini-3.8-flash"
+	DefaultVertexModel  = "gemini-3.8-flash"
+	// DefaultVertexRegion serves the newest Gemini models, which are not in
+	// every regional endpoint.
+	DefaultVertexRegion = "global"
 
 	// DefaultGraderModel is pinned separately from DefaultOpenAIModel so that
 	// bumping the model under test does not silently change the judge.
@@ -76,6 +84,15 @@ type roleModel struct {
 	provider string
 	model    string
 	llm      llm.LanguageModel
+	// close shuts down the model's client and any stand-in server.
+	close func()
+}
+
+// shutdown releases what the role's model holds.
+func (r roleModel) shutdown() {
+	if r.close != nil {
+		r.close()
+	}
 }
 
 // simpleProviders describes providers that need only an API key and a model.
@@ -91,6 +108,7 @@ var simpleProviders = map[string]struct {
 	"anthropic": {llm.ServiceTypeAnthropic, "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", DefaultAnthropicModel},
 	"mistral":   {llm.ServiceTypeMistral, "MISTRAL_API_KEY", "MISTRAL_MODEL", DefaultMistralModel},
 	"cohere":    {llm.ServiceTypeCohere, "COHERE_API_KEY", "COHERE_MODEL", DefaultCohereModel},
+	"gemini":    {llm.ServiceTypeGemini, "GEMINI_API_KEY", "GEMINI_MODEL", DefaultGeminiModel},
 }
 
 // agentUnderTest mirrors the defaults of an agent created in the admin UI, so
@@ -193,30 +211,158 @@ func serviceConfigFor(providerName string, modelOverride string) (llm.ServiceCon
 			DefaultModel:       resolveModel(modelOverride, "AWS_BEDROCK_MODEL", DefaultBedrockModel),
 		}, nil
 
+	case "vertex":
+		projectID := os.Getenv("VERTEX_PROJECT_ID")
+		if projectID == "" {
+			return llm.ServiceConfig{}, errors.New("VERTEX_PROJECT_ID environment variable is not set")
+		}
+		region := os.Getenv("VERTEX_REGION")
+		if region == "" {
+			region = DefaultVertexRegion
+		}
+		return llm.ServiceConfig{
+			ID:              name,
+			Type:            llm.ServiceTypeVertex,
+			VertexProjectID: projectID,
+			Region:          region,
+			// Empty uses Application Default Credentials.
+			VertexAuthCredentials: os.Getenv("VERTEX_AUTH_CREDENTIALS"),
+			DefaultModel:          resolveModel(modelOverride, "VERTEX_MODEL", DefaultVertexModel),
+		}, nil
+
 	default:
 		return llm.ServiceConfig{}, fmt.Errorf("unknown provider: %s", providerName)
 	}
 }
 
+// chainSeparator joins the providers of a fallback chain in a provider name:
+// "anthropic+openai" is an Anthropic service with an OpenAI fallback.
+const chainSeparator = "+"
+
+// unavailableProvider names a primary that rejects every request, for chains
+// such as "unavailable+openai" that test the fallback serving every request.
+const unavailableProvider = "unavailable"
+
+// providerChain is the services an admin would configure for a provider name,
+// with the server that stands in for every unavailable provider in it.
+type providerChain struct {
+	services    []llm.ServiceConfig
+	unavailable *httptest.Server
+}
+
+// close stops the chain's stand-in server, if it has one.
+func (c providerChain) close() {
+	if c.unavailable != nil {
+		c.unavailable.Close()
+	}
+}
+
+// unavailableService is an Anthropic service at url that rejects every
+// request, so a chain that starts with it runs every eval through a real
+// failover.
+func unavailableService(id, url string) llm.ServiceConfig {
+	return llm.ServiceConfig{
+		ID:           id,
+		Type:         llm.ServiceTypeAnthropic,
+		APIKey:       "unavailable",
+		APIURL:       url,
+		DefaultModel: DefaultAnthropicModel,
+	}
+}
+
+func newUnavailableServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"unavailable for evals"}}`))
+	}))
+}
+
+// serviceChainFor builds the services an admin would configure for a provider
+// name: one provider, or a fallback chain of providers joined by "+". The
+// model override applies to the primary, which the agent runs. The caller
+// closes the chain.
+func serviceChainFor(providerName string, modelOverride string) (_ providerChain, err error) {
+	names := strings.Split(strings.ToLower(providerName), chainSeparator)
+	chain := providerChain{services: make([]llm.ServiceConfig, 0, len(names))}
+	defer func() {
+		if err != nil {
+			chain.close()
+		}
+	}()
+	seen := map[string]int{}
+	for i, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return providerChain{}, fmt.Errorf("provider chain %q has an empty entry", providerName)
+		}
+		override := ""
+		if i == 0 {
+			override = modelOverride
+		}
+		var svc llm.ServiceConfig
+		if name == unavailableProvider {
+			if chain.unavailable == nil {
+				chain.unavailable = newUnavailableServer()
+			}
+			svc = unavailableService(name, chain.unavailable.URL)
+		} else if svc, err = serviceConfigFor(name, override); err != nil {
+			return providerChain{}, err
+		}
+		// A provider may appear twice in a chain, for example with two models.
+		seen[name]++
+		if seen[name] > 1 {
+			svc.ID = fmt.Sprintf("%s-%d", name, seen[name])
+		}
+		chain.services = append(chain.services, svc)
+	}
+	for i := range len(chain.services) - 1 {
+		chain.services[i].FallbackServiceID = chain.services[i+1].ID
+	}
+	return chain, nil
+}
+
 // createProvider builds the provider through the same bifrost service and
 // agent construction the plugin uses for configured agents.
 func createProvider(providerName string, modelOverride string, agent llm.BotConfig) (roleModel, error) {
-	serviceConfig, err := serviceConfigFor(providerName, modelOverride)
+	chain, err := serviceChainFor(providerName, modelOverride)
 	if err != nil {
 		return roleModel{}, err
 	}
 
-	client, err := bifrost.NewServiceClient(serviceConfig, nil)
+	client, err := bifrost.NewServiceClient(chain.services[0], chain.services[1:])
 	if err != nil {
+		chain.close()
 		return roleModel{}, err
 	}
+	client.WarmModelLimits()
 
 	agentLLM, err := client.ForAgent(agent)
 	if err != nil {
 		client.Shutdown()
+		chain.close()
 		return roleModel{}, err
 	}
-	return roleModel{provider: strings.ToLower(providerName), model: serviceConfig.DefaultModel, llm: agentLLM}, nil
+	return roleModel{
+		provider: strings.ToLower(providerName),
+		model:    chain.servingModel(),
+		llm:      agentLLM,
+		close: func() {
+			client.Shutdown()
+			chain.close()
+		},
+	}, nil
+}
+
+// servingModel is the model expected to answer: the first service's that is
+// not an unavailable provider.
+func (c providerChain) servingModel() string {
+	for _, svc := range c.services {
+		if c.unavailable == nil || svc.APIURL != c.unavailable.URL {
+			return svc.DefaultModel
+		}
+	}
+	return c.services[0].DefaultModel
 }
 
 func NewEval() (*Eval, error) {
@@ -244,6 +390,7 @@ func NewEvalWithProvider(providerName string) (*Eval, error) {
 	// Setup grader LLM (separate from main LLM)
 	grader, err := createGraderLLM()
 	if err != nil {
+		agent.shutdown()
 		return nil, fmt.Errorf("failed to create grader LLM: %w", err)
 	}
 	grader.role = "grader"
@@ -262,11 +409,18 @@ func NewEvalWithProvider(providerName string) (*Eval, error) {
 	}, nil
 }
 
+// Close shuts down the eval's models.
+func (e *Eval) Close() {
+	e.agent.shutdown()
+	e.grader.shutdown()
+}
+
 // metered wraps the role's model so its token usage is recorded with each
-// trial and OpenAI requests use the configured service tier.
+// trial and requests to an OpenAI service in its chain use the configured
+// service tier; other providers ignore it.
 func (r roleModel) metered(meter *usageMeter, grader bool) llm.LanguageModel {
 	tier := ""
-	if r.provider == "openai" {
+	if slices.Contains(strings.Split(r.provider, chainSeparator), "openai") {
 		tier = os.Getenv(openAIServiceTierEnv)
 	}
 	return &meteredLLM{LanguageModel: r.llm, meter: meter, grader: grader, model: r.model, serviceTier: tier}
@@ -316,6 +470,7 @@ func Run(t *testing.T, name string, f func(e *EvalT)) {
 			t.Logf("Skipping %s provider: %v", providerName, err)
 			continue
 		}
+		t.Cleanup(eval.Close)
 
 		e := &EvalT{T: t, Eval: eval}
 
@@ -443,6 +598,16 @@ func preflightHint(err error) string {
 	}
 }
 
+// allProviders is what LLM_PROVIDER=all runs. Besides every provider alone,
+// it runs fallback chains whose request path differs from the primary's own:
+// a primary that the Responses API reaches only through its fallback, and a
+// failover that every request takes.
+var allProviders = []string{
+	"openai", "anthropic", "azure", "mistral", "bedrock", "cohere", "gemini", "vertex",
+	"anthropic+openai", "bedrock+openai", "cohere+openai", "gemini+openai", "vertex+openai",
+	"unavailable+openai", "unavailable+gemini",
+}
+
 // getProvidersToTest returns the list of providers to test based on LLM_PROVIDER env var
 func getProvidersToTest() []string {
 	providerEnv := os.Getenv("LLM_PROVIDER")
@@ -454,7 +619,7 @@ func getProvidersToTest() []string {
 
 	// Handle "all" case
 	if providerEnv == "all" {
-		return []string{"openai", "anthropic", "azure", "mistral", "bedrock", "cohere"}
+		return slices.Clone(allProviders)
 	}
 
 	// Handle comma-separated list (a single provider is a one-element list)

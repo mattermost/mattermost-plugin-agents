@@ -48,6 +48,11 @@ func (w *LanguageModelTestLogWrapper) InputTokenLimit() int {
 	return w.wrapped.InputTokenLimit()
 }
 
+// RequestInputTokenLimit forwards to the wrapped model.
+func (w *LanguageModelTestLogWrapper) RequestInputTokenLimit(ctx context.Context) int {
+	return llm.RequestInputTokenLimit(ctx, w.wrapped)
+}
+
 func (w *LanguageModelTestLogWrapper) OutputTokenLimit() int {
 	return w.wrapped.OutputTokenLimit()
 }

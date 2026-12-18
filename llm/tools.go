@@ -491,10 +491,6 @@ func (s *ToolStore) lookupTool(name string) (Tool, bool) {
 	return lookup.Tool, ok
 }
 
-func (s *ToolStore) ResolveTool(ctx context.Context, name string, argsGetter ToolArgumentGetter, llmCtx *Context) (string, error) {
-	return s.ResolveToolCall(ctx, name, ToolCallInfo{}, argsGetter, llmCtx)
-}
-
 // ToolCallInfo describes the call being resolved, for tracing.
 type ToolCallInfo struct {
 	// ID is the model-assigned tool call ID.
@@ -615,17 +611,6 @@ func (s *ToolStore) IsUnloadedMCPTool(name string) bool {
 	}
 	_, ok := s.lookupUnloadedMCPTool(name)
 	return ok
-}
-
-func (s *ToolStore) GetUnloadedMCPToolInfo(name string) (ToolInfo, bool) {
-	if s == nil || s.GetTool(name) != nil {
-		return ToolInfo{}, false
-	}
-	tool, ok := s.lookupUnloadedMCPTool(name)
-	if !ok {
-		return ToolInfo{}, false
-	}
-	return ToolInfo{Name: tool.Name, Description: tool.Description, ServerOrigin: tool.ServerOrigin}, true
 }
 
 func (s *ToolStore) lookupUnloadedMCPTool(name string) (Tool, bool) {
@@ -946,28 +931,8 @@ func FilterMCPToolsByExplicitAllowlist(tools []Tool, allowlist []EnabledMCPTool)
 	return FilterMCPToolsByAllowlist(tools, mcpToolAllowlist(nil, allowlist))
 }
 
-// RetainOnlyMCPTools filters the tool store to only retain MCP tools whose
-// (ServerOrigin, Name) pair appears in the allowlist. Built-in tools (those
-// with empty ServerOrigin) are never removed by this method.
-//
-// An empty or nil allowlist removes all MCP tools. Callers that want to keep
-// every MCP tool (e.g. agents with AutoEnableNewMCPTools=true) should skip
-// calling this method entirely.
-func (s *ToolStore) RetainOnlyMCPTools(allowlist []EnabledMCPTool) {
-	if s == nil {
-		return
-	}
-
-	allowed := mcpToolAllowlist(s.GetTools(), allowlist)
-	for name, tool := range s.tools {
-		if mcpToolAllowed(tool, allowed) {
-			continue
-		}
-		delete(s.tools, name)
-	}
-}
-
-// GetToolsInfo returns basic information (name and description) about all tools in the store.
+// GetToolsInfo returns basic information (name and description) about all tools in the store,
+// sorted by name like GetTools, so a prompt that lists them is the same from turn to turn.
 // This is useful for informing LLMs about tools that are available in other contexts
 // (e.g., DM-only tools when in a channel).
 func (s *ToolStore) GetToolsInfo() []ToolInfo {
@@ -975,7 +940,7 @@ func (s *ToolStore) GetToolsInfo() []ToolInfo {
 		return nil
 	}
 	result := make([]ToolInfo, 0, len(s.tools))
-	for _, tool := range s.tools {
+	for _, tool := range s.GetTools() {
 		result = append(result, ToolInfo{
 			Name:         tool.Name,
 			Description:  tool.Description,

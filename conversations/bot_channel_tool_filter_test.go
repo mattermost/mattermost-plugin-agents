@@ -189,7 +189,7 @@ func TestApplyBotChannelAutoEverywhereToolFilter(t *testing.T) {
 		{Name: "ask_tool", ServerOrigin: origin, Resolver: func(_ context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) { return "", nil }},
 	})
 
-	c.applyBotChannelAutoEverywhereToolFilter(llmContext)
+	llmContext.Tools.KeepToolsIf(llmcontext.ToolPolicy{Checker: c.toolPolicyChecker}.KeepUnattended)
 
 	tools := llmContext.Tools.GetTools()
 	require.Len(t, tools, 1)
@@ -214,7 +214,7 @@ func TestApplyBotChannelAutoEverywhereToolFilter_NamespacedToolUsesBarePolicy(t 
 		{Name: "server__everywhere_tool", ServerOrigin: origin, Resolver: func(_ context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) { return "", nil }},
 	})
 
-	c.applyBotChannelAutoEverywhereToolFilter(llmContext)
+	llmContext.Tools.KeepToolsIf(llmcontext.ToolPolicy{Checker: c.toolPolicyChecker}.KeepUnattended)
 
 	tools := llmContext.Tools.GetTools()
 	require.Len(t, tools, 1)
@@ -243,7 +243,7 @@ func TestBotChannelAutoEverywhereFilterKeepsMetaTools(t *testing.T) {
 		{Name: "ask_tool", Description: "needs approval", ServerOrigin: origin, Resolver: func(_ context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) { return "", nil }},
 	})
 
-	c.applyBotChannelAutoEverywhereToolFilter(llmContext)
+	llmContext.Tools.KeepToolsIf(llmcontext.ToolPolicy{Checker: c.toolPolicyChecker}.KeepUnattended)
 
 	toolNames := make([]string, 0, len(llmContext.Tools.GetTools()))
 	for _, tool := range llmContext.Tools.GetTools() {
@@ -270,7 +270,7 @@ func TestBotChannelAutoEverywhereKeepToolAutoExecuteBuiltIn(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, botChannelAutoEverywhereKeepTool(mapPolicyChecker{}, tc.tool))
+			require.Equal(t, tc.want, llmcontext.ToolPolicy{Checker: mapPolicyChecker{}}.KeepUnattended(tc.tool))
 		})
 	}
 }
@@ -326,7 +326,7 @@ func TestBotChannelAutoEverywhereFilterRespectsPluginDeclaredDefaults(t *testing
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, botChannelAutoEverywhereKeepTool(checker, tc.tool))
+			require.Equal(t, tc.want, llmcontext.ToolPolicy{Checker: checker}.KeepUnattended(tc.tool))
 		})
 	}
 }
@@ -350,7 +350,7 @@ func TestBotChannelAutoEverywhereFilterDenormalizesNamespacedTool(t *testing.T) 
 		{Name: "jira__ask_tool", ServerOrigin: origin, Resolver: func(_ context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) { return "", nil }},
 	})
 
-	c.applyBotChannelAutoEverywhereToolFilter(llmContext)
+	llmContext.Tools.KeepToolsIf(llmcontext.ToolPolicy{Checker: c.toolPolicyChecker}.KeepUnattended)
 
 	tools := llmContext.Tools.GetTools()
 	require.Len(t, tools, 1)
@@ -541,12 +541,12 @@ func TestChannelMentionSystemPromptDynamicToolWorkflow(t *testing.T) {
 			}, &channelFollowUpTestConfig{enableChannelMentionToolCalling: tt.allowToolsInChannel})
 			isDM := tt.channelType == model.ChannelTypeDirect
 			policy := &turnPolicy{
-				c:            &Conversations{contextBuilder: builder, toolPolicyChecker: mapPolicyChecker{}},
-				bot:          channelFollowUpTestBot(),
-				user:         &model.User{Id: testRequesterID, Username: "user", Locale: "en"},
-				channel:      &model.Channel{Id: "channel-id", TeamId: "team-id", Type: tt.channelType},
-				isDM:         isDM,
-				toolsEnabled: isDM || tt.allowToolsInChannel,
+				c:       &Conversations{contextBuilder: builder, toolPolicyChecker: mapPolicyChecker{}},
+				bot:     channelFollowUpTestBot(),
+				user:    &model.User{Id: testRequesterID, Username: "user", Locale: "en"},
+				channel: &model.Channel{Id: "channel-id", TeamId: "team-id", Type: tt.channelType},
+				isDM:    isDM,
+				tools:   llmcontext.ToolPolicy{Enabled: isDM || tt.allowToolsInChannel, DirectMessage: isDM},
 			}
 			llmContext, err := policy.buildContext(context.Background(), "")
 			require.NoError(t, err)

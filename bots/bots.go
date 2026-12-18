@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -62,7 +61,6 @@ type MMBots struct {
 	config                 Config
 	agentStore             AgentStore
 	accessChecker          *accesscontrol.Checker
-	llmUpstreamHTTPClient  *http.Client
 	tokenUsageSinks        *llm.TokenUsageSinks
 	metrics                llm.MetricsObserver
 
@@ -118,7 +116,7 @@ func (b *MMBots) SetBaseLLMBuilderForTest(builder func(svc llm.ServiceConfig, fa
 
 // New builds the bot registry. accessChecker must be non-nil; tests that want
 // no-policies-anywhere pass accesscontrol.New with PassthroughClient.
-func New(mutexPluginAPI cluster.MutexPluginAPI, pluginAPI *pluginapi.Client, licenseChecker *enterprise.LicenseChecker, config Config, agentStore AgentStore, accessChecker *accesscontrol.Checker, llmUpstreamHTTPClient *http.Client, metrics llm.MetricsObserver) *MMBots {
+func New(mutexPluginAPI cluster.MutexPluginAPI, pluginAPI *pluginapi.Client, licenseChecker *enterprise.LicenseChecker, config Config, agentStore AgentStore, accessChecker *accesscontrol.Checker, metrics llm.MetricsObserver) *MMBots {
 	// A nil checker would panic later inside a live permission check.
 	if accessChecker == nil {
 		panic("bots: New requires a non-nil access checker")
@@ -140,7 +138,6 @@ func New(mutexPluginAPI cluster.MutexPluginAPI, pluginAPI *pluginapi.Client, lic
 		config:                 config,
 		agentStore:             agentStore,
 		accessChecker:          accessChecker,
-		llmUpstreamHTTPClient:  llmUpstreamHTTPClient,
 		tokenUsageSinks:        tokenUsageSinks,
 		metrics:                metrics,
 	}
@@ -677,6 +674,21 @@ func (b *MMBots) syncBot(bot *Bot, existing *model.Bot, configuredService llm.Se
 		}
 	}
 
+	bot.fallbackServices = fallbackServices
+	routing := bifrost.RoutingForAgent(configuredService, fallbackServices, bot.cfg.EnabledNativeTools)
+	if routing.NativeToolsBlockedBy != "" {
+		b.pluginAPI.Log.Warn("Agent's provider-native tools are not sent because a fallback service uses Chat Completions; turn on Use Responses API for that service to use them",
+			"bot_name", bot.cfg.Name,
+			"fallback_service_id", routing.NativeToolsBlockedBy,
+		)
+	}
+	if len(routing.DowngradedFallbacks) > 0 {
+		b.pluginAPI.Log.Warn("Agent's requests use the Responses API, so these fallback services keep only the first of several parallel tool calls",
+			"bot_name", bot.cfg.Name,
+			"fallback_service_ids", strings.Join(routing.DowngradedFallbacks, ","),
+		)
+	}
+
 	var err error
 	bot.llm, bot.providerServices, err = b.getLLM(configuredService, bot.cfg, fallbackServices)
 	return err
@@ -936,6 +948,7 @@ func (b *MMBots) newProviderClient(serviceConfig llm.ServiceConfig, fallbackServ
 		}
 		return nil, fmt.Errorf("failed to create Bifrost client for %s: %w", serviceConfig.Type, err)
 	}
+	serviceClient.WarmModelLimits()
 	return &providerClient{model: serviceClient.LLM(), bifrost: serviceClient, shutdown: serviceClient.Shutdown}, nil
 }
 

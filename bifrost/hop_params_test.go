@@ -443,7 +443,7 @@ func TestChatOnlyFallbackGetsChatPathReasoning(t *testing.T) {
 			llmInstance, bodies := captureFailover(t, []captureHop{{svc: tt.primary}, chatOnly, localHop}, bot, llm.CompletionRequest{
 				Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}},
 			})
-			require.True(t, llmInstance.shouldUseResponsesAPI(llmInstance.GetDefaultConfig()), "row must exercise the Responses path")
+			require.True(t, llmInstance.apiMode == apiResponses, "row must exercise the Responses path")
 			fallbackBody := bodies[1]
 			require.NotNil(t, fallbackBody, "the chat-only fallback must have been called")
 

@@ -8,13 +8,14 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestEnsureBotsLazilyResolvesDefaultAndOverrideTokenLimits(t *testing.T) {
+func TestEnsureBotsResolvesDefaultAndOverrideTokenLimits(t *testing.T) {
 	var modelsHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
@@ -51,12 +52,13 @@ func TestEnsureBotsLazilyResolvesDefaultAndOverrideTokenLimits(t *testing.T) {
 	mmBots := newEnsureBotsHarness(t, cfg, store, enterpriseAdvancedLicense())
 	require.NoError(t, mmBots.EnsureBots())
 
-	// No network call during EnsureBots itself — resolution happens lazily on first read.
-	assert.Equal(t, int32(0), modelsHits.Load())
-
+	// EnsureBots starts fetching the limits in the background, so requests
+	// rarely wait for them; reads return them once fetched.
 	defaultBot := mmBots.GetBotByUsername("agent1")
 	require.NotNil(t, defaultBot)
-	assert.Equal(t, 8192, defaultBot.LLM().InputTokenLimit())
+	require.Eventually(t, func() bool {
+		return defaultBot.LLM().InputTokenLimit() == 8192
+	}, 5*time.Second, 10*time.Millisecond)
 	assert.Equal(t, 2048, defaultBot.LLM().OutputTokenLimit())
 
 	overrideBot := mmBots.GetBotByUsername("agent2")

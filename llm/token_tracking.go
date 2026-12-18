@@ -93,7 +93,15 @@ func CreateTokenLogger() (*mlog.Logger, error) {
 	return logger, nil
 }
 
-// ChatCompletion intercepts the streaming response to extract and log token usage
+// ChatCompletion forwards every event of the wrapped stream and, on the side,
+// adds up its usage events to log one total per completion. Usage events must
+// reach the caller: the tool runner and the stream accumulator record them on
+// the turn, and LLM Bridge callers receive them.
+// RequestInputTokenLimit forwards to the wrapped model.
+func (w *TokenUsageLoggingWrapper) RequestInputTokenLimit(ctx context.Context) int {
+	return RequestInputTokenLimit(ctx, w.LanguageModel)
+}
+
 func (w *TokenUsageLoggingWrapper) ChatCompletion(ctx context.Context, request CompletionRequest, opts ...LanguageModelOption) (*TextStreamResult, error) {
 	if !w.shouldTrackTokenUsage() {
 		return w.LanguageModel.ChatCompletion(ctx, request, opts...)
@@ -116,25 +124,32 @@ func (w *TokenUsageLoggingWrapper) ChatCompletion(ctx context.Context, request C
 
 		var aggregateUsage TokenUsage
 		hasUsage := false
+		forward := true
 
 		for event := range result.Stream {
-			switch event.Type {
-			case EventTypeUsage:
-				usage, ok := event.Value.(TokenUsage)
-				if !ok {
-					continue
+			if forward {
+				select {
+				case interceptedStream <- event:
+				case <-ctx.Done():
+					// The caller stopped reading. Keep draining so the
+					// wrapped stream can finish, and still count its usage.
+					forward = false
 				}
-				hasUsage = true
-				aggregateUsage.InputTokens += usage.InputTokens
-				aggregateUsage.OutputTokens += usage.OutputTokens
-				aggregateUsage.CachedReadTokens += usage.CachedReadTokens
-				aggregateUsage.CachedWriteTokens += usage.CachedWriteTokens
-				aggregateUsage.ReasoningTokens += usage.ReasoningTokens
-				aggregateUsage.Cost += usage.Cost
-				continue
-			default:
-				interceptedStream <- event
 			}
+			if event.Type != EventTypeUsage {
+				continue
+			}
+			usage, ok := event.Value.(TokenUsage)
+			if !ok {
+				continue
+			}
+			hasUsage = true
+			aggregateUsage.InputTokens += usage.InputTokens
+			aggregateUsage.OutputTokens += usage.OutputTokens
+			aggregateUsage.CachedReadTokens += usage.CachedReadTokens
+			aggregateUsage.CachedWriteTokens += usage.CachedWriteTokens
+			aggregateUsage.ReasoningTokens += usage.ReasoningTokens
+			aggregateUsage.Cost += usage.Cost
 		}
 
 		if hasUsage {
@@ -375,6 +390,12 @@ func (w *TokenUsageLoggingWrapper) ChatCompletionNoStream(ctx context.Context, r
 	return result.ReadAll()
 }
 
+// shouldTrackTokenUsage reports whether a completion's usage is added up: the
+// license allows token accounting and either the usage log is on or a metrics
+// observer records the token counters, which do not depend on the log.
 func (w *TokenUsageLoggingWrapper) shouldTrackTokenUsage() bool {
-	return w != nil && w.sinks != nil && w.sinks.AccountingEnabled() && w.sinks.LoggingEnabled()
+	if w == nil || !w.sinks.AccountingEnabled() {
+		return false
+	}
+	return w.sinks.LoggingEnabled() || w.metrics != nil
 }

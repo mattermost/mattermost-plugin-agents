@@ -618,7 +618,7 @@ func TestOnPluginClusterEventAgentUpdateRefreshesRenamedAgent(t *testing.T) {
 			cfg.Update(&config.Config{Services: []llm.ServiceConfig{{ID: "svc1", Type: llm.ServiceTypeOpenAI, APIKey: "k", DefaultModel: "gpt-4o"}}})
 			store := agentListStub{{ID: "a1", BotUserID: "bot-1", Name: "new-name", DisplayName: "Agent", ServiceID: "svc1"}}
 			accessChecker := accesscontrol.New(accesscontrol.PassthroughClient{}, nil, accesscontrol.NoMCPServerIDs, nil)
-			mmBots := bots.New(mockAPI, client, enterprise.NewLicenseChecker(client), &cfg, store, accessChecker, &http.Client{}, nil)
+			mmBots := bots.New(mockAPI, client, enterprise.NewLicenseChecker(client), &cfg, store, accessChecker, nil)
 			t.Cleanup(mmBots.ShutdownServiceLLMs)
 			mmBots.SetBotsForTesting([]*bots.Bot{
 				bots.NewBot(llm.BotConfig{ID: "a1", BotUserID: "bot-1", Name: "old-name", ServiceID: "svc1"}, llm.ServiceConfig{}, &model.Bot{UserId: "bot-1", Username: "old-name"}, nil),

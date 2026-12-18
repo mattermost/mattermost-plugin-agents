@@ -234,15 +234,11 @@ func (s *evalPluginState) Render(_ context.Context, _ string, skillID, _, _, _ s
 	if !ok {
 		return "", errors.New("skill not found")
 	}
-	promptsObj, err := llm.NewPrompts(prompts.PromptsFolder)
-	if err != nil {
-		return "", err
-	}
 	llmCtx := llm.NewContext()
 	llmCtx.RequestingUser = &model.User{Username: "alice.eval", FirstName: "Alice", LastName: "Eval"}
 	llmCtx.Channel = &model.Channel{Name: "migration-planning", DisplayName: "Migration Planning"}
 	llmCtx.Team = &model.Team{Name: "eval-team", DisplayName: "Eval Team"}
-	return promptsObj.FormatString(sk.Template, llmCtx.SkillVars())
+	return llm.RenderSimpleTemplate(sk.Template, llmCtx.SkillVars(), skills.MaxRenderedSkillBytes)
 }
 
 func (s *evalPluginState) ListAgents(_ context.Context, _ string) ([]agents.ListItem, error) {

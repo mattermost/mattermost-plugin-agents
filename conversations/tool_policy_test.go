@@ -24,19 +24,18 @@ func policyTestConversations(checker mcp.ToolPolicyChecker) *Conversations {
 // testTurnPolicy is the policy of a turn with tools enabled in a DM or a
 // channel.
 func testTurnPolicy(c *Conversations, isDM bool) *turnPolicy {
-	return &turnPolicy{c: c, isDM: isDM, toolsEnabled: true}
+	p := &turnPolicy{c: c, isDM: isDM, tools: c.toolPolicy(isDM)}
+	p.tools.Enabled = true
+	return p
 }
 
 // testDMTurnPolicy is the policy resolveTurnPolicy gives a DM turn with bot,
 // for tests that exercise the tool loop rather than policy resolution.
 func testDMTurnPolicy(c *Conversations, bot *bots.Bot) *turnPolicy {
-	return &turnPolicy{
-		c:            c,
-		bot:          bot,
-		isDM:         true,
-		toolsEnabled: true,
-		interactive:  true,
-	}
+	p := testTurnPolicy(c, true)
+	p.bot = bot
+	p.interactive = true
+	return p
 }
 
 // TestAutoExecute captures the channel-vs-DM policy matrix. In

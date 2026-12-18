@@ -10,6 +10,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -87,14 +88,14 @@ func TestTurnPolicySkills(t *testing.T) {
 				channel.Name = model.GetDMNameFromIds(testRequesterID, "bot-id")
 			}
 			policy := &turnPolicy{
-				c:            &Conversations{contextBuilder: builder, toolPolicyChecker: mapPolicyChecker{}},
-				bot:          bot,
-				user:         &model.User{Id: testRequesterID, Username: "user", Locale: "en"},
-				channel:      channel,
-				conv:         conv,
-				isDM:         isDM,
-				toolsEnabled: isDM || tt.allowToolsInChannel,
-				interactive:  !tt.unattended,
+				c:           &Conversations{contextBuilder: builder, toolPolicyChecker: mapPolicyChecker{}},
+				bot:         bot,
+				user:        &model.User{Id: testRequesterID, Username: "user", Locale: "en"},
+				channel:     channel,
+				conv:        conv,
+				isDM:        isDM,
+				tools:       llmcontext.ToolPolicy{Enabled: isDM || tt.allowToolsInChannel, DirectMessage: isDM},
+				interactive: !tt.unattended,
 			}
 			llmContext, err := policy.buildContext(context.Background(), "")
 			if tt.wantErr {

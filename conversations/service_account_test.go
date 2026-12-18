@@ -6,7 +6,6 @@ package conversations
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -125,7 +124,7 @@ func serviceAccountConversations(t *testing.T, convStore *loadedStateFlowStore, 
 	mockAPI := &plugintest.API{}
 	pluginAPI := pluginapi.NewClient(mockAPI, nil)
 	licenseChecker := toolLicenseChecker(t, true)
-	botsService := bots.New(mockAPI, pluginAPI, licenseChecker, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	botsService := bots.New(mockAPI, pluginAPI, licenseChecker, nil, nil, newPassthroughAccessChecker(), nil)
 	botsService.SetBotsForTesting([]*bots.Bot{serviceAccountTestBot(true)})
 
 	mmClient := mocks.NewMockClient(t)

@@ -17,6 +17,7 @@ func TestLLMRubricEval(t *testing.T) {
 	NumEvalsOrSkip(t)
 	eval, err := NewEval()
 	require.NoError(t, err)
+	t.Cleanup(eval.Close)
 
 	tests := []struct {
 		name   string

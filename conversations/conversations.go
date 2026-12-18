@@ -20,7 +20,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
-	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -113,27 +112,17 @@ func (c *Conversations) SetConversationService(svc *conversation.Service) {
 	c.convService = svc
 }
 
-// DMConversationResult is the return value of CreateOrGetDMConversation.
+// DMConversationResult is the return value of createOrGetDMConversation.
 type DMConversationResult struct {
 	ConversationID string
 	IsNew          bool
 	UserTurnID     string
 }
 
-// CreateOrGetDMConversation creates or retrieves a conversation for a DM.
+// createOrGetDMConversation creates or retrieves a conversation for a DM.
 // This is separated from processDMRequest so the conversation_id can be
 // set on the response post before it is created. Callers without a session
 // fail closed on attachments.
-func (c *Conversations) CreateOrGetDMConversation(
-	botID string,
-	postingUser *model.User,
-	channel *model.Channel,
-	post *model.Post,
-	llmCtx *llm.Context,
-) (*DMConversationResult, error) {
-	return c.createOrGetDMConversation("", botID, postingUser, channel, post, llmCtx)
-}
-
 func (c *Conversations) createOrGetDMConversation(
 	sessionID string,
 	botID string,
@@ -157,7 +146,7 @@ func (c *Conversations) createOrGetDMConversation(
 
 	systemPrompt := ""
 	if c.prompts != nil {
-		sp, err := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmCtx)
+		sp, err := llmcontext.ConversationSystemPrompt(c.prompts, llmCtx, time.Now())
 		if err != nil {
 			return nil, fmt.Errorf("failed to format system prompt: %w", err)
 		}
@@ -363,21 +352,4 @@ func (c *Conversations) channelMentionToolCallingEnabled() bool {
 // experimental ambient auto-reply modes.
 func (c *Conversations) ambientAutoReplyEnabled() bool {
 	return c.configProvider != nil && c.configProvider.EnableAmbientAutoReply()
-}
-
-// isAutoExecuteBuiltIn reports whether the tool is a built-in flagged to run
-// without user approval. The AutoExecute flag is only honored for built-ins
-// (empty ServerOrigin) — MCP tools must always go through policy.
-func isAutoExecuteBuiltIn(tool llm.Tool) bool {
-	return tool.AutoExecute && tool.ServerOrigin == ""
-}
-
-func isMCPMetaToolCall(tc llm.ToolCall, llmCtx *llm.Context) bool {
-	if !mcp.IsMCPMetaTool(tc.Name) || tc.ServerOrigin != "" {
-		return false
-	}
-	if llmCtx == nil || llmCtx.Tools == nil {
-		return true
-	}
-	return llmCtx.Tools.GetServerOrigin(tc.Name) == ""
 }

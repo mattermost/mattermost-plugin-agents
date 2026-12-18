@@ -205,15 +205,15 @@ func TestStreamResponsesEmitsServerToolActivity(t *testing.T) {
 			defer backend.Close()
 
 			llmClient, err := New(Config{
-				Provider:           schemas.Anthropic,
-				APIKey:             "test-key",
-				APIURL:             backend.URL,
-				DefaultModel:       "claude-sonnet-4-6",
-				StreamingTimeout:   10 * time.Second,
-				EnabledNativeTools: tt.enabledNativeTools,
+				Provider:         schemas.Anthropic,
+				APIKey:           "test-key",
+				APIURL:           backend.URL,
+				DefaultModel:     "claude-sonnet-4-6",
+				StreamingTimeout: 10 * time.Second,
 			})
 			require.NoError(t, err)
 			defer llmClient.Shutdown()
+			llmClient.setNativeTools(tt.enabledNativeTools)
 
 			result, err := llmClient.ChatCompletion(context.Background(), llm.CompletionRequest{
 				Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
@@ -273,15 +273,15 @@ func TestStreamResponsesMarksGeminiSearchRetroactive(t *testing.T) {
 	defer backend.Close()
 
 	llmClient, err := New(Config{
-		Provider:           schemas.Gemini,
-		APIKey:             "test-key",
-		APIURL:             backend.URL,
-		DefaultModel:       "gemini-3.8-flash",
-		StreamingTimeout:   10 * time.Second,
-		EnabledNativeTools: []string{llm.NativeToolWebSearch},
+		Provider:         schemas.Gemini,
+		APIKey:           "test-key",
+		APIURL:           backend.URL,
+		DefaultModel:     "gemini-3.8-flash",
+		StreamingTimeout: 10 * time.Second,
 	})
 	require.NoError(t, err)
 	defer llmClient.Shutdown()
+	llmClient.setNativeTools([]string{llm.NativeToolWebSearch})
 
 	result, err := llmClient.ChatCompletion(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "who won?"}},
@@ -359,10 +359,10 @@ func TestStreamResponsesCapturesFallbackFileRoute(t *testing.T) {
 			Provider: schemas.Anthropic, APIKey: "fallback-key", APIURL: fallback.URL,
 			DefaultModel: "claude-sonnet-4-6", StreamingTimeout: 10 * time.Second,
 		}},
-		EnabledNativeTools: []string{llm.NativeToolCodeInterpreter},
 	})
 	require.NoError(t, err)
 	defer llmClient.Shutdown()
+	llmClient.setNativeTools([]string{llm.NativeToolCodeInterpreter})
 
 	result, err := llmClient.ChatCompletion(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "make a file"}},
@@ -684,15 +684,15 @@ func TestFilesAPIBetaAppliedForAnthropicFallback(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			llmClient, err := New(Config{
-				Provider:           tt.primary,
-				APIKey:             "primary-key",
-				DefaultModel:       "primary-model",
-				StreamingTimeout:   10 * time.Second,
-				EnabledNativeTools: []string{llm.NativeToolCodeInterpreter},
-				Fallbacks:          tt.fallbacks,
+				Provider:         tt.primary,
+				APIKey:           "primary-key",
+				DefaultModel:     "primary-model",
+				StreamingTimeout: 10 * time.Second,
+				Fallbacks:        tt.fallbacks,
 			})
 			require.NoError(t, err)
 			defer llmClient.Shutdown()
+			llmClient.setNativeTools([]string{llm.NativeToolCodeInterpreter})
 
 			bifrostCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 			llmClient.applyCompletionBetaHeaders(bifrostCtx)

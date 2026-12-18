@@ -14,7 +14,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
-	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
@@ -53,15 +52,16 @@ type turnPolicy struct {
 	c *Conversations
 	turnRequest
 
-	isDM         bool
-	toolsEnabled bool
+	isDM bool
+	// tools is the turn's one tool policy: whether tools run at all, whether
+	// the catalog is limited to tools that may run unattended in a channel
+	// (auto_run_everywhere) because nobody is present to approve them, and
+	// which calls run without asking. The catalog filter, the tool runner's
+	// approval check and the shared-result decision all read it.
+	tools llmcontext.ToolPolicy
 	// interactive means the requester is present to answer user-interaction
 	// tools and connection requests.
 	interactive bool
-	// autoEverywhereOnly limits the catalog to tools that may run unattended
-	// in a channel (auto_run_everywhere), for runs nobody is present to
-	// approve.
-	autoEverywhereOnly bool
 	// scoped runs the turn's tools on a scoped session limited to the channel
 	// content the requester can read, so every tool may run without approval.
 	scoped bool
@@ -110,7 +110,7 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 		return nil, err
 	}
 
-	p := &turnPolicy{c: c, turnRequest: req, isDM: isDM}
+	p := &turnPolicy{c: c, turnRequest: req, isDM: isDM, tools: c.toolPolicy(isDM)}
 	initiator, initiatingUser := req.trigger, req.user
 	if req.trigger == nil {
 		var err error
@@ -119,11 +119,11 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 		}
 	}
 	if isDM {
-		p.toolsEnabled = true
+		p.tools.Enabled = true
 		p.interactive = initiator != nil && initiatingUser != nil && !isAutomatedInvoker(initiator, initiatingUser)
 	} else {
 		p.setChannelRunTools(initiator, initiatingUser)
-		p.scoped = p.toolsEnabled && c.contextBuilder != nil && c.contextBuilder.ScopedChannelModeActive(req.bot, req.channel)
+		p.scoped = p.tools.Enabled && c.contextBuilder != nil && c.contextBuilder.ScopedChannelModeActive(req.bot, req.channel)
 	}
 	return p, nil
 }
@@ -154,11 +154,11 @@ func (p *turnPolicy) setChannelRunTools(initiator *model.Post, initiatingUser *m
 	configEnabled := p.c.channelMentionToolCallingEnabled()
 	switch {
 	case initiator == nil || initiatingUser == nil || isBotActivateAI(initiator, initiatingUser):
-		p.toolsEnabled = configEnabled
-		p.autoEverywhereOnly = configEnabled
+		p.tools.Enabled = configEnabled
+		p.tools.UnattendedOnly = configEnabled
 	case isAutomatedInvoker(initiator, initiatingUser):
 	default:
-		p.toolsEnabled = configEnabled
+		p.tools.Enabled = configEnabled
 		p.interactive = true
 	}
 }
@@ -348,10 +348,8 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 	if p.scoped {
 		opts = append(opts, builder.WithLLMContextScopedChannelTurn(p.scopedTurn()))
 	}
-	if p.autoEverywhereOnly {
-		opts = append(opts, builder.WithLLMContextMCPToolFilter(func(tool llm.Tool) bool {
-			return botChannelAutoEverywhereKeepTool(p.c.toolPolicyChecker, tool)
-		}))
+	if p.tools.UnattendedOnly {
+		opts = append(opts, builder.WithLLMContextMCPToolFilter(p.tools.KeepUnattended))
 	}
 	opts = append(opts, builder.WithLLMContextSkills(p.conv == nil || p.conv.Operation == llm.OperationConversation))
 	opts = append(opts, p.c.conversationToolOptions(p.bot, p.conv)...)
@@ -368,16 +366,17 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 		return nil, fmt.Errorf("failed to load skills: %w", err)
 	}
 	switch {
-	case !p.toolsEnabled && !p.isDM && p.c.channelMentionToolCallingEnabled():
+	case !p.tools.Enabled && !p.isDM && p.c.channelMentionToolCallingEnabled():
 		// Tools are off only because nobody is present to approve them;
 		// moving to a DM would not help, so the model is not told about them.
 		llmContext.Tools.KeepToolsIf(func(llm.Tool) bool { return false })
-	case !p.toolsEnabled:
+	case !p.tools.Enabled:
 		// Disabled tools stay listed so the model can point the user to a DM.
 		llmContext.DisableTools(llmContext.Tools.GetToolsInfo()...)
-	case p.autoEverywhereOnly:
-		p.c.applyBotChannelAutoEverywhereToolFilter(llmContext)
+	case p.tools.UnattendedOnly:
+		llmContext.Tools.KeepToolsIf(p.tools.KeepUnattended)
 	}
+	llmcontext.SetConversationSystemPrompt(p.c.prompts, llmContext)
 	return llmContext, nil
 }
 
@@ -405,69 +404,20 @@ func (p *turnPolicy) scopedTurn() llm.ScopedTurn {
 	return turn
 }
 
-// autoExecute decides, per tool call, whether the call runs without the
-// requester's approval.
-func (p *turnPolicy) autoExecute(llmCtx *llm.Context) func(llm.ToolCall) bool {
-	return func(tc llm.ToolCall) bool {
-		return p.autoExecuteDecision(llmCtx, tc, true)
+// toolPolicy is the tool policy of a turn with tools disabled, in the
+// requester's DM with the agent or not; resolveTurnPolicy enables them.
+func (c *Conversations) toolPolicy(isDM bool) llmcontext.ToolPolicy {
+	return llmcontext.ToolPolicy{
+		DirectMessage: isDM,
+		License:       c.licenseChecker,
+		Checker:       c.toolPolicyChecker,
 	}
 }
 
-func (p *turnPolicy) autoExecuteDecision(llmCtx *llm.Context, tc llm.ToolCall, checkSessionLive bool) bool {
-	if !p.toolsEnabled {
-		return false
-	}
-	if isMCPMetaToolCall(tc, llmCtx) {
-		return true
-	}
-	var lookup llm.ToolLookup
-	var found bool
-	if llmCtx != nil {
-		lookup, found = llmCtx.Tools.LookupTool(tc.Name, tc.ServerOrigin)
-	}
-	if !found {
-		return false
-	}
-	if p.c.remoteMCPDecisionAllowed(lookup.ServerOrigin) != nil {
-		return false
-	}
-	// Once a scoped run's session has ended (run finished or agent config
-	// lapsed), nothing runs unasked.
-	if llmCtx.ToolsScoped && checkSessionLive && llmCtx.ScopedSessionReleased() {
-		return false
-	}
-	// Scoped channel mode skips approval only for tools bounded by the scoped
-	// session (read-only embedded Mattermost tools) and explicitly opted-in
-	// built-ins. External remote MCP tools still follow their configured tool
-	// approval policy below.
-	if llmCtx.ToolsScoped && (lookup.ServerOrigin == "" || mcp.ServerKind(lookup.ServerOrigin) == mcp.ServerKindEmbedded) {
-		if lookup.Tool.UserInteraction != "" {
-			return false
-		}
-		// A tool the admin has disabled never runs, whatever the catalog
-		// holds. Built-ins have no per-tool policy.
-		if lookup.ServerOrigin != "" {
-			if _, enabled := p.c.toolPolicyChecker.GetToolPolicy(lookup.ServerOrigin, lookup.BareName); !enabled {
-				return false
-			}
-		}
-		return true
-	}
-	// Only honored for built-ins: an MCP tool carrying the flag must
-	// still go through policy.
-	if isAutoExecuteBuiltIn(lookup.Tool) {
-		return true
-	}
-	policy, enabled := p.c.toolPolicyChecker.GetToolPolicy(lookup.ServerOrigin, lookup.BareName)
-	if !enabled {
-		return false
-	}
-	// The legacy auto_run policy is DM-only so a channel-visible reply
-	// cannot reveal unshared tool output without an explicit Share.
-	if p.isDM {
-		return mcp.IsToolPolicyAutoRunInDM(policy)
-	}
-	return mcp.IsToolPolicyAutoRunEverywhere(policy)
+// autoExecute decides, per tool call, whether the call runs without the
+// requester's approval.
+func (p *turnPolicy) autoExecute(llmCtx *llm.Context) func(llm.ToolCall) bool {
+	return p.tools.AutoRunFunc(llmCtx)
 }
 
 // remoteMCPDecisionAllowed returns ErrRemoteMCPNotLicensed when executing, or
@@ -475,32 +425,20 @@ func (p *turnPolicy) autoExecuteDecision(llmCtx *llm.Context, tc llm.ToolCall, c
 // license and the server does not have it. A nil license checker fails
 // closed.
 func (c *Conversations) remoteMCPDecisionAllowed(serverOrigin string) error {
-	if mcp.IsRemoteServerOrigin(serverOrigin) && !c.licenseChecker.Allows(enterprise.CapRemoteMCP) {
+	if !llmcontext.RemoteMCPLicensed(c.licenseChecker, serverOrigin) {
 		return ErrRemoteMCPNotLicensed
 	}
 	return nil
 }
 
 // sharedForTurns reports whether tool rounds the turn ran automatically may
-// be written as shared, skipping the result-approval step. DM results are
-// always shared; in a channel every call must be one the policy auto-runs
-// there. Session liveness is not re-checked here because these calls already
-// ran while the session was live; a mid-run revocation must not hide results
-// that already executed.
+// be written as shared; see llmcontext.ToolPolicy.SharesResults.
 func (p *turnPolicy) sharedForTurns(turns []toolrunner.ToolTurn, llmCtx *llm.Context) bool {
-	if p.isDM {
-		return true
-	}
-	sawToolCall := false
+	var calls []llm.ToolCall
 	for _, turn := range turns {
-		for _, tc := range turn.AssistantToolCalls {
-			sawToolCall = true
-			if !p.autoExecuteDecision(llmCtx, tc, false) {
-				return false
-			}
-		}
+		calls = append(calls, turn.AssistantToolCalls...)
 	}
-	return sawToolCall
+	return p.tools.SharesResults(llmCtx, calls)
 }
 
 // runToolLoop runs the ToolRunner over req with the agent's round cap and the
@@ -508,7 +446,7 @@ func (p *turnPolicy) sharedForTurns(turns []toolrunner.ToolTurn, llmCtx *llm.Con
 // convID as it completes. writeFailMsg (plus writeFailArgs) is logged when
 // persisting a round fails.
 func (p *turnPolicy) runToolLoop(ctx context.Context, llmCtx *llm.Context, convID string, req llm.CompletionRequest, writeFailMsg string, writeFailArgs ...any) (*toolrunner.ToolRunResult, error) {
-	opts := p.c.withProviderWebSearchLicense(p.c.toolsDisabledLLMOptions(p.bot, !p.toolsEnabled))
+	opts := p.c.withProviderWebSearchLicense(p.c.toolsDisabledLLMOptions(p.bot, !p.tools.Enabled))
 	runner := toolrunner.New(p.bot.LLM(), toolrunner.WithMaxRounds(p.bot.GetConfig().EffectiveMaxToolTurns()), toolrunner.WithToolErrorResult(llmcontext.MCPToolErrorResult))
 	return runner.Run(ctx, req, p.autoExecute(llmCtx), func(turns []toolrunner.ToolTurn) {
 		if writeErr := p.c.convService.WriteToolTurns(convID, turns, p.sharedForTurns(turns, llmCtx), llmCtx.ResponsePostID); writeErr != nil {

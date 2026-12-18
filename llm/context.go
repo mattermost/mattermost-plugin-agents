@@ -97,6 +97,15 @@ type Context struct {
 	// tools can run, so tools gated on that flag may rely on it.
 	ResponsePostID string
 
+	// ConversationSystemPrompt, when set, renders the system prompt of an
+	// ordinary conversation from this turn's context, dated startedAt, the
+	// time the conversation started. Request assembly sends it in place of
+	// the copy stored when the conversation was created, so later turns
+	// describe the tools, skills and scope the turn has now. The fixed date
+	// keeps the prompt the same from turn to turn, which provider prompt
+	// caching relies on.
+	ConversationSystemPrompt func(startedAt time.Time) (string, error)
+
 	// ToolCatalog holds request-scoped inputs used while building the tool store.
 	ToolCatalog ToolCatalogContext
 	// ToolRuntime holds non-prompt tool execution state for this turn.
@@ -113,7 +122,8 @@ type ToolCatalogContext struct {
 	DisabledMCPServerOrigins []string
 
 	// KeepMCPTool, when non-nil, is applied to MCP tools before strict registry
-	// construction and before flag-off visible MCP insertion.
+	// construction and before flag-off visible MCP insertion. Set it through
+	// KeepMCPToolsIf, which keeps every earlier restriction.
 	KeepMCPTool func(Tool) bool
 
 	// PreloadedMCPTools contains exact-or-bare MCP tool selectors for internal
@@ -154,11 +164,47 @@ type ToolCatalogContext struct {
 	ScopedTurn *ScopedTurn
 
 	// ScopedPreview marks a catalog built only to show what a scoped turn
-	// would carry: no session is minted and no tool runs.
+	// would carry: no session is minted and no tool runs. Like ScopedTurn, it
+	// only takes effect when the agent's scoped channel mode is active in the
+	// Context's channel.
 	ScopedPreview bool
 	// SkillsEnabled catalogs the skill tools. Only conversation turns set
 	// it; analysis, search, and bridge flows run without skills.
 	SkillsEnabled bool
+
+	// build builds Tools from the finished catalog inputs above. A catalog
+	// option sets it through RequestToolCatalog; NewContext runs it once,
+	// after every option, so no option has to come before another.
+	build func(*Context)
+}
+
+// KeepMCPToolsIf narrows the MCP tools the catalog keeps to those keep
+// allows, on top of any restriction already in place.
+func (c *ToolCatalogContext) KeepMCPToolsIf(keep func(Tool) bool) {
+	if keep == nil {
+		return
+	}
+	previous := c.KeepMCPTool
+	if previous == nil {
+		c.KeepMCPTool = keep
+		return
+	}
+	c.KeepMCPTool = func(tool Tool) bool {
+		return previous(tool) && keep(tool)
+	}
+}
+
+// RequestToolCatalog asks NewContext to build the tool store with build once
+// every option has been applied. A later request replaces an earlier one, and
+// SetTools cancels it.
+func (c *Context) RequestToolCatalog(build func(*Context)) {
+	c.ToolCatalog.build = build
+}
+
+// SetTools sets the tool store as is and cancels any requested catalog build.
+func (c *Context) SetTools(store *ToolStore) {
+	c.ToolCatalog.build = nil
+	c.Tools = store
 }
 
 // ScopedTurn identifies the channel-triggered run a scoped session is minted
@@ -270,6 +316,12 @@ func (c *Context) ScopedSessionReleased() bool {
 	return c.ToolRuntime.scopedSession.released()
 }
 
+// ScopedRunEnded reports whether this turn's tools ran on a scoped session
+// that has since ended, after which nothing may run without approval.
+func (c *Context) ScopedRunEnded() bool {
+	return c != nil && c.ToolsScoped && c.ScopedSessionReleased()
+}
+
 type MCPDynamicToolTelemetry interface {
 	ObserveMCPDynamicToolEvent(botName, event, result string)
 }
@@ -285,6 +337,10 @@ func NewContext(opts ...ContextOption) *Context {
 
 	for _, opt := range opts {
 		opt(c)
+	}
+	if build := c.ToolCatalog.build; build != nil {
+		c.ToolCatalog.build = nil
+		build(c)
 	}
 
 	return c
@@ -317,11 +373,9 @@ func (c *Context) CallableToolsInfo() []ToolInfo {
 	if c == nil || c.Tools == nil {
 		return nil
 	}
-	infos := slices.DeleteFunc(c.Tools.GetToolsInfo(), func(info ToolInfo) bool {
+	return slices.DeleteFunc(c.Tools.GetToolsInfo(), func(info ToolInfo) bool {
 		return c.isToolDisabled(info.Name)
 	})
-	slices.SortFunc(infos, func(a, b ToolInfo) int { return strings.Compare(a.Name, b.Name) })
-	return infos
 }
 
 // DisableTools records tools as unavailable in the current context.

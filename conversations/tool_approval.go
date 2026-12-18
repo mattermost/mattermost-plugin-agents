@@ -170,7 +170,7 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 	if err != nil {
 		return fail(err)
 	}
-	if !policy.toolsEnabled {
+	if !policy.tools.Enabled {
 		return fail(ErrToolCallingDisabled)
 	}
 

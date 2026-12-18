@@ -126,7 +126,6 @@ func newCreateTranscriptionService(t *testing.T, ffmpegPath, apiURL string) *Ser
 		cfg,
 		nil,
 		accesscontrol.New(accesscontrol.PassthroughClient{}, nil, accesscontrol.NoMCPServerIDs, nil),
-		&http.Client{},
 		nil,
 	)
 	mmBots.SetBotsForTesting([]*bots.Bot{

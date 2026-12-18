@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -56,7 +57,7 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 		return
 	}
 
-	modelName, tokenLimit := a.modelMetadataForBot(conv.BotID)
+	modelName, tokenLimit := a.modelMetadataForBot(c.Request.Context(), conv.BotID)
 	total, totalSource := a.totalTokensForRequest(c, conv.BotID, req)
 
 	composition := llm.ComputeComposition(req.Composition(), total, totalSource)
@@ -93,15 +94,19 @@ func (a *API) buildContextForConversation(ctx context.Context, userID string, co
 	// get, so token estimates include user-interaction tools. DirectMessage
 	// adds DM-only servers only when channel is the viewer's DM with the
 	// agent, as a DM turn there would.
-	return a.contextBuilder.BuildLLMContextUserRequest(
+	llmCtx := a.contextBuilder.BuildLLMContextUserRequest(
 		bot,
 		user,
 		channel,
 		a.contextBuilder.WithLLMContextInteractive(),
-		a.contextBuilder.WithLLMContextScopedCatalogPreview(bot),
+		a.contextBuilder.WithLLMContextScopedCatalogPreview(),
 		a.contextBuilder.WithLLMContextDirectMessage(),
 		a.contextBuilder.WithLLMContextTools(ctx, bot),
 	)
+	// Count the system prompt a turn sends now, not the copy stored when the
+	// conversation was created.
+	llmcontext.SetConversationSystemPrompt(a.prompts, llmCtx)
+	return llmCtx
 }
 
 // attachmentConfigForBot reads the bot's EnableVision and MaxFileSize, with
@@ -123,7 +128,7 @@ func (a *API) attachmentConfigForBot(botID string) (bool, int64) {
 // modelMetadataForBot returns the bot's model name and input token limit,
 // or ("", 0) when the LLM isn't wired. Warns on a zero limit so a hidden
 // utilization ring leaves a server-side breadcrumb.
-func (a *API) modelMetadataForBot(botID string) (string, int) {
+func (a *API) modelMetadataForBot(ctx context.Context, botID string) (string, int) {
 	if a.bots == nil {
 		return "", 0
 	}
@@ -136,7 +141,7 @@ func (a *API) modelMetadataForBot(botID string) (string, int) {
 	if lm == nil {
 		return cfg.Model, 0
 	}
-	limit := lm.InputTokenLimit()
+	limit := llm.RequestInputTokenLimit(ctx, lm)
 	if limit == 0 {
 		a.pluginAPI.Log.Warn("context endpoint: bot reports zero input token limit",
 			"bot_id", botID,

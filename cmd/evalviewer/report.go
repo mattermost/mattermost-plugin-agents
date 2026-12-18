@@ -27,13 +27,24 @@ var providerDisplayNames = map[string]string{
 	"bedrock":          "AWS Bedrock",
 	"cohere":           "Cohere",
 	"openaicompatible": "OpenAI-compatible",
+	"gemini":           "Google Gemini",
+	"vertex":           "Google Vertex AI",
+	"unavailable":      "Unavailable service",
 }
 
+// providerDisplayName names a provider, or a fallback chain written as
+// providers joined by "+", for example "Anthropic, falling back to OpenAI".
 func providerDisplayName(provider string) string {
-	if name, ok := providerDisplayNames[provider]; ok {
-		return name
+	names := strings.Split(provider, "+")
+	for i, name := range names {
+		if display, ok := providerDisplayNames[name]; ok {
+			names[i] = display
+		}
 	}
-	return provider
+	if len(names) == 1 {
+		return names[0]
+	}
+	return names[0] + ", falling back to " + strings.Join(names[1:], ", then ")
 }
 
 // caseKey identifies one graded check: a rubric of an eval for a provider.

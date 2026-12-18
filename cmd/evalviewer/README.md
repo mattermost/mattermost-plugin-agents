@@ -129,8 +129,9 @@ The evalviewer and evaluation tests support multiple LLM providers. Configure wh
 ### Provider Selection
 
 - **`LLM_PROVIDER`**: Choose which provider(s) to run evaluations with
-  - Values: `openai`, `anthropic`, `azure`, `mistral`, `bedrock`, `cohere`, `openaicompatible`, `all`, or comma-separated (e.g., `openai,azure`)
-  - Default: `all` (runs all providers)
+  - Values: `openai`, `anthropic`, `azure`, `mistral`, `bedrock`, `cohere`, `gemini`, `vertex`, `openaicompatible`, `all`, or comma-separated (e.g., `openai,azure`)
+  - Join providers with `+` to run a fallback chain, e.g. `anthropic+openai` (an Anthropic service with an OpenAI fallback). The primary answers, but the chain decides the request path: here Anthropic is reached through the Responses API. `unavailable` is an Anthropic-type primary that rejects every request, so `unavailable+openai` runs every eval through a real failover to OpenAI.
+  - Default: `all` (every provider alone, plus the chains listed in `allProviders` in `evals/evals.go`). Providers whose credentials are missing are skipped.
 
 ### OpenAI Configuration
 
@@ -148,6 +149,18 @@ The evalviewer and evaluation tests support multiple LLM providers. Configure wh
 - **`AZURE_OPENAI_API_KEY`**: Your Azure OpenAI API key (required for Azure)
 - **`AZURE_OPENAI_ENDPOINT`**: Your Azure OpenAI endpoint URL (required for Azure)
 - **`AZURE_OPENAI_MODEL`**: Model deployment name to use (overrides code default)
+
+### Google Gemini Configuration
+
+- **`GEMINI_API_KEY`**: Your Gemini API key (required for Gemini)
+- **`GEMINI_MODEL`**: Model to use (overrides code default)
+
+### Google Vertex AI Configuration
+
+- **`VERTEX_PROJECT_ID`**: Google Cloud project ID (required for Vertex)
+- **`VERTEX_REGION`**: Region (default: `global`)
+- **`VERTEX_AUTH_CREDENTIALS`**: Service account JSON. Unset uses Application Default Credentials.
+- **`VERTEX_MODEL`**: Model to use (overrides code default)
 
 ### Grader Configuration
 
@@ -174,6 +187,9 @@ LLM_PROVIDER=openai,azure evalviewer run ./conversations
 # Run with all providers (default)
 evalviewer run ./conversations
 
+# Run Anthropic behind a chain with an OpenAI fallback
+LLM_PROVIDER=anthropic+openai ANTHROPIC_API_KEY=sk-ant-... OPENAI_API_KEY=sk-... evalviewer run ./conversations
+
 # Use a specific model for OpenAI
 OPENAI_MODEL=gpt-6.2-sol evalviewer run ./conversations
 
@@ -187,4 +203,4 @@ LLM_PROVIDER=openai GRADER_LLM_PROVIDER=anthropic OPENAI_API_KEY=sk-... ANTHROPI
 GRADER_LLM_MODEL=gpt-6.1-terra evalviewer run ./conversations
 ```
 
-If a provider's API key is not set, an error will be thrown.
+If a provider's credentials are not set, that provider is skipped with a log line.

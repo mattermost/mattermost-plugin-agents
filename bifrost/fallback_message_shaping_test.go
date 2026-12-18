@@ -97,6 +97,10 @@ func TestMessageShapingIsBuiltPerFallbackHop(t *testing.T) {
 	mistral := failingHop(llm.ServiceTypeMistral, "mistral-large-latest")
 	azureClaude := failingHop(llm.ServiceTypeAzure, "claude-sonnet-4-6")
 	local := localHop
+	localResponses := captureHop{
+		svc:     llm.ServiceConfig{Type: llm.ServiceTypeOpenAICompatible, DefaultModel: "gpt-oss", UseResponsesAPI: true},
+		succeed: true,
+	}
 	webSearch := []string{llm.NativeToolWebSearch}
 	allNativeTools := []string{llm.NativeToolWebSearch, llm.NativeToolWebFetch, llm.NativeToolCodeInterpreter}
 
@@ -169,8 +173,13 @@ func TestMessageShapingIsBuiltPerFallbackHop(t *testing.T) {
 		},
 		{
 			name:        "Anthropic primary with an OpenAI fallback routes through Responses",
-			hops:        []captureHop{anthropicHop, openAI, local},
+			hops:        []captureHop{anthropicHop, openAI, localResponses},
 			wantReached: 3,
+		},
+		{
+			name:        "Anthropic primary with OpenAI and a chat-only fallback stays on chat",
+			hops:        []captureHop{anthropicHop, openAI, local},
+			wantReached: 3, chatPath: true,
 		},
 		{
 			name:        "Anthropic Responses primary with an OpenAI fallback",
@@ -245,7 +254,7 @@ func TestMessageShapingIsBuiltPerFallbackHop(t *testing.T) {
 			}
 
 			llmInstance, bodies := captureFailover(t, tt.hops, bot, request)
-			require.Equal(t, !tt.chatPath, llmInstance.shouldUseResponsesAPI(llmInstance.GetDefaultConfig()), "row must exercise the intended API path")
+			require.Equal(t, !tt.chatPath, llmInstance.apiMode == apiResponses, "row must exercise the intended API path")
 
 			for i, h := range tt.hops {
 				label := fmt.Sprintf("hop %d (%s)", i, h.svc.Type)

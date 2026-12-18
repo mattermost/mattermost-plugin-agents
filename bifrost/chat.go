@@ -14,16 +14,8 @@ import (
 
 // streamChat handles the streaming chat completion.
 func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg, fallbackCfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
-	span := telemetry.SpanFromContext(ctx)
-	span.SetAttributes(
-		telemetry.LLMPath.String("chat"),
-		telemetry.LLMUseResponsesAPI.Bool(b.useResponsesAPI),
-	)
-	bifrostCtx, cancel := schemas.NewBifrostContextWithTimeout(ctx, b.streamingTimeout*10)
+	span, bifrostCtx, cancel, request := b.startStream(ctx, "chat", request, fallbackCfg)
 	defer cancel()
-	request = bufferFiles(request)
-	b.withHopRequest(bifrostCtx, request, fallbackCfg)
-	trackAttemptErrors(bifrostCtx)
 
 	// Convert to Bifrost request
 	bifrostReq := b.convertToBifrostRequest(request, cfg)
@@ -133,49 +125,22 @@ func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg
 				}
 			}
 
-			// Handle usage data
-			if resp.Usage != nil {
-				usage := convertChatUsage(resp.Usage)
-				if usage.InputTokens > 0 || usage.OutputTokens > 0 {
-					setTokenUsageSpanAttributes(span, usage)
-					setCompositionSpanAttributes(span, request, usage)
-					output <- llm.TextStreamEvent{
-						Type:  llm.EventTypeUsage,
-						Value: usage,
-					}
-				}
-			}
+			emitUsage(ctx, span, request, resp.Usage, output)
 		}
 	}
 
 	// Tool calls completed by a "tool_calls" finish reason.
 	if len(toolCalls) > 0 {
-		output <- llm.TextStreamEvent{
-			Type:  llm.EventTypeToolCalls,
-			Value: toolCalls,
-		}
+		finishStream(ctx, output, toolCalls)
 		return
 	}
 
 	// Emit any unsent reasoning
 	reasoning.emitEnd(output)
 
-	// If we have pending tool calls, emit them in index order
-	if len(toolCallsBuffer) > 0 {
-		toolCalls = flushToolCallBuffers(toolCallsBuffer, true)
-		if len(toolCalls) > 0 {
-			output <- llm.TextStreamEvent{
-				Type:  llm.EventTypeToolCalls,
-				Value: toolCalls,
-			}
-			return
-		}
-	}
-
-	output <- llm.TextStreamEvent{
-		Type:  llm.EventTypeEnd,
-		Value: nil,
-	}
+	// A stream that ended without a finish reason may still have made named
+	// tool calls; emit them in index order.
+	finishStream(ctx, output, flushToolCallBuffers(toolCallsBuffer, true))
 }
 
 // chatReasoningFor creates the ChatReasoning configuration for cfg.Model on

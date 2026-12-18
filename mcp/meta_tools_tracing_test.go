@@ -32,9 +32,9 @@ func TestMetaToolSpansNameTheTools(t *testing.T) {
 	llmContext.Tools.AddTools(metaTools)
 	llmContext.Tools.SetUnloadedMCPTools([]llm.Tool{registryTool})
 
-	_, err := llmContext.Tools.ResolveTool(context.Background(), SearchToolsName, metaToolArgs(`{"query":"jira issue `+secretQuery+`"}`), llmContext)
+	_, err := llmContext.Tools.ResolveToolCall(context.Background(), SearchToolsName, llm.ToolCallInfo{}, metaToolArgs(`{"query":"jira issue `+secretQuery+`"}`), llmContext)
 	require.NoError(t, err)
-	_, err = llmContext.Tools.ResolveTool(context.Background(), LoadToolName, metaToolArgs(`{"name":"jira__get_issue"}`), llmContext)
+	_, err = llmContext.Tools.ResolveToolCall(context.Background(), LoadToolName, llm.ToolCallInfo{}, metaToolArgs(`{"name":"jira__get_issue"}`), llmContext)
 	require.NoError(t, err)
 
 	spans := exporter.GetSpans()

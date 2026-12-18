@@ -274,7 +274,7 @@ func (p *Plugin) OnActivate() error {
 	accessChecker := accesscontrol.New(accesscontrol.NewPluginAPIClient(p.API), p.API, mcpServerIDsByOrigin, &pluginAPI.Log)
 	p.accessChecker = accessChecker
 
-	bots := bots.New(p.API, pluginAPI, licenseChecker, &p.configuration, p.store, accessChecker, llmUpstreamHTTPClient, metricsService)
+	bots := bots.New(p.API, pluginAPI, licenseChecker, &p.configuration, p.store, accessChecker, metricsService)
 
 	// migrateAndRefresh runs the one-time legacy bot migration, then forces
 	// a bot refresh only if the migration actually created new agents.

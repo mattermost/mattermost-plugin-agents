@@ -1226,7 +1226,7 @@ func TestWebSearchAllowedCallersStrippedForOpenAI(t *testing.T) {
 	b := &LLM{
 		provider:           schemas.OpenAI,
 		enabledNativeTools: []string{llm.NativeToolWebSearch},
-		useResponsesAPI:    true,
+		apiMode:            apiResponses,
 	}
 	cfg := llm.LanguageModelConfig{Model: "gpt-4o", MaxGeneratedTokens: 1000}
 	request := llm.CompletionRequest{
@@ -1260,7 +1260,7 @@ func TestCodeInterpreterSendsContainerForOpenAI(t *testing.T) {
 	b := &LLM{
 		provider:           schemas.OpenAI,
 		enabledNativeTools: []string{llm.NativeToolWebSearch, llm.NativeToolCodeInterpreter},
-		useResponsesAPI:    true,
+		apiMode:            apiResponses,
 	}
 	cfg := llm.LanguageModelConfig{Model: "gpt-5.2", MaxGeneratedTokens: 1000}
 	request := llm.CompletionRequest{
@@ -1576,102 +1576,44 @@ func TestGetKeysForProviderVertex(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestShouldUseResponsesAPI(t *testing.T) {
+// TestAgentAPIMode pins the one API-mode decision: the chain's mode, moved to
+// the Responses API for an agent with provider-native tools only where the
+// chain allows it.
+func TestAgentAPIMode(t *testing.T) {
+	compatChat := llm.ServiceConfig{ID: "compat", Type: llm.ServiceTypeOpenAICompatible, APIKey: "k", APIURL: "http://localhost", DefaultModel: "m"}
+	azureChat := llm.ServiceConfig{ID: "azure", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://example.openai.azure.com", DefaultModel: "gpt-4o"}
+	azureResponses := azureChat
+	azureResponses.UseResponsesAPI = true
+	openAI := llm.ServiceConfig{ID: "openai", Type: llm.ServiceTypeOpenAI, APIKey: "k", DefaultModel: "gpt-5.2"}
+	gemini := llm.ServiceConfig{ID: "gemini", Type: llm.ServiceTypeGemini, APIKey: "k", DefaultModel: "gemini-2.5-flash"}
+	bedrock := llm.ServiceConfig{ID: "bedrock", Type: llm.ServiceTypeBedrock, Region: "us-east-1", DefaultModel: "anthropic.claude"}
+	anthropic := llm.ServiceConfig{ID: "anthropic", Type: llm.ServiceTypeAnthropic, APIKey: "k", DefaultModel: "claude-sonnet-4-6"}
+	webSearch := []string{llm.NativeToolWebSearch}
+
 	tests := []struct {
-		name               string
-		provider           schemas.ModelProvider
-		enabledNativeTools []string
-		useResponsesAPI    bool
-		cfg                llm.LanguageModelConfig
-		expected           bool
+		name        string
+		primary     llm.ServiceConfig
+		fallbacks   []llm.ServiceConfig
+		nativeTools []string
+		want        apiMode
 	}{
-		{
-			name:               "OpenAI-compatible native tools do not override disabled Responses API",
-			provider:           schemas.OpenAI,
-			enabledNativeTools: []string{llm.NativeToolWebSearch},
-			expected:           false,
-		},
-		{
-			name:               "OpenAI-compatible native web search does not override disabled Responses API",
-			provider:           schemas.OpenAI,
-			enabledNativeTools: []string{llm.NativeToolWebSearch},
-			cfg:                llm.LanguageModelConfig{NativeWebSearchAllowed: true},
-			expected:           false,
-		},
-		{
-			name:               "OpenAI-compatible request option does not override disabled Responses API",
-			provider:           schemas.OpenAI,
-			enabledNativeTools: nil,
-			cfg:                llm.LanguageModelConfig{NativeWebSearchAllowed: true},
-			expected:           false,
-		},
-		{
-			name:               "explicit responses API flag wins for direct OpenAI",
-			provider:           schemas.OpenAI,
-			useResponsesAPI:    true,
-			enabledNativeTools: nil,
-			cfg:                llm.LanguageModelConfig{},
-			expected:           true,
-		},
-		{
-			name:               "Azure native tools do not override disabled Responses API",
-			provider:           schemas.Azure,
-			enabledNativeTools: []string{llm.NativeToolWebSearch},
-			expected:           false,
-		},
-		{
-			name:               "Azure uses Responses API when explicitly enabled",
-			provider:           schemas.Azure,
-			useResponsesAPI:    true,
-			enabledNativeTools: []string{llm.NativeToolWebSearch},
-			expected:           true,
-		},
-		{
-			name:               "unsupported provider ignores native tools",
-			provider:           schemas.Bedrock,
-			enabledNativeTools: []string{llm.NativeToolWebSearch},
-			cfg:                llm.LanguageModelConfig{},
-			expected:           false,
-		},
-		{
-			name:               "Gemini with native tools auto-enables Responses API",
-			provider:           schemas.Gemini,
-			enabledNativeTools: []string{llm.NativeToolWebSearch},
-			cfg:                llm.LanguageModelConfig{},
-			expected:           true,
-		},
-		{
-			name:               "Vertex with native web search allowed auto-enables Responses API",
-			provider:           schemas.Vertex,
-			enabledNativeTools: nil,
-			cfg:                llm.LanguageModelConfig{NativeWebSearchAllowed: true},
-			expected:           true,
-		},
-		{
-			name:               "Vertex SkipNativeWebSearch does not auto-enable Responses API",
-			provider:           schemas.Vertex,
-			enabledNativeTools: nil,
-			cfg:                llm.LanguageModelConfig{NativeWebSearchAllowed: true, SkipNativeWebSearch: true},
-			expected:           false,
-		},
-		{
-			name:               "nothing configured returns false",
-			provider:           schemas.OpenAI,
-			enabledNativeTools: nil,
-			cfg:                llm.LanguageModelConfig{},
-			expected:           false,
-		},
+		{name: "OpenAI-compatible chat ignores native tools", primary: compatChat, nativeTools: webSearch, want: apiChatOnly},
+		{name: "Azure chat ignores native tools", primary: azureChat, nativeTools: webSearch, want: apiChatOnly},
+		{name: "Azure Responses", primary: azureResponses, nativeTools: webSearch, want: apiResponses},
+		{name: "OpenAI always uses Responses", primary: openAI, want: apiResponses},
+		{name: "Bedrock ignores native tools", primary: bedrock, nativeTools: webSearch, want: apiChat},
+		{name: "Gemini without native tools", primary: gemini, want: apiChat},
+		{name: "Gemini with native tools", primary: gemini, nativeTools: webSearch, want: apiResponses},
+		{name: "Anthropic with native tools and a chat-only fallback", primary: anthropic, fallbacks: []llm.ServiceConfig{compatChat}, nativeTools: webSearch, want: apiResponses},
+		{name: "Anthropic with native tools and an Azure chat fallback", primary: anthropic, fallbacks: []llm.ServiceConfig{azureChat}, nativeTools: webSearch, want: apiChatOnly},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b := &LLM{
-				provider:           tt.provider,
-				enabledNativeTools: tt.enabledNativeTools,
-				useResponsesAPI:    tt.useResponsesAPI,
-			}
-			result := b.shouldUseResponsesAPI(tt.cfg)
-			assert.Equal(t, tt.expected, result)
+			agent, err := NewFromServiceConfig(tt.primary, llm.BotConfig{ID: "bot", EnabledNativeTools: tt.nativeTools}, tt.fallbacks)
+			require.NoError(t, err)
+			defer agent.Shutdown()
+			assert.Equal(t, tt.want, agent.apiMode)
 		})
 	}
 }
@@ -2258,9 +2200,9 @@ func TestConvertToBifrostResponsesRequestStructuredOutput(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := &LLM{
-				provider:        schemas.OpenAI,
-				defaultModel:    "gpt-4",
-				useResponsesAPI: true,
+				provider:     schemas.OpenAI,
+				defaultModel: "gpt-4",
+				apiMode:      apiResponses,
 			}
 			cfg := llm.LanguageModelConfig{
 				Model:              "gpt-4",
@@ -2446,10 +2388,10 @@ func TestConvertToBifrostRequest_FallbacksAttached(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := &LLM{
-				provider:        schemas.OpenAI,
-				defaultModel:    "gpt-4o",
-				useResponsesAPI: tt.useResponsesAPI,
-				fallbacks:       testHops(tt.fallbacks, nil),
+				provider:     schemas.OpenAI,
+				defaultModel: "gpt-4o",
+				apiMode:      modeForResponses(tt.useResponsesAPI),
+				fallbacks:    testHops(tt.fallbacks, nil),
 			}
 
 			var got []schemas.Fallback
@@ -2468,6 +2410,14 @@ func TestConvertToBifrostRequest_FallbacksAttached(t *testing.T) {
 }
 
 // testHops pairs fallbacks with service IDs; a nil ids leaves serviceID empty.
+// modeForResponses is apiResponses when responses is set, else apiChat.
+func modeForResponses(responses bool) apiMode {
+	if responses {
+		return apiResponses
+	}
+	return apiChat
+}
+
 func testHops(fallbacks []schemas.Fallback, ids []string) []fallbackHop {
 	var hops []fallbackHop
 	for i, fb := range fallbacks {
@@ -2522,10 +2472,10 @@ func TestConvertToBifrostRequest_RestrictedFallbacks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := &LLM{
-				provider:        schemas.OpenAI,
-				defaultModel:    "gpt-4o",
-				useResponsesAPI: tt.responses,
-				fallbacks:       testHops(configured, ids),
+				provider:     schemas.OpenAI,
+				defaultModel: "gpt-4o",
+				apiMode:      modeForResponses(tt.responses),
+				fallbacks:    testHops(configured, ids),
 			}
 			request := llm.CompletionRequest{
 				RestrictFallbacks:         true,
@@ -3593,9 +3543,9 @@ func TestProviderAccount_ChatOnlyCustomConfig(t *testing.T) {
 
 func TestConvertToBifrostResponsesRequestStructuredOutputStringEnum(t *testing.T) {
 	b := &LLM{
-		provider:        schemas.OpenAI,
-		defaultModel:    "gpt-4",
-		useResponsesAPI: true,
+		provider:     schemas.OpenAI,
+		defaultModel: "gpt-4",
+		apiMode:      apiResponses,
 	}
 
 	cfg := llm.LanguageModelConfig{
@@ -3617,9 +3567,9 @@ func TestConvertToBifrostResponsesRequestStructuredOutputStringEnum(t *testing.T
 
 func TestConvertToBifrostResponsesRequestStructuredOutputRejectsNonStringEnum(t *testing.T) {
 	b := &LLM{
-		provider:        schemas.OpenAI,
-		defaultModel:    "gpt-4",
-		useResponsesAPI: true,
+		provider:     schemas.OpenAI,
+		defaultModel: "gpt-4",
+		apiMode:      apiResponses,
 	}
 
 	cfg := llm.LanguageModelConfig{
@@ -3638,9 +3588,9 @@ func TestConvertToBifrostResponsesRequestStructuredOutputRejectsNonStringEnum(t 
 
 func TestConvertToBifrostResponsesRequestStructuredOutputMultiTypeArray(t *testing.T) {
 	b := &LLM{
-		provider:        schemas.OpenAI,
-		defaultModel:    "gpt-4",
-		useResponsesAPI: true,
+		provider:     schemas.OpenAI,
+		defaultModel: "gpt-4",
+		apiMode:      apiResponses,
 	}
 
 	cfg := llm.LanguageModelConfig{
@@ -3663,9 +3613,9 @@ func TestConvertToBifrostResponsesRequestStructuredOutputMultiTypeArray(t *testi
 
 func TestConvertToBifrostResponsesRequestStructuredOutputTopLevelAnyOf(t *testing.T) {
 	b := &LLM{
-		provider:        schemas.OpenAI,
-		defaultModel:    "gpt-4",
-		useResponsesAPI: true,
+		provider:     schemas.OpenAI,
+		defaultModel: "gpt-4",
+		apiMode:      apiResponses,
 	}
 
 	cfg := llm.LanguageModelConfig{
@@ -3690,9 +3640,9 @@ func TestConvertToBifrostResponsesRequestStructuredOutputTopLevelAnyOf(t *testin
 
 func TestChatCompletionNoStreamReturnsErrorForUnsupportedResponsesSchema(t *testing.T) {
 	b := &LLM{
-		provider:        schemas.OpenAI,
-		defaultModel:    "gpt-4",
-		useResponsesAPI: true,
+		provider:     schemas.OpenAI,
+		defaultModel: "gpt-4",
+		apiMode:      apiResponses,
 	}
 
 	_, err := b.ChatCompletionNoStream(
@@ -3885,7 +3835,7 @@ func TestConvertChatUsage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := convertChatUsage(tt.usage)
+			got := convertUsage(tt.usage)
 			assert.Equal(t, tt.want.InputTokens, got.InputTokens)
 			assert.Equal(t, tt.want.OutputTokens, got.OutputTokens)
 			assert.Equal(t, tt.want.CachedReadTokens, got.CachedReadTokens)
@@ -3979,15 +3929,15 @@ func TestCountTokensOmitsNativeServerTools(t *testing.T) {
 	// the production "Server tools are not supported in the count_tokens
 	// endpoint" error.
 	llmClient, err := New(Config{
-		Provider:           schemas.Anthropic,
-		APIKey:             "test-key",
-		APIURL:             backend.URL,
-		DefaultModel:       "claude-sonnet-4-6",
-		StreamingTimeout:   10 * time.Second,
-		EnabledNativeTools: []string{llm.NativeToolWebSearch},
+		Provider:         schemas.Anthropic,
+		APIKey:           "test-key",
+		APIURL:           backend.URL,
+		DefaultModel:     "claude-sonnet-4-6",
+		StreamingTimeout: 10 * time.Second,
 	})
 	require.NoError(t, err)
 	defer llmClient.client.Shutdown()
+	llmClient.setNativeTools([]string{llm.NativeToolWebSearch})
 
 	count, err := llmClient.CountTokens(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hello world"}},
@@ -4221,7 +4171,7 @@ func TestConvertToBifrostResponsesRequestToolChoiceNone(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b := &LLM{provider: schemas.OpenAI, defaultModel: "gpt-4", useResponsesAPI: true}
+			b := &LLM{provider: schemas.OpenAI, defaultModel: "gpt-4", apiMode: apiResponses}
 
 			posts := []llm.Post{{Role: llm.PostRoleUser, Message: "find video info"}}
 			if tt.toolUseHistory {

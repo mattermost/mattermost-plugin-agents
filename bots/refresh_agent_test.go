@@ -173,7 +173,7 @@ func newRefreshAgentHarness(t *testing.T, store *stubAgentStore) (*MMBots, *botA
 	allowBotsLogging(mockAPI)
 
 	services := []llm.ServiceConfig{{ID: "svc1", Type: llm.ServiceTypeOpenAI, APIKey: "k", DefaultModel: "gpt-4o"}}
-	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), &mockConfig{services: services}, store, newPassthroughAccessChecker(), &http.Client{}, nil)
+	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), &mockConfig{services: services}, store, newPassthroughAccessChecker(), nil)
 	t.Cleanup(mmBots.ShutdownServiceLLMs)
 	return mmBots, accounts
 }

@@ -13,7 +13,7 @@ To add a service, go to **Agents > Settings > AI services** and select **Add an 
 | Credentials and endpoint | Differ by type. See [Provider configuration](providers.md). |
 | **Default model** | The model agents on this service use unless the agent sets its own. For most types the field offers a live list from the provider, and you can type a custom name. |
 | **Input token limit** | Maximum tokens sent to the model per request. |
-| **Output token limit** | Maximum tokens the model may generate per response. At `0`, Mattermost imposes no explicit cap and uses the provider's model limit. |
+| **Output token limit** | Maximum tokens the model may generate per response. At `0`, Mattermost uses the limit the provider reports for the model, if any. See [Token limits](#token-limits). |
 | **Streaming Timeout Seconds** | Timeout for streaming responses. Shown for OpenAI, OpenAI Compatible, Azure, Cohere, Cohere North, and Mistral. When unset, Mattermost uses 5 minutes. |
 | **Use Responses API** | OpenAI Compatible and Azure only. See [Responses API](#responses-api). |
 | **Fallback Service** | Another service to use when this one fails. Default is **No fallback**. Needs Enterprise Advanced. |
@@ -23,14 +23,22 @@ A service is valid only when its required provider fields are filled in (see [Pr
 
 ## Token limits
 
-**Input token limit** (`tokenLimit`) is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost does no client-side trimming and the provider rejects oversized requests.
+**Input token limit** (`tokenLimit`) is a client-side cap. Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. When no input limit applies, Mattermost does no client-side trimming and the provider rejects oversized requests. Trimming uses the primary service's limit for the whole fallback chain, so a fallback with a smaller context window needs the primary's **Input token limit** set to fit it.
 
-**Output token limit** (`outputTokenLimit`) caps generated tokens per response. At `0`, Mattermost imposes no explicit cap: most providers omit the output limit parameter so the provider's default applies, while Anthropic (and Bedrock Claude models), which require `max_tokens`, use the model's ceiling. Each fallback service uses its own configured output token limit (at `0`, Mattermost omits the parameter where allowed and uses the model's ceiling for Anthropic and Bedrock Claude); an explicit per-request limit still caps every hop in the chain.
+**Output token limit** (`outputTokenLimit`) caps generated tokens per response. When no output limit applies, Mattermost imposes no explicit cap: most providers omit the output limit parameter so the provider's default applies, while Anthropic (and Bedrock Claude models), which require `max_tokens`, use the model's ceiling. An explicit per-request limit still caps every hop in the chain.
 
-For models whose limits the provider reports (including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`), Mattermost detects and fills in the input and output limits automatically:
+Which limit applies:
+
+- When the agent uses the service's default model, a configured limit greater than `0` applies. At `0`, the limit the provider reports for the model applies, if it reports one.
+- When an agent overrides the service's default model, the limit the provider reports for the agent's model applies, even when the service configures a limit. If the provider reports none, the configured limit applies.
+- Each fallback service uses its own configured **Output token limit**. At `0`, it uses the output limit its provider reports for the fallback's model, if Mattermost has already fetched it. A fallback never inherits the primary service's output limit.
+
+Mattermost detects limits for models whose provider reports them, including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`:
 
 - In the UI, detected fields are filled in, disabled, and marked **Auto-detected from provider**. The two limits are detected separately, so one can be automatic while the other stays editable. For an unknown or custom model, the fields are editable, and Mattermost uses the values you save. If you switch back from an auto-detected model to a custom one, Mattermost restores your earlier manual values.
-- At runtime, when a service is configured with `tokenLimit` or `outputTokenLimit` left at `0` (for example through the admin API or Terraform), or when an agent overrides the service's default model with a different model, the server lazily queries the provider's model list once per service client and applies any reported limits for that model. If the provider does not report a limit or is unreachable, Mattermost falls back to the service's configured limit (`0` when unset).
+- At runtime, when a service is configured with `tokenLimit` or `outputTokenLimit` left at `0` (for example through the admin API or Terraform), the server fetches the provider's model list in the background when it loads the service. When both limits are configured and an agent overrides the model, the list is fetched on that agent's first request instead. A request, including its trimming to the input token limit, waits up to 5 seconds for that first fetch, and stops waiting when it's canceled.
+- Once the model list loads, Mattermost doesn't fetch it again until the service is reloaded, for example when its configuration changes or the plugin restarts. Until then, a model the list doesn't report a limit for keeps the configured limit. If the fetch fails, Mattermost uses the configured limit and tries again a minute later without holding up requests.
+- A fallback's detected output limit is fetched in the background and a request never waits for it. A fallback that answers before that fetch finishes, or during the one-minute wait after a failed fetch, sends no detected output limit.
 
 ## Responses API
 
@@ -48,6 +56,23 @@ Set **Fallback Service** on a service to name a backup. A request that fails on 
 - Local or on-premises OpenAI Compatible services work as fallbacks, including chat-only endpoints when the primary uses the Responses API.
 - Cohere North can be a fallback only for a primary that uses the Responses API and has no provider-native tools enabled. Otherwise the agent fails to start with a configuration error.
 - Without an Enterprise Advanced license, a configured fallback is stored but ignored.
+
+### Request format in a chain
+
+Every service in a chain gets the same request format, the Responses API or Chat Completions. The first row that matches the agent's chain decides it.
+
+| Primary service | Condition | Request format |
+|---|---|---|
+| OpenAI, Cohere North, or OpenAI Compatible or Azure with **Use Responses API** on | Any | Responses API for every fallback, including an Azure fallback with **Use Responses API** off |
+| Mistral, or OpenAI Compatible or Azure with **Use Responses API** off | Any | Chat Completions. The agent's provider-native tools aren't sent. |
+| Any other type: Anthropic, Google Gemini, Google Vertex AI, AWS Bedrock, or Cohere | An Azure fallback has **Use Responses API** off | Chat Completions. The agent's provider-native tools aren't sent, and the server log names that fallback when the agent starts. See [Native tool limits](web_search.md#native-tool-limits). |
+| Any other type | The agent has provider-native tools enabled | Responses API |
+| Any other type | A fallback uses the Responses API, and no fallback is Mistral or has **Use Responses API** off | Responses API |
+| Any other type | None of the above | Chat Completions |
+
+In a chain on Chat Completions, an OpenAI fallback gets Chat Completions too. OpenAI accepts at most 128 tools there, and a model that only supports the Responses API fails.
+
+A chain on the Responses API can lose all but the first of several tool calls the model makes at once on a Mistral or chat-only OpenAI Compatible fallback. The server log names those fallback services when the agent starts.
 
 ## Structured output
 
