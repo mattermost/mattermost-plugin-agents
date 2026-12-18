@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+
+	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -31,6 +34,34 @@ func isValidToolPropertyKey(key string) bool {
 		}
 	}
 	return true
+}
+
+// dropInvalidSchemaTools returns tools without the ones whose input schema has
+// a property key some providers reject, which would fail every request that
+// carries the tool. It runs where a session's tools are listed, so every
+// catalog built from the session and the admin tool review agree, and it
+// warns once per listing.
+func dropInvalidSchemaTools(tools map[string]*mcp.Tool, log pluginapi.LogService, userID, serverLabel string) map[string]*mcp.Tool {
+	var valid map[string]*mcp.Tool
+	for name, tool := range tools {
+		invalidKey, invalid := findInvalidToolSchemaPropertyKey(tool.InputSchema)
+		if !invalid {
+			continue
+		}
+		if valid == nil {
+			valid = maps.Clone(tools)
+		}
+		delete(valid, name)
+		log.Warn("Skipping MCP tool with invalid input schema property key",
+			"userID", userID,
+			"serverID", serverLabel,
+			"tool", name,
+			"invalidKey", invalidKey)
+	}
+	if valid == nil {
+		return tools
+	}
+	return valid
 }
 
 // findInvalidToolSchemaPropertyKey walks a JSON Schema (top-level properties

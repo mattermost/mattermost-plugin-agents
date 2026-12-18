@@ -365,7 +365,6 @@ func (a *API) buildMCPDiscoveryRows(ctx context.Context, userID string) []mcpDis
 	rows := make([]mcpDiscoveryRow, 0, len(mcpConfig.Servers)+1)
 
 	if embeddedServer := a.mcpClientManager.GetEmbeddedServer(); embeddedServer != nil {
-		embeddedConfig := mcpConfig.EmbeddedServer
 		rows = append(rows, mcpDiscoveryRow{
 			info: MCPServerInfo{
 				Name:       mcp.EmbeddedServerName,
@@ -375,10 +374,10 @@ func (a *API) buildMCPDiscoveryRows(ctx context.Context, userID string) []mcpDis
 				// Embedded MCP is always available after PR #617, even if older
 				// configs still have the legacy toggle stored as false.
 				Enabled: true,
-				ID:      embeddedConfig.ID,
+				ID:      mcpConfig.EmbeddedServer.ID,
 			},
 			discover: func() ([]MCPToolInfo, error) {
-				return a.discoverEmbeddedServerTools(ctx, userID, embeddedConfig, embeddedServer)
+				return a.discoverEmbeddedServerTools(ctx, userID, embeddedServer)
 			},
 		})
 	}
@@ -621,10 +620,10 @@ func (a *API) discoverRemoteServerTools(ctx context.Context, userID string, serv
 }
 
 // discoverEmbeddedServerTools connects to the embedded MCP server and discovers its tools
-func (a *API) discoverEmbeddedServerTools(ctx context.Context, requestingAdminID string, embeddedConfig mcp.EmbeddedServerConfig, embeddedServer mcp.EmbeddedMCPServer) ([]MCPToolInfo, error) {
+func (a *API) discoverEmbeddedServerTools(ctx context.Context, requestingAdminID string, embeddedServer mcp.EmbeddedMCPServer) ([]MCPToolInfo, error) {
 	// Tool discovery doesn't require authentication - just listing available tools
 	// Pass empty sessionID to create an unauthenticated connection
-	toolInfos, err := mcp.DiscoverEmbeddedServerTools(ctx, requestingAdminID, "", embeddedConfig, embeddedServer, a.pluginAPI.Log, a.pluginAPI)
+	toolInfos, err := mcp.DiscoverEmbeddedServerTools(ctx, requestingAdminID, "", embeddedServer, a.pluginAPI.Log, a.pluginAPI)
 	if err != nil {
 		return nil, err
 	}
