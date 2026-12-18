@@ -86,7 +86,8 @@ function renderWizard(mode: MCPServerWizardMode, existingNames: string[] = [], s
     let stored = storedServers;
     mockGetPluginConfig.mockImplementation(async () => ({mcp: {servers: stored}}));
     const onPersist = jest.fn(async (server: MCPServerConfig) => {
-        const saved = {...server, id: server.id ?? SERVER_ID};
+        const {resetOAuthTrust, ...settings} = server;
+        const saved = {...settings, id: server.id ?? SERVER_ID, ...(resetOAuthTrust ? {oauthTrustID: 'fresh'} : {})};
         stored = [...stored.filter((s) => s.id !== saved.id), saved];
         return saved;
     });
@@ -119,6 +120,7 @@ describe('MCPServerWizard add flow', () => {
         const {onPersist, onClose} = renderWizard({kind: 'add'});
 
         fillDetails('Tracker', 'https://mcp.example.com/mcp');
+        expect(screen.queryByRole('checkbox', {name: 'Reset OAuth trust'})).toBeNull();
         fireEvent.click(screen.getByRole('button', {name: 'Save and connect'}));
 
         await waitFor(() => expect(onPersist).toHaveBeenCalledTimes(1));
@@ -405,7 +407,7 @@ describe('MCPServerWizard edit mode', () => {
     });
 
     test('an edit that keeps sign-ins saves its settings without a warning and keeps tool policies', async () => {
-        const {onPersist, onClose} = renderWizard({kind: 'edit', server: saved}, ['Tracker'], [saved]);
+        const {onPersist, onClose} = renderWizard({kind: 'edit', server: saved}, ['Tracker'], [{...saved, oauthTrustID: 'current'}]);
 
         fireEvent.change(await screen.findByDisplayValue('Bearer pat'), {target: {value: 'Bearer rotated'}});
         fireEvent.change(screen.getByDisplayValue('Issues'), {target: {value: 'Tickets'}});
@@ -416,8 +418,61 @@ describe('MCPServerWizard edit mode', () => {
         const [edited, scope] = onPersist.mock.calls[0] as unknown as [MCPServerConfig, string];
         expect(scope).toBe('settings');
         expect(edited).toEqual(expect.objectContaining({id: SERVER_ID, description: 'Tickets', serviceAccountHeaders: {Authorization: 'Bearer rotated'}}));
+        expect(edited.oauthTrustID).toBe('current');
+        expect(edited).not.toHaveProperty('resetOAuthTrust');
         expect('tool_configs' in edited).toBe(false);
         expect(mockGetMCPServerTools).not.toHaveBeenCalled();
+    });
+
+    test('only a confirmed reset requests a new OAuth client, then reconnects with the new trust ID', async () => {
+        mockGetMCPServerTools.
+            mockResolvedValueOnce(discoveredServer({error: 'Connection failed', tools: []})).
+            mockResolvedValueOnce(discoveredServer({needsOAuth: true, oauthURL: 'https://idp.example.com/start', tools: []}));
+        const {onPersist} = renderWizard({kind: 'edit', server: saved}, [], [{...saved, oauthTrustID: 'current'}]);
+
+        const reset = await screen.findByRole('checkbox', {name: 'Reset OAuth trust'});
+        expect(reset).toHaveProperty('checked', false);
+        fireEvent.click(reset);
+        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+
+        expect(screen.getByText('Users will have to sign in to Tracker again')).not.toBeNull();
+        expect(screen.getByText(/Verify the provider change.*trust the OAuth server it discovers and register a new client/)).not.toBeNull();
+        expect(onPersist).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', {name: 'Save and sign in again'}));
+
+        fireEvent.click(await screen.findByRole('button', {name: 'Edit details'}));
+        expect(onPersist).toHaveBeenCalledWith(expect.objectContaining({id: SERVER_ID, oauthTrustID: 'current', resetOAuthTrust: true}), 'settings');
+        expect(screen.getByRole('checkbox', {name: 'Reset OAuth trust'})).toHaveProperty('checked', false);
+        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+        expect(await screen.findByRole('button', {name: 'Sign in'})).not.toBeNull();
+        const retry = onPersist.mock.calls[1][0];
+        expect(retry.oauthTrustID).toBe('fresh');
+        expect(retry).not.toHaveProperty('resetOAuthTrust');
+    });
+
+    test('backing out of a reset and entering a client ID cannot send a hidden reset request', async () => {
+        mockGetMCPServerTools.mockResolvedValue(discoveredServer());
+        const {onPersist} = renderWizard({kind: 'edit', server: saved}, [], [saved]);
+        fireEvent.click(await screen.findByRole('checkbox', {name: 'Reset OAuth trust'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Back'}));
+        expect(onPersist).not.toHaveBeenCalled();
+
+        fireEvent.change(screen.getByLabelText('OAuth client ID'), {target: {value: 'static'}});
+        expect(screen.queryByRole('checkbox', {name: 'Reset OAuth trust'})).toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+        expect(screen.queryByText(/Verify the provider change/)).toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Save and sign in again'}));
+        await screen.findByRole('button', {name: 'Accept and save'});
+        expect(onPersist.mock.calls[0][0]).not.toHaveProperty('resetOAuthTrust');
+    });
+
+    test('clearing a saved static client ID does not offer a trust reset', async () => {
+        renderWizard({kind: 'edit', server: saved}, [], [{...saved, clientID: 'static'}]);
+        const client = await screen.findByDisplayValue('static');
+        expect(screen.queryByRole('checkbox', {name: 'Reset OAuth trust'})).toBeNull();
+        fireEvent.change(client, {target: {value: ''}});
+        expect(screen.queryByRole('checkbox', {name: 'Reset OAuth trust'})).toBeNull();
     });
 
     test('a rename warns that users sign in again, then signs in and reviews the tools', async () => {

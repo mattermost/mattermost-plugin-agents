@@ -6,6 +6,7 @@ import styled from 'styled-components';
 import {FormattedMessage, useIntl} from 'react-intl';
 
 import {Button} from '@mattermost/compass-ui/components/button';
+import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {ErrorMessage} from '@mattermost/compass-ui/components/error-message';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
@@ -24,6 +25,7 @@ import MCPServerDescription from './mcp_server_description';
 import MCPServerToolRow from './mcp_server_tool_row';
 import {reviewToolConfigs} from './mcp_tool_review';
 import {MCPServerConfig, MCPServerInfo, PersistMCPServerScope} from './mcp_types';
+import {useSettingsReadOnly} from './settings_read_only';
 
 // persistServer saves server within scope and returns it as saved.
 export type PersistMCPServer = (server: MCPServerConfig, scope?: PersistMCPServerScope) => Promise<MCPServerConfig>;
@@ -40,6 +42,7 @@ export const connectionSettings = (server: MCPServerConfig) => JSON.stringify([
     server.headers || {},
     server.clientID || '',
     server.clientSecret || '',
+    server.oauthTrustID,
 ]);
 
 // serverOrigin returns a server URL's origin (scheme, host, and port), or ''
@@ -71,8 +74,9 @@ export const originChanged = (before: string, after: string): boolean => {
 //     were issued for the old server. A path-only change keeps them.
 //   - clientID: refreshes must use the client a grant was issued to, so a
 //     grant from another client cannot be renewed once its token expires.
+//   - resetOAuthTrust: the next sign-in registers a new dynamic client.
 // The client secret, headers, and service account headers only reconnect.
-export type ReauthReason = 'name' | 'url' | 'clientID';
+export type ReauthReason = 'name' | 'url' | 'clientID' | 'resetOAuthTrust';
 
 const authorizationParamRows = (params?: Record<string, string>) => (
     Object.entries(params ?? {}).map(([name, value]) => newKeyValueRow(name, value))
@@ -97,6 +101,9 @@ export const reauthReasons = (before: MCPServerConfig, after: MCPServerConfig): 
     }
     if ((before.clientID ?? '') !== (after.clientID ?? '')) {
         reasons.push('clientID');
+    }
+    if (after.resetOAuthTrust) {
+        reasons.push('resetOAuthTrust');
     }
     return reasons;
 };
@@ -134,6 +141,8 @@ const initialStep = (mode: MCPServerWizardMode): Step => (mode.kind === 'add' ? 
 
 const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
     const intl = useIntl();
+    const readOnly = useSettingsReadOnly();
+    const trustHelpId = useId();
     const authorizationParamsErrorId = useId();
     const remoteMcpLicensed = useIsLicensedFor('remote_mcp');
     const serviceAccountLicensed = useIsLicensedFor('mcp_service_account');
@@ -141,6 +150,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
     const [details, setDetails] = useState<MCPServerConfig>(mode.kind === 'add' ? emptyServer : mode.server);
     const [authorizationParams, setAuthorizationParams] = useState<KeyValueRow[]>(() => authorizationParamRows(mode.kind === 'add' ? {} : mode.server.authorizationParams));
     const [savedServer, setSavedServer] = useState<MCPServerConfig | null>(mode.kind === 'add' ? null : mode.server);
+    const [resetOAuthTrust, setResetOAuthTrust] = useState(false);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [connection, setConnection] = useState<Connection>({status: 'connecting'});
     const [discovered, setDiscovered] = useState<MCPServerInfo | null>(null);
@@ -247,6 +257,8 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
 
     const trimmedName = details.name.trim();
     const trimmedURL = details.baseURL.trim();
+    const trimmedClientID = (details.clientID ?? '').trim();
+    const canResetTrust = mode.kind === 'edit' && savedServer?.id && !savedServer.clientID && !trimmedClientID;
     const nameError = (() => {
         if (!trimmedName) {
             return intl.formatMessage({defaultMessage: 'Enter a name for the server.'});
@@ -288,7 +300,8 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             ...details,
             name: trimmedName,
             baseURL: trimmedURL,
-            clientID: (details.clientID ?? '').trim(),
+            clientID: trimmedClientID,
+            ...(canResetTrust && resetOAuthTrust ? {resetOAuthTrust: true} : {}),
             authorizationParams: Object.fromEntries(cleanAuthorizationParams(authorizationParams).map(({name, value}) => [name, value])),
         };
         if (savedServer && originChanged(savedServer.baseURL, trimmedURL)) {
@@ -305,6 +318,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             const saved = await onPersist(server, mode.kind === 'add' ? 'server' : 'settings');
             setSavedServer(saved);
             setDetails(saved);
+            setResetOAuthTrust(false);
             setAuthorizationParams(authorizationParamRows(saved.authorizationParams));
             return saved;
         } catch (err) {
@@ -420,7 +434,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
 
     // Auto-fill connects to the server with its saved settings, so it waits
     // until the server is saved and its connection settings are unchanged.
-    const connectionSaved = Boolean(savedServer) && connectionSettings(savedServer as MCPServerConfig) === connectionSettings(details);
+    const connectionSaved = !resetOAuthTrust && Boolean(savedServer) && connectionSettings(savedServer as MCPServerConfig) === connectionSettings(details);
 
     const renderDetails = () => (
         <StepBody>
@@ -504,7 +518,10 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             <TextItem
                 label={intl.formatMessage({defaultMessage: 'OAuth client ID'})}
                 value={details.clientID ?? ''}
-                onChange={(e) => setDetails({...details, clientID: e.target.value})}
+                onChange={(e) => {
+                    setResetOAuthTrust(false);
+                    setDetails({...details, clientID: e.target.value});
+                }}
                 helptext={intl.formatMessage({defaultMessage: 'Optional; needed only if the server lacks dynamic client registration.'})}
             />
             <TextItem
@@ -539,6 +556,21 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                     />
                 )}
             </FieldGroup>
+            {canResetTrust && (
+                <FieldGroup>
+                    <Checkbox
+                        checked={resetOAuthTrust}
+                        disabled={saving || readOnly}
+                        aria-describedby={trustHelpId}
+                        onChange={(e) => setResetOAuthTrust(e.target.checked)}
+                    >
+                        <FormattedMessage defaultMessage='Reset OAuth trust'/>
+                    </Checkbox>
+                    <FieldHelp id={trustHelpId}>
+                        <FormattedMessage defaultMessage='Only reset trust after you verify the OAuth provider change. Everyone will need to sign in again.'/>
+                    </FieldHelp>
+                </FieldGroup>
+            )}
             {mode.kind === 'edit' && savedServer?.id && (
                 <ConsolePolicySection
                     resourceType='mcp'
@@ -553,6 +585,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
         name: intl.formatMessage({defaultMessage: 'Renaming removes saved sign-ins, which are keyed by name.'}),
         url: intl.formatMessage({defaultMessage: 'Changing the host removes saved sign-ins and resets tool policies for re-review.'}),
         clientID: intl.formatMessage({defaultMessage: 'Changing the OAuth client ID prevents renewing existing sign-ins.'}),
+        resetOAuthTrust: intl.formatMessage({defaultMessage: 'Verify the provider change before resetting OAuth trust. At the next sign-in, Mattermost will trust the OAuth server it discovers and register a new client.'}),
     };
 
     const renderReauth = () => (
@@ -898,7 +931,7 @@ const ReasonList = styled.ul`
 const FieldHelp = styled.div`
     font-size: var(--font-size-75);
     line-height: var(--line-height-75);
-    color: rgba(var(--center-channel-color-rgb), 0.72);
+    color: rgba(var(--center-channel-color-rgb), 0.75);
 `;
 
 const ReviewIntro = styled.p`

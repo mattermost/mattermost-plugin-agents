@@ -6,6 +6,7 @@ import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {IntlProvider} from 'react-intl';
 
 import {getAIBots, getMySettingsAccess, getPluginConfig, savePluginConfig} from '@/client';
+import type {PersistMCPServer} from '@/components/system_console/mcp_server_wizard';
 import {PluginConfig} from '@/components/system_console/plugin_config_types';
 import {useSettingsReadOnly} from '@/components/system_console/settings_read_only';
 
@@ -66,12 +67,17 @@ jest.mock('@/components/system_console/services', () => ({
 }));
 
 type MockMCPConfig = {servers: Array<{id?: string; name: string}> | null};
-const mockMCPServers: {onChange?: (update: MockMCPConfig | ((current: MockMCPConfig) => MockMCPConfig)) => void} = {};
+type MockMCPProps = {
+    onChange: (update: MockMCPConfig | ((current: MockMCPConfig) => MockMCPConfig)) => void;
+    onPersistServer: PersistMCPServer;
+};
+const mockMCPServers: Partial<MockMCPProps> = {};
 
 jest.mock('@/components/system_console/mcp_servers', () => ({
     __esModule: true,
-    default: ({mcpConfig, onChange}: {mcpConfig: MockMCPConfig; onChange: typeof mockMCPServers.onChange}) => {
+    default: ({mcpConfig, onChange, onPersistServer}: {mcpConfig: MockMCPConfig} & MockMCPProps) => {
         mockMCPServers.onChange = onChange;
+        mockMCPServers.onPersistServer = onPersistServer;
         return (
             <div>
                 {(mcpConfig.servers ?? []).map((s, i) => (
@@ -304,6 +310,35 @@ describe('AgentsSettingsPage save flow', () => {
         rerender(sectionPage('debug'));
         rerender(sectionPage('services'));
         expect(screen.getByText('service:Renamed:unsaved')).toBeTruthy();
+    });
+
+    it.each([{}, {oauthTrustID: 'old'}])('sends a confirmed reset once and uses the returned trust ID on subsequent page saves (previous: %j)', async (trust) => {
+        const server = {...loadedConfig.mcp.servers[0], id: 'jira', ...trust};
+        const saved = {...server, oauthTrustID: 'new'};
+        (getPluginConfig as jest.Mock).mockResolvedValue({...loadedConfig, mcp: {...loadedConfig.mcp, servers: [server]}});
+        (savePluginConfig as jest.Mock).mockResolvedValueOnce({...loadedConfig, mcp: {...loadedConfig.mcp, servers: [saved]}});
+        renderPage('mcp');
+        await screen.findByText('mcp:Jira:jira');
+
+        act(() => mockMCPServers.onChange?.((current) => ({...current, idleTimeoutMinutes: 15})));
+        await act(async () => {
+            await expect(mockMCPServers.onPersistServer?.({...server, resetOAuthTrust: true}, 'settings')).resolves.toEqual(saved);
+        });
+        expect((savePluginConfig as jest.Mock).mock.calls[0][0].mcp.servers).toEqual([{...server, resetOAuthTrust: true}]);
+        const pageSave = await clickSave();
+        expect(pageSave.mcp.servers).toEqual([saved]);
+        expect(pageSave.mcp.idleTimeoutMinutes).toBe(15);
+    });
+
+    it.each([{}, {oauthTrustID: 'old'}])('blocks stale MCP edits after another admin resets trust (previous: %j)', async (trust) => {
+        const server = {...loadedConfig.mcp.servers[0], id: 'jira', ...trust};
+        (getPluginConfig as jest.Mock).mockResolvedValue({...loadedConfig, mcp: {...loadedConfig.mcp, servers: [server]}});
+        renderPage('mcp');
+        await screen.findByText('mcp:Jira:jira');
+        (getPluginConfig as jest.Mock).mockResolvedValue({...loadedConfig, mcp: {...loadedConfig.mcp, servers: [{...server, oauthTrustID: 'other'}]}});
+
+        await expect(mockMCPServers.onPersistServer?.(server, 'settings')).rejects.toThrow(/OAuth trust changed/);
+        expect(savePluginConfig).not.toHaveBeenCalled();
     });
 
     it('applies an MCP update function to the configuration as it is when the update lands', async () => {
