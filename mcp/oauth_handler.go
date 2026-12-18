@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -40,6 +41,7 @@ type userOAuthHandler struct {
 	server      ServerConfig
 	staticCreds *StaticOAuthCredentials
 	manager     *OAuthManager
+	usedOAuth   *atomic.Bool
 }
 
 func newUserOAuthHandler(userID string, serverConfig ServerConfig, manager *OAuthManager) *userOAuthHandler {
@@ -68,6 +70,10 @@ func (h *userOAuthHandler) TokenSource(ctx context.Context) (oauth2.TokenSource,
 	}
 	if envelope == nil {
 		return nil, nil
+	}
+	// Keep this client's catalog private even if the user later disconnects.
+	if h.usedOAuth != nil {
+		h.usedOAuth.Store(true)
 	}
 
 	return &persistingTokenSource{

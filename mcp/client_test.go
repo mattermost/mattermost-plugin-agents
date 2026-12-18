@@ -24,6 +24,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 )
 
 type fixedPluginAPI struct {
@@ -562,32 +563,103 @@ func TestNewClientUsesCacheWithoutPaginationCall(t *testing.T) {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method == listToolsMethod {
 				listCalls.Add(1)
-				return nil, fmt.Errorf("unexpected tools/list call on cache hit")
 			}
 			return next(ctx, method, req)
 		}
 	})
 	httpServer := startStreamableMCPServer(t, server)
 	cache := newTestToolsCache()
-	cachedTools := map[string]*mcp.Tool{
-		"cached_tool": {
-			Name:        "cached_tool",
-			Description: "Cached tool",
-			InputSchema: map[string]any{"type": "object"},
-		},
-	}
-	require.NoError(t, cache.SetTools("paged", "Paged", httpServer.URL, cachedTools, time.Now()))
-
-	client, err := NewClient(context.Background(), "user-id", ServerConfig{
+	cfg := ServerConfig{
 		Name:    "paged",
 		BaseURL: httpServer.URL,
 		Enabled: true,
-	}, newTestLogService(), newTestOAuthManager(), httpServer.Client(), cache, false)
+		Headers: map[string]string{"Authorization": "Bearer shared-admin-token"},
+	}
+	first, err := NewClient(t.Context(), "first-user", cfg, newTestLogService(), newTestOAuthManager(), httpServer.Client(), cache, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	require.Equal(t, int32(1), listCalls.Load())
+
+	client, err := NewClient(t.Context(), "second-user", cfg, newTestLogService(), newTestOAuthManager(), httpServer.Client(), cache, false)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 
-	require.Zero(t, listCalls.Load())
-	require.Equal(t, cachedTools, client.Tools())
+	require.Equal(t, int32(1), listCalls.Load())
+	require.Equal(t, first.Tools(), client.Tools())
+}
+
+func TestNewClientKeepsOAuthToolsPrivate(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		trustID      string
+		clientID     string
+		forceRefresh bool
+	}{
+		{name: "first dynamic sign-in"},
+		{name: "dynamic sign-in after trust reset", trustID: "new-trust"},
+		{name: "dynamic sign-in with forced refresh", forceRefresh: true},
+		{name: "static client", clientID: "static-client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newTestMCPServerWithCapabilities(0, &mcp.ServerCapabilities{
+				Tools: &mcp.ToolCapabilities{ListChanged: true},
+			}, "private_tool")
+			public := newStaticToolListMCPServer(0, "old_tool")
+			httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+				if r.Header.Get("Authorization") == "Bearer personal-token" {
+					return server
+				}
+				return public
+			}, nil))
+			t.Cleanup(httpServer.Close)
+			cfg := ServerConfig{Name: "Docs", BaseURL: httpServer.URL, Enabled: true}
+			manager, kv := newStatefulKVManager(t, nil, httpServer.Client())
+			cache := newTestToolsCache()
+			_, err := DiscoverRemoteServerTools(t.Context(), "bob", cfg, newTestLogService(), manager, httpServer.Client(), cache)
+			require.NoError(t, err)
+			stale := cache.GetTools(cfg.Name)
+			require.Contains(t, stale, "old_tool")
+
+			cfg.ClientID = tc.clientID
+			cfg.OAuthTrustID = tc.trustID
+			grant := boundTestEnvelope(httpServer.URL, &oauth2.Token{AccessToken: "personal-token"})
+			grant.OAuthTrustID = tc.trustID
+			kv.putEnvelope(t, "alice", cfg.Name, grant)
+
+			client, err := NewClient(t.Context(), "alice", cfg, newTestLogService(), manager, httpServer.Client(), cache, tc.forceRefresh)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			require.Contains(t, client.Tools(), "private_tool")
+			require.NotContains(t, client.Tools(), "old_tool")
+			require.Equal(t, stale, cache.GetTools(cfg.Name))
+
+			addTestMCPTool(server, "new_private_tool")
+			require.NoError(t, client.session.Close())
+			_, err = client.CallTool(t.Context(), "private_tool", nil)
+			require.NoError(t, err)
+			require.Contains(t, client.Tools(), "new_private_tool")
+			require.Equal(t, stale, cache.GetTools(cfg.Name))
+		})
+	}
+}
+
+func TestAnonymousDiscoveryIgnoresLegacyOAuthCatalog(t *testing.T) {
+	httpServer := startStreamableMCPServer(t, newStaticToolListMCPServer(0, "public_tool"))
+	cfg := ServerConfig{Name: "Docs", BaseURL: httpServer.URL, Enabled: true}
+	kv := newMockKVService()
+	cache := NewToolsCache(kv, &mockLogService{})
+	_, err := kv.Set("mcp_tools_cache_v1_"+cfg.Name, CachedTools{
+		ServerName: cfg.Name,
+		ServerURL:  cfg.BaseURL,
+		Timestamp:  time.Now(),
+		Tools:      map[string]*mcp.Tool{"private_tool": {Name: "private_tool"}},
+	})
+	require.NoError(t, err)
+
+	tools, err := DiscoverRemoteServerTools(t.Context(), "bob", cfg, newTestLogService(), newTestOAuthManager(), httpServer.Client(), cache)
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+	require.Equal(t, "public_tool", tools[0].Name)
 }
 
 func TestNewClientDoesNotCachePartialPaginationOnError(t *testing.T) {

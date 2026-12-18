@@ -25,6 +25,7 @@ type CachedTools struct {
 	Timestamp  time.Time            `json:"timestamp"`
 	ServerURL  string               `json:"server_url"`
 	ServerName string               `json:"server_name"`
+	Shared     bool                 `json:"shared"`
 }
 
 // KVStore interface for key-value operations
@@ -77,9 +78,9 @@ func (tc *ToolsCache) GetToolsForURL(serverID, serverURL string) map[string]*mcp
 		return nil
 	}
 
-	// Get() returns no error for non-existent keys, just doesn't populate the struct
-	// Check if data was actually populated
-	if cached.Tools == nil || cached.Timestamp.IsZero() {
+	// Older entries may contain a personal OAuth catalog, including writes
+	// from a peer that hasn't upgraded yet.
+	if !cached.Shared || cached.Tools == nil || cached.Timestamp.IsZero() {
 		tc.log.Debug("Cache miss for server", "serverID", serverID)
 		return nil
 	}
@@ -99,6 +100,7 @@ func (tc *ToolsCache) SetTools(serverID string, serverName string, serverURL str
 		Timestamp:  timestamp,
 		ServerURL:  serverURL,
 		ServerName: serverName,
+		Shared:     true,
 	}
 
 	// Persist directly to KV store
