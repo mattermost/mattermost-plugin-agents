@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	mcppkg "github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -323,5 +324,28 @@ func TestScopedUnsupportedToolsAreMarkedOverMCP(t *testing.T) {
 	for _, tool := range listed.Tools {
 		_, unsupported := scopedUnsupportedTools[tool.Name]
 		assert.Equal(t, unsupported, tool.Meta[llm.ScopedUnsupportedMetaKey] == true, "tool %q", tool.Name)
+	}
+}
+
+// TestVettedEmbeddedToolsAreReadOnly keeps the auto-run seed in step with the
+// registry: a seeded name that no tool has silently drops a default, and a
+// seeded state-changing tool would auto-run a write in DMs without asking.
+func TestVettedEmbeddedToolsAreReadOnly(t *testing.T) {
+	provider := &MattermostToolProvider{
+		logger:         &testLogger{t: t},
+		accessMode:     AccessModeRemote,
+		pluginBackends: allStubPluginBackends(),
+	}
+	readOnly := map[string]bool{}
+	for _, tool := range provider.mcpTools() {
+		readOnly[tool.Name] = tool.ReadOnly
+	}
+
+	seed := mcppkg.SeedVettedToolConfigs(mcppkg.EmbeddedClientKey)
+	require.NotEmpty(t, seed)
+	for _, vetted := range seed {
+		isReadOnly, registered := readOnly[vetted.Name]
+		assert.True(t, registered, "the vetted seed lists %q, which no built-in tool has", vetted.Name)
+		assert.True(t, isReadOnly, "the vetted seed auto-runs %q, which changes state", vetted.Name)
 	}
 }
