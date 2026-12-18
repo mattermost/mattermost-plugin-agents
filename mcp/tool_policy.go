@@ -31,8 +31,93 @@ func (f ToolPolicyFunc) GetToolPolicy(serverBaseURL string, toolName string) (st
 // tool with "{pluginID}__").
 func NewConfigToolPolicyChecker(getConfig func() Config, policiesLicensed func() bool) ToolPolicyChecker {
 	return ToolPolicyFunc(func(serverBaseURL string, toolName string) (string, bool) {
-		return LookupEffectiveToolPolicy(getConfig(), serverBaseURL, toolName, policiesLicensed())
+		return PolicyResolver{Config: getConfig(), PoliciesLicensed: policiesLicensed()}.Effective(serverBaseURL, toolName)
 	})
+}
+
+// PolicyResolver answers every tool-policy question from one configuration
+// and license state. Runtime approval, the admin tool review, and the user's
+// tool list all resolve through it, so a new default source is added once.
+type PolicyResolver struct {
+	Config Config
+	// PoliciesLicensed is whether tool-approval policies are licensed. When
+	// they are not, no tool auto-runs more widely than its product default.
+	PoliciesLicensed bool
+}
+
+// Default is the policy of a tool with no stored policy. plugin is the
+// registration of a plugin origin, whose declared defaults apply; it is nil
+// for every other origin.
+func (r PolicyResolver) Default(origin, toolName string, plugin *PluginServerConfig) string {
+	switch {
+	case plugin != nil && r.PoliciesLicensed:
+		return pluginDefaultToolPolicy(plugin, toolName)
+	case plugin != nil:
+		return ToolPolicyAsk
+	case r.PoliciesLicensed:
+		return DefaultToolPolicy(origin, toolName)
+	default:
+		return unlicensedDefaultToolPolicy(origin, toolName)
+	}
+}
+
+// Suggested is the policy the System Console pre-selects when an admin
+// reviews a tool: the default, raised to auto_run_in_dm for a remote tool the
+// server annotates as read-only. The annotation is only a suggestion and
+// takes effect once an admin saves it. The embedded server keeps its curated
+// defaults, plugin servers use their declared defaults, and nothing is raised
+// when tool-approval policies are not licensed.
+func (r PolicyResolver) Suggested(origin, toolName string, readOnlyHint bool, plugin *PluginServerConfig) string {
+	_, isPlugin := pluginIDFromOrigin(origin)
+	if plugin != nil || !r.PoliciesLicensed || !readOnlyHint || origin == EmbeddedClientKey || isPlugin {
+		return r.Default(origin, toolName, plugin)
+	}
+	for _, seed := range SeedVettedToolConfigs(origin) {
+		if seed.Name == toolName {
+			return seed.Policy
+		}
+	}
+	return ToolPolicyAutoRunInDM
+}
+
+// Effective is the policy and enabled state a tool runs with. Unknown or
+// disabled origins never auto-execute. Enabled comes from the stored config at
+// every license level, so a disabled tool stays disabled.
+func (r PolicyResolver) Effective(origin, toolName string) (string, bool) {
+	policy, enabled := lookupToolPolicy(r.Config, origin, toolName)
+	return r.clamp(policy, unlicensedDefaultToolPolicy(origin, toolName)), enabled
+}
+
+// EffectiveForServer is Effective for a tool of sc, whose ToolConfigs hold
+// the stored policies, with plugin's declared defaults for a plugin server.
+// Views that list servers from the live registry resolve through it.
+func (r PolicyResolver) EffectiveForServer(sc *ServerConfig, plugin *PluginServerConfig, toolName string) (string, bool) {
+	lookupName := ToolPolicyLookupName(sc, toolName)
+	defaultName := lookupName
+	if plugin != nil {
+		defaultName = llm.BareMCPToolName(toolName)
+	}
+	defaultPolicy := r.Default(sc.BaseURL, defaultName, plugin)
+	policy, enabled := sc.GetToolPolicyOrDefault(lookupName, defaultPolicy)
+	return r.clamp(policy, defaultPolicy), enabled
+}
+
+// clamp limits policy to the product default when tool-approval policies are
+// not licensed: a stored policy applies only where it auto-runs no more
+// widely than the default, so an admin's narrower choice (such as ask)
+// always holds.
+func (r PolicyResolver) clamp(policy, productDefault string) string {
+	if r.PoliciesLicensed || config.ToolPolicyReach(policy) < config.ToolPolicyReach(productDefault) {
+		return policy
+	}
+	return productDefault
+}
+
+// PluginToolEnabled reports whether toolName of plugin server ps is enabled:
+// the server is enabled and the admin has not turned the tool off.
+func PluginToolEnabled(ps PluginServerConfig, toolName string) bool {
+	_, enabled := (&ServerConfig{Enabled: ps.Enabled, ToolConfigs: ps.ToolConfigs}).GetToolPolicy(toolName)
+	return enabled
 }
 
 // ToolPolicyLookupName returns the configured name to use for a runtime tool name.
@@ -57,7 +142,7 @@ func pluginIDFromOrigin(serverBaseURL string) (string, bool) {
 
 // DefaultToolPolicy returns the policy for a tool that has no stored policy:
 // the server's vetted seed policy when it has one, and ask otherwise.
-// Plugin-declared defaults are resolved via EffectivePluginDefaultToolPolicy.
+// Plugin-declared defaults are resolved by PolicyResolver.Default.
 func DefaultToolPolicy(serverBaseURL, toolName string) string {
 	for _, seed := range SeedVettedToolConfigs(serverBaseURL) {
 		if seed.Name == toolName {
@@ -85,50 +170,11 @@ func pluginDefaultToolPolicy(ps *PluginServerConfig, toolName string) string {
 	return ToolPolicyAsk
 }
 
-// EffectiveDefaultToolPolicy is the default LookupEffectiveToolPolicy applies
-// to a tool with no stored policy: DefaultToolPolicy when tool-approval
-// policies are licensed, otherwise the product default (see
-// LookupEffectiveToolPolicy).
-func EffectiveDefaultToolPolicy(serverBaseURL, toolName string, policiesLicensed bool) string {
-	if policiesLicensed {
-		return DefaultToolPolicy(serverBaseURL, toolName)
-	}
-	return unlicensedDefaultToolPolicy(serverBaseURL, toolName)
-}
-
-// EffectivePluginDefaultToolPolicy returns the plugin's declared default policy
-// when tool-approval policies are licensed, and ask otherwise.
-func EffectivePluginDefaultToolPolicy(ps *PluginServerConfig, toolName string, policiesLicensed bool) string {
-	if policiesLicensed {
-		return pluginDefaultToolPolicy(ps, toolName)
-	}
-	return ToolPolicyAsk
-}
-
-// SuggestedToolPolicy is the policy the System Console pre-selects when an
-// admin reviews a remote server's tools: the effective default, raised to
-// auto_run_in_dm for a tool the server annotates as read-only. The annotation
-// is only a suggestion and takes effect once an admin saves it. The embedded
-// server keeps its curated defaults, plugin servers use their plugin-declared
-// defaults via EffectivePluginDefaultToolPolicy, and nothing is raised when
-// tool-approval policies are not licensed.
-func SuggestedToolPolicy(serverBaseURL, toolName string, readOnlyHint, policiesLicensed bool) string {
-	_, isPlugin := pluginIDFromOrigin(serverBaseURL)
-	if !policiesLicensed || !readOnlyHint || serverBaseURL == EmbeddedClientKey || isPlugin {
-		return EffectiveDefaultToolPolicy(serverBaseURL, toolName, policiesLicensed)
-	}
-	for _, seed := range SeedVettedToolConfigs(serverBaseURL) {
-		if seed.Name == toolName {
-			return seed.Policy
-		}
-	}
-	return ToolPolicyAutoRunInDM
-}
-
-// LookupToolPolicy resolves a tool's policy for embedded, remote, and plugin
-// origins. Unknown or disabled origins never auto-execute. Tools without a
-// stored policy get DefaultToolPolicy (or the plugin's declared default).
-func LookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool) {
+// lookupToolPolicy resolves a tool's stored policy for embedded, remote, and
+// plugin origins. Unknown or disabled origins never auto-execute. Tools
+// without a stored policy get DefaultToolPolicy (or the plugin's declared
+// default).
+func lookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool) {
 	if serverBaseURL == EmbeddedClientKey {
 		// Backfill the vetted seed for embedded tools the admin hasn't stored a
 		// config for, so tools added after an install first saved its configs
@@ -175,26 +221,6 @@ func LookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool)
 	}
 
 	return ToolPolicyAsk, false
-}
-
-// LookupEffectiveToolPolicy is LookupToolPolicy limited to the product-default
-// policy when tool-approval policies are not available: the stored policy
-// applies only where it auto-runs no more widely than the default, so an
-// admin's narrower choice (such as ask) always holds. Enabled still comes from
-// the stored config, so a disabled tool stays disabled at every level. The
-// default is the vetted seed policy for EmbeddedClientKey tools (ask if the
-// tool is not in the seed) and ask for every other origin.
-func LookupEffectiveToolPolicy(cfg Config, serverBaseURL, toolName string, policiesLicensed bool) (string, bool) {
-	policy, enabled := LookupToolPolicy(cfg, serverBaseURL, toolName)
-	if policiesLicensed {
-		return policy, enabled
-	}
-
-	defaultPolicy := unlicensedDefaultToolPolicy(serverBaseURL, toolName)
-	if config.ToolPolicyReach(policy) < config.ToolPolicyReach(defaultPolicy) {
-		return policy, enabled
-	}
-	return defaultPolicy, enabled
 }
 
 // unlicensedDefaultToolPolicy is the product-default policy that applies when

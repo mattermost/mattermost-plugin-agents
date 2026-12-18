@@ -306,7 +306,7 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		if err := normalized.ValidateDictation(); err != nil {
 			return config.Config{}, err
 		}
-		if err := config.ValidateLicenseTransition(prev, normalized, a.licenseChecker, vettedDefaultToolPolicy); err != nil {
+		if err := config.ValidateLicenseTransition(prev, normalized, a.licenseChecker, mcp.DefaultToolPolicy); err != nil {
 			return config.Config{}, err
 		}
 		changedKeys = audit.ChangedJSONKeys(prev, normalized)
@@ -517,22 +517,6 @@ func (a *API) clearMCPServerOAuthState(c *gin.Context, prev, next []config.MCPSe
 // mcpSignInClearTimeout bounds the sweep of saved MCP sign-ins after a
 // configuration change. It is a variable only so tests can shorten it.
 var mcpSignInClearTimeout = 2 * time.Minute
-
-// vettedDefaultToolPolicy returns the vetted default policy the System Console
-// seeds for a tool on a server, so seeded defaults are not treated as an
-// admin-authored tool approval policy by the license gate.
-func vettedDefaultToolPolicy(serverBaseURL, toolName string) string {
-	baseURL := serverBaseURL
-	if baseURL == config.MCPEmbeddedServerOrigin {
-		baseURL = mcp.EmbeddedClientKey
-	}
-	for _, tc := range mcp.SeedVettedToolConfigs(baseURL) {
-		if tc.Name == toolName {
-			return tc.Policy
-		}
-	}
-	return ""
-}
 
 // resolveAgentReferenceUsernames resolves the legacy usernames cfg sets to bot
 // user IDs, outside the config transaction. A name set beside an ID is

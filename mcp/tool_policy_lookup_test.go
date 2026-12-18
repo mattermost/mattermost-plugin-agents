@@ -257,14 +257,14 @@ func TestLookupToolPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			policy, enabled := LookupToolPolicy(tt.cfg, tt.origin, tt.toolName)
+			policy, enabled := lookupToolPolicy(tt.cfg, tt.origin, tt.toolName)
 			require.Equal(t, tt.wantPolicy, policy)
 			require.Equal(t, tt.wantEnabled, enabled)
 		})
 	}
 }
 
-func TestLookupEffectiveToolPolicy(t *testing.T) {
+func TestPolicyResolverEffective(t *testing.T) {
 	const remoteURL = "https://remote.example.com/mcp"
 	const pluginOrigin = "plugin://com.example.demo"
 
@@ -305,7 +305,7 @@ func TestLookupEffectiveToolPolicy(t *testing.T) {
 		t.Run(level.String(), func(t *testing.T) {
 			licensed := level >= enterprise.LevelEnterprise
 
-			policy, enabled := LookupEffectiveToolPolicy(cfg, EmbeddedClientKey, "read_file", licensed)
+			policy, enabled := PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(EmbeddedClientKey, "read_file")
 			require.True(t, enabled)
 			if licensed {
 				require.Equal(t, ToolPolicyAutoRunEverywhere, policy)
@@ -313,11 +313,11 @@ func TestLookupEffectiveToolPolicy(t *testing.T) {
 				require.Equal(t, ToolPolicyAutoRunInDM, policy, "embedded seed policy is used below Enterprise")
 			}
 
-			policy, enabled = LookupEffectiveToolPolicy(cfg, EmbeddedClientKey, "read_post", licensed)
+			policy, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(EmbeddedClientKey, "read_post")
 			require.True(t, enabled)
 			require.Equal(t, ToolPolicyAsk, policy, "an admin's narrower policy than the seed holds at every level")
 
-			policy, enabled = LookupEffectiveToolPolicy(cfg, EmbeddedClientKey, "custom_unseeded", licensed)
+			policy, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(EmbeddedClientKey, "custom_unseeded")
 			require.True(t, enabled)
 			if licensed {
 				require.Equal(t, ToolPolicyAutoRunEverywhere, policy)
@@ -325,10 +325,10 @@ func TestLookupEffectiveToolPolicy(t *testing.T) {
 				require.Equal(t, ToolPolicyAsk, policy, "unseeded embedded tools use ask below Enterprise")
 			}
 
-			_, enabled = LookupEffectiveToolPolicy(cfg, EmbeddedClientKey, "disabled_tool", licensed)
+			_, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(EmbeddedClientKey, "disabled_tool")
 			require.False(t, enabled, "Enabled=false is honored at every level")
 
-			policy, enabled = LookupEffectiveToolPolicy(cfg, remoteURL, "remote_tool", licensed)
+			policy, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(remoteURL, "remote_tool")
 			require.True(t, enabled)
 			if licensed {
 				require.Equal(t, ToolPolicyAutoRunEverywhere, policy)
@@ -336,10 +336,10 @@ func TestLookupEffectiveToolPolicy(t *testing.T) {
 				require.Equal(t, ToolPolicyAsk, policy)
 			}
 
-			_, enabled = LookupEffectiveToolPolicy(cfg, remoteURL, "remote_disabled", licensed)
+			_, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(remoteURL, "remote_disabled")
 			require.False(t, enabled, "remote Enabled=false is honored at every level")
 
-			policy, enabled = LookupEffectiveToolPolicy(cfg, pluginOrigin, "plugin_tool", licensed)
+			policy, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(pluginOrigin, "plugin_tool")
 			require.True(t, enabled)
 			if licensed {
 				require.Equal(t, ToolPolicyAutoRunEverywhere, policy)
@@ -347,7 +347,7 @@ func TestLookupEffectiveToolPolicy(t *testing.T) {
 				require.Equal(t, ToolPolicyAsk, policy)
 			}
 
-			policy, enabled = LookupEffectiveToolPolicy(cfg, pluginOrigin, "com_example_demo__default_dm", licensed)
+			policy, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(pluginOrigin, "com_example_demo__default_dm")
 			require.True(t, enabled)
 			if licensed {
 				require.Equal(t, ToolPolicyAutoRunInDM, policy, "plugin declared auto_run_in_dm applies at Enterprise+")
@@ -355,7 +355,7 @@ func TestLookupEffectiveToolPolicy(t *testing.T) {
 				require.Equal(t, ToolPolicyAsk, policy, "plugin declared defaults are capped to ask below Enterprise")
 			}
 
-			policy, enabled = LookupEffectiveToolPolicy(cfg, pluginOrigin, "com_example_demo__default_everywhere", licensed)
+			policy, enabled = PolicyResolver{Config: cfg, PoliciesLicensed: licensed}.Effective(pluginOrigin, "com_example_demo__default_everywhere")
 			require.True(t, enabled)
 			if licensed {
 				require.Equal(t, ToolPolicyAutoRunEverywhere, policy, "plugin declared auto_run_everywhere applies at Enterprise+")
@@ -366,7 +366,7 @@ func TestLookupEffectiveToolPolicy(t *testing.T) {
 	}
 
 	t.Run("turning off a tool stays disabled when policies are available", func(t *testing.T) {
-		policy, enabled := LookupEffectiveToolPolicy(cfg, EmbeddedClientKey, "disabled_tool", true)
+		policy, enabled := PolicyResolver{Config: cfg, PoliciesLicensed: true}.Effective(EmbeddedClientKey, "disabled_tool")
 		require.Equal(t, ToolPolicyAutoRunEverywhere, policy)
 		require.False(t, enabled)
 	})
@@ -461,7 +461,7 @@ func TestConfigToolPolicyCheckerDefaults(t *testing.T) {
 	}
 }
 
-func TestEffectiveDefaultToolPolicy(t *testing.T) {
+func TestPolicyResolverDefault(t *testing.T) {
 	const remoteURL = "https://mcp.example.com/mcp"
 	const figmaURL = "https://mcp.figma.com/mcp"
 
@@ -481,12 +481,12 @@ func TestEffectiveDefaultToolPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, EffectiveDefaultToolPolicy(tt.origin, tt.toolName, tt.licensed))
+			require.Equal(t, tt.want, PolicyResolver{PoliciesLicensed: tt.licensed}.Default(tt.origin, tt.toolName, nil))
 		})
 	}
 }
 
-func TestEffectivePluginDefaultToolPolicy(t *testing.T) {
+func TestPolicyResolverPluginDefault(t *testing.T) {
 	ps := &PluginServerConfig{
 		PluginID: "com.example.plugin",
 		DefaultToolPolicies: map[string]string{
@@ -518,15 +518,15 @@ func TestEffectivePluginDefaultToolPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, EffectivePluginDefaultToolPolicy(tt.ps, tt.toolName, tt.licensed))
+			require.Equal(t, tt.want, PolicyResolver{PoliciesLicensed: tt.licensed}.Default(pluginServerOriginKey("com.example.plugin"), tt.toolName, tt.ps))
 		})
 	}
 }
 
-// SuggestedToolPolicy pre-selects auto_run_in_dm for readOnlyHint tools on
+// PolicyResolver.Suggested pre-selects auto_run_in_dm for readOnlyHint tools on
 // remote servers when licensed; the vetted seed, the embedded server's curated
 // list, plugin servers (which use declared defaults), and the license still win.
-func TestSuggestedToolPolicy(t *testing.T) {
+func TestPolicyResolverSuggested(t *testing.T) {
 	const remoteURL = "https://mcp.example.com/mcp"
 	const figmaURL = "https://mcp.figma.com/mcp"
 
@@ -541,7 +541,7 @@ func TestSuggestedToolPolicy(t *testing.T) {
 		{"read-only remote tool suggests auto-run in DMs", remoteURL, "list_things", true, true, ToolPolicyAutoRunInDM},
 		{"remote tool without the hint suggests ask", remoteURL, "delete_things", false, true, ToolPolicyAsk},
 		{"vetted seed is suggested without the hint", figmaURL, "whoami", false, true, ToolPolicyAutoRunInDM},
-		{"plugin origin ignores readOnlyHint in SuggestedToolPolicy", pluginServerOriginKey("com.example.plugin"), "list_things", true, true, ToolPolicyAsk},
+		{"plugin origin ignores readOnlyHint", pluginServerOriginKey("com.example.plugin"), "list_things", true, true, ToolPolicyAsk},
 		{"embedded server ignores the hint", EmbeddedClientKey, "get_file_link", true, true, ToolPolicyAsk},
 		{"embedded server suggests its seed", EmbeddedClientKey, "read_post", false, true, ToolPolicyAutoRunInDM},
 		{"unlicensed policies suggest ask", remoteURL, "list_things", true, false, ToolPolicyAsk},
@@ -549,7 +549,7 @@ func TestSuggestedToolPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, SuggestedToolPolicy(tt.origin, tt.toolName, tt.readOnlyHint, tt.licensed))
+			require.Equal(t, tt.want, PolicyResolver{PoliciesLicensed: tt.licensed}.Suggested(tt.origin, tt.toolName, tt.readOnlyHint, nil))
 		})
 	}
 }

@@ -296,16 +296,10 @@ func (h *PluginMCPHandlers) addProxyTools(mcpServer *mcp.Server, toolOwners map[
 			continue
 		}
 
-		policyConfig := &mcppkg.ServerConfig{
-			Name:        ps.Name,
-			Enabled:     true,
-			BaseURL:     "plugin://" + ps.PluginID,
-			ToolConfigs: ps.ToolConfigs,
-		}
 		proxyTools := discovered[index].tools
 		proxyHandlers := discovered[index].handlers
 		for i, proxyTool := range proxyTools {
-			if _, enabled := policyConfig.GetToolPolicy(proxyTool.Name); !enabled {
+			if !mcppkg.PluginToolEnabled(ps, proxyTool.Name) {
 				continue
 			}
 			if existing, taken := toolOwners[proxyTool.Name]; taken {
@@ -344,9 +338,7 @@ func (h *PluginMCPHandlers) proxyToolExposed(pluginID, toolName string) bool {
 		if ps.PluginID != pluginID {
 			continue
 		}
-		policyConfig := &mcppkg.ServerConfig{Enabled: true, ToolConfigs: ps.ToolConfigs}
-		_, enabled := policyConfig.GetToolPolicy(toolName)
-		return ps.Enabled && ps.ExposeExternal && enabled
+		return ps.ExposeExternal && mcppkg.PluginToolEnabled(ps, toolName)
 	}
 	return false
 }

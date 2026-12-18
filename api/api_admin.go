@@ -273,13 +273,11 @@ type MCPToolInfo struct {
 	// ReadOnlyHint is the server's readOnlyHint annotation for the tool.
 	ReadOnlyHint bool `json:"readOnlyHint"`
 	// DefaultPolicy is the policy the tool runs with while it has no stored
-	// policy (mcp.EffectiveDefaultToolPolicy, or mcp.EffectivePluginDefaultToolPolicy
-	// for plugin servers).
+	// policy (mcp.PolicyResolver.Default).
 	DefaultPolicy string `json:"defaultPolicy"`
 	// SuggestedPolicy is the policy the System Console pre-selects when an
-	// admin reviews the tool (mcp.SuggestedToolPolicy for remote/embedded
-	// servers, or the plugin's declared default policy for plugin servers).
-	// For remote servers it has no effect until the admin saves it.
+	// admin reviews the tool (mcp.PolicyResolver.Suggested). For remote
+	// servers it has no effect until the admin saves it.
 	SuggestedPolicy string `json:"suggestedPolicy"`
 }
 
@@ -482,24 +480,16 @@ func applyMCPDiscoveryResult(info *MCPServerInfo, tools []MCPToolInfo, err error
 // serverOrigin to the API response shape. When pluginCfg is non-nil, plugin
 // defaults drive both DefaultPolicy and SuggestedPolicy.
 func (a *API) toMCPToolInfos(serverOrigin string, toolInfos []mcp.ToolInfo, pluginCfg *mcp.PluginServerConfig) []MCPToolInfo {
-	policiesLicensed := a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)
+	resolver := mcp.PolicyResolver{PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
 	tools := make([]MCPToolInfo, 0, len(toolInfos))
 	for _, toolInfo := range toolInfos {
-		var defaultPolicy, suggestedPolicy string
-		if pluginCfg != nil {
-			defaultPolicy = mcp.EffectivePluginDefaultToolPolicy(pluginCfg, toolInfo.Name, policiesLicensed)
-			suggestedPolicy = defaultPolicy
-		} else {
-			defaultPolicy = mcp.EffectiveDefaultToolPolicy(serverOrigin, toolInfo.Name, policiesLicensed)
-			suggestedPolicy = mcp.SuggestedToolPolicy(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, policiesLicensed)
-		}
 		tools = append(tools, MCPToolInfo{
 			Name:            toolInfo.Name,
 			Description:     toolInfo.Description,
 			InputSchema:     toolInfo.InputSchema,
 			ReadOnlyHint:    toolInfo.ReadOnlyHint,
-			DefaultPolicy:   defaultPolicy,
-			SuggestedPolicy: suggestedPolicy,
+			DefaultPolicy:   resolver.Default(serverOrigin, toolInfo.Name, pluginCfg),
+			SuggestedPolicy: resolver.Suggested(serverOrigin, toolInfo.Name, toolInfo.ReadOnlyHint, pluginCfg),
 		})
 	}
 	return tools
@@ -788,7 +778,7 @@ func (a *API) handleUpdatePluginServer(c *gin.Context) {
 		// the entry as it stood (live registration plus persisted fields).
 		gateFrom := config.Config{MCP: config.MCPConfig{PluginServers: []mcp.PluginServerConfig{before}}}
 		gateTo := config.Config{MCP: config.MCPConfig{PluginServers: []mcp.PluginServerConfig{base}}}
-		if err := config.ValidateLicenseTransition(&gateFrom, gateTo, a.licenseChecker, vettedDefaultToolPolicy); err != nil {
+		if err := config.ValidateLicenseTransition(&gateFrom, gateTo, a.licenseChecker, mcp.DefaultToolPolicy); err != nil {
 			return config.Config{}, err
 		}
 		return *cfg, nil

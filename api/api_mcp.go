@@ -306,23 +306,12 @@ func (a *API) buildUserMCPServerInfo(
 	authErrorsByOrigin map[string]llm.ToolAuthError,
 	serviceAccount bool,
 ) UserMCPServerInfo {
-	policiesLicensed := a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)
+	resolver := mcp.PolicyResolver{PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
 	toolInfos := make([]UserMCPToolInfo, 0, len(originTools))
 	for _, t := range originTools {
-		lookupName := mcp.ToolPolicyLookupName(serverConfig, t.Name)
-		bareName := llm.BareMCPToolName(t.Name)
-		var defaultPolicy string
-		if pluginServerConfig != nil {
-			defaultPolicy = mcp.EffectivePluginDefaultToolPolicy(pluginServerConfig, bareName, policiesLicensed)
-		} else {
-			defaultPolicy = mcp.EffectiveDefaultToolPolicy(serverConfig.BaseURL, lookupName, policiesLicensed)
-		}
-		policy, enabled := serverConfig.GetToolPolicyOrDefault(lookupName, defaultPolicy)
-		if !policiesLicensed && config.ToolPolicyReach(policy) > config.ToolPolicyReach(defaultPolicy) {
-			policy = defaultPolicy
-		}
+		policy, enabled := resolver.EffectiveForServer(serverConfig, pluginServerConfig, t.Name)
 		toolInfos = append(toolInfos, UserMCPToolInfo{
-			Name:         bareName,
+			Name:         llm.BareMCPToolName(t.Name),
 			Description:  t.Description,
 			Enabled:      enabled,
 			Policy:       policy,

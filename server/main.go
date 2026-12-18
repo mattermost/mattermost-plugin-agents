@@ -989,7 +989,7 @@ func (p *Plugin) shouldBlockAgentNotification(senderID, rootID, postType string,
 // call so external MCP clients lose a tool as soon as agents do.
 func embeddedToolEnabled(cfg *config.Container) func(toolName string) bool {
 	return func(toolName string) bool {
-		_, enabled := mcp.LookupToolPolicy(cfg.MCP(), mcp.EmbeddedClientKey, toolName)
+		_, enabled := mcp.PolicyResolver{Config: cfg.MCP()}.Effective(mcp.EmbeddedClientKey, toolName)
 		return enabled
 	}
 }
