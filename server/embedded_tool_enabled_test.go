@@ -41,6 +41,13 @@ func TestEmbeddedToolEnabledGatesExternalMCPTools(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
+	// One session spans every configuration change, so a tool list frozen
+	// when the session was created would fail the later steps.
+	client := gosdkmcp.NewClient(&gosdkmcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+	session, err := client.Connect(context.Background(), &gosdkmcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: &http.Client{}}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+
 	tests := []struct {
 		name        string
 		toolConfigs []config.MCPToolConfig
@@ -53,11 +60,6 @@ func TestEmbeddedToolEnabledGatesExternalMCPTools(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg.Update(&config.Config{MCP: config.MCPConfig{EmbeddedServer: config.MCPEmbeddedServerConfig{ToolConfigs: tc.toolConfigs}}})
-
-			client := gosdkmcp.NewClient(&gosdkmcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
-			session, err := client.Connect(context.Background(), &gosdkmcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: &http.Client{}}, nil)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = session.Close() })
 
 			listed, err := session.ListTools(context.Background(), &gosdkmcp.ListToolsParams{})
 			require.NoError(t, err)
