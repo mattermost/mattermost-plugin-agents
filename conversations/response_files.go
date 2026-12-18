@@ -26,7 +26,7 @@ func (c *Conversations) attachSandboxOutputFiles(ctx context.Context, bot *bots.
 	mmtools.AttachSandboxOutputFiles(ctx, c.mmClient, downloader, llmCtx)
 }
 
-func (c *Conversations) collectAttachableFileIDs(post *model.Post, extraFileIDs []string, contexts []*llm.Context) []string {
+func (c *Conversations) collectAttachableFileIDs(post *model.Post, extraFileIDs []string, llmContext *llm.Context) []string {
 	seen := make(map[string]bool, len(post.FileIds))
 	for _, id := range post.FileIds {
 		seen[id] = true
@@ -39,11 +39,8 @@ func (c *Conversations) collectAttachableFileIDs(post *model.Post, extraFileIDs 
 		seen[id] = true
 		candidates = append(candidates, id)
 	}
-	for _, llmCtx := range contexts {
-		if llmCtx == nil {
-			continue
-		}
-		for _, f := range mmtools.ConsumeCreatedFiles(llmCtx) {
+	if llmContext != nil {
+		for _, f := range mmtools.ConsumeCreatedFiles(llmContext) {
 			appendID(f.ID)
 		}
 	}

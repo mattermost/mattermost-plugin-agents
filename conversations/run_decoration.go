@@ -19,11 +19,9 @@ type runDecoration struct {
 	// bot may be nil; then only tool-created files attach.
 	bot  *bots.Bot
 	post *model.Post
-	// contexts are the run's live contexts: the web search results they hold
-	// are cited and the files they created attach.
-	contexts []*llm.Context
-	// sandbox is the context whose provider sandbox output files attach.
-	sandbox *llm.Context
+	// llmContext is the run's live context: the web search results it holds
+	// are cited, and the files it and the provider's sandbox created attach.
+	llmContext *llm.Context
 	// extraFileIDs are files created earlier in the run, to attach too.
 	extraFileIDs []string
 	// convID, when set, also cites the web search results saved in the turns
@@ -82,8 +80,8 @@ func (c *Conversations) decorateRunStream(ctx context.Context, stream *llm.TextS
 				if citations, ok := c.citeWebSearch(answer.String(), d); ok && !send(citations) {
 					return
 				}
-				c.attachSandboxOutputFiles(ctx, d.bot, d.sandbox)
-				if ids := c.collectAttachableFileIDs(d.post, d.extraFileIDs, d.contexts); len(ids) > 0 &&
+				c.attachSandboxOutputFiles(ctx, d.bot, d.llmContext)
+				if ids := c.collectAttachableFileIDs(d.post, d.extraFileIDs, d.llmContext); len(ids) > 0 &&
 					!send(llm.TextStreamEvent{Type: llm.EventTypeFiles, Value: ids}) {
 					return
 				}
@@ -97,17 +95,16 @@ func (c *Conversations) decorateRunStream(ctx context.Context, stream *llm.TextS
 }
 
 // citeWebSearch returns the citations event for answer when it cites web
-// search results the run knows: those its live contexts hold, then those
+// search results the run knows: those its live context holds, then those
 // saved in the turns of the post's run, which replace a live result with the
-// same index since they are what the model was shown.
+// same index since they are what the model was shown. Citations are
+// best-effort: when the saved turns cannot be read, the answer still streams
+// with the live results' citations only.
 func (c *Conversations) citeWebSearch(answer string, d runDecoration) (llm.TextStreamEvent, bool) {
 	if !mmtools.CitesWebSearch(answer) {
 		return llm.TextStreamEvent{}, false
 	}
-	var results []mmtools.WebSearchResult
-	for _, llmCtx := range d.contexts {
-		results = append(results, mmtools.FlattenWebSearchResults(mmtools.ConsumeWebSearchContexts(llmCtx))...)
-	}
+	results := mmtools.FlattenWebSearchResults(mmtools.ConsumeWebSearchContexts(d.llmContext))
 	if d.convID != "" && c.convService != nil {
 		turns, err := c.convService.GetTurns(d.convID)
 		if err != nil {

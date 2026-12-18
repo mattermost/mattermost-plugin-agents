@@ -68,7 +68,7 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 	tests := []struct {
 		name           string
 		events         []llm.TextStreamEvent
-		contexts       []*llm.Context
+		llmContext     *llm.Context
 		extraFileIDs   []string
 		postFileIDs    []string
 		wantFilesEvent []string
@@ -77,27 +77,27 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 		{
 			name:           "context files announced immediately before end",
 			events:         []llm.TextStreamEvent{textEvent, endEvent},
-			contexts:       []*llm.Context{ctxWithCreatedFiles("f1", "f2")},
+			llmContext:     ctxWithCreatedFiles("f1", "f2"),
 			wantFilesEvent: []string{"f1", "f2"},
 			wantEventTypes: []llm.EventType{llm.EventTypeText, llm.EventTypeFiles, llm.EventTypeEnd},
 		},
 		{
 			name:           "no created files: no files event",
 			events:         []llm.TextStreamEvent{textEvent, endEvent},
-			contexts:       []*llm.Context{ctxWithCreatedFiles()},
+			llmContext:     ctxWithCreatedFiles(),
 			wantEventTypes: []llm.EventType{llm.EventTypeText, llm.EventTypeEnd},
 		},
 		{
-			name:           "nil contexts tolerated",
+			name:           "no context tolerated",
 			events:         []llm.TextStreamEvent{textEvent, endEvent},
-			contexts:       []*llm.Context{nil, ctxWithCreatedFiles("f1"), nil},
+			extraFileIDs:   []string{"f1"},
 			wantFilesEvent: []string{"f1"},
 			wantEventTypes: []llm.EventType{llm.EventTypeText, llm.EventTypeFiles, llm.EventTypeEnd},
 		},
 		{
 			name:           "extra file IDs merged and deduped against contexts and existing attachments",
 			events:         []llm.TextStreamEvent{endEvent},
-			contexts:       []*llm.Context{ctxWithCreatedFiles("f1", "f2")},
+			llmContext:     ctxWithCreatedFiles("f1", "f2"),
 			extraFileIDs:   []string{"f2", "f3", "attached", "f1"},
 			postFileIDs:    []string{"attached"},
 			wantFilesEvent: []string{"f1", "f2", "f3"},
@@ -106,7 +106,7 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 		{
 			name:           "candidates truncated to the attachment cap minus existing",
 			events:         []llm.TextStreamEvent{endEvent},
-			contexts:       []*llm.Context{ctxWithCreatedFiles("f1", "f2", "f3", "f4", "f5")},
+			llmContext:     ctxWithCreatedFiles("f1", "f2", "f3", "f4", "f5"),
 			postFileIDs:    manyExisting,
 			wantFilesEvent: []string{"f1", "f2"},
 			wantEventTypes: []llm.EventType{llm.EventTypeFiles, llm.EventTypeEnd},
@@ -114,13 +114,13 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 		{
 			name:           "error stream passes through without a files event",
 			events:         []llm.TextStreamEvent{textEvent, {Type: llm.EventTypeError, Value: errors.New("boom")}},
-			contexts:       []*llm.Context{ctxWithCreatedFiles("f1")},
+			llmContext:     ctxWithCreatedFiles("f1"),
 			wantEventTypes: []llm.EventType{llm.EventTypeText, llm.EventTypeError},
 		},
 		{
 			name:           "channel close without end passes through without a files event",
 			events:         []llm.TextStreamEvent{textEvent},
-			contexts:       []*llm.Context{ctxWithCreatedFiles("f1")},
+			llmContext:     ctxWithCreatedFiles("f1"),
 			wantEventTypes: []llm.EventType{llm.EventTypeText},
 		},
 	}
@@ -130,7 +130,7 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 			c := &Conversations{}
 			post := &model.Post{Id: "post-id", ChannelId: "channel-id", FileIds: tt.postFileIDs}
 
-			decorated := c.decorateRunStream(context.Background(), makeEventStream(tt.events...), runDecoration{post: post, extraFileIDs: tt.extraFileIDs, contexts: tt.contexts})
+			decorated := c.decorateRunStream(context.Background(), makeEventStream(tt.events...), runDecoration{post: post, extraFileIDs: tt.extraFileIDs, llmContext: tt.llmContext})
 			events := drainTextStreamEvents(t, decorated)
 
 			assert.Equal(t, tt.wantEventTypes, eventTypes(events))
@@ -156,7 +156,7 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 	})
 }
 
-func TestDecorateStreamAttachesSandboxFilesOnlyFromActiveContext(t *testing.T) {
+func TestDecorateStreamAttachesSandboxFiles(t *testing.T) {
 	const channelID = "channel-id"
 
 	client := mocks.NewMockClient(t)
@@ -179,30 +179,25 @@ func TestDecorateStreamAttachesSandboxFilesOnlyFromActiveContext(t *testing.T) {
 		RequestingUser: &model.User{Id: testRequesterID},
 	}
 	activeContext.AddSandboxFiles(llm.ProviderFileReference{ID: "active", ProviderRoute: "anthropic"})
-
-	historicalContext := ctxWithCreatedFiles("historical-created")
-	historicalContext.AddSandboxFiles(llm.ProviderFileReference{ID: "historical", ProviderRoute: "anthropic::old"})
+	activeContext.AddCreatedFile(llm.CreatedFile{ID: "tool-created", Name: "tool-created.md"})
 
 	c := &Conversations{mmClient: client}
 	decorated := c.decorateRunStream(
 		context.Background(),
 		makeEventStream(llm.TextStreamEvent{Type: llm.EventTypeEnd}),
 		runDecoration{
-			bot:      bot,
-			post:     &model.Post{Id: "post-id", ChannelId: channelID},
-			contexts: []*llm.Context{activeContext, historicalContext},
-			sandbox:  activeContext,
+			bot:        bot,
+			post:       &model.Post{Id: "post-id", ChannelId: channelID},
+			llmContext: activeContext,
 		},
 	)
 	events := drainTextStreamEvents(t, decorated)
 
 	require.Equal(t, []llm.ProviderFileReference{{ID: "active", ProviderRoute: "anthropic"}}, downloader.requested)
 	require.Empty(t, activeContext.ConsumeSandboxFiles())
-	require.Equal(t, []llm.ProviderFileReference{{ID: "historical", ProviderRoute: "anthropic::old"}}, historicalContext.ConsumeSandboxFiles(),
-		"historical provider files must remain untouched")
 	require.Equal(t, []llm.EventType{llm.EventTypeFiles, llm.EventTypeEnd}, eventTypes(events))
-	require.Equal(t, []string{"mm-active", "historical-created"}, events[0].Value,
-		"historical contexts remain eligible only for previously created Mattermost files")
+	require.Equal(t, []string{"tool-created", "mm-active"}, events[0].Value,
+		"sandbox output and tool-created files both attach")
 }
 
 func createFileResultJSON(t *testing.T, fileID string) string {

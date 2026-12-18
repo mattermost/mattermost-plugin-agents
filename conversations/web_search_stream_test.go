@@ -60,20 +60,20 @@ func annotationEvents(events []llm.TextStreamEvent) []llm.Annotation {
 
 func TestDecorateRunStreamCitesWebSearchResults(t *testing.T) {
 	tests := []struct {
-		name     string
-		answer   string
-		contexts []*llm.Context
-		wantURL  string
+		name       string
+		answer     string
+		llmContext *llm.Context
+		wantURL    string
 	}{
-		{name: "no web search results", answer: "plain !!CITE1!! answer", contexts: []*llm.Context{{Parameters: map[string]any{}}}},
-		{name: "no contexts", answer: "plain !!CITE1!! answer"},
-		{name: "answer cites nothing", answer: "plain answer", contexts: []*llm.Context{testWebSearchApprovalContext()}},
-		{name: "answer cites a live result", answer: "Answer from !!CITE1!! source.", contexts: []*llm.Context{nil, testWebSearchApprovalContext()}, wantURL: "https://www.typescriptlang.org/docs/"},
+		{name: "no web search results", answer: "plain !!CITE1!! answer", llmContext: &llm.Context{Parameters: map[string]any{}}},
+		{name: "no context", answer: "plain !!CITE1!! answer"},
+		{name: "answer cites nothing", answer: "plain answer", llmContext: testWebSearchApprovalContext()},
+		{name: "answer cites a live result", answer: "Answer from !!CITE1!! source.", llmContext: testWebSearchApprovalContext(), wantURL: "https://www.typescriptlang.org/docs/"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &Conversations{}
-			events := drainTextStreamEvents(t, c.decorateRunStream(context.Background(), llm.NewStreamFromString(tt.answer), runDecoration{post: &model.Post{Id: "post-id"}, contexts: tt.contexts}))
+			events := drainTextStreamEvents(t, c.decorateRunStream(context.Background(), llm.NewStreamFromString(tt.answer), runDecoration{post: &model.Post{Id: "post-id"}, llmContext: tt.llmContext}))
 			require.Equal(t, llm.EventTypeEnd, events[len(events)-1].Type)
 			annotations := annotationEvents(events)
 			if tt.wantURL == "" {

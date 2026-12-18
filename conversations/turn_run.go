@@ -176,8 +176,7 @@ func (c *Conversations) runTurn(ctx context.Context, t turnStream) (*llm.TextStr
 	stream := c.decorateRunStream(ctx, result.Stream, runDecoration{
 		bot:          t.policy.bot,
 		post:         t.post,
-		contexts:     []*llm.Context{t.llmContext},
-		sandbox:      t.llmContext,
+		llmContext:   t.llmContext,
 		extraFileIDs: t.extraFileIDs,
 		convID:       t.convID,
 		unshared:     t.policy.isDM,
