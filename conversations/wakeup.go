@@ -122,9 +122,10 @@ type WakeJob struct {
 	// wakeMarker identifies the wake: the job and the thread marker carry the
 	// same value.
 	wakeMarker
-	// cancelOnResume makes the resume cancel the scheduled trigger once it has
-	// consumed the marker; set by an early resume so the trigger cannot fire later.
-	cancelOnResume bool
+	// checkNow marks a resume the requester asked for early. They are
+	// present, so it runs interactively, and once it has consumed the marker
+	// it cancels the scheduled trigger so that cannot fire later.
+	checkNow bool
 }
 
 // WakeScheduler is the subset of cluster.JobOnceScheduler used to schedule
@@ -323,7 +324,7 @@ func (c *Conversations) pendingWaitForPost(post *model.Post) (wakeMarker, error)
 // resume consumes the marker, so exactly one of this and the scheduled trigger
 // proceeds and a newer message that steers the thread first still wins; the
 // trigger is canceled only after that consume succeeds.
-func (c *Conversations) HandleWaitCheckNow(userID string, post *model.Post) error {
+func (c *Conversations) HandleWaitCheckNow(ctx context.Context, userID string, post *model.Post) error {
 	marker, err := c.pendingWaitForPost(post)
 	if err != nil {
 		return err
@@ -335,12 +336,14 @@ func (c *Conversations) HandleWaitCheckNow(userID string, post *model.Post) erro
 	if responsePostID == "" {
 		responsePostID = post.Id
 	}
-	job := WakeJob{PostID: responsePostID, UserID: marker.RequesterUserID, wakeMarker: marker, cancelOnResume: true}
+	job := WakeJob{PostID: responsePostID, UserID: marker.RequesterUserID, wakeMarker: marker, checkNow: true}
 	resume := c.resumeWake
 	if resume == nil {
 		// runWake locks the conversation's resume mutex and runs a full turn,
-		// so it must not block the request, mirroring HandleWakeJob.
-		resume = func(j WakeJob) { go c.runWake(j) }
+		// so it must not block the request, mirroring HandleWakeJob. It runs
+		// for the requester, with their request's values, past the request.
+		runCtx := context.WithoutCancel(ctx)
+		resume = func(j WakeJob) { go c.runWake(runCtx, j) }
 	}
 	resume(job)
 	return nil
@@ -396,19 +399,19 @@ func (c *Conversations) HandleWakeJob(key string, props any) {
 	// The scheduler serializes callbacks under a process-wide mutex; resume
 	// runs a full LLM turn (potentially minutes), so it must not block other
 	// wakes from firing.
-	go c.runWake(job)
+	go c.runWake(context.Background(), job)
 }
 
 // runWake resumes the conversation once it holds the conversation's resume
 // mutex.
-func (c *Conversations) runWake(job WakeJob) {
+func (c *Conversations) runWake(ctx context.Context, job WakeJob) {
 	unlock, err := c.lockResume(job.ConversationID)
 	if err != nil {
 		c.mmClient.LogError("wait_for_async_work: dropping wake", "error", err, "conversation_id", job.ConversationID)
 		return
 	}
 	defer unlock()
-	if err := c.ResumeConversation(context.Background(), job); err != nil {
+	if err := c.ResumeConversation(ctx, job); err != nil {
 		c.mmClient.LogError("wait_for_async_work: wake failed", "error", err, "post_id", job.PostID)
 	}
 }
@@ -466,7 +469,7 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	if !consumed {
 		return c.dropWake("steered or superseded", nil, "conversation_id", job.ConversationID)
 	}
-	if job.cancelOnResume && c.wakeScheduler != nil {
+	if job.checkNow && c.wakeScheduler != nil {
 		c.wakeScheduler.Cancel(WakeJobKeyPrefix + job.ConversationID)
 	}
 	// The wait is resolving; tell clients to drop the "waiting" footer now
@@ -514,9 +517,12 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 		return c.dropIfMissing("channel", err, "channel_id", post.ChannelId)
 	}
 
-	// The wake runs unattended with plugin authority, so re-check that the
-	// requester could still start this turn themselves.
+	// The wake runs with plugin authority, so re-check that the requester
+	// could still start this turn themselves.
 	if user.DeleteAt != 0 || !mmapi.CanReadChannelContent(c.mmClient, user.Id, channel) {
+		if job.checkNow {
+			c.sendRequesterNotice(bot, user, post, "agents.no_longer_access_error", "Sorry, you no longer have access to the original thread.")
+		}
 		return c.dropWake("user no longer authorized", nil, "user_id", user.Id, "channel_id", channel.Id)
 	}
 
@@ -526,6 +532,9 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	case errors.Is(err, conversation.ErrRootPostDeleted):
 		return c.dropWake("root post deleted", nil, "conversation_id", conv.ID)
 	case errors.Is(err, bots.ErrUsageRestriction), errors.Is(err, ErrAnalysisSourceUnavailable), errors.Is(err, llmcontext.ErrScopedRequesterCannotReadTeamChannels), isLicenseErr:
+		if job.checkNow {
+			c.refuseCheckNow(bot, user, post, err)
+		}
 		return c.dropWake("turn not allowed", err, "user_id", user.Id, "bot_id", bot.GetMMBot().UserId, "channel_id", channel.Id)
 	case err != nil:
 		return fmt.Errorf("failed to resolve turn policy: %w", err)
@@ -554,12 +563,33 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 		return err
 	}
 
-	if err = c.streamToolFollowUp(run, policy, wakePost, conv, followUpOptions{Unattended: true}); err != nil {
+	// A scheduled wake runs with nobody present; check-now runs for the
+	// requester who clicked it.
+	if err = c.streamToolFollowUp(run, policy, wakePost, conv, followUpOptions{Unattended: !job.checkNow}); err != nil {
 		run.Close()
 		c.failResponsePlaceholder(wakePost, user.Locale)
 		return err
 	}
 	return nil
+}
+
+// refuseCheckNow tells the requester who clicked check-now, and only them,
+// why the agent did not resume. Their click consumed the wait, so without it
+// the wait would just end with no answer.
+func (c *Conversations) refuseCheckNow(bot *bots.Bot, requester *model.User, post *model.Post, refusal error) {
+	switch {
+	case errors.Is(refusal, llmcontext.ErrScopedRequesterCannotReadTeamChannels):
+		c.sendScopedRequesterRefusal(bot, requester, post)
+	case errors.Is(refusal, ErrAnalysisSourceUnavailable):
+		c.sendRequesterNotice(bot, requester, post, "agents.analysis_source_unavailable",
+			"I can't continue this conversation because you no longer have access to what it is about.")
+	case errors.Is(refusal, bots.ErrUsageRestriction):
+		c.sendRequesterNotice(bot, requester, post, "agents.requester_cannot_use_agent",
+			"I can't continue this conversation because you can no longer use this agent.")
+	default:
+		c.sendRequesterNotice(bot, requester, post, "agents.multiplayer_channels_requires_professional",
+			"Agents can reply in channels and group messages on Mattermost Professional and above. You can still chat with me in a direct message.")
+	}
 }
 
 // dropIfMissing drops the wake when err says the entity is gone. Any other

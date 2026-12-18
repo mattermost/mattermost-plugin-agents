@@ -887,7 +887,7 @@ var turnEntryPoints = []turnEntryPoint{
 			var resumeErr error
 			env.conversations.ResumeWakesInline(&resumeErr)
 			return func() error {
-				if err := env.conversations.HandleWaitCheckNow(autoReplyUserID, botPost); err != nil {
+				if err := env.conversations.HandleWaitCheckNow(context.Background(), autoReplyUserID, botPost); err != nil {
 					return err
 				}
 				return resumeErr

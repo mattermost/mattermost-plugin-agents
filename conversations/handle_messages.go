@@ -592,14 +592,20 @@ func (c *Conversations) postMultiplayerChannelsUnavailable(bot *bots.Bot, channe
 // agent did not answer their mention: in scoped channel mode it serves only
 // people who can read the team's public channels.
 func (c *Conversations) sendScopedRequesterRefusal(bot *bots.Bot, requester *model.User, post *model.Post) {
+	c.sendRequesterNotice(bot, requester, post, "agents.scoped_requester_cannot_read_team_channels",
+		"I can't answer you in this channel. Here I only work for people who can read the team's public channels.")
+}
+
+// sendRequesterNotice sends requester, and only them, the message messageID
+// from bot in post's thread, in their language.
+func (c *Conversations) sendRequesterNotice(bot *bots.Bot, requester *model.User, post *model.Post, messageID, fallback string) {
 	if c.mmClient == nil || bot == nil || requester == nil || post == nil {
 		return
 	}
-	fallback := "I can't answer you in this channel. Here I only work for people who can read the team's public channels."
 	message := fallback
 	if c.i18n != nil {
 		T := i18n.LocalizerFunc(c.i18n, c.fallbackLocale(requester.Locale))
-		message = T("agents.scoped_requester_cannot_read_team_channels", fallback)
+		message = T(messageID, fallback)
 	}
 	reply := &model.Post{
 		UserId:    bot.GetMMBot().UserId,

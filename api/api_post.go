@@ -476,7 +476,7 @@ func (a *API) handleWaitCheckNow(c *gin.Context) {
 		return
 	}
 
-	if err := a.conversationsService.HandleWaitCheckNow(userID, post); err != nil {
+	if err := a.conversationsService.HandleWaitCheckNow(c.Request.Context(), userID, post); err != nil {
 		c.AbortWithError(waitControlHTTPStatus(err), err)
 		return
 	}

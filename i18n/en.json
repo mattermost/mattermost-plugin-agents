@@ -50,5 +50,9 @@
   {
     "id": "agents.analysis_source_unavailable",
     "translation": "I can't continue this conversation because you no longer have access to what it is about."
+  },
+  {
+    "id": "agents.requester_cannot_use_agent",
+    "translation": "I can't continue this conversation because you can no longer use this agent."
   }
 ]

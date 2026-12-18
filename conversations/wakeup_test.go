@@ -28,6 +28,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -299,6 +300,42 @@ func TestResumeConversationWritesWakeTurnAndFollowsUp(t *testing.T) {
 	require.Len(t, env.lm.requests, 1)
 	// Nobody is present to answer user-interaction tools on a wake.
 	require.False(t, env.lm.requests[0].Context.ToolCatalog.InteractiveUserPresent)
+}
+
+// A scheduled wake runs with nobody present, while "check now" runs for the
+// requester who clicked it.
+func TestWakeInteractivityFollowsWhoResumedIt(t *testing.T) {
+	tests := []struct {
+		name            string
+		checkNow        bool
+		wantInteractive bool
+	}{
+		{name: "scheduled wake"},
+		{name: "check now", checkNow: true, wantInteractive: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newWakeEnv(t, nil)
+			// The requester's own message started the run that waited.
+			rootID := "root-post-id"
+			waitPostID := "bot-post-id"
+			env.seedTurn(t, "user-1", "user", "please watch the job", &rootID, 1, 0)
+			env.seedTurn(t, "assistant-1", "assistant", "waiting on the job", &waitPostID, 2, 0)
+			channel := &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: "bot-id__user-id"}
+			env.mmClient.On("GetPost", rootID).Return(&model.Post{Id: rootID, UserId: wakeUserID, ChannelId: channel.Id}, nil).Maybe()
+			post := &model.Post{Id: waitPostID, UserId: "bot-id", ChannelId: channel.Id, RootId: rootID}
+			env.expectLiveWake(post, channel, wakeUserID)
+
+			job := newWakeJob(post.Id, env.conv.ID, wakeUserID, wakeScheduledAt)
+			job.checkNow = tt.checkNow
+			env.setMarker(t, post, job)
+			require.NoError(t, env.c.ResumeConversation(context.Background(), job))
+			env.streaming.waitForStreaming()
+
+			require.Len(t, env.lm.requests, 1)
+			assert.Equal(t, tt.wantInteractive, env.lm.requests[0].Context.ToolCatalog.InteractiveUserPresent)
+		})
+	}
 }
 
 func TestResumeConversationInChannelOnlySeesPostsVettedBeforeSleeping(t *testing.T) {
