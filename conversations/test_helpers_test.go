@@ -249,10 +249,6 @@ func (c *fakeMMClient) GetPostsSince(string, int64) (*model.PostList, error) {
 	return nil, errors.New("not implemented")
 }
 
-func (c *fakeMMClient) GetPostsBefore(string, string, int, int) (*model.PostList, error) {
-	return nil, errors.New("not implemented")
-}
-
 func (c *fakeMMClient) DM(senderID, _ string, post *model.Post) error {
 	if c.dmChannelID == "" {
 		return errors.New("not implemented")

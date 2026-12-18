@@ -362,7 +362,7 @@ func TestHandleIntervalDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) {
 		Order: []string{"post-1"},
 		Posts: map[string]*model.Post{"post-1": channelPost},
 	}
-	mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(postList, nil)
+	mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(postList, nil)
 	mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)
 
 	request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/interval", strings.NewReader(`{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`))
@@ -436,7 +436,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 		Order: []string{"post-1"},
 		Posts: map[string]*model.Post{"post-1": channelPost},
 	}
-	mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(postList, nil)
+	mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(postList, nil)
 	mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)
 
 	request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/interval", strings.NewReader(`{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`))
@@ -494,7 +494,7 @@ func TestChannelAnalysisPostsRecordTheAnalyzedChannel(t *testing.T) {
 			body:    `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 			setup: func(mmClient *mmapimocks.MockClient) {
 				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-				mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(&model.PostList{
+				mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{
 					Order: []string{"post-1"},
 					Posts: map[string]*model.Post{"post-1": channelPost},
 				}, nil)
@@ -565,7 +565,7 @@ func TestAnalysisFixedTitlesAreSentToTheRequester(t *testing.T) {
 			wantTitle: TitleSummarizeChannel,
 			setup: func(_ *TestEnvironment, mmClient *mmapimocks.MockClient) {
 				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-				mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
+				mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
 			},
 		},
 	}

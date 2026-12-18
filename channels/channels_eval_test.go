@@ -19,6 +19,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +73,6 @@ func TestChannelSummarizationEval(t *testing.T) {
 				t.LLM,
 				promptsObj,
 				mmClient,
-				nil, // dbClient not needed for this test
 				convSvc,
 			)
 
@@ -87,7 +87,7 @@ func TestChannelSummarizationEval(t *testing.T) {
 			if threadData.RequestingUser() != nil {
 				userID = threadData.RequestingUser().Id
 			}
-			result, err := channelService.Interval(context.Background(), ctx, threadData.Channel.Id, userID, "eval-bot", fixedStart, 0, prompts.PromptSummarizeChannelRangeSystem)
+			result, err := channelService.Interval(context.Background(), ctx, threadData.Channel.Id, userID, "eval-bot", fixedStart, prompts.PromptSummarizeChannelRangeSystem)
 			require.NoError(t, err, "Failed to summarize channel")
 			require.NotNil(t, result, "Expected a non-nil result")
 			textStream := result.Stream
@@ -298,7 +298,9 @@ func (b *evalBotLookup) GetBotConfigByID(string) (bool, int64, bool) {
 
 func setupChannelMocksFromThreadData(mmClient *mocks.MockClient, threadData *evals.ThreadExport) {
 	// Mock posts retrieval - return the thread data as channel posts
-	mmClient.On("GetPostsSince", threadData.Channel.Id, fixedStart).Return(threadData.PostList, nil)
+	// The fixed start is older than an interval summary reads back, so the
+	// summary asks for posts since its maximum age instead.
+	mmClient.On("GetPostsSince", threadData.Channel.Id, mock.AnythingOfType("int64")).Return(threadData.PostList, nil)
 
 	// Mock users
 	for userID, user := range threadData.Users {

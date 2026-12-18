@@ -4,9 +4,11 @@
 package channels
 
 import (
+	"cmp"
 	stdcontext "context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
@@ -49,26 +51,23 @@ type AnalysisResult struct {
 }
 
 type Channels struct {
-	llm      llm.LanguageModel
-	prompts  *llm.Prompts
-	client   mmapi.Client
-	dbClient *mmapi.DBClient
-	convSvc  *conversation.Service
+	llm     llm.LanguageModel
+	prompts *llm.Prompts
+	client  mmapi.Client
+	convSvc *conversation.Service
 }
 
 func New(
 	llm llm.LanguageModel,
 	prompts *llm.Prompts,
 	client mmapi.Client,
-	dbClient *mmapi.DBClient,
 	convSvc *conversation.Service,
 ) *Channels {
 	return &Channels{
-		llm:      llm,
-		prompts:  prompts,
-		client:   client,
-		dbClient: dbClient,
-		convSvc:  convSvc,
+		llm:     llm,
+		prompts: prompts,
+		client:  client,
+		convSvc: convSvc,
 	}
 }
 
@@ -247,8 +246,17 @@ func (c *Channels) RunAnalysis(ctx stdcontext.Context, request llm.CompletionReq
 	return runResult.Stream, runResult.Done, nil
 }
 
-// Interval fetches posts for a time range and creates a conversation entity
-// for the analysis. No tools are used.
+// IntervalMaxAge bounds how far back an interval summary reads: an older
+// start is moved up to this age.
+const IntervalMaxAge = 14 * 24 * time.Hour
+
+// IntervalMaxPosts caps the posts an interval summary sends to the model.
+// The most recent posts are kept.
+const IntervalMaxPosts = 500
+
+// Interval summarizes the channel's posts since startTime, at most
+// IntervalMaxAge back and at most IntervalMaxPosts of them, in a new
+// conversation. No tools are used.
 func (c *Channels) Interval(
 	ctx stdcontext.Context,
 	context *llm.Context,
@@ -256,29 +264,18 @@ func (c *Channels) Interval(
 	userID string,
 	botID string,
 	startTime int64,
-	endTime int64,
 	promptName string,
 ) (*AnalysisResult, error) {
-	var posts *model.PostList
-	var err error
-	if endTime == 0 {
-		posts, err = c.client.GetPostsSince(channelID, startTime)
-	} else {
-		posts, err = c.getPostsByChannelBetween(channelID, startTime, endTime)
-	}
+	startTime = max(startTime, time.Now().Add(-IntervalMaxAge).UnixMilli())
+	posts, err := c.client.GetPostsSince(channelID, startTime)
 	if err != nil {
 		return nil, err
 	}
 
-	threadData, err := mmapi.GetMetadataForPosts(c.client, posts)
+	threadData, err := mmapi.GetMetadataForPosts(c.client, intervalPosts(posts))
 	if err != nil {
 		return nil, err
 	}
-
-	// Remove deleted posts and system posts (like join/leave messages)
-	threadData.Posts = slices.DeleteFunc(threadData.Posts, func(post *model.Post) bool {
-		return post.DeleteAt != 0 || post.Type != ""
-	})
 
 	formattedThread := format.ThreadData(threadData)
 
@@ -296,6 +293,25 @@ func (c *Channels) Interval(
 	}
 
 	return c.IntervalWithRequest(ctx, context, userID, botID, systemPrompt, userPrompt, promptName)
+}
+
+// intervalPosts returns the posts of list an interval summary reads: no
+// deleted posts or system posts (like join/leave messages), and only the
+// IntervalMaxPosts most recent ones.
+func intervalPosts(list *model.PostList) *model.PostList {
+	kept := slices.DeleteFunc(list.ToSlice(), func(post *model.Post) bool {
+		return post.DeleteAt != 0 || post.Type != ""
+	})
+	slices.SortFunc(kept, func(a, b *model.Post) int { return cmp.Compare(a.CreateAt, b.CreateAt) })
+	if len(kept) > IntervalMaxPosts {
+		kept = kept[len(kept)-IntervalMaxPosts:]
+	}
+	result := model.NewPostList()
+	for _, post := range kept {
+		result.AddPost(post)
+		result.AddOrder(post.Id)
+	}
+	return result
 }
 
 // IntervalWithRequest creates a conversation and runs the LLM with pre-formatted
@@ -343,60 +359,4 @@ func (c *Channels) IntervalWithRequest(
 		ConversationID: convResult.ConversationID,
 		Stream:         resultStream,
 	}, nil
-}
-
-const (
-	postsPerPage = 60
-	maxPosts     = 200
-)
-
-func (c *Channels) getPostsByChannelBetween(channelID string, startTime, endTime int64) (*model.PostList, error) {
-	// Find the ID of first post in our time range
-	firstPostID, err := c.dbClient.GetFirstPostBeforeTimeRangeID(channelID, startTime, endTime)
-	if err != nil {
-		return nil, err
-	}
-
-	// Initialize result list
-	result := &model.PostList{
-		Posts: make(map[string]*model.Post),
-		Order: []string{},
-	}
-
-	// Keep fetching previous pages until we either:
-	// 1. Reach the endTime
-	// 2. Hit the maxPosts limit
-	// 3. Run out of posts
-	totalPosts := 0
-	page := 0
-
-	for totalPosts < maxPosts {
-		morePosts, err := c.client.GetPostsBefore(channelID, firstPostID, page, postsPerPage)
-		if err != nil {
-			return nil, err
-		}
-
-		if len(morePosts.Posts) == 0 {
-			break // No more posts
-		}
-
-		// Add posts that fall within our time range
-		for _, post := range morePosts.Posts {
-			if post.CreateAt >= startTime && post.CreateAt <= endTime {
-				result.Posts[post.Id] = post
-				result.Order = append([]string{post.Id}, result.Order...)
-				totalPosts++
-				if totalPosts >= maxPosts {
-					break
-				}
-			}
-			if post.CreateAt < startTime {
-				break // We've gone too far back
-			}
-		}
-
-		page++
-	}
-
-	return result, nil
 }

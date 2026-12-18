@@ -143,7 +143,7 @@ func (a *API) handleChannelAnalysis(c *gin.Context) {
 	}
 
 	// Create channels analyzer with conversation service
-	analyzer := channels.New(bot.LLM(), a.prompts, a.mmClient, a.dbClient, a.convService)
+	analyzer := channels.New(bot.LLM(), a.prompts, a.mmClient, a.convService)
 
 	// Prepare analysis data for the prompt
 	analysisData := map[string]any{
@@ -209,8 +209,9 @@ func (a *API) handleInterval(c *gin.Context) {
 
 	// Parse request data
 	data := struct {
-		StartTime    int64  `json:"start_time"`
-		EndTime      int64  `json:"end_time"` // 0 means "until present"
+		StartTime int64 `json:"start_time"`
+		// EndTime must be 0: a summary runs up to the present.
+		EndTime      int64  `json:"end_time"`
 		PresetPrompt string `json:"preset_prompt"`
 		Prompt       string `json:"prompt"`
 	}{}
@@ -221,16 +222,8 @@ func (a *API) handleInterval(c *gin.Context) {
 	}
 	defer c.Request.Body.Close()
 
-	// Validate time range
-	if data.EndTime != 0 && data.StartTime >= data.EndTime {
-		c.AbortWithError(http.StatusBadRequest, errors.New("start_time must be before end_time"))
-		return
-	}
-
-	// Cap the date range at 14 days
-	maxDuration := int64(14 * 24 * 60 * 60) // 14 days in seconds
-	if data.EndTime != 0 && (data.EndTime-data.StartTime) > maxDuration {
-		c.AbortWithError(http.StatusBadRequest, errors.New("date range cannot exceed 14 days"))
+	if data.EndTime != 0 {
+		c.AbortWithError(http.StatusBadRequest, errors.New("end_time is not supported: an interval summary runs up to the present"))
 		return
 	}
 
@@ -271,8 +264,8 @@ func (a *API) handleInterval(c *gin.Context) {
 	}
 
 	// Call channels interval processing with conversation entity
-	result, err := channels.New(bot.LLM(), a.prompts, a.mmClient, a.dbClient, a.convService).Interval(
-		c.Request.Context(), context, channel.Id, userID, bot.GetMMBot().UserId, data.StartTime, data.EndTime, promptPreset,
+	result, err := channels.New(bot.LLM(), a.prompts, a.mmClient, a.convService).Interval(
+		c.Request.Context(), context, channel.Id, userID, bot.GetMMBot().UserId, data.StartTime, promptPreset,
 	)
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, err)

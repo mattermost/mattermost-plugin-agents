@@ -199,7 +199,7 @@ var analysisEntryPoints = []analysisEntryPoint{
 		body: `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 		setup: func(_ *TestEnvironment, mmClient *mmapimocks.MockClient) {
 			channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-			mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
+			mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
 		},
 		reserveGap: "analysis post created after the model call",
 		stopGap:    "analysis post created after the model call",

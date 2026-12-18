@@ -77,29 +77,6 @@ func GetMetadataForPosts(client Client, posts *model.PostList) (*ThreadData, err
 	}, nil
 }
 
-func (db *DBClient) GetFirstPostBeforeTimeRangeID(channelID string, startTime, endTime int64) (string, error) {
-	var result struct {
-		ID string `db:"id"`
-	}
-	err := db.DoQuery(&result, db.Builder().
-		Select("id").
-		From("Posts").
-		Where(sq.Eq{"ChannelId": channelID}).
-		Where(sq.And{
-			sq.GtOrEq{"CreateAt": startTime},
-			sq.LtOrEq{"CreateAt": endTime},
-			sq.Eq{"DeleteAt": 0},
-		}).
-		OrderBy("CreateAt ASC").
-		Limit(1))
-
-	if err != nil {
-		return "", fmt.Errorf("failed to get first post ID: %w", err)
-	}
-
-	return result.ID, nil
-}
-
 // GetPostsByIDs fetches the live state of each post ID in postIDs from
 // Mattermost's Posts table in a single primary-key-indexed query. IDs that do
 // not exist are absent from the returned map.
