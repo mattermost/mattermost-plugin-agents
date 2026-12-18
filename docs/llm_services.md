@@ -23,9 +23,9 @@ A service is valid only when its required provider fields are filled in (see [Pr
 
 ## Token limits
 
-**Input token limit** (`tokenLimit`) is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost does no client-side trimming and the provider rejects oversized requests.
+**Input token limit** (`tokenLimit`) is a client-side cap. When it's greater than zero, Mattermost trims a request that would exceed it by dropping the oldest messages. It never drops system prompts or the newest message. At `0`, Mattermost trims to the input limit the provider reports for the model, if it reports one (see below). Otherwise it does no client-side trimming and the provider rejects oversized requests.
 
-**Output token limit** (`outputTokenLimit`) caps generated tokens per response. At `0`, Mattermost imposes no explicit cap: most providers omit the output limit parameter so the provider's default applies, while Anthropic (and Bedrock Claude models), which require `max_tokens`, use the model's ceiling. Each fallback service uses its own configured output token limit (at `0`, Mattermost omits the parameter where allowed and uses the model's ceiling for Anthropic and Bedrock Claude); an explicit per-request limit still caps every hop in the chain.
+**Output token limit** (`outputTokenLimit`) caps generated tokens per response. At `0`, Mattermost uses the output limit the provider reports for the model, if it reports one (see below). Otherwise it imposes no explicit cap: most providers omit the output limit parameter so the provider's default applies, while Anthropic (and Bedrock Claude models), which require `max_tokens`, use the model's ceiling. Each fallback service uses its own configured output token limit (at `0`, Mattermost omits the parameter where allowed and uses the model's ceiling for Anthropic and Bedrock Claude); an explicit per-request limit still caps every hop in the chain.
 
 For models whose limits the provider reports (including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`), Mattermost detects and fills in the input and output limits automatically:
 

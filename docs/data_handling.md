@@ -10,7 +10,7 @@ Chat requests to the LLM start with a system prompt that contains the items belo
 
 - The agent's display name and username, and the model name.
 - The Mattermost Server name, the company name if one is set, and the Site URL.
-- The date and time the conversation started, in the requesting user's location.
+- The date and time the conversation started, in the requesting user's time zone, or in UTC when it isn't set or can't be loaded.
 - When there is a requesting user, their username, plus first and last name, position, and locale if set, and that they're a System Admin if they are. Not their email address or user ID.
 - In a channel, the channel name and display name, and the team name and display name.
 - The agent's custom instructions.
