@@ -21,7 +21,16 @@ jest.mock('@mattermost/client', () => {
 
         // client.tsx constructs `new Client4()`; the mocked class exposes instance methods.
         Client4: class Client4 {
+            url = '';
             searchAllChannels = mockSearchAllChannels;
+
+            setUrl(url: string) {
+                this.url = url;
+            }
+
+            getOptions(options: RequestInit) {
+                return options;
+            }
         },
         ClientError: class extends Error {},
         mockSearchAllChannels,
