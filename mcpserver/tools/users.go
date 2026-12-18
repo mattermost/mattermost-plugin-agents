@@ -20,12 +20,12 @@ type GetMeArgs struct{}
 
 // GetUserArgs represents arguments for the get_user tool.
 type GetUserArgs struct {
-	UserID string `json:"user_id" jsonschema:"The ID of the user,minLength=26,maxLength=26"`
+	UserID string `json:"user_id" resolve:"user" jsonschema:"The ID of the user,minLength=26,maxLength=26"`
 }
 
 // GetUserByUsernameArgs represents arguments for the get_user_by_username tool.
 type GetUserByUsernameArgs struct {
-	Username string `json:"username" jsonschema:"The username (without @). A user ID is also accepted.,minLength=1"`
+	Username string `json:"username" resolve:"user_or_username" jsonschema:"The username (without @). A user ID is also accepted.,minLength=1"`
 }
 
 // GetUserByEmailArgs represents arguments for the get_user_by_email tool.
@@ -35,7 +35,7 @@ type GetUserByEmailArgs struct {
 
 // GetUsersByIDsArgs represents arguments for the get_users_by_ids tool.
 type GetUsersByIDsArgs struct {
-	UserIDs []string `json:"user_ids" jsonschema:"The user IDs to fetch"`
+	UserIDs []string `json:"user_ids" resolve:"user" jsonschema:"The user IDs to fetch"`
 }
 
 // GetUsersByUsernamesArgs represents arguments for the get_users_by_usernames tool.
@@ -48,7 +48,7 @@ type GetUserStatsArgs struct{}
 
 // GetUserCPAValuesArgs represents arguments for the get_user_cpa_values tool.
 type GetUserCPAValuesArgs struct {
-	UserID string `json:"user_id" jsonschema:"The user whose custom profile attribute (CPA) values to fetch,minLength=26,maxLength=26"`
+	UserID string `json:"user_id" resolve:"user" jsonschema:"The user whose custom profile attribute (CPA) values to fetch,minLength=26,maxLength=26"`
 }
 
 // ListCPAFieldsArgs represents arguments for the list_cpa_fields tool.
@@ -56,7 +56,7 @@ type ListCPAFieldsArgs struct{}
 
 // UpdateUserArgs represents arguments for the update_user tool.
 type UpdateUserArgs struct {
-	UserID    string  `json:"user_id,omitempty" jsonschema:"The user to update; omit for yourself,maxLength=26"`
+	UserID    string  `json:"user_id,omitempty" resolve:"user" jsonschema:"The user to update; omit for yourself,maxLength=26"`
 	Nickname  *string `json:"nickname,omitempty" jsonschema:"New nickname (optional)"`
 	FirstName *string `json:"first_name,omitempty" jsonschema:"New first name (optional)"`
 	LastName  *string `json:"last_name,omitempty" jsonschema:"New last name (optional)"`
@@ -65,8 +65,8 @@ type UpdateUserArgs struct {
 
 // UpdateUserCPAValuesArgs represents arguments for the update_user_cpa_values tool.
 type UpdateUserCPAValuesArgs struct {
-	UserID string         `json:"user_id,omitempty" jsonschema:"Target user ID; omit for yourself,maxLength=26"`
-	Values map[string]any `json:"values" jsonschema:"Map of CPA field ID or field name to new value"`
+	UserID string         `json:"user_id,omitempty" resolve:"user" jsonschema:"Target user ID; omit for yourself,maxLength=26"`
+	Values map[string]any `json:"values" resolve:"cpa_field_map" jsonschema:"Map of CPA field ID or field name to new value"`
 }
 
 // GetUserPreferencesArgs represents arguments for the get_user_preferences tool.
@@ -84,7 +84,7 @@ type UserPreferenceInput struct {
 
 // UpdateUserPreferencesArgs represents arguments for the update_user_preferences tool.
 type UpdateUserPreferencesArgs struct {
-	Preferences []UserPreferenceInput `json:"preferences" jsonschema:"Preferences to create or update"`
+	Preferences []UserPreferenceInput `json:"preferences" resolve:"preference_list" jsonschema:"Preferences to create or update"`
 }
 
 const (
@@ -440,6 +440,9 @@ func (p *MattermostToolProvider) toolUpdateUserPreferences(mcpContext *MCPToolCo
 	if len(args.Preferences) == 0 {
 		return "", fmt.Errorf("preferences cannot be empty")
 	}
+	if len(args.Preferences) > MaxBulkIDs {
+		return "", fmt.Errorf("preferences accepts at most %d items (got %d)", MaxBulkIDs, len(args.Preferences))
+	}
 
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
@@ -482,9 +485,9 @@ type CreateUserArgs struct {
 	Username     string `json:"username" jsonschema:"Username for the new user"`
 	Email        string `json:"email" jsonschema:"Email address for the new user"`
 	Password     string `json:"password" jsonschema:"Password for the new user"`
-	FirstName    string `json:"first_name" jsonschema:"First name of the user"`
-	LastName     string `json:"last_name" jsonschema:"Last name of the user"`
-	Nickname     string `json:"nickname" jsonschema:"Nickname for the user"`
+	FirstName    string `json:"first_name,omitempty" jsonschema:"First name of the user"`
+	LastName     string `json:"last_name,omitempty" jsonschema:"Last name of the user"`
+	Nickname     string `json:"nickname,omitempty" jsonschema:"Nickname for the user"`
 	ProfileImage string `json:"profile_image,omitempty" access:"local" jsonschema:"Optional file path or URL to profile image (supports .jpeg, .jpg, .png, .gif)"`
 }
 

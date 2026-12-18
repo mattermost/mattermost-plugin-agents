@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {fireEvent, render, waitFor} from '@testing-library/react';
+import {act, fireEvent, render, waitFor} from '@testing-library/react';
 import {IntlProvider} from 'react-intl';
 
 import ToolApprovalSet from './tool_approval_set';
@@ -28,6 +28,7 @@ type MockRenderContext = {
     isAutoApproved?: boolean;
     awaitingRequester?: boolean;
     isCollapsed?: boolean;
+    onResolvingChange?: (resolving: boolean) => void;
 };
 
 // Mock the registry so these tests cover ToolApprovalSet's decision logic
@@ -247,5 +248,41 @@ describe('ToolApprovalSet', () => {
         ]);
 
         getByText('2 tools need decisions');
+    });
+
+    test('locks Accept all while any pending card is resolving IDs, keeping Reject all enabled', async () => {
+        const {getByRole} = renderComponent([
+            makeTool({id: 'tool_a'}),
+            makeTool({id: 'tool_b'}),
+        ]);
+
+        const acceptAll = getByRole('button', {name: 'Accept all'}) as HTMLButtonElement;
+        const rejectAll = getByRole('button', {name: 'Reject all'}) as HTMLButtonElement;
+        expect(acceptAll.disabled).toBe(false);
+        expect(rejectAll.disabled).toBe(false);
+
+        const toolAProps = getToolCardProps('tool_a');
+        act(() => {
+            toolAProps.onResolvingChange?.(true);
+        });
+
+        expect(acceptAll.disabled).toBe(true);
+        expect(rejectAll.disabled).toBe(false);
+
+        // Even an imperative approve callback while resolving must not submit.
+        act(() => {
+            toolAProps.onApprove?.();
+        });
+        expect(mockDoToolCall).not.toHaveBeenCalled();
+
+        act(() => {
+            toolAProps.onResolvingChange?.(false);
+        });
+        expect(acceptAll.disabled).toBe(false);
+
+        fireEvent.click(acceptAll);
+        await waitFor(() => {
+            expect(mockDoToolCall).toHaveBeenCalledWith('post_1', ['tool_a', 'tool_b'], {});
+        });
     });
 });

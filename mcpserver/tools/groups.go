@@ -13,7 +13,7 @@ import (
 
 // GetGroupInfoArgs represents arguments for the get_group_info tool.
 type GetGroupInfoArgs struct {
-	GroupID string `json:"group_id" jsonschema:"The group ID,minLength=26,maxLength=26"`
+	GroupID string `json:"group_id" resolve:"group" jsonschema:"The group ID,minLength=26,maxLength=26"`
 }
 
 // ListGroupsArgs represents arguments for the list_groups tool.
@@ -25,26 +25,26 @@ type ListGroupsArgs struct {
 
 // GetUserGroupsArgs represents arguments for the get_user_groups tool.
 type GetUserGroupsArgs struct {
-	UserID string `json:"user_id,omitempty" jsonschema:"The user; omit for yourself,maxLength=26"`
+	UserID string `json:"user_id,omitempty" resolve:"user" jsonschema:"The user; omit for yourself,maxLength=26"`
 }
 
 // GetChannelGroupsArgs represents arguments for the get_channel_groups tool.
 type GetChannelGroupsArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 	Page      int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage   int    `json:"per_page,omitempty" jsonschema:"Groups per page (default: 60, max: 200),minimum=1,maximum=200"`
 }
 
 // GetTeamGroupsArgs represents arguments for the get_team_groups tool.
 type GetTeamGroupsArgs struct {
-	TeamID  string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
+	TeamID  string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
 	Page    int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage int    `json:"per_page,omitempty" jsonschema:"Groups per page (default: 60, max: 200),minimum=1,maximum=200"`
 }
 
 // GetUsersInGroupChannelsArgs represents arguments for the get_users_in_group_channels tool.
 type GetUsersInGroupChannelsArgs struct {
-	ChannelIDs []string `json:"channel_ids" jsonschema:"The group-message (GM) channel IDs"`
+	ChannelIDs []string `json:"channel_ids" resolve:"channel" jsonschema:"The group-message (GM) channel IDs"`
 }
 
 // CreateGroupArgs represents arguments for the create_group tool.
@@ -56,7 +56,7 @@ type CreateGroupArgs struct {
 
 // UpdateGroupArgs represents arguments for the update_group tool.
 type UpdateGroupArgs struct {
-	GroupID     string  `json:"group_id" jsonschema:"The custom group to update,minLength=26,maxLength=26"`
+	GroupID     string  `json:"group_id" resolve:"group" jsonschema:"The custom group to update,minLength=26,maxLength=26"`
 	DisplayName *string `json:"display_name,omitempty" jsonschema:"New display name"`
 	Name        *string `json:"name,omitempty" jsonschema:"New mention handle (lowercase letters, numbers, periods, dashes, underscores),maxLength=64"`
 	Description *string `json:"description,omitempty" jsonschema:"New description. Pass an empty string to clear it,maxLength=1024"`
@@ -64,38 +64,38 @@ type UpdateGroupArgs struct {
 
 // DeleteGroupArgs represents arguments for the delete_group tool.
 type DeleteGroupArgs struct {
-	GroupID string `json:"group_id" jsonschema:"The custom group to delete,minLength=26,maxLength=26"`
+	GroupID string `json:"group_id" resolve:"group" jsonschema:"The custom group to delete,minLength=26,maxLength=26"`
 }
 
 // GetGroupMembersArgs represents arguments for the get_group_members tool.
 type GetGroupMembersArgs struct {
-	GroupID string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	GroupID string `json:"group_id" resolve:"group" jsonschema:"Group ID,minLength=26,maxLength=26"`
 	Page    int    `json:"page,omitempty" jsonschema:"Page number (default: 0),minimum=0"`
 	PerPage int    `json:"per_page,omitempty" jsonschema:"Members per page (default: 60, max: 200),minimum=1,maximum=200"`
 }
 
 // AddGroupMembersArgs represents arguments for the add_group_members tool.
 type AddGroupMembersArgs struct {
-	GroupID string   `json:"group_id" jsonschema:"Custom group ID,minLength=26,maxLength=26"`
-	UserIDs []string `json:"user_ids" jsonschema:"User IDs to add"`
+	GroupID string   `json:"group_id" resolve:"group" jsonschema:"Custom group ID,minLength=26,maxLength=26"`
+	UserIDs []string `json:"user_ids" resolve:"user" jsonschema:"User IDs to add"`
 }
 
 // RemoveGroupMembersArgs represents arguments for the remove_group_members tool.
 type RemoveGroupMembersArgs struct {
-	GroupID string   `json:"group_id" jsonschema:"Custom group ID,minLength=26,maxLength=26"`
-	UserIDs []string `json:"user_ids" jsonschema:"User IDs to remove"`
+	GroupID string   `json:"group_id" resolve:"group" jsonschema:"Custom group ID,minLength=26,maxLength=26"`
+	UserIDs []string `json:"user_ids" resolve:"user" jsonschema:"User IDs to remove"`
 }
 
 // ListGroupSyncablesArgs represents arguments for the list_group_syncables tool.
 type ListGroupSyncablesArgs struct {
-	GroupID      string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	GroupID      string `json:"group_id" resolve:"group" jsonschema:"Group ID,minLength=26,maxLength=26"`
 	SyncableType string `json:"syncable_type" jsonschema:"Type of synced targets to list,enum=team,enum=channel"`
 }
 
 // LinkGroupSyncableArgs represents arguments for the link_group_syncable tool.
 type LinkGroupSyncableArgs struct {
-	GroupID      string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
-	SyncableID   string `json:"syncable_id" jsonschema:"Team or channel ID to link,minLength=26,maxLength=26"`
+	GroupID      string `json:"group_id" resolve:"group" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	SyncableID   string `json:"syncable_id" resolve:"syncable,type=syncable_type" jsonschema:"Team or channel ID to link,minLength=26,maxLength=26"`
 	SyncableType string `json:"syncable_type" jsonschema:"Target type,enum=team,enum=channel"`
 	AutoAdd      *bool  `json:"auto_add,omitempty" jsonschema:"Automatically add group members to the team or channel"`
 	SchemeAdmin  *bool  `json:"scheme_admin,omitempty" jsonschema:"Grant group members admin role in the linked team or channel"`
@@ -103,8 +103,8 @@ type LinkGroupSyncableArgs struct {
 
 // UnlinkGroupSyncableArgs represents arguments for the unlink_group_syncable tool.
 type UnlinkGroupSyncableArgs struct {
-	GroupID      string `json:"group_id" jsonschema:"Group ID,minLength=26,maxLength=26"`
-	SyncableID   string `json:"syncable_id" jsonschema:"Team or channel ID to unlink,minLength=26,maxLength=26"`
+	GroupID      string `json:"group_id" resolve:"group" jsonschema:"Group ID,minLength=26,maxLength=26"`
+	SyncableID   string `json:"syncable_id" resolve:"syncable,type=syncable_type" jsonschema:"Team or channel ID to unlink,minLength=26,maxLength=26"`
 	SyncableType string `json:"syncable_type" jsonschema:"Target type,enum=team,enum=channel"`
 }
 

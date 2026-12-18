@@ -30,18 +30,18 @@ type ListAIConversationsArgs struct {
 
 // GetAIConversationArgs represents arguments for the get_ai_conversation tool.
 type GetAIConversationArgs struct {
-	ConversationID string `json:"conversation_id" jsonschema:"Conversation ID,minLength=26,maxLength=26"`
+	ConversationID string `json:"conversation_id" resolve:"conversation" jsonschema:"Conversation ID,minLength=26,maxLength=26"`
 }
 
 // RenameAIConversationArgs represents arguments for the rename_ai_conversation tool.
 type RenameAIConversationArgs struct {
-	ConversationID string `json:"conversation_id" jsonschema:"Conversation ID,minLength=26,maxLength=26"`
+	ConversationID string `json:"conversation_id" resolve:"conversation" jsonschema:"Conversation ID,minLength=26,maxLength=26"`
 	Title          string `json:"title" jsonschema:"New conversation title,minLength=1,maxLength=256"`
 }
 
 // ArchiveAIConversationArgs represents arguments for the archive_ai_conversation tool.
 type ArchiveAIConversationArgs struct {
-	ConversationID string `json:"conversation_id" jsonschema:"Conversation ID,minLength=26,maxLength=26"`
+	ConversationID string `json:"conversation_id" resolve:"conversation" jsonschema:"Conversation ID,minLength=26,maxLength=26"`
 }
 
 // getConversationTools returns AI conversation history management tools when

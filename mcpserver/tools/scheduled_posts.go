@@ -15,35 +15,35 @@ import (
 
 // ListScheduledPostsArgs represents arguments for the list_scheduled_posts tool.
 type ListScheduledPostsArgs struct {
-	TeamID string `json:"team_id" jsonschema:"The team whose pending scheduled posts to list,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team whose pending scheduled posts to list,minLength=26,maxLength=26"`
 }
 
 // CreateScheduledPostArgs represents arguments for the create_scheduled_post tool.
 type CreateScheduledPostArgs struct {
-	ChannelID   string `json:"channel_id" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
+	ChannelID   string `json:"channel_id" resolve:"channel" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
 	Message     string `json:"message" jsonschema:"The message content,minLength=1"`
 	ScheduledAt string `json:"scheduled_at" jsonschema:"When to send the message (ISO 8601 / RFC3339 timestamp, must be in the future),format=date-time"`
-	RootID      string `json:"root_id,omitempty" jsonschema:"Optional root post ID to schedule a thread reply,maxLength=26"`
+	RootID      string `json:"root_id,omitempty" resolve:"post" jsonschema:"Optional root post ID to schedule a thread reply,maxLength=26"`
 }
 
 // UpdateScheduledPostArgs represents arguments for the update_scheduled_post tool.
 // root_id is intentionally absent: the server restores it from the existing
 // record (RestoreNonUpdatableFields), so a scheduled post's thread cannot change.
 type UpdateScheduledPostArgs struct {
-	ScheduledPostID string `json:"scheduled_post_id" jsonschema:"The ID of the pending scheduled post,minLength=26,maxLength=26"`
-	ChannelID       string `json:"channel_id" jsonschema:"The ID of the channel the scheduled post belongs to,minLength=26,maxLength=26"`
+	ScheduledPostID string `json:"scheduled_post_id" resolve:"scheduled_post,channel=channel_id" jsonschema:"The ID of the pending scheduled post,minLength=26,maxLength=26"`
+	ChannelID       string `json:"channel_id" resolve:"channel" jsonschema:"The ID of the channel the scheduled post belongs to,minLength=26,maxLength=26"`
 	Message         string `json:"message,omitempty" jsonschema:"New message content (optional)"`
 	ScheduledAt     string `json:"scheduled_at,omitempty" jsonschema:"New send time (ISO 8601 / RFC3339 timestamp, optional),format=date-time"`
 }
 
 // DeleteScheduledPostArgs represents arguments for the delete_scheduled_post tool.
 type DeleteScheduledPostArgs struct {
-	ScheduledPostID string `json:"scheduled_post_id" jsonschema:"The ID of the pending scheduled post to cancel,minLength=26,maxLength=26"`
+	ScheduledPostID string `json:"scheduled_post_id" resolve:"scheduled_post" jsonschema:"The ID of the pending scheduled post to cancel,minLength=26,maxLength=26"`
 }
 
 // SetPostReminderArgs represents arguments for the set_post_reminder tool.
 type SetPostReminderArgs struct {
-	PostID   string `json:"post_id" jsonschema:"The ID of the post to be reminded about,minLength=26,maxLength=26"`
+	PostID   string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to be reminded about,minLength=26,maxLength=26"`
 	RemindAt string `json:"remind_at" jsonschema:"When to be reminded (ISO 8601 / RFC3339 timestamp, must be in the future),format=date-time"`
 }
 

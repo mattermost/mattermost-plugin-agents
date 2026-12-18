@@ -14,17 +14,17 @@ import (
 
 // GetUserStatusArgs represents arguments for the get_user_status tool.
 type GetUserStatusArgs struct {
-	UserID string `json:"user_id" jsonschema:"The user whose presence to fetch,minLength=26,maxLength=26"`
+	UserID string `json:"user_id" resolve:"user" jsonschema:"The user whose presence to fetch,minLength=26,maxLength=26"`
 }
 
 // GetUsersStatusesArgs represents arguments for the get_users_statuses tool.
 type GetUsersStatusesArgs struct {
-	UserIDs []string `json:"user_ids" jsonschema:"The user IDs whose presence to fetch"`
+	UserIDs []string `json:"user_ids" resolve:"user" jsonschema:"The user IDs whose presence to fetch"`
 }
 
 // GetUserCustomStatusArgs represents arguments for the get_user_custom_status tool.
 type GetUserCustomStatusArgs struct {
-	UserID string `json:"user_id" jsonschema:"The user whose custom status to fetch,minLength=26,maxLength=26"`
+	UserID string `json:"user_id" resolve:"user" jsonschema:"The user whose custom status to fetch,minLength=26,maxLength=26"`
 }
 
 // SetStatusArgs represents arguments for the set_status tool.

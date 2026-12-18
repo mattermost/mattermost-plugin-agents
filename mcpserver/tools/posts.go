@@ -15,17 +15,17 @@ import (
 
 // ReadPostArgs represents arguments for the read_post tool
 type ReadPostArgs struct {
-	PostID        string `json:"post_id" jsonschema:"The ID of the post to read,minLength=26,maxLength=26"`
+	PostID        string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to read,minLength=26,maxLength=26"`
 	IncludeThread *bool  `json:"include_thread,omitempty" jsonschema:"Whether to include the entire thread (default: true). Set false to fetch only the single post."`
 }
 
 // CreatePostArgs represents arguments for the create_post tool
 type CreatePostArgs struct {
-	ChannelID               string       `json:"channel_id" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
+	ChannelID               string       `json:"channel_id" resolve:"channel" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
 	ChannelDisplayName      string       `json:"channel_display_name" jsonschema:"The display name of the channel (for context verification),minLength=1"`
 	TeamDisplayName         string       `json:"team_display_name,omitempty" jsonschema:"The display name of the channel's team (for context verification). Required for public and private channels; omit for direct and group message channels, which have no team."`
 	Message                 string       `json:"message" jsonschema:"The message content,minLength=1"`
-	RootID                  string       `json:"root_id,omitempty" jsonschema:"Optional root post ID for replies,minLength=26,maxLength=26"`
+	RootID                  string       `json:"root_id,omitempty" resolve:"post" jsonschema:"Optional root post ID for replies,minLength=26,maxLength=26"`
 	Attachments             []string     `json:"attachments,omitempty" access:"local" jsonschema:"Optional list of file paths or URLs to attach to the post"`
 	Files                   []InlineFile `json:"files,omitempty" jsonschema:"Optional text files to create from inline content and attach to the post (max 10). The file name extension determines the file type."`
 	Priority                string       `json:"priority,omitempty" jsonschema:"Optional message priority label,enum=important,enum=urgent"`
@@ -37,16 +37,16 @@ type CreatePostArgs struct {
 type CreatePostAsUserArgs struct {
 	Username    string   `json:"username" jsonschema:"Username to login as"`
 	Password    string   `json:"password" jsonschema:"Password to login with"`
-	ChannelID   string   `json:"channel_id" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
+	ChannelID   string   `json:"channel_id" resolve:"channel" jsonschema:"The ID of the channel to post in,minLength=26,maxLength=26"`
 	Message     string   `json:"message" jsonschema:"The message content"`
-	RootID      string   `json:"root_id,omitempty" jsonschema:"Optional root post ID for replies,maxLength=26"`
-	Props       string   `json:"props" jsonschema:"Optional post properties (JSON string)"`
+	RootID      string   `json:"root_id,omitempty" resolve:"post" jsonschema:"Optional root post ID for replies,maxLength=26"`
+	Props       string   `json:"props,omitempty" jsonschema:"Optional post properties (JSON string)"`
 	Attachments []string `json:"attachments,omitempty" access:"local" jsonschema:"Optional list of file paths or URLs to attach to the post"`
 }
 
 // DMArgs represents arguments for the dm tool
 type DMArgs struct {
-	Username    string       `json:"username,omitempty" jsonschema:"Target username (a user ID is also accepted). If omitted the message is sent to yourself."`
+	Username    string       `json:"username,omitempty" resolve:"user_or_username" jsonschema:"Target username (a user ID is also accepted). If omitted the message is sent to yourself."`
 	Message     string       `json:"message" jsonschema:"The message content to send,minLength=1"`
 	Attachments []string     `json:"attachments,omitempty" access:"local" jsonschema:"Optional list of file paths or URLs to attach"`
 	Files       []InlineFile `json:"files,omitempty" jsonschema:"Optional text files to create from inline content and attach to the post (max 10). The file name extension determines the file type."`
@@ -54,7 +54,7 @@ type DMArgs struct {
 
 // GroupMessageArgs represents arguments for the group_message tool
 type GroupMessageArgs struct {
-	Usernames   []string     `json:"usernames" jsonschema:"Target usernames (must be at least 2; user IDs are also accepted)."`
+	Usernames   []string     `json:"usernames" resolve:"user_or_username" jsonschema:"Target usernames (must be at least 2; user IDs are also accepted)."`
 	Message     string       `json:"message" jsonschema:"The message content to send,minLength=1"`
 	Attachments []string     `json:"attachments,omitempty" access:"local" jsonschema:"Optional list of file paths or URLs to attach"`
 	Files       []InlineFile `json:"files,omitempty" jsonschema:"Optional text files to create from inline content and attach to the post (max 10). The file name extension determines the file type."`
@@ -457,6 +457,9 @@ func (p *MattermostToolProvider) toolGroupMessage(mcpContext *MCPToolContext, ar
 	if args.Message == "" {
 		return "", fmt.Errorf("message cannot be empty")
 	}
+	if len(args.Usernames) > MaxBulkIDs {
+		return "", fmt.Errorf("usernames accepts at most %d items (got %d)", MaxBulkIDs, len(args.Usernames))
+	}
 
 	client := mcpContext.Client
 	ctx := mcpContext.Ctx
@@ -528,66 +531,66 @@ func (p *MattermostToolProvider) toolGroupMessage(mcpContext *MCPToolContext, ar
 
 // GetPostInfoArgs represents arguments for the get_post_info tool.
 type GetPostInfoArgs struct {
-	PostID string `json:"post_id" jsonschema:"The ID of the post,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The ID of the post,minLength=26,maxLength=26"`
 }
 
 // ListPinnedPostsArgs represents arguments for the list_pinned_posts tool.
 type ListPinnedPostsArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The ID of the channel,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The ID of the channel,minLength=26,maxLength=26"`
 }
 
 // ListSavedPostsArgs represents arguments for the list_saved_posts tool.
 type ListSavedPostsArgs struct {
-	ChannelID string `json:"channel_id,omitempty" jsonschema:"Optional channel ID to scope saved posts to one channel,maxLength=26"`
-	TeamID    string `json:"team_id,omitempty" jsonschema:"Optional team ID to scope saved posts to one team,maxLength=26"`
+	ChannelID string `json:"channel_id,omitempty" resolve:"channel" jsonschema:"Optional channel ID to scope saved posts to one channel,maxLength=26"`
+	TeamID    string `json:"team_id,omitempty" resolve:"team" jsonschema:"Optional team ID to scope saved posts to one team,maxLength=26"`
 	Page      int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage   int    `json:"per_page,omitempty" jsonschema:"Number of posts per page (default: 30, max: 100),minimum=1,maximum=100"`
 }
 
 // UpdatePostArgs represents arguments for the update_post tool.
 type UpdatePostArgs struct {
-	PostID  string `json:"post_id" jsonschema:"The ID of the post to edit,minLength=26,maxLength=26"`
+	PostID  string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to edit,minLength=26,maxLength=26"`
 	Message string `json:"message" jsonschema:"The new message content,minLength=1"`
 }
 
 // DeletePostArgs represents arguments for the delete_post tool.
 type DeletePostArgs struct {
-	PostID string `json:"post_id" jsonschema:"The ID of the post to delete,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to delete,minLength=26,maxLength=26"`
 }
 
 // PinPostArgs represents arguments for the pin_post tool.
 type PinPostArgs struct {
-	PostID string `json:"post_id" jsonschema:"The ID of the post to pin,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to pin,minLength=26,maxLength=26"`
 }
 
 // UnpinPostArgs represents arguments for the unpin_post tool.
 type UnpinPostArgs struct {
-	PostID string `json:"post_id" jsonschema:"The ID of the post to unpin,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to unpin,minLength=26,maxLength=26"`
 }
 
 // SavePostArgs represents arguments for the save_post tool.
 type SavePostArgs struct {
-	PostID string `json:"post_id" jsonschema:"The ID of the post to save (flag) for yourself,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to save (flag) for yourself,minLength=26,maxLength=26"`
 }
 
 // UnsavePostArgs represents arguments for the unsave_post tool.
 type UnsavePostArgs struct {
-	PostID string `json:"post_id" jsonschema:"ID of the post to unsave,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"ID of the post to unsave,minLength=26,maxLength=26"`
 }
 
 // AcknowledgePostArgs represents arguments for the acknowledge_post tool.
 type AcknowledgePostArgs struct {
-	PostID string `json:"post_id" jsonschema:"The ID of the post to acknowledge,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to acknowledge,minLength=26,maxLength=26"`
 }
 
 // UnacknowledgePostArgs represents arguments for the unacknowledge_post tool.
 type UnacknowledgePostArgs struct {
-	PostID string `json:"post_id" jsonschema:"ID of the post to unacknowledge,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"ID of the post to unacknowledge,minLength=26,maxLength=26"`
 }
 
 // GetPostAcknowledgementsArgs represents arguments for the get_post_acknowledgements tool.
 type GetPostAcknowledgementsArgs struct {
-	PostID string `json:"post_id" jsonschema:"ID of the post,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"ID of the post,minLength=26,maxLength=26"`
 }
 
 const (

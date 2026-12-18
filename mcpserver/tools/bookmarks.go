@@ -13,22 +13,22 @@ import (
 
 // ListChannelBookmarksArgs represents arguments for the list_channel_bookmarks tool.
 type ListChannelBookmarksArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel whose bookmarks to list,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel whose bookmarks to list,minLength=26,maxLength=26"`
 }
 
 // CreateChannelBookmarkArgs represents arguments for the create_channel_bookmark tool.
 type CreateChannelBookmarkArgs struct {
-	ChannelID   string `json:"channel_id" jsonschema:"The channel to add the bookmark to,minLength=26,maxLength=26"`
+	ChannelID   string `json:"channel_id" resolve:"channel" jsonschema:"The channel to add the bookmark to,minLength=26,maxLength=26"`
 	DisplayName string `json:"display_name" jsonschema:"The bookmark display name,minLength=1"`
 	LinkURL     string `json:"link_url,omitempty" jsonschema:"The bookmark link URL (for a link bookmark)"`
-	FileID      string `json:"file_id,omitempty" jsonschema:"The file ID (for a file bookmark); provide link_url OR file_id,maxLength=26"`
+	FileID      string `json:"file_id,omitempty" resolve:"file" jsonschema:"The file ID (for a file bookmark); provide link_url OR file_id,maxLength=26"`
 	Emoji       string `json:"emoji,omitempty" jsonschema:"Optional emoji name for the bookmark"`
 }
 
 // UpdateChannelBookmarkArgs represents arguments for the update_channel_bookmark tool.
 type UpdateChannelBookmarkArgs struct {
-	ChannelID   string  `json:"channel_id" jsonschema:"The channel the bookmark belongs to,minLength=26,maxLength=26"`
-	BookmarkID  string  `json:"bookmark_id" jsonschema:"The bookmark to update,minLength=26,maxLength=26"`
+	ChannelID   string  `json:"channel_id" resolve:"channel" jsonschema:"The channel the bookmark belongs to,minLength=26,maxLength=26"`
+	BookmarkID  string  `json:"bookmark_id" resolve:"bookmark,channel=channel_id" jsonschema:"The bookmark to update,minLength=26,maxLength=26"`
 	DisplayName *string `json:"display_name,omitempty" jsonschema:"New display name (optional)"`
 	LinkURL     *string `json:"link_url,omitempty" jsonschema:"New link URL (optional)"`
 	Emoji       *string `json:"emoji,omitempty" jsonschema:"New emoji (optional)"`
@@ -36,8 +36,8 @@ type UpdateChannelBookmarkArgs struct {
 
 // DeleteChannelBookmarkArgs represents arguments for the delete_channel_bookmark tool.
 type DeleteChannelBookmarkArgs struct {
-	ChannelID  string `json:"channel_id" jsonschema:"The channel the bookmark belongs to,minLength=26,maxLength=26"`
-	BookmarkID string `json:"bookmark_id" jsonschema:"The bookmark to remove,minLength=26,maxLength=26"`
+	ChannelID  string `json:"channel_id" resolve:"channel" jsonschema:"The channel the bookmark belongs to,minLength=26,maxLength=26"`
+	BookmarkID string `json:"bookmark_id" resolve:"bookmark,channel=channel_id" jsonschema:"The bookmark to remove,minLength=26,maxLength=26"`
 }
 
 const (

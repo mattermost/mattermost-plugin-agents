@@ -17,14 +17,14 @@ const (
 
 // GetChannelAutoReplyArgs represents arguments for the get_channel_autoreply tool.
 type GetChannelAutoReplyArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"Channel ID,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"Channel ID,minLength=26,maxLength=26"`
 }
 
 // SetChannelAutoReplyArgs represents arguments for the set_channel_autoreply tool.
 type SetChannelAutoReplyArgs struct {
-	ChannelID    string `json:"channel_id" jsonschema:"Public or private channel ID,minLength=26,maxLength=26"`
+	ChannelID    string `json:"channel_id" resolve:"channel" jsonschema:"Public or private channel ID,minLength=26,maxLength=26"`
 	Mode         string `json:"mode" jsonschema:"Auto-reply mode,enum=off,enum=root_posts,enum=threads,enum=ambient,enum=ambient_threads"`
-	BotID        string `json:"bot_id,omitempty" jsonschema:"Agent bot user ID (required when mode is not off),maxLength=26"`
+	BotID        string `json:"bot_id,omitempty" resolve:"user" jsonschema:"Agent bot user ID (required when mode is not off),maxLength=26"`
 	Instructions string `json:"instructions,omitempty" jsonschema:"Optional classifier instructions for ambient modes"`
 }
 

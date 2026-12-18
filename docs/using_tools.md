@@ -15,6 +15,7 @@ Mattermost tools run as you. External MCP tools use your OAuth token, or the ser
 When a tool needs your approval, the agent's reply shows a card with the tool name, its arguments, and **Accept** and **Reject** buttons. Nothing runs until you choose.
 
 - If several tools wait at once, use **Accept all** or **Reject all**, or decide each one.
+- For Mattermost tools, the card looks up referenced IDs (users, channels, teams, posts, files, groups, and other targets) with your account and displays their canonical handles (such as `@username` or `~channel-name · team-name`) beside the raw ID. **Accept** and **Accept all** stay disabled while lookups show **Resolving…** and unlock once each lookup finishes (**Reject** and **Reject all** remain available). Any ID that can't be looked up or that you can't access shows an **Unresolved ID** badge.
 - A reply can mix tools that ran automatically and tools that wait. Automatic ones show an **Auto-approved** badge. The others keep their buttons.
 - Only the person who started the conversation can approve. Other people in a channel see the tool name but not its arguments, and they can't approve.
 - An unanswered call stays pending. It never approves itself.

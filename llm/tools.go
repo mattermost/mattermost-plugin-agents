@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -97,12 +98,41 @@ type ToolResolver func(ctx context.Context, llmCtx *Context, argsGetter ToolArgu
 // WithBoundParams creates a new Tool with parameters bound to fixed values.
 // Bound parameters are:
 // - Removed from the schema (LLM cannot see or manipulate them)
-// - Automatically injected when the resolver is called
+// - Automatically injected when arguments are validated and when the resolver is called
 func (t Tool) WithBoundParams(params map[string]any) Tool {
 	cloned := t
 	cloned.Schema = removeSchemaProperties(t.Schema, params)
 	cloned.Resolver = wrapResolverWithBoundParams(t.Resolver, params)
+	cloned.ValidateArguments = wrapValidateArgumentsWithBoundParams(t.ValidateArguments, params)
 	return cloned
+}
+
+func wrapValidateArgumentsWithBoundParams(original func(json.RawMessage) error, params map[string]any) func(json.RawMessage) error {
+	if original == nil || len(params) == 0 {
+		return original
+	}
+
+	return func(input json.RawMessage) error {
+		trimmed := strings.TrimSpace(string(input))
+		raw := []byte(trimmed)
+		if len(raw) == 0 {
+			raw = []byte("{}")
+		}
+		if err := rejectDuplicateJSONKeys(raw); err != nil {
+			return err
+		}
+
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+			return original(input)
+		}
+		maps.Copy(obj, params)
+		merged, err := json.Marshal(obj)
+		if err != nil {
+			return fmt.Errorf("marshal bound arguments: %w", err)
+		}
+		return original(merged)
+	}
 }
 
 // removeSchemaProperties removes the specified properties from a JSON schema.

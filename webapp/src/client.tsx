@@ -3,7 +3,9 @@
 
 import {Client4 as Client4Class, ClientError} from '@mattermost/client';
 import {ChannelWithTeamData} from '@mattermost/types/channels';
+import {FileInfo} from '@mattermost/types/files';
 import {PreferenceType} from '@mattermost/types/preferences';
+import {UserProfile} from '@mattermost/types/users';
 
 import {NotPagedTeamSearchOpts, Team} from '@mattermost/types/teams';
 
@@ -817,6 +819,57 @@ export function getTeamIconUrl(teamId: string, lastTeamIconUpdate: number) {
 
 export function getPost(postId: string) {
     return Client4.getPost(postId);
+}
+
+export function getProfilesInGroupChannels(channelIds: string[]): Promise<Record<string, UserProfile[]>> {
+    if (channelIds.length === 0) {
+        return Promise.resolve({});
+    }
+    return Client4.getProfilesInGroupChannels(channelIds);
+}
+
+export async function getFileInfo(fileId: string): Promise<FileInfo> {
+    if (!isValidId(fileId)) {
+        throw new Error('Invalid file ID');
+    }
+    const url = `${Client4.getFileRoute(fileId)}/info`;
+    const response = await fetch(url, Client4.getOptions({method: 'GET'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export function getChannelBookmarks(channelId: string) {
+    return Client4.getChannelBookmarks(channelId);
+}
+
+export function getScheduledPosts(teamId: string) {
+    return Client4.getScheduledPosts(teamId, true);
+}
+
+export function getMyTeams() {
+    return Client4.getMyTeams();
+}
+
+export function getGroup(groupId: string) {
+    return Client4.getGroup(groupId);
+}
+
+export function getRole(roleId: string) {
+    return Client4.getRole(roleId);
+}
+
+export function getChannelCategory(teamId: string, categoryId: string) {
+    return Client4.getChannelCategory('me', teamId, categoryId);
+}
+
+export function getCustomProfileAttributeFields() {
+    return Client4.getCustomProfileAttributeFields();
 }
 
 export async function doReindexPosts(clearIndex = true) {

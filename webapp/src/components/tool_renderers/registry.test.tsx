@@ -6,15 +6,18 @@ import {render, screen, fireEvent, waitFor} from '@testing-library/react';
 import {Provider} from 'react-redux';
 import {IntlProvider} from 'react-intl';
 
-import {getPost} from '@/client';
+import {getChannel, getPost, getTeamsByIds} from '@/client';
 
 import {ToolCall, ToolCallStatus} from '../tool_types';
+import {clearResolvedIdsForTest} from '../use_resolved_ids';
 
 import {renderToolCall, ToolRenderContext} from './registry';
 
 jest.mock('@/client', () => ({
+    getChannel: jest.fn(),
     getPost: jest.fn(),
     getProfilesByIds: jest.fn(() => Promise.resolve([])),
+    getTeamsByIds: jest.fn(() => Promise.resolve([])),
     getUserMCPTools: jest.fn(() => Promise.resolve({servers: []})),
 }));
 
@@ -24,13 +27,21 @@ jest.mock('@/mm_webapp', () => ({
     PostMessagePreview: (props: unknown) => postMessagePreviewMock(props),
 }));
 
+const mockGetChannel = getChannel as jest.Mock;
 const mockGetPost = getPost as jest.Mock;
+const mockGetTeamsByIds = getTeamsByIds as jest.Mock;
+
+const id = (seed: string) => seed.padEnd(26, '0');
+const TEAM_ID = id('team1');
+const CHAN_ID = id('chan1');
+const POST_ID = id('post1');
+const MISSING_POST_ID = id('postgone');
 
 const state = {
     entities: {
         general: {config: {SiteURL: 'http://localhost:8065'}},
-        teams: {currentTeamId: 'team1', teams: {team1: {id: 'team1', display_name: 'Eng', name: 'eng'}}},
-        channels: {channels: {chan1: {id: 'chan1', display_name: 'Town Square', team_id: 'team1', type: 'O'}}},
+        teams: {currentTeamId: TEAM_ID, teams: {[TEAM_ID]: {id: TEAM_ID, display_name: 'Eng', name: 'eng'}}},
+        channels: {channels: {[CHAN_ID]: {id: CHAN_ID, name: 'town-square', display_name: 'Town Square', team_id: TEAM_ID, type: 'O'}}},
         users: {currentUserId: 'u-self', profiles: {'u-self': {id: 'u-self', username: 'requester'}}},
         posts: {posts: {}},
     },
@@ -43,11 +54,16 @@ const store = {
 } as any;
 
 beforeEach(() => {
+    clearResolvedIdsForTest();
+    mockGetChannel.mockReset();
     mockGetPost.mockReset();
+    mockGetTeamsByIds.mockReset();
+    mockGetChannel.mockResolvedValue({id: CHAN_ID, name: 'town-square', display_name: 'Spoofed Display Name', team_id: TEAM_ID, type: 'O'});
+    mockGetTeamsByIds.mockResolvedValue([{id: TEAM_ID, name: 'eng', display_name: 'Engineering'}]);
     postMessagePreviewMock.mockClear();
 });
 
-function makeCtx(tool: ToolCall): ToolRenderContext {
+function makeCtx(tool: ToolCall, overrides: Partial<ToolRenderContext> = {}): ToolRenderContext {
     return {
         tool,
         isCollapsed: false,
@@ -59,14 +75,15 @@ function makeCtx(tool: ToolCall): ToolRenderContext {
         approvalStage: 'call',
         isAutoApproved: false,
         canAnswer: true,
+        ...overrides,
     };
 }
 
-function renderTool(tool: ToolCall) {
+function renderTool(tool: ToolCall, overrides: Partial<ToolRenderContext> = {}) {
     return render(
         <Provider store={store}>
             <IntlProvider locale='en'>
-                {renderToolCall(makeCtx(tool))}
+                {renderToolCall(makeCtx(tool, overrides))}
             </IntlProvider>
         </Provider>,
     );
@@ -126,18 +143,39 @@ describe('renderToolCall routing', () => {
         expect(screen.queryByText('Connect Jira')).toBeNull();
     });
 
-    test('routes an embedded read_post to the post preview card', async () => {
-        mockGetPost.mockResolvedValue({id: 'p1', user_id: 'u1', channel_id: 'chan1', message: 'previewed message'});
+    test('routes an embedded read_post to the post preview card and locks Accept until fetched', async () => {
+        let resolvePost: (v: unknown) => void = jest.fn();
+        mockGetPost.mockImplementation(() => new Promise((resolve) => {
+            resolvePost = resolve;
+        }));
 
         renderTool(makeTool({
             name: 'mattermost__read_post',
             mcp_bare_name: 'read_post',
             server_origin: 'embedded://mattermost',
-            arguments: {post_id: 'p1'},
+            arguments: {post_id: POST_ID},
+        }), {onApprove: jest.fn(), onReject: jest.fn()});
+
+        const acceptBtn = screen.getByRole('button', {name: 'Accept'}) as HTMLButtonElement;
+        expect(acceptBtn.disabled).toBe(true);
+        expect(mockGetPost).toHaveBeenCalledWith(POST_ID);
+
+        resolvePost({id: POST_ID, user_id: id('u1'), channel_id: CHAN_ID, message: 'previewed message'});
+        await waitFor(() => expect(screen.getByText('post-preview-box')).not.toBeNull());
+        await waitFor(() => expect(acceptBtn.disabled).toBe(false));
+    });
+
+    test('read_post never calls getPost for malformed or path-traversal post_id', async () => {
+        renderTool(makeTool({
+            name: 'mattermost__read_post',
+            mcp_bare_name: 'read_post',
+            server_origin: 'embedded://mattermost',
+            arguments: {post_id: `${POST_ID}/reveal`},
         }));
 
-        await waitFor(() => expect(screen.getByText('post-preview-box')).not.toBeNull());
-        expect(mockGetPost).toHaveBeenCalledWith('p1');
+        expect(screen.getByText(`${POST_ID}/reveal`)).not.toBeNull();
+        await Promise.resolve();
+        expect(mockGetPost).not.toHaveBeenCalled();
     });
 
     test('read_post falls back to the generic field list when the post fetch fails', async () => {
@@ -147,27 +185,27 @@ describe('renderToolCall routing', () => {
             name: 'mattermost__read_post',
             mcp_bare_name: 'read_post',
             server_origin: 'embedded://mattermost',
-            arguments: {post_id: 'p-missing'},
+            arguments: {post_id: MISSING_POST_ID},
         }));
 
         await waitFor(() => expect(screen.getByText('Post Id')).not.toBeNull());
-        expect(screen.getByText('p-missing')).not.toBeNull();
+        expect(screen.getByText(MISSING_POST_ID)).not.toBeNull();
+        expect(await screen.findByText('Unresolved ID')).not.toBeNull();
         expect(screen.queryByText('post-preview-box')).toBeNull();
     });
 
-    test('an executed read_post renders generically — no preview, no post fetch', () => {
+    test('an executed read_post renders generically — no preview, no post fetch when collapsed', () => {
         renderTool(makeTool({
             name: 'mattermost__read_post',
             mcp_bare_name: 'read_post',
             server_origin: 'embedded://mattermost',
             status: ToolCallStatus.Success,
-            arguments: {post_id: 'p1'},
+            arguments: {post_id: POST_ID},
             result: 'post content',
-        }));
+        }), {isCollapsed: true});
 
         expect(mockGetPost).not.toHaveBeenCalled();
         expect(screen.queryByText('post-preview-box')).toBeNull();
-        expect(screen.getByText('Post Id')).not.toBeNull();
     });
 
     test('a read_post-named tool from an EXTERNAL server does not get the preview card', () => {
@@ -175,51 +213,63 @@ describe('renderToolCall routing', () => {
             name: 'jira__read_post',
             mcp_bare_name: 'read_post',
             server_origin: 'https://mcp.atlassian.com',
-            arguments: {post_id: 'p1'},
+            arguments: {post_id: POST_ID},
         }));
 
         expect(mockGetPost).not.toHaveBeenCalled();
         expect(screen.getByText('Post Id')).not.toBeNull();
     });
 
-    test('an unknown embedded tool renders the generic field list', () => {
+    test('an unknown embedded tool renders the generic field list with canonical channel resolution', async () => {
         renderTool(makeTool({
             name: 'mattermost__archive_channel',
             mcp_bare_name: 'archive_channel',
             server_origin: 'embedded://mattermost',
-            arguments: {channel_id: 'chan1', reason: 'obsolete'},
+            arguments: {channel_id: CHAN_ID, reason: 'obsolete'},
         }));
 
         expect(screen.getByText('Channel Id')).not.toBeNull();
         expect(screen.getByText('Reason')).not.toBeNull();
         expect(screen.getByText('obsolete')).not.toBeNull();
+        expect(await screen.findByText('~town-square · eng')).not.toBeNull();
     });
 
-    test('routes a pending embedded create_post to the post-to-be preview', () => {
+    test('routes a pending embedded create_post to the preview with verified canonical channel handle and locks Accept while resolving', async () => {
+        let resolveChannel: (v: unknown) => void = jest.fn();
+        mockGetChannel.mockImplementation(() => new Promise((resolve) => {
+            resolveChannel = resolve;
+        }));
+
         renderTool(makeTool({
             name: 'mattermost__create_post',
             mcp_bare_name: 'create_post',
             server_origin: 'embedded://mattermost',
-            arguments: {channel_id: 'chan1', channel_display_name: 'Town Square', message: 'Deploy is done!'},
-        }));
+            arguments: {channel_id: CHAN_ID, channel_display_name: 'Spoofed Model Label', message: 'Deploy is done!'},
+        }), {onApprove: jest.fn(), onReject: jest.fn()});
 
         expect(screen.getByText('post-preview-box')).not.toBeNull();
+        const acceptBtn = screen.getByRole('button', {name: 'Accept'}) as HTMLButtonElement;
+        expect(acceptBtn.disabled).toBe(true);
 
-        // The preview is built from the arguments and the requesting user —
-        // no fetch is needed for a post that does not exist yet.
-        const metadata = (postMessagePreviewMock.mock.calls[0][0] as {metadata: any}).metadata;
-        expect(metadata.post.message).toBe('Deploy is done!');
-        expect(metadata.post.user_id).toBe('u-self');
-        expect(metadata.channel_display_name).toBe('Town Square');
+        resolveChannel({id: CHAN_ID, name: 'town-square', display_name: 'Spoofed Display Name', team_id: TEAM_ID, type: 'O'});
+
+        expect(await screen.findByText('~town-square · eng')).not.toBeNull();
+        await waitFor(() => expect(acceptBtn.disabled).toBe(false));
+
+        const lastMetadata = (postMessagePreviewMock.mock.calls.at(-1)![0] as {metadata: any}).metadata;
+        expect(lastMetadata.post.message).toBe('Deploy is done!');
+        expect(lastMetadata.post.user_id).toBe('u-self');
+        expect(lastMetadata.channel_display_name).toBe('town-square · eng');
+        expect(screen.queryByText(/Spoofed/)).toBeNull();
         expect(mockGetPost).not.toHaveBeenCalled();
     });
 
-    test('the create_post preview is not clickable (the post does not exist yet)', () => {
+    test('the create_post preview is not clickable (the post does not exist yet)', async () => {
         const {container} = renderTool(makeTool({
             name: 'mattermost__create_post',
             mcp_bare_name: 'create_post',
             server_origin: 'embedded://mattermost',
-            arguments: {channel_id: 'chan1', message: 'Deploy is done!'},
+            arguments: {channel_id: CHAN_ID, message: 'Deploy is done!'},
         }));
 
         const previewBox = screen.getByText('post-preview-box');
@@ -228,15 +278,15 @@ describe('renderToolCall routing', () => {
 
         // The read_post preview stays interactive: its post is real.
         container.remove();
-        mockGetPost.mockResolvedValue({id: 'p1', user_id: 'u1', channel_id: 'chan1', message: 'real post'});
+        mockGetPost.mockResolvedValue({id: POST_ID, user_id: id('u1'), channel_id: CHAN_ID, message: 'real post'});
         renderTool(makeTool({
             id: 'tc2',
             name: 'mattermost__read_post',
             mcp_bare_name: 'read_post',
             server_origin: 'embedded://mattermost',
-            arguments: {post_id: 'p1'},
+            arguments: {post_id: POST_ID},
         }));
-        return waitFor(() => {
+        await waitFor(() => {
             const readWrap = screen.getByText('post-preview-box').parentElement as HTMLElement;
             expect(getComputedStyle(readWrap).pointerEvents).not.toBe('none');
         });
@@ -248,7 +298,7 @@ describe('renderToolCall routing', () => {
             mcp_bare_name: 'create_post',
             server_origin: 'embedded://mattermost',
             status: ToolCallStatus.Success,
-            arguments: {channel_id: 'chan1', message: 'hi'},
+            arguments: {channel_id: CHAN_ID, message: 'hi'},
             result: 'Successfully created post',
         }));
 
@@ -261,7 +311,7 @@ describe('renderToolCall routing', () => {
             name: 'mattermost__create_post',
             mcp_bare_name: 'create_post',
             server_origin: 'embedded://mattermost',
-            arguments: {channel_id: 'chan1'},
+            arguments: {channel_id: CHAN_ID},
         }));
 
         expect(screen.queryByText('post-preview-box')).toBeNull();
@@ -271,8 +321,8 @@ describe('renderToolCall routing', () => {
 
 describe('shell features on routed cards', () => {
     test('the post preview card exposes View raw with the exact payload', async () => {
-        mockGetPost.mockResolvedValue({id: 'p1', user_id: 'u1', channel_id: 'chan1', message: 'previewed message'});
-        const args = {post_id: 'p1', include_thread: true};
+        mockGetPost.mockResolvedValue({id: POST_ID, user_id: id('u1'), channel_id: CHAN_ID, message: 'previewed message'});
+        const args = {post_id: POST_ID, include_thread: true};
 
         const {container} = renderTool(makeTool({
             name: 'mattermost__read_post',

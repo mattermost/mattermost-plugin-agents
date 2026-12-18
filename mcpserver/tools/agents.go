@@ -49,22 +49,22 @@ type ListAgentsArgs struct{}
 
 // GetAgentArgs represents arguments for the get_agent tool.
 type GetAgentArgs struct {
-	AgentID string `json:"agent_id" jsonschema:"Agent ID,minLength=26,maxLength=26"`
+	AgentID string `json:"agent_id" resolve:"agent" jsonschema:"Agent ID,minLength=26,maxLength=26"`
 }
 
 // CreateAgentArgs represents arguments for the create_agent tool.
 type CreateAgentArgs struct {
 	Username              string   `json:"username" jsonschema:"Bot username (lowercase letters, numbers, dots, hyphens, underscores; must start with a letter),minLength=1,maxLength=64"`
 	DisplayName           string   `json:"display_name" jsonschema:"Display name for the agent,minLength=1,maxLength=128"`
-	ServiceID             string   `json:"service_id" jsonschema:"ID of the configured LLM service,minLength=1"`
+	ServiceID             string   `json:"service_id" resolve:"service" jsonschema:"ID of the configured LLM service,minLength=1"`
 	Model                 string   `json:"model,omitempty" jsonschema:"Optional model override; defaults to the service default"`
 	CustomInstructions    string   `json:"custom_instructions,omitempty" jsonschema:"System instructions guiding the agent's behavior"`
 	ChannelAccessLevel    int      `json:"channel_access_level,omitempty" jsonschema:"Channel access policy: 0=all, 1=allowlist, 2=blocklist, 3=none"`
-	ChannelIDs            []string `json:"channel_ids,omitempty" jsonschema:"Channel IDs for allowlist or blocklist access"`
+	ChannelIDs            []string `json:"channel_ids,omitempty" resolve:"channel" jsonschema:"Channel IDs for allowlist or blocklist access"`
 	UserAccessLevel       int      `json:"user_access_level,omitempty" jsonschema:"User access policy: 0=all, 1=allowlist, 2=blocklist, 3=none, 4=attribute-based"`
-	UserIDs               []string `json:"user_ids,omitempty" jsonschema:"User IDs for allowlist or blocklist access"`
-	TeamIDs               []string `json:"team_ids,omitempty" jsonschema:"Team IDs for allowlist or blocklist access"`
-	AdminUserIDs          []string `json:"admin_user_ids,omitempty" jsonschema:"Additional user IDs allowed to manage this agent"`
+	UserIDs               []string `json:"user_ids,omitempty" resolve:"user" jsonschema:"User IDs for allowlist or blocklist access"`
+	TeamIDs               []string `json:"team_ids,omitempty" resolve:"team" jsonschema:"Team IDs for allowlist or blocklist access"`
+	AdminUserIDs          []string `json:"admin_user_ids,omitempty" resolve:"user" jsonschema:"Additional user IDs allowed to manage this agent"`
 	AutoEnableNewMCPTools bool     `json:"auto_enable_new_mcp_tools,omitempty" jsonschema:"Grant access to all current and future MCP tools"`
 	MCPDynamicToolLoading *bool    `json:"mcp_dynamic_tool_loading,omitempty" jsonschema:"Load MCP tools on demand via search_tools (defaults to true)"`
 	EnableVision          bool     `json:"enable_vision,omitempty" jsonschema:"Allow the agent to inspect attached images"`
@@ -77,18 +77,18 @@ type CreateAgentArgs struct {
 
 // UpdateAgentArgs represents partial-update arguments for the update_agent tool.
 type UpdateAgentArgs struct {
-	AgentID               string    `json:"agent_id" jsonschema:"Agent ID,minLength=26,maxLength=26"`
+	AgentID               string    `json:"agent_id" resolve:"agent" jsonschema:"Agent ID,minLength=26,maxLength=26"`
 	Username              *string   `json:"username,omitempty" jsonschema:"New bot username"`
 	DisplayName           *string   `json:"display_name,omitempty" jsonschema:"New display name"`
-	ServiceID             *string   `json:"service_id,omitempty" jsonschema:"New LLM service ID"`
+	ServiceID             *string   `json:"service_id,omitempty" resolve:"service" jsonschema:"New LLM service ID"`
 	Model                 *string   `json:"model,omitempty" jsonschema:"New model override (empty string clears override)"`
 	CustomInstructions    *string   `json:"custom_instructions,omitempty" jsonschema:"New custom instructions"`
 	ChannelAccessLevel    *int      `json:"channel_access_level,omitempty" jsonschema:"Channel access policy: 0=all, 1=allowlist, 2=blocklist, 3=none"`
-	ChannelIDs            *[]string `json:"channel_ids,omitempty" jsonschema:"Replacement channel IDs for allowlist or blocklist"`
+	ChannelIDs            *[]string `json:"channel_ids,omitempty" resolve:"channel" jsonschema:"Replacement channel IDs for allowlist or blocklist"`
 	UserAccessLevel       *int      `json:"user_access_level,omitempty" jsonschema:"User access policy: 0=all, 1=allowlist, 2=blocklist, 3=none, 4=attribute-based"`
-	UserIDs               *[]string `json:"user_ids,omitempty" jsonschema:"Replacement user IDs for allowlist or blocklist"`
-	TeamIDs               *[]string `json:"team_ids,omitempty" jsonschema:"Replacement team IDs for allowlist or blocklist"`
-	AdminUserIDs          *[]string `json:"admin_user_ids,omitempty" jsonschema:"Replacement agent manager user IDs"`
+	UserIDs               *[]string `json:"user_ids,omitempty" resolve:"user" jsonschema:"Replacement user IDs for allowlist or blocklist"`
+	TeamIDs               *[]string `json:"team_ids,omitempty" resolve:"team" jsonschema:"Replacement team IDs for allowlist or blocklist"`
+	AdminUserIDs          *[]string `json:"admin_user_ids,omitempty" resolve:"user" jsonschema:"Replacement agent manager user IDs"`
 	AutoEnableNewMCPTools *bool     `json:"auto_enable_new_mcp_tools,omitempty" jsonschema:"Grant access to all current and future MCP tools"`
 	MCPDynamicToolLoading *bool     `json:"mcp_dynamic_tool_loading,omitempty" jsonschema:"Load MCP tools on demand via search_tools"`
 	EnableVision          *bool     `json:"enable_vision,omitempty" jsonschema:"Allow the agent to inspect attached images"`
@@ -101,7 +101,7 @@ type UpdateAgentArgs struct {
 
 // DeleteAgentArgs represents arguments for the delete_agent tool.
 type DeleteAgentArgs struct {
-	AgentID string `json:"agent_id" jsonschema:"Agent ID,minLength=26,maxLength=26"`
+	AgentID string `json:"agent_id" resolve:"agent" jsonschema:"Agent ID,minLength=26,maxLength=26"`
 }
 
 // ListAIServicesArgs represents arguments for the list_ai_services tool.
@@ -109,31 +109,31 @@ type ListAIServicesArgs struct{}
 
 // ListServiceModelsArgs represents arguments for the list_service_models tool.
 type ListServiceModelsArgs struct {
-	ServiceID string `json:"service_id" jsonschema:"LLM service ID,minLength=1"`
+	ServiceID string `json:"service_id" resolve:"service" jsonschema:"LLM service ID,minLength=1"`
 }
 
 // ListAgentVersionsArgs represents arguments for the list_agent_versions tool.
 type ListAgentVersionsArgs struct {
-	AgentID string `json:"agent_id" jsonschema:"Agent ID,minLength=26,maxLength=26"`
+	AgentID string `json:"agent_id" resolve:"agent" jsonschema:"Agent ID,minLength=26,maxLength=26"`
 	Before  int    `json:"before,omitempty" jsonschema:"Return versions strictly older than this version number,minimum=1"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum versions to return (default 50, max 200),minimum=1,maximum=200"`
 }
 
 // GetAgentVersionArgs represents arguments for the get_agent_version tool.
 type GetAgentVersionArgs struct {
-	AgentID string `json:"agent_id" jsonschema:"Agent ID,minLength=26,maxLength=26"`
+	AgentID string `json:"agent_id" resolve:"agent" jsonschema:"Agent ID,minLength=26,maxLength=26"`
 	Version int    `json:"version" jsonschema:"Positive version number to inspect,minimum=1"`
 }
 
 // RestoreAgentVersionArgs represents arguments for the restore_agent_version tool.
 type RestoreAgentVersionArgs struct {
-	AgentID string `json:"agent_id" jsonschema:"Agent ID,minLength=26,maxLength=26"`
+	AgentID string `json:"agent_id" resolve:"agent" jsonschema:"Agent ID,minLength=26,maxLength=26"`
 	Version int    `json:"version" jsonschema:"Positive version number to restore,minimum=1"`
 }
 
 // DeleteAgentVersionsArgs represents arguments for the delete_agent_versions tool.
 type DeleteAgentVersionsArgs struct {
-	AgentID  string `json:"agent_id" jsonschema:"Agent ID,minLength=26,maxLength=26"`
+	AgentID  string `json:"agent_id" resolve:"agent" jsonschema:"Agent ID,minLength=26,maxLength=26"`
 	Versions []int  `json:"versions,omitempty" jsonschema:"Specific historical version numbers to delete (mutually exclusive with all)"`
 	All      bool   `json:"all,omitempty" jsonschema:"Delete every version except the current one (mutually exclusive with versions)"`
 }

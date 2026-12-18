@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useContext, useState} from 'react';
+import React, {useContext, useEffect, useRef, useState} from 'react';
 import styled from 'styled-components';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {ChevronDownIcon, ChevronRightIcon, CheckIcon, AlertCircleOutlineIcon, ClockOutlineIcon, CloseCircleOutlineIcon, GlobeIcon, HelpCircleOutlineIcon, LockIcon} from '@mattermost/compass-icons/components';
@@ -182,6 +182,14 @@ export interface ToolCardShellProps {
     // The call waits on a decision from the requester, who is not this viewer.
     awaitingRequester?: boolean;
 
+    // True while client-side ID resolution for this card is still in flight;
+    // locks the Accept button until every ID settles.
+    isResolving?: boolean;
+
+    // Reports resolution state transitions up to ToolApprovalSet so batch
+    // Accept all stays locked alongside individual Accept buttons.
+    onResolvingChange?: (resolving: boolean) => void;
+
     // The arguments body: the generic field list or a rich card's rendering.
     children?: React.ReactNode;
 }
@@ -238,10 +246,24 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
     approvalStage = 'call',
     isAutoApproved = false,
     awaitingRequester = false,
+    isResolving = false,
+    onResolvingChange,
     children,
 }) => {
     const {formatMessage} = useIntl();
     const [showRaw, setShowRaw] = useState(false);
+
+    const onResolvingChangeRef = useRef(onResolvingChange);
+    onResolvingChangeRef.current = onResolvingChange;
+    const hasResolvingCallback = Boolean(onResolvingChange);
+
+    useEffect(() => {
+        onResolvingChangeRef.current?.(isResolving);
+    }, [isResolving, hasResolvingCallback]);
+
+    useEffect(() => () => {
+        onResolvingChangeRef.current?.(false);
+    }, []);
 
     // wait_for_async_work rows swap the green check for an amber "waiting"
     // indicator while the pause is still pending; the context carries whether
@@ -348,7 +370,7 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
                             emphasis='primary'
                             size='small'
                             onClick={onApprove}
-                            disabled={isProcessing}
+                            disabled={isProcessing || isResolving}
                         >
                             <FormattedMessage
                                 id='ai.tool_call.approve'

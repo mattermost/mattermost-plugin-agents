@@ -18,7 +18,7 @@ type ListSkillsArgs struct {
 
 // GetSkillArgs represents arguments for get_skill.
 type GetSkillArgs struct {
-	SkillID string `json:"skill_id" jsonschema:"Skill ID,minLength=26,maxLength=26"`
+	SkillID string `json:"skill_id" resolve:"skill" jsonschema:"Skill ID,minLength=26,maxLength=26"`
 }
 
 // CreateSkillArgs represents arguments for create_skill.
@@ -31,7 +31,7 @@ type CreateSkillArgs struct {
 
 // UpdateSkillArgs represents arguments for update_skill.
 type UpdateSkillArgs struct {
-	SkillID     string  `json:"skill_id" jsonschema:"Skill ID to update,minLength=26,maxLength=26"`
+	SkillID     string  `json:"skill_id" resolve:"skill" jsonschema:"Skill ID to update,minLength=26,maxLength=26"`
 	Name        *string `json:"name,omitempty" jsonschema:"New skill title (max 64 chars),minLength=1,maxLength=64"`
 	Description *string `json:"description,omitempty" jsonschema:"New description (max 1024 chars; empty clears it),maxLength=1024"`
 	Template    *string `json:"template,omitempty" jsonschema:"New instructions template,minLength=1"`
@@ -41,20 +41,20 @@ type UpdateSkillArgs struct {
 
 // DeleteSkillArgs represents arguments for delete_skill.
 type DeleteSkillArgs struct {
-	SkillID string `json:"skill_id" jsonschema:"Skill ID to delete,minLength=26,maxLength=26"`
+	SkillID string `json:"skill_id" resolve:"skill" jsonschema:"Skill ID to delete,minLength=26,maxLength=26"`
 }
 
 // SetSkillPinArgs represents arguments for set_skill_pin.
 type SetSkillPinArgs struct {
-	SkillID string `json:"skill_id" jsonschema:"Skill ID to pin or unpin,minLength=26,maxLength=26"`
+	SkillID string `json:"skill_id" resolve:"skill" jsonschema:"Skill ID to pin or unpin,minLength=26,maxLength=26"`
 	Pinned  bool   `json:"pinned" jsonschema:"true to pin, false to unpin"`
 }
 
 // RenderSkillArgs represents arguments for render_skill.
 type RenderSkillArgs struct {
-	SkillID   string `json:"skill_id" jsonschema:"Skill ID to render,minLength=26,maxLength=26"`
-	ChannelID string `json:"channel_id,omitempty" jsonschema:"Optional channel ID for channel/team template variables,maxLength=26"`
-	BotID     string `json:"bot_id,omitempty" jsonschema:"Optional agent bot user ID for {{.BotName}},maxLength=26"`
+	SkillID   string `json:"skill_id" resolve:"skill" jsonschema:"Skill ID to render,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id,omitempty" resolve:"channel" jsonschema:"Optional channel ID for channel/team template variables,maxLength=26"`
+	BotID     string `json:"bot_id,omitempty" resolve:"user" jsonschema:"Optional agent bot user ID for {{.BotName}},maxLength=26"`
 }
 
 const (

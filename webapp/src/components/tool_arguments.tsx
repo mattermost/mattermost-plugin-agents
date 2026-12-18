@@ -6,19 +6,27 @@ import styled from 'styled-components';
 import {FormattedMessage} from 'react-intl';
 
 import {Button} from '@mattermost/compass-ui/components/button';
+import {Tag} from '@mattermost/compass-ui/components/tag';
 
 import {JSONValue, ToolCall} from './tool_types';
-import {useResolvedIds} from './use_resolved_ids';
+import {
+    ResolvedEntityKind,
+    ResolvedIdEntry,
+    ResolvedIdsResult,
+    ToolIdentity,
+    preferenceItemEntityKind,
+    useResolvedIds,
+} from './use_resolved_ids';
 
 // Values longer than this (characters) are clamped behind the card-level
 // "Show more" toggle. Applies to string values and inline JSON blocks.
 const CLAMP_CHAR_THRESHOLD = 160;
 
 const Container = styled.div`
-    margin-top: 12px;
+    margin-top: var(--spacing-md);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--spacing-sm);
 `;
 
 const NoParams = styled.div`
@@ -33,8 +41,8 @@ const NoParams = styled.div`
 const FieldList = styled.div`
     display: grid;
     grid-template-columns: minmax(96px, max-content) 1fr;
-    column-gap: 32px;
-    row-gap: 12px;
+    column-gap: var(--spacing-xxl);
+    row-gap: var(--spacing-md);
     align-items: baseline;
 `;
 
@@ -76,7 +84,7 @@ const StringValue = styled.span<{$clamped: boolean}>`
 const PillRow = styled.div`
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: var(--spacing-xs);
 `;
 
 // Compact pill for scalars and primitive-array items. Pills never carry an
@@ -98,7 +106,7 @@ const ValuePill = styled.span`
 
 const InlineJson = styled.pre<{$clamped: boolean}>`
     margin: 0;
-    padding: 8px;
+    padding: var(--spacing-sm);
     border-radius: 4px;
     background: rgba(var(--center-channel-color-rgb), 0.04);
     font-family: var(--font-family-monospace, monospace);
@@ -118,7 +126,7 @@ const InlineJson = styled.pre<{$clamped: boolean}>`
 
 const RawJson = styled.pre`
     margin: 0;
-    padding: 8px;
+    padding: var(--spacing-sm);
     border-radius: 4px;
     background: rgba(var(--center-channel-color-rgb), 0.04);
     font-family: var(--font-family-monospace, monospace);
@@ -131,8 +139,59 @@ const RawJson = styled.pre`
 
 const ToggleRow = styled.div`
     display: flex;
-    gap: 12px;
+    gap: var(--spacing-md);
 `;
+
+const IdGroup = styled.span`
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--spacing-xs);
+    max-width: 100%;
+`;
+
+// Canonical verified identifier rendered in its own node, separate from any
+// secondary detail text so user-authored content cannot imitate the handle.
+export const VerifiedIdHandle = styled.span`
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(var(--button-bg-rgb), 0.1);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+    color: var(--center-channel-color);
+    overflow-wrap: anywhere;
+`;
+
+export const IdHintDetail = styled.span`
+    font-size: 12px;
+    line-height: 20px;
+    color: rgba(var(--center-channel-color-rgb), 0.56);
+    overflow-wrap: anywhere;
+`;
+
+const ResolvingLabel = styled.span`
+    font-size: 12px;
+    line-height: 20px;
+    font-style: italic;
+    color: rgba(var(--center-channel-color-rgb), 0.56);
+`;
+
+const NestedResolvedList = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+    margin-top: var(--spacing-xs);
+`;
+
+export function toolArgumentEntries(args: ToolCall['arguments']): Array<[string, JSONValue]> {
+    if (args == null || typeof args !== 'object' || Array.isArray(args)) {
+        return [];
+    }
+    return Object.entries(args as {[key: string]: JSONValue});
+}
 
 export function isEmptyToolArgumentsObject(argumentsValue: ToolCall['arguments']): boolean {
     return argumentsValue != null &&
@@ -187,38 +246,91 @@ function isLongValue(value: JSONValue): boolean {
     return false;
 }
 
+export const ResolvedIdBadge: React.FC<{entry: ResolvedIdEntry}> = ({entry}) => {
+    if (entry.status === 'loading') {
+        return (
+            <ResolvingLabel data-testid='tool-id-resolving'>
+                <FormattedMessage
+                    id='ai.tool_call.id_resolving'
+                    defaultMessage='Resolving…'
+                />
+            </ResolvingLabel>
+        );
+    }
+    if (entry.status === 'unresolved') {
+        return (
+            <Tag
+                type='warning'
+                size='x-small'
+                data-testid='tool-id-unresolved'
+                label={
+                    <FormattedMessage
+                        id='ai.tool_call.id_unresolved'
+                        defaultMessage='Unresolved ID'
+                    />
+                }
+            />
+        );
+    }
+    return (
+        <>
+            {entry.hint.handle && (
+                <VerifiedIdHandle data-testid='tool-id-handle'>{entry.hint.handle}</VerifiedIdHandle>
+            )}
+            {entry.hint.detail && (
+                <IdHintDetail data-testid='tool-id-detail'>{entry.hint.detail}</IdHintDetail>
+            )}
+        </>
+    );
+};
+
 interface FieldValueProps {
     value: JSONValue;
     clamped: boolean;
-    resolveId: (id: string) => string | undefined;
+    resolveId: (id: string, scopeKind?: ResolvedEntityKind) => ResolvedIdEntry | null;
 }
 
-const IdGroup = styled.span`
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--spacing-xs);
-    max-width: 100%;
-`;
+function collectNestedResolved(
+    value: JSONValue,
+    resolveId: (id: string, scopeKind?: ResolvedEntityKind) => ResolvedIdEntry | null,
+): Array<{raw: string; entry: ResolvedIdEntry}> {
+    const out: Array<{raw: string; entry: ResolvedIdEntry}> = [];
+    if (value != null && typeof value === 'object' && !Array.isArray(value)) {
+        for (const k of Object.keys(value)) {
+            const entry = resolveId(k, 'cpa_field');
+            if (entry) {
+                out.push({raw: k, entry});
+            }
+        }
+    } else if (Array.isArray(value)) {
+        for (const item of value) {
+            if (item != null && typeof item === 'object' && !Array.isArray(item)) {
+                const pref = item as {[k: string]: JSONValue};
+                const kind = preferenceItemEntityKind(pref.category);
+                if (kind && typeof pref.name === 'string') {
+                    const entry = resolveId(pref.name, kind);
+                    if (entry) {
+                        out.push({raw: pref.name, entry});
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
 
-const IdHint = styled.span`
-    font-size: 12px;
-    line-height: 20px;
-    color: rgba(var(--center-channel-color-rgb), 0.56);
-    overflow-wrap: anywhere;
-`;
-
-// The raw ID is always the primary value; a resolved name is secondary text.
+// The raw ID is always kept visible; a resolved canonical handle or unresolved
+// warning renders in separate elements alongside it.
 const FieldValue: React.FC<FieldValueProps> = ({value, clamped, resolveId}) => {
     if (typeof value === 'string') {
-        const hint = resolveId(value);
-        if (!hint) {
+        const entry = resolveId(value);
+        if (!entry) {
             return <StringValue $clamped={clamped}>{value}</StringValue>;
         }
         return (
             <IdGroup>
                 <StringValue $clamped={clamped}>{value}</StringValue>
-                <IdHint>{hint}</IdHint>
+                <ResolvedIdBadge entry={entry}/>
             </IdGroup>
         );
     }
@@ -232,14 +344,14 @@ const FieldValue: React.FC<FieldValueProps> = ({value, clamped, resolveId}) => {
         return (
             <PillRow>
                 {value.map((item, idx) => {
-                    const hint = typeof item === 'string' ? resolveId(item) : undefined; // eslint-disable-line no-undefined
-                    if (!hint) {
+                    const entry = typeof item === 'string' ? resolveId(item) : null;
+                    if (!entry) {
                         return <ValuePill key={idx}>{scalarText(item)}</ValuePill>;
                     }
                     return (
                         <IdGroup key={idx}>
                             <ValuePill>{scalarText(item)}</ValuePill>
-                            <IdHint>{hint}</IdHint>
+                            <ResolvedIdBadge entry={entry}/>
                         </IdGroup>
                     );
                 })}
@@ -247,8 +359,22 @@ const FieldValue: React.FC<FieldValueProps> = ({value, clamped, resolveId}) => {
         );
     }
 
-    // Nested object or array-of-objects: compact inline JSON.
-    return <InlineJson $clamped={clamped}>{JSON.stringify(value, null, 2)}</InlineJson>;
+    const nestedResolved = collectNestedResolved(value, resolveId);
+    return (
+        <>
+            <InlineJson $clamped={clamped}>{JSON.stringify(value, null, 2)}</InlineJson>
+            {nestedResolved.length > 0 && (
+                <NestedResolvedList>
+                    {nestedResolved.map(({raw, entry}, idx) => (
+                        <IdGroup key={`${raw}-${idx}`}>
+                            <ValuePill>{raw}</ValuePill>
+                            <ResolvedIdBadge entry={entry}/>
+                        </IdGroup>
+                    ))}
+                </NestedResolvedList>
+            )}
+        </>
+    );
 };
 
 // ToolArgumentsRaw renders the exact pretty-printed JSON payload, shown by the
@@ -264,12 +390,19 @@ export const ToolArgumentsRaw: React.FC<{arguments: ToolCall['arguments']}> = ({
     );
 };
 
+interface JsonFieldListProps {
+    entries: Array<[string, JSONValue]>;
+    tool?: ToolIdentity;
+    resolved?: ResolvedIdsResult;
+}
+
 // Labeled two-column field list over a JSON object, with a single "Show more"
 // that expands all clamped values at once.
-const JsonFieldList: React.FC<{entries: Array<[string, JSONValue]>}> = ({entries}) => {
+const JsonFieldList: React.FC<JsonFieldListProps> = ({entries, tool, resolved}) => {
     const [expanded, setExpanded] = useState(false);
     const hasClampable = entries.some(([, value]) => isLongValue(value));
-    const resolveEntryId = useResolvedIds(entries);
+    const localResolved = useResolvedIds(entries, tool, !resolved);
+    const activeResolved = resolved ?? localResolved;
 
     return (
         <Container>
@@ -281,7 +414,7 @@ const JsonFieldList: React.FC<{entries: Array<[string, JSONValue]>}> = ({entries
                             <FieldValue
                                 value={value}
                                 clamped={!expanded && isLongValue(value)}
-                                resolveId={(id) => resolveEntryId(key, id)}
+                                resolveId={(id, scopeKind) => activeResolved.lookup(key, id, scopeKind)}
                             />
                         </ValueCell>
                     </Field>
@@ -369,6 +502,8 @@ export const ToolResultBody: React.FC<{result: string}> = ({result}) => {
 
 interface ToolArgumentsProps {
     arguments: ToolCall['arguments'];
+    tool?: ToolIdentity;
+    resolved?: ResolvedIdsResult;
 }
 
 /**
@@ -376,15 +511,10 @@ interface ToolArgumentsProps {
  * "Show more" that expands all clamped values at once. Values render as plain
  * text only. The "View raw" toggle lives on ToolCardShell.
  */
-const ToolArguments: React.FC<ToolArgumentsProps> = ({arguments: args}) => {
+const ToolArguments: React.FC<ToolArgumentsProps> = ({arguments: args, tool, resolved}) => {
     // Insertion key order — identical bytes on the live and persisted paths,
     // so the layout doesn't shift when a post reloads.
-    const entries = useMemo<Array<[string, JSONValue]>>(() => {
-        if (args == null || typeof args !== 'object' || Array.isArray(args)) {
-            return [];
-        }
-        return Object.entries(args as {[key: string]: JSONValue});
-    }, [args]);
+    const entries = useMemo<Array<[string, JSONValue]>>(() => toolArgumentEntries(args), [args]);
 
     // Redacted (non-requester) or absent arguments: render nothing.
     if (args == null) {
@@ -409,7 +539,13 @@ const ToolArguments: React.FC<ToolArgumentsProps> = ({arguments: args}) => {
         return <ToolArgumentsRaw arguments={args}/>;
     }
 
-    return <JsonFieldList entries={entries}/>;
+    return (
+        <JsonFieldList
+            entries={entries}
+            {...(tool ? {tool} : {})}
+            {...(resolved ? {resolved} : {})}
+        />
+    );
 };
 
 export default ToolArguments;

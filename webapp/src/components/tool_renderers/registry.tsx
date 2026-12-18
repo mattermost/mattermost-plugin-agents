@@ -35,6 +35,7 @@ export interface ToolRenderContext {
     approvalStage: ToolApprovalStage;
     isAutoApproved: boolean;
     awaitingRequester?: boolean;
+    onResolvingChange?: (resolving: boolean) => void;
 
     // User-interaction (question) wiring.
     canAnswer: boolean;

@@ -14,64 +14,64 @@ import (
 
 // GetThreadsArgs represents arguments for the get_threads tool.
 type GetThreadsArgs struct {
-	TeamID     string `json:"team_id" jsonschema:"The team whose threads inbox to read,minLength=26,maxLength=26"`
+	TeamID     string `json:"team_id" resolve:"team" jsonschema:"The team whose threads inbox to read,minLength=26,maxLength=26"`
 	UnreadOnly bool   `json:"unread_only,omitempty" jsonschema:"Only return unread threads (default: false)"`
 	Limit      int    `json:"limit,omitempty" jsonschema:"Number of threads to return (default: 30, max: 100),minimum=1,maximum=100"`
 }
 
 // GetMentionsArgs represents arguments for the get_mentions tool.
 type GetMentionsArgs struct {
-	TeamID string `json:"team_id,omitempty" jsonschema:"Optional team ID to limit the search scope,maxLength=26"`
+	TeamID string `json:"team_id,omitempty" resolve:"team" jsonschema:"Optional team ID to limit the search scope,maxLength=26"`
 }
 
 // GetUnreadCountsArgs represents arguments for the get_unread_counts tool.
 type GetUnreadCountsArgs struct {
-	TeamID string `json:"team_id,omitempty" jsonschema:"Optional team ID; omit for unread counts across all teams,maxLength=26"`
+	TeamID string `json:"team_id,omitempty" resolve:"team" jsonschema:"Optional team ID; omit for unread counts across all teams,maxLength=26"`
 }
 
 // GetChannelUnreadArgs represents arguments for the get_channel_unread tool.
 type GetChannelUnreadArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel to read unread counts for,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel to read unread counts for,minLength=26,maxLength=26"`
 }
 
 // GetPostsAroundUnreadArgs represents arguments for the get_posts_around_unread tool.
 type GetPostsAroundUnreadArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel to read around the last-read line,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel to read around the last-read line,minLength=26,maxLength=26"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"Posts to fetch before and after the unread line (default: 20, max: 100),minimum=1,maximum=100"`
 }
 
 // MarkChannelReadArgs represents arguments for the mark_channel_read tool.
 type MarkChannelReadArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel to mark viewed/read,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel to mark viewed/read,minLength=26,maxLength=26"`
 }
 
 // MarkChannelsViewedArgs represents arguments for the mark_channels_viewed tool.
 type MarkChannelsViewedArgs struct {
-	ChannelIDs []string `json:"channel_ids" jsonschema:"The channels to mark viewed (bulk)"`
+	ChannelIDs []string `json:"channel_ids" resolve:"channel" jsonschema:"The channels to mark viewed (bulk)"`
 }
 
 // MarkPostUnreadArgs represents arguments for the mark_post_unread tool.
 type MarkPostUnreadArgs struct {
-	PostID string `json:"post_id" jsonschema:"Mark the channel unread starting at this post,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"Mark the channel unread starting at this post,minLength=26,maxLength=26"`
 }
 
 // SetThreadFollowArgs represents arguments for the set_thread_follow tool.
 type SetThreadFollowArgs struct {
-	TeamID   string `json:"team_id" jsonschema:"The team the thread belongs to,minLength=26,maxLength=26"`
-	ThreadID string `json:"thread_id" jsonschema:"The root post ID of the thread,minLength=26,maxLength=26"`
+	TeamID   string `json:"team_id" resolve:"team" jsonschema:"The team the thread belongs to,minLength=26,maxLength=26"`
+	ThreadID string `json:"thread_id" resolve:"post" jsonschema:"The root post ID of the thread,minLength=26,maxLength=26"`
 	Follow   bool   `json:"follow" jsonschema:"true to follow the thread, false to unfollow"`
 }
 
 // MarkThreadReadArgs represents arguments for the mark_thread_read tool.
 type MarkThreadReadArgs struct {
-	TeamID    string `json:"team_id" jsonschema:"Team ID the thread belongs to,minLength=26,maxLength=26"`
-	ThreadID  string `json:"thread_id" jsonschema:"Root post ID of the thread,minLength=26,maxLength=26"`
+	TeamID    string `json:"team_id" resolve:"team" jsonschema:"Team ID the thread belongs to,minLength=26,maxLength=26"`
+	ThreadID  string `json:"thread_id" resolve:"post" jsonschema:"Root post ID of the thread,minLength=26,maxLength=26"`
 	Timestamp string `json:"timestamp,omitempty" jsonschema:"Optional RFC3339 read-up-to timestamp (defaults to now),format=date-time"`
 }
 
 // MarkAllThreadsReadArgs represents arguments for the mark_all_threads_read tool.
 type MarkAllThreadsReadArgs struct {
-	TeamID string `json:"team_id" jsonschema:"Team ID whose threads to mark read,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"Team ID whose threads to mark read,minLength=26,maxLength=26"`
 }
 
 const (

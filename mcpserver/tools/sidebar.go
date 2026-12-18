@@ -13,35 +13,35 @@ import (
 
 // CreateSidebarCategoryArgs represents arguments for the create_sidebar_category tool.
 type CreateSidebarCategoryArgs struct {
-	TeamID      string   `json:"team_id" jsonschema:"Team ID,minLength=26,maxLength=26"`
+	TeamID      string   `json:"team_id" resolve:"team" jsonschema:"Team ID,minLength=26,maxLength=26"`
 	DisplayName string   `json:"display_name" jsonschema:"Category display name,minLength=1,maxLength=64"`
-	ChannelIDs  []string `json:"channel_ids,omitempty" jsonschema:"Optional channel IDs to include in the category"`
+	ChannelIDs  []string `json:"channel_ids,omitempty" resolve:"channel" jsonschema:"Optional channel IDs to include in the category"`
 	Sorting     string   `json:"sorting,omitempty" jsonschema:"Optional channel sort order,enum=alpha,enum=recent,enum=manual"`
 }
 
 // UpdateSidebarCategoryArgs represents arguments for the update_sidebar_category tool.
 type UpdateSidebarCategoryArgs struct {
-	TeamID           string    `json:"team_id" jsonschema:"Team ID,minLength=26,maxLength=26"`
-	CategoryID       string    `json:"category_id" jsonschema:"Sidebar category ID to update,minLength=1"`
+	TeamID           string    `json:"team_id" resolve:"team" jsonschema:"Team ID,minLength=26,maxLength=26"`
+	CategoryID       string    `json:"category_id" resolve:"sidebar_category,team=team_id" jsonschema:"Sidebar category ID to update,minLength=1"`
 	DisplayName      *string   `json:"display_name,omitempty" jsonschema:"New display name"`
 	Sorting          *string   `json:"sorting,omitempty" jsonschema:"Channel sort order,enum=alpha,enum=recent,enum=manual"`
 	Collapsed        *bool     `json:"collapsed,omitempty" jsonschema:"Whether the category is collapsed"`
 	Muted            *bool     `json:"muted,omitempty" jsonschema:"Whether the category is muted"`
-	ChannelIDs       *[]string `json:"channel_ids,omitempty" jsonschema:"Full replacement channel ID list (cannot be combined with add_channel_ids or remove_channel_ids)"`
-	AddChannelIDs    []string  `json:"add_channel_ids,omitempty" jsonschema:"Channel IDs to add to the category"`
-	RemoveChannelIDs []string  `json:"remove_channel_ids,omitempty" jsonschema:"Channel IDs to remove from the category"`
+	ChannelIDs       *[]string `json:"channel_ids,omitempty" resolve:"channel" jsonschema:"Full replacement channel ID list (cannot be combined with add_channel_ids or remove_channel_ids)"`
+	AddChannelIDs    []string  `json:"add_channel_ids,omitempty" resolve:"channel" jsonschema:"Channel IDs to add to the category"`
+	RemoveChannelIDs []string  `json:"remove_channel_ids,omitempty" resolve:"channel" jsonschema:"Channel IDs to remove from the category"`
 }
 
 // DeleteSidebarCategoryArgs represents arguments for the delete_sidebar_category tool.
 type DeleteSidebarCategoryArgs struct {
-	TeamID     string `json:"team_id" jsonschema:"Team ID,minLength=26,maxLength=26"`
-	CategoryID string `json:"category_id" jsonschema:"Custom sidebar category ID to delete,minLength=1"`
+	TeamID     string `json:"team_id" resolve:"team" jsonschema:"Team ID,minLength=26,maxLength=26"`
+	CategoryID string `json:"category_id" resolve:"sidebar_category,team=team_id" jsonschema:"Custom sidebar category ID to delete,minLength=1"`
 }
 
 // ReorderSidebarCategoriesArgs represents arguments for the reorder_sidebar_categories tool.
 type ReorderSidebarCategoriesArgs struct {
-	TeamID      string   `json:"team_id" jsonschema:"Team ID,minLength=26,maxLength=26"`
-	CategoryIDs []string `json:"category_ids" jsonschema:"Complete ordered list of sidebar category IDs for the team"`
+	TeamID      string   `json:"team_id" resolve:"team" jsonschema:"Team ID,minLength=26,maxLength=26"`
+	CategoryIDs []string `json:"category_ids" resolve:"sidebar_category,team=team_id" jsonschema:"Complete ordered list of sidebar category IDs for the team"`
 }
 
 const (
@@ -233,6 +233,9 @@ func (p *MattermostToolProvider) toolReorderSidebarCategories(mcpContext *MCPToo
 	}
 	if len(args.CategoryIDs) == 0 {
 		return "", fmt.Errorf("category_ids cannot be empty")
+	}
+	if len(args.CategoryIDs) > MaxBulkIDs {
+		return "", fmt.Errorf("category_ids accepts at most %d items (got %d)", MaxBulkIDs, len(args.CategoryIDs))
 	}
 	for _, categoryID := range args.CategoryIDs {
 		if err := requireCategoryID("category_ids", categoryID); err != nil {

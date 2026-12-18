@@ -13,7 +13,7 @@ import (
 
 // GetPostReactionsArgs represents arguments for the get_post_reactions tool.
 type GetPostReactionsArgs struct {
-	PostID string `json:"post_id" jsonschema:"The ID of the post,minLength=26,maxLength=26"`
+	PostID string `json:"post_id" resolve:"post" jsonschema:"The ID of the post,minLength=26,maxLength=26"`
 }
 
 // ListCustomEmojiArgs represents arguments for the list_custom_emoji tool.
@@ -29,13 +29,13 @@ type SearchCustomEmojiArgs struct {
 
 // AddReactionArgs represents arguments for the add_reaction tool.
 type AddReactionArgs struct {
-	PostID    string `json:"post_id" jsonschema:"The ID of the post to react to,minLength=26,maxLength=26"`
+	PostID    string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to react to,minLength=26,maxLength=26"`
 	EmojiName string `json:"emoji_name" jsonschema:"The emoji name without colons (e.g. thumbsup),minLength=1"`
 }
 
 // RemoveReactionArgs represents arguments for the remove_reaction tool.
 type RemoveReactionArgs struct {
-	PostID    string `json:"post_id" jsonschema:"The ID of the post to remove your reaction from,minLength=26,maxLength=26"`
+	PostID    string `json:"post_id" resolve:"post" jsonschema:"The ID of the post to remove your reaction from,minLength=26,maxLength=26"`
 	EmojiName string `json:"emoji_name" jsonschema:"The emoji name without colons (e.g. thumbsup),minLength=1"`
 }
 

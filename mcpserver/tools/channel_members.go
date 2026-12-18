@@ -13,19 +13,19 @@ import (
 
 // GetChannelMemberArgs represents arguments for the get_channel_member tool.
 type GetChannelMemberArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
-	UserID    string `json:"user_id,omitempty" jsonschema:"The user; omit for your own membership,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
+	UserID    string `json:"user_id,omitempty" resolve:"user" jsonschema:"The user; omit for your own membership,maxLength=26"`
 }
 
 // GetChannelMembersByIDsArgs represents arguments for the get_channel_members_by_ids tool.
 type GetChannelMembersByIDsArgs struct {
-	ChannelID string   `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
-	UserIDs   []string `json:"user_ids" jsonschema:"The user IDs whose membership records to fetch"`
+	ChannelID string   `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
+	UserIDs   []string `json:"user_ids" resolve:"user" jsonschema:"The user IDs whose membership records to fetch"`
 }
 
 // GetChannelMembersByStatusArgs represents arguments for the get_channel_members_by_status tool.
 type GetChannelMembersByStatusArgs struct {
-	ChannelID   string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	ChannelID   string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 	Page        int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage     int    `json:"per_page,omitempty" jsonschema:"Members per page (default: 50, max: 200),minimum=1,maximum=200"`
 	ExcludeBots *bool  `json:"exclude_bots,omitempty" jsonschema:"Exclude bot accounts (default: true)"`
@@ -33,14 +33,14 @@ type GetChannelMembersByStatusArgs struct {
 
 // GetUserChannelMembershipsArgs represents arguments for the get_user_channel_memberships tool.
 type GetUserChannelMembershipsArgs struct {
-	UserID string `json:"user_id,omitempty" jsonschema:"The user; omit for yourself,maxLength=26"`
-	TeamID string `json:"team_id" jsonschema:"The team to scope channel memberships to,minLength=26,maxLength=26"`
+	UserID string `json:"user_id,omitempty" resolve:"user" jsonschema:"The user; omit for yourself,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team to scope channel memberships to,minLength=26,maxLength=26"`
 }
 
 // GetUsersNotInChannelArgs represents arguments for the get_users_not_in_channel tool.
 type GetUsersNotInChannelArgs struct {
-	TeamID    string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	TeamID    string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 	Page      int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage   int    `json:"per_page,omitempty" jsonschema:"Users per page (default: 50, max: 200),minimum=1,maximum=200"`
 }
@@ -48,43 +48,43 @@ type GetUsersNotInChannelArgs struct {
 // SearchUsersInChannelArgs represents arguments for the search_users_in_channel tool.
 type SearchUsersInChannelArgs struct {
 	Term      string `json:"term" jsonschema:"Search term,minLength=1,maxLength=64"`
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 	NotIn     bool   `json:"not_in,omitempty" jsonschema:"If true, search users NOT in the channel instead of in it"`
-	TeamID    string `json:"team_id,omitempty" jsonschema:"Team ID (required when not_in is true to scope candidates),maxLength=26"`
+	TeamID    string `json:"team_id,omitempty" resolve:"team" jsonschema:"Team ID (required when not_in is true to scope candidates),maxLength=26"`
 }
 
 // ListSidebarCategoriesArgs represents arguments for the list_sidebar_categories tool.
 type ListSidebarCategoriesArgs struct {
-	TeamID string `json:"team_id" jsonschema:"The team whose sidebar categories to list,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team whose sidebar categories to list,minLength=26,maxLength=26"`
 }
 
 // AddChannelMembersArgs represents arguments for the add_channel_members tool.
 type AddChannelMembersArgs struct {
-	ChannelID string   `json:"channel_id" jsonschema:"The channel to add users to,minLength=26,maxLength=26"`
-	UserIDs   []string `json:"user_ids" jsonschema:"The user IDs to add"`
+	ChannelID string   `json:"channel_id" resolve:"channel" jsonschema:"The channel to add users to,minLength=26,maxLength=26"`
+	UserIDs   []string `json:"user_ids" resolve:"user" jsonschema:"The user IDs to add"`
 }
 
 // RemoveChannelMemberArgs represents arguments for the remove_channel_member tool.
 type RemoveChannelMemberArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
-	UserID    string `json:"user_id" jsonschema:"The user to remove,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
+	UserID    string `json:"user_id" resolve:"user" jsonschema:"The user to remove,minLength=26,maxLength=26"`
 }
 
 // SetChannelMuteArgs represents arguments for the set_channel_mute tool.
 type SetChannelMuteArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 	Muted     bool   `json:"muted" jsonschema:"true to mute the channel for yourself, false to unmute"`
 }
 
 // SetChannelFavoriteArgs represents arguments for the set_channel_favorite tool.
 type SetChannelFavoriteArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 	Favorite  bool   `json:"favorite" jsonschema:"true to favorite the channel, false to unfavorite"`
 }
 
 // UpdateChannelNotifyPropsArgs represents arguments for the update_channel_notify_props tool.
 type UpdateChannelNotifyPropsArgs struct {
-	ChannelID  string `json:"channel_id" jsonschema:"The channel,minLength=26,maxLength=26"`
+	ChannelID  string `json:"channel_id" resolve:"channel" jsonschema:"The channel,minLength=26,maxLength=26"`
 	Desktop    string `json:"desktop,omitempty" jsonschema:"Desktop notification level,enum=default,enum=all,enum=mention,enum=none"`
 	Push       string `json:"push,omitempty" jsonschema:"Mobile push notification level,enum=default,enum=all,enum=mention,enum=none"`
 	MarkUnread string `json:"mark_unread,omitempty" jsonschema:"Unread level,enum=all,enum=mention"`

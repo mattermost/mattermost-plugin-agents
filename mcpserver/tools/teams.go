@@ -13,13 +13,13 @@ import (
 
 // GetTeamInfoArgs represents arguments for the get_team_info tool
 type GetTeamInfoArgs struct {
-	TeamID   string `json:"team_id,omitempty" jsonschema:"The exact team ID (fastest, most reliable method),maxLength=26"`
+	TeamID   string `json:"team_id,omitempty" resolve:"team" jsonschema:"The exact team ID (fastest, most reliable method),maxLength=26"`
 	TeamName string `json:"team_name,omitempty" jsonschema:"Team name to search for — matches against both display name and URL name (case-insensitive, supports partial matches)"`
 }
 
 // GetTeamMembersArgs represents arguments for the get_team_members tool
 type GetTeamMembersArgs struct {
-	TeamID      string `json:"team_id" jsonschema:"ID of the team to get members for,minLength=26,maxLength=26"`
+	TeamID      string `json:"team_id" resolve:"team" jsonschema:"ID of the team to get members for,minLength=26,maxLength=26"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"Number of members to return (default: 50, max: 200),minimum=1,maximum=200"`
 	Page        int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	ExcludeBots *bool  `json:"exclude_bots,omitempty" jsonschema:"Exclude bot accounts from results (default: true)"`
@@ -36,8 +36,8 @@ type CreateTeamArgs struct {
 
 // AddTeamMemberArgs represents arguments for the add_team_member tool
 type AddTeamMemberArgs struct {
-	UserID string `json:"user_id" jsonschema:"ID of the user to add,minLength=26,maxLength=26"`
-	TeamID string `json:"team_id" jsonschema:"ID of the team to add user to,minLength=26,maxLength=26"`
+	UserID string `json:"user_id" resolve:"user" jsonschema:"ID of the user to add,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"ID of the team to add user to,minLength=26,maxLength=26"`
 }
 
 // Tool description constants for team-related tools.
@@ -356,44 +356,44 @@ func (p *MattermostToolProvider) toolAddTeamMember(mcpContext *MCPToolContext, a
 
 // GetTeamMemberArgs represents arguments for the get_team_member tool.
 type GetTeamMemberArgs struct {
-	TeamID string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
-	UserID string `json:"user_id,omitempty" jsonschema:"The user; omit for yourself,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
+	UserID string `json:"user_id,omitempty" resolve:"user" jsonschema:"The user; omit for yourself,maxLength=26"`
 }
 
 // GetTeamStatsArgs represents arguments for the get_team_stats tool.
 type GetTeamStatsArgs struct {
-	TeamID string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
 }
 
 // GetUserTeamsArgs represents arguments for the get_user_teams tool.
 type GetUserTeamsArgs struct {
-	UserID string `json:"user_id,omitempty" jsonschema:"The user; omit for yourself,maxLength=26"`
+	UserID string `json:"user_id,omitempty" resolve:"user" jsonschema:"The user; omit for yourself,maxLength=26"`
 }
 
 // GetUsersInTeamArgs represents arguments for the get_users_in_team tool.
 type GetUsersInTeamArgs struct {
-	TeamID  string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
+	TeamID  string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
 	Page    int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage int    `json:"per_page,omitempty" jsonschema:"Users per page (default: 50, max: 200),minimum=1,maximum=200"`
 }
 
 // GetUsersNotInTeamArgs represents arguments for the get_users_not_in_team tool.
 type GetUsersNotInTeamArgs struct {
-	TeamID  string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
+	TeamID  string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
 	Page    int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage int    `json:"per_page,omitempty" jsonschema:"Users per page (default: 50, max: 200),minimum=1,maximum=200"`
 }
 
 // GetNewUsersInTeamArgs represents arguments for the get_new_users_in_team tool.
 type GetNewUsersInTeamArgs struct {
-	TeamID  string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
+	TeamID  string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
 	Page    int    `json:"page,omitempty" jsonschema:"Page number for pagination (default: 0),minimum=0"`
 	PerPage int    `json:"per_page,omitempty" jsonschema:"Users per page (default: 50, max: 200),minimum=1,maximum=200"`
 }
 
 // GetDMCommonTeamsArgs represents arguments for the get_dm_common_teams tool.
 type GetDMCommonTeamsArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"The direct message or group message channel,minLength=26,maxLength=26"`
+	ChannelID string `json:"channel_id" resolve:"channel" jsonschema:"The direct message or group message channel,minLength=26,maxLength=26"`
 }
 
 // SearchTeamsArgs represents arguments for the search_teams tool.
@@ -404,25 +404,25 @@ type SearchTeamsArgs struct {
 // SearchUsersInTeamArgs represents arguments for the search_users_in_team tool.
 type SearchUsersInTeamArgs struct {
 	Term   string `json:"term" jsonschema:"Search term,minLength=1,maxLength=64"`
-	TeamID string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
 	NotIn  bool   `json:"not_in,omitempty" jsonschema:"If true, search users NOT in the team instead of in it"`
 }
 
 // AddTeamMembersArgs represents arguments for the add_team_members tool.
 type AddTeamMembersArgs struct {
-	TeamID  string   `json:"team_id" jsonschema:"The team to add users to,minLength=26,maxLength=26"`
-	UserIDs []string `json:"user_ids" jsonschema:"The user IDs to add"`
+	TeamID  string   `json:"team_id" resolve:"team" jsonschema:"The team to add users to,minLength=26,maxLength=26"`
+	UserIDs []string `json:"user_ids" resolve:"user" jsonschema:"The user IDs to add"`
 }
 
 // RemoveTeamMemberArgs represents arguments for the remove_team_member tool.
 type RemoveTeamMemberArgs struct {
-	TeamID string `json:"team_id" jsonschema:"The team,minLength=26,maxLength=26"`
-	UserID string `json:"user_id" jsonschema:"The user to remove,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"The team,minLength=26,maxLength=26"`
+	UserID string `json:"user_id" resolve:"user" jsonschema:"The user to remove,minLength=26,maxLength=26"`
 }
 
 // UpdateTeamArgs represents arguments for the update_team tool.
 type UpdateTeamArgs struct {
-	TeamID          string  `json:"team_id" jsonschema:"The team to update,minLength=26,maxLength=26"`
+	TeamID          string  `json:"team_id" resolve:"team" jsonschema:"The team to update,minLength=26,maxLength=26"`
 	DisplayName     *string `json:"display_name,omitempty" jsonschema:"New display name (optional)"`
 	Description     *string `json:"description,omitempty" jsonschema:"New description (optional)"`
 	AllowOpenInvite *bool   `json:"allow_open_invite,omitempty" jsonschema:"Whether anyone can join without an invite (optional)"`
@@ -430,34 +430,34 @@ type UpdateTeamArgs struct {
 
 // InviteUsersToTeamArgs represents arguments for the invite_users_to_team tool.
 type InviteUsersToTeamArgs struct {
-	TeamID string   `json:"team_id" jsonschema:"The team to invite users to,minLength=26,maxLength=26"`
+	TeamID string   `json:"team_id" resolve:"team" jsonschema:"The team to invite users to,minLength=26,maxLength=26"`
 	Emails []string `json:"emails" jsonschema:"The email addresses to invite"`
 }
 
 // InviteUsersToTeamAndChannelsArgs represents arguments for the invite_users_to_team_and_channels tool.
 type InviteUsersToTeamAndChannelsArgs struct {
-	TeamID     string   `json:"team_id" jsonschema:"The team to invite users to,minLength=26,maxLength=26"`
+	TeamID     string   `json:"team_id" resolve:"team" jsonschema:"The team to invite users to,minLength=26,maxLength=26"`
 	Emails     []string `json:"emails" jsonschema:"The email addresses to invite"`
-	ChannelIDs []string `json:"channel_ids" jsonschema:"The channel IDs to add the invited users to"`
+	ChannelIDs []string `json:"channel_ids" resolve:"channel" jsonschema:"The channel IDs to add the invited users to"`
 	Message    string   `json:"message,omitempty" jsonschema:"Optional custom invite message"`
 }
 
 // InviteGuestsToTeamArgs represents arguments for the invite_guests_to_team tool.
 type InviteGuestsToTeamArgs struct {
-	TeamID     string   `json:"team_id" jsonschema:"Team ID to invite guests to,minLength=26,maxLength=26"`
+	TeamID     string   `json:"team_id" resolve:"team" jsonschema:"Team ID to invite guests to,minLength=26,maxLength=26"`
 	Emails     []string `json:"emails" jsonschema:"Guest email addresses to invite"`
-	ChannelIDs []string `json:"channel_ids" jsonschema:"Channel IDs the invited guests will join"`
+	ChannelIDs []string `json:"channel_ids" resolve:"channel" jsonschema:"Channel IDs the invited guests will join"`
 	Message    string   `json:"message,omitempty" jsonschema:"Optional custom invite message"`
 }
 
 // ArchiveTeamArgs represents arguments for the archive_team tool.
 type ArchiveTeamArgs struct {
-	TeamID string `json:"team_id" jsonschema:"Team ID to archive,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"Team ID to archive,minLength=26,maxLength=26"`
 }
 
 // RegenerateTeamInviteIDArgs represents arguments for the regenerate_team_invite_id tool.
 type RegenerateTeamInviteIDArgs struct {
-	TeamID string `json:"team_id" jsonschema:"Team ID whose invite token to regenerate,minLength=26,maxLength=26"`
+	TeamID string `json:"team_id" resolve:"team" jsonschema:"Team ID whose invite token to regenerate,minLength=26,maxLength=26"`
 }
 
 const (
