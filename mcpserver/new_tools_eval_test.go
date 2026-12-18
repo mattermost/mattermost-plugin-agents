@@ -556,7 +556,7 @@ func runPluginToolsEval(e *evals.EvalT, user *model.User, state *evalPluginState
 	require.NoError(e, err)
 
 	loggedLLM := &evalStreamLogger{inner: e.LLM, t: e.T}
-	runner := toolrunner.New(loggedLLM)
+	runner := toolrunner.New(loggedLLM, toolrunner.Limits{})
 	runResult, err := runner.Run(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{
 			{Role: llm.PostRoleSystem, Message: systemPrompt},

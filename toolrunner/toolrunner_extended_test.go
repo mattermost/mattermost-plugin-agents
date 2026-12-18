@@ -36,7 +36,7 @@ func TestToolRunner_ServerOriginPreserved(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "mcp_tool", serverOrigin: serverOrigin, result: "mcp_result"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "test"}},
 		Context: &llm.Context{Tools: store},
@@ -85,7 +85,7 @@ func TestToolRunner_ApprovalAfterToolRound(t *testing.T) {
 		testToolDef{name: "safe_tool", result: "safe_result"},
 		testToolDef{name: "dangerous_tool", result: "never_called"},
 	)
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -138,7 +138,7 @@ func TestToolRunner_OnToolTurnsCallback(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "tool_a", result: "result_a"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -170,7 +170,7 @@ func TestToolRunner_OnToolTurnsNotCalledWithoutToolUse(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: llm.NewToolStore()},
@@ -205,7 +205,7 @@ func TestToolRunner_UnloadedMCPToolReturnsLoadFirstError(t *testing.T) {
 	store.SetUnloadedMCPTools([]llm.Tool{{Name: "jira__get_issue", Description: "Get issue", ServerOrigin: "https://jira.example.com"}})
 
 	shouldExecuteCalls := 0
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "get issue"}},
 		Context: &llm.Context{Tools: store},
 	}, func(llm.ToolCall) bool {
@@ -251,7 +251,7 @@ func TestToolRunnerUnloadedToolErrorTelemetry(t *testing.T) {
 	store.SetUnloadedMCPTools([]llm.Tool{{Name: "jira__get_issue", Description: "Get issue", ServerOrigin: "https://jira.example.com"}})
 	telemetry := &fakeMCPDynamicTelemetry{}
 
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "get issue"}},
 		Context: &llm.Context{
 			BotUsername: "matty",
@@ -290,7 +290,7 @@ func TestToolRunnerSearchLoadCallSuccessTelemetry(t *testing.T) {
 	llmCtx.MarkMCPDynamicToolSearch()
 	llmCtx.MarkMCPDynamicToolLoaded("jira__get_issue")
 
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "get issue"}},
 		Context: llmCtx,
 	}, alwaysExecute, nil)
@@ -331,7 +331,7 @@ func TestToolRunnerSearchLoadCallSuccessTelemetryOnlyOnce(t *testing.T) {
 	llmCtx.MarkMCPDynamicToolSearch()
 	llmCtx.MarkMCPDynamicToolLoaded("jira__get_issue")
 
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "get issue"}},
 		Context: llmCtx,
 	}, alwaysExecute, nil)
@@ -370,7 +370,7 @@ func TestToolRunner_MixedVisibleAndUnloadedDoesNotExecuteVisible(t *testing.T) {
 	}})
 	store.SetUnloadedMCPTools([]llm.Tool{{Name: "jira__get_issue", Description: "Get issue", ServerOrigin: "https://jira.example.com"}})
 
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "run tools"}},
 		Context: &llm.Context{Tools: store},
 	}, func(llm.ToolCall) bool {
@@ -419,7 +419,7 @@ func TestToolRunner_ApprovalToolCallsPersistSchemaMetadata(t *testing.T) {
 		},
 	}})
 
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "create issue"}},
 		Context: &llm.Context{Tools: store},
 	}, neverExecute, nil)
@@ -477,7 +477,7 @@ func TestToolRunner_InvalidArgumentsFailBatchAndModelRetries(t *testing.T) {
 	})
 
 	var decided []string
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "ask"}},
 		Context: &llm.Context{Tools: store},
 	}, func(tc llm.ToolCall) bool {
@@ -567,7 +567,7 @@ func TestToolRunner_AutoExecutesScopedBareToolCall(t *testing.T) {
 		},
 	})
 
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "create"}},
 		Context: &llm.Context{Tools: store},
 	}, alwaysExecute, nil)
@@ -611,7 +611,7 @@ func TestToolRunner_MixedBatchSkippedDoesNotDisableToolsAfterRetryLimit(t *testi
 	}})
 
 	var capturedOpts [][]llm.LanguageModelOption
-	runner := New(&optCapturingLLM{inner: inner, capturedOpts: &capturedOpts})
+	runner := New(&optCapturingLLM{inner: inner, capturedOpts: &capturedOpts}, Limits{})
 	result, err := runner.Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -632,7 +632,7 @@ func TestExecuteToolsDefensiveUnloadedGuard(t *testing.T) {
 	store := llm.NewToolStore()
 	store.SetUnloadedMCPTools([]llm.Tool{{Name: "jira__get_issue", Description: "Get issue", ServerOrigin: "https://jira.example.com"}})
 
-	results := New(nil).executeTools(context.Background(), []llm.ToolCall{{
+	results := New(nil, Limits{}).executeTools(context.Background(), []llm.ToolCall{{
 		ID:        "tc1",
 		Name:      "jira__get_issue",
 		Arguments: json.RawMessage(`{}`),
@@ -669,7 +669,7 @@ func TestToolRunner_AllApprovedMarksOnlyPendingCallsWouldAutoExecute(t *testing.
 		testToolDef{name: "tool_a", result: "result_a"},
 		testToolDef{name: "tool_b", result: "result_b"},
 	)
-	result, err := New(inner).Run(context.Background(), llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
 	}, alwaysExecute, nil)
@@ -720,7 +720,7 @@ func TestToolRunner_PausedBatchMarksWouldAutoExecute(t *testing.T) {
 		testToolDef{name: "safe_tool", result: "never_called"},
 		testToolDef{name: "dangerous_tool", result: "never_called"},
 	)
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},

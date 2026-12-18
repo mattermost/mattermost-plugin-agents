@@ -143,7 +143,7 @@ func (a *API) handleChannelAnalysis(c *gin.Context) {
 	}
 
 	// Create channels analyzer with conversation service
-	analyzer := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), bot.GetConfig().EffectiveMaxToolTurns(), a.prompts, a.mmClient, a.convService)
+	analyzer := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), conversations.AgentToolLimits(bot), a.prompts, a.mmClient, a.convService)
 
 	// Prepare analysis data for the prompt
 	analysisData := map[string]any{
@@ -265,7 +265,7 @@ func (a *API) handleInterval(c *gin.Context) {
 	post := &model.Post{}
 	post.AddProp(streaming.NoRegen, "true")
 	post.AddProp(conversations.AnalyzedChannelIDProp, channel.Id)
-	analyzer := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), bot.GetConfig().EffectiveMaxToolTurns(), a.prompts, a.mmClient, a.convService)
+	analyzer := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), conversations.AgentToolLimits(bot), a.prompts, a.mmClient, a.convService)
 	// The conversation is rooted at the summary post so the RHS history list
 	// can navigate to it.
 	post, err = a.conversationsService.StartOperation(c.Request.Context(), conversations.Operation{

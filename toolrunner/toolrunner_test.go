@@ -164,7 +164,7 @@ func TestToolRunner_NoToolCalls(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "Hi"}},
 		Context: &llm.Context{Tools: llm.NewToolStore()},
@@ -207,7 +207,7 @@ func TestToolRunner_SingleToolRound(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "get_weather", result: "72F sunny"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "What's the weather?"}},
 		Context: &llm.Context{Tools: store},
@@ -280,7 +280,7 @@ func TestToolRunner_ServerToolActivityPersistsInToolTurn(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "get_weather", result: "72F sunny"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "What's the weather?"}},
 		Context: &llm.Context{Tools: store},
@@ -345,7 +345,7 @@ func TestToolRunner_MultipleToolRounds(t *testing.T) {
 		testToolDef{name: "tool_a", result: "result_a"},
 		testToolDef{name: "tool_b", result: "result_b"},
 	)
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -378,7 +378,7 @@ func TestToolRunner_PartialApproval_NoneExecuted(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	store := newTestToolStore(testToolDef{name: "dangerous_tool", result: "should_not_run"})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "do something"}},
@@ -425,7 +425,7 @@ func TestToolRunner_MixedBatch_AllOrNothing(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	store := newTestToolStore(
 		testToolDef{name: "read_tool", result: "should_not_run"},
 		testToolDef{name: "write_tool", result: "should_not_run"},
@@ -473,7 +473,7 @@ func TestToolRunner_UnknownToolReturnsErrorInsteadOfApproval(t *testing.T) {
 		},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "run ghost"}},
 		Context: &llm.Context{Tools: llm.NewToolStore()},
@@ -521,7 +521,7 @@ func TestToolRunner_UnknownToolWithNilContextReturnsError(t *testing.T) {
 		},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "run ghost"}},
 		Context: nil,
@@ -601,7 +601,7 @@ func TestToolRunner_UnknownToolEdgeNamesReturnErrors(t *testing.T) {
 				},
 			}
 
-			runner := New(inner)
+			runner := New(inner, Limits{})
 			result, err := runner.Run(context.Background(), llm.CompletionRequest{
 				Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "run tool"}},
 				Context: tt.context,
@@ -648,7 +648,7 @@ func TestToolRunner_UnknownBatchSkipsKnownToolWithoutApproval(t *testing.T) {
 		},
 	}})
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -699,7 +699,7 @@ func TestToolRunner_ToolExecutionError(t *testing.T) {
 		name: "failing_tool",
 		err:  fmt.Errorf("connection timeout"),
 	})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -742,10 +742,10 @@ func TestToolRunner_ToolErrorResultHook(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "failing_tool", err: fmt.Errorf("authorization lapsed")})
-	runner := New(inner, WithToolErrorResult(func(c *llm.Context, err error) string {
+	runner := New(inner, Limits{ErrorResult: func(c *llm.Context, err error) string {
 		c.Tools.AddTools([]llm.Tool{{Name: "recovery_tool"}})
 		return "rewritten: " + err.Error()
-	}))
+	}})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -773,7 +773,7 @@ func TestToolRunner_LLMError(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: llm.NewToolStore()},
@@ -795,7 +795,7 @@ func TestToolRunner_LLMStreamError(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: llm.NewToolStore()},
@@ -827,7 +827,7 @@ func TestToolRunner_StreamEventPassthrough(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: llm.NewToolStore()},
@@ -859,7 +859,7 @@ func TestToolRunner_MaxRoundsExhausted(t *testing.T) {
 
 	inner := &testLLM{responses: responses}
 	store := newTestToolStore(testToolDef{name: "loop_tool", result: "ok"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -879,30 +879,30 @@ func TestToolRunner_MaxRoundsExhausted(t *testing.T) {
 	assert.Equal(t, llm.DefaultMaxToolTurns+1, inner.callCount)
 }
 
-func TestToolRunner_WithMaxRoundsOverrideClamps(t *testing.T) {
+func TestToolRunner_MaxRoundsClampsTheLoop(t *testing.T) {
 	tests := []struct {
 		name          string
-		opt           Option
+		maxRounds     int
 		expectedTurns int
 	}{
 		{
 			name:          "explicit lower override clamps the loop",
-			opt:           WithMaxRounds(3),
+			maxRounds:     3,
 			expectedTurns: 3,
 		},
 		{
 			name:          "a single tool round is followed by a synthesis call",
-			opt:           WithMaxRounds(1),
+			maxRounds:     1,
 			expectedTurns: 1,
 		},
 		{
 			name:          "non-positive override falls back to default",
-			opt:           WithMaxRounds(0),
+			maxRounds:     0,
 			expectedTurns: llm.DefaultMaxToolTurns,
 		},
 		{
 			name:          "negative override falls back to default",
-			opt:           WithMaxRounds(-5),
+			maxRounds:     -5,
 			expectedTurns: llm.DefaultMaxToolTurns,
 		},
 	}
@@ -917,7 +917,7 @@ func TestToolRunner_WithMaxRoundsOverrideClamps(t *testing.T) {
 			})
 			inner := &testLLM{responses: responses}
 			store := newTestToolStore(testToolDef{name: "loop_tool", result: "ok"})
-			runner := New(inner, tc.opt)
+			runner := New(inner, Limits{MaxRounds: tc.maxRounds})
 			request := llm.CompletionRequest{
 				Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 				Context: &llm.Context{Tools: store},
@@ -955,7 +955,7 @@ func TestToolRunner_MaxRoundsExhausted_SynthesisCallHasToolsDisabled(t *testing.
 	}
 
 	store := newTestToolStore(testToolDef{name: "loop_tool", result: "ok"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1011,7 +1011,7 @@ func TestToolRunner_MaxRoundsExhausted_ProviderEmitsToolCallDuringSynthesis(t *t
 
 	inner := &testLLM{responses: responses}
 	store := newTestToolStore(testToolDef{name: "loop_tool", result: "ok"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1080,7 +1080,7 @@ func TestToolRunner_RejectedBatchOnLastToolRoundStillSynthesizes(t *testing.T) {
 				inner:        &testLLM{responses: tc.responses},
 				capturedOpts: &capturedOpts,
 			}
-			runner := New(inner, WithMaxRounds(tc.maxRounds))
+			runner := New(inner, Limits{MaxRounds: tc.maxRounds})
 			request := llm.CompletionRequest{
 				Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 				Context: &llm.Context{Tools: newTestToolStore(testToolDef{name: "loop_tool", result: "ok"})},
@@ -1135,7 +1135,7 @@ func TestToolRunner_RetryLimitDropsToolCallsProviderStillEmits(t *testing.T) {
 		},
 	}})
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1178,7 +1178,7 @@ func TestToolRunner_FinalText_OmitsToolRoundPreamble(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "loop_tool", result: "ok"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1217,7 +1217,7 @@ func TestToolRunner_FinalText_DropsFailedSynthesisPreamble(t *testing.T) {
 
 	inner := &testLLM{responses: responses}
 	store := newTestToolStore(testToolDef{name: "loop_tool", result: "ok"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1297,7 +1297,7 @@ func TestToolRunner_ReasoningPreservedInToolTurn(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "tool_a", result: "ok"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1340,7 +1340,7 @@ func TestToolRunner_MultipleToolCallsInOneBatch(t *testing.T) {
 		testToolDef{name: "tool_a", result: "result_a"},
 		testToolDef{name: "tool_b", result: "result_b"},
 	)
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1420,7 +1420,7 @@ func TestToolRunner_UserInteractionToolsNeverAutoExecute(t *testing.T) {
 				Context: &llm.Context{Tools: store},
 			}
 
-			result, err := New(inner).Run(context.Background(), request, alwaysExecute, nil)
+			result, err := New(inner, Limits{}).Run(context.Background(), request, alwaysExecute, nil)
 			require.NoError(t, err)
 
 			var pending []llm.ToolCall
@@ -1454,7 +1454,7 @@ func TestToolRunner_NilContext(t *testing.T) {
 		}},
 	}
 
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: nil,
@@ -1490,7 +1490,7 @@ func TestToolRunner_OptsPassedThrough(t *testing.T) {
 	}
 
 	store := newTestToolStore(testToolDef{name: "tool_a", result: "ok"})
-	runner := New(inner)
+	runner := New(inner, Limits{})
 	request := llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
@@ -1536,7 +1536,7 @@ func TestToolRunner_StoppedRunStartsNoFurtherTools(t *testing.T) {
 		}},
 	})
 
-	result, err := New(inner).Run(ctx, llm.CompletionRequest{
+	result, err := New(inner, Limits{}).Run(ctx, llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 		Context: &llm.Context{Tools: store},
 	}, alwaysExecute, nil)

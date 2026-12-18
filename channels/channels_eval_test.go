@@ -18,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -71,7 +72,7 @@ func TestChannelSummarizationEval(t *testing.T) {
 			// Create channel service
 			channelService := channels.New(
 				t.LLM,
-				llm.DefaultMaxToolTurns,
+				toolrunner.Limits{MaxRounds: llm.DefaultMaxToolTurns},
 				promptsObj,
 				mmClient,
 				convSvc,

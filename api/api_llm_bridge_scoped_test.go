@@ -213,10 +213,10 @@ func TestBridgeScopedRunStopsAutoRunningWhenRevoked(t *testing.T) {
 	gin.DefaultWriter = io.Discard
 
 	respondStream := func(a *API, c *gin.Context, plan *bridgeCompletionPlan) {
-		a.streamLLMResponse(c, plan.bot.LLM(), plan.bot.GetConfig().EffectiveMaxToolTurns(), plan.request, plan.shouldExecute, plan.opts...)
+		a.streamLLMResponse(c, plan.bot.LLM(), bridgeToolLimits(plan.bot), plan.request, plan.shouldExecute, plan.opts...)
 	}
 	respondNoStream := func(a *API, c *gin.Context, plan *bridgeCompletionPlan) {
-		a.handleNonStreamingLLMResponse(c, plan.bot.LLM(), plan.bot.GetConfig().EffectiveMaxToolTurns(), plan.request, plan.shouldExecute, plan.opts...)
+		a.handleNonStreamingLLMResponse(c, plan.bot.LLM(), bridgeToolLimits(plan.bot), plan.request, plan.shouldExecute, plan.opts...)
 	}
 
 	tests := []struct {

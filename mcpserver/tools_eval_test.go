@@ -42,7 +42,7 @@ func runAgenticFlowEval(e *evals.EvalT, suite *TestSuite, requestingUser *model.
 		{Role: llm.PostRoleUser, Message: userMessage},
 	}
 
-	runner := toolrunner.New(setup.llm)
+	runner := toolrunner.New(setup.llm, toolrunner.Limits{})
 	runResult, err := runner.Run(context.Background(), llm.CompletionRequest{
 		Posts:     posts,
 		Context:   setup.llmContext,

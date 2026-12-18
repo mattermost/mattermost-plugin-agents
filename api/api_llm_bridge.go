@@ -677,10 +677,10 @@ func drainToolRunnerStream(stream *llm.TextStreamResult) (unresolvedTools bool, 
 
 // streamLLMResponse handles streaming LLM responses as Server-Sent Events.
 // When shouldExecute is non-nil, the stream is wrapped in a toolrunner bounded
-// by maxToolTurns so allowlisted tool calls are auto-executed and their results
+// by toolLimits so allowlisted tool calls are auto-executed and their results
 // fed back to the LLM until the model produces a final text response.
-// maxToolTurns is unused when shouldExecute is nil.
-func (a *API) streamLLMResponse(c *gin.Context, model llm.LanguageModel, maxToolTurns int, llmRequest llm.CompletionRequest, shouldExecute func(llm.ToolCall) bool, opts ...llm.LanguageModelOption) {
+// toolLimits is unused when shouldExecute is nil.
+func (a *API) streamLLMResponse(c *gin.Context, model llm.LanguageModel, toolLimits toolrunner.Limits, llmRequest llm.CompletionRequest, shouldExecute func(llm.ToolCall) bool, opts ...llm.LanguageModelOption) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
@@ -690,7 +690,7 @@ func (a *API) streamLLMResponse(c *gin.Context, model llm.LanguageModel, maxTool
 	var err error
 	if shouldExecute != nil {
 		var runResult *toolrunner.ToolRunResult
-		runResult, err = toolrunner.New(model, toolrunner.WithMaxRounds(maxToolTurns)).Run(c.Request.Context(), llmRequest, shouldExecute, nil, opts...)
+		runResult, err = toolrunner.New(model, toolLimits).Run(c.Request.Context(), llmRequest, shouldExecute, nil, opts...)
 		if runResult != nil {
 			streamResult = runResult.Stream
 		}
@@ -748,11 +748,11 @@ func drainStream(stream *llm.TextStreamResult) {
 }
 
 // When shouldExecute is non-nil, the call is routed through a toolrunner
-// bounded by maxToolTurns so allowlisted tool calls are auto-executed; the
+// bounded by toolLimits so allowlisted tool calls are auto-executed; the
 // runner's text stream is drained into a single concatenated string before
 // responding, mirroring what ChatCompletionNoStream would have produced.
-// maxToolTurns is unused when shouldExecute is nil.
-func (a *API) handleNonStreamingLLMResponse(c *gin.Context, model llm.LanguageModel, maxToolTurns int, llmRequest llm.CompletionRequest, shouldExecute func(llm.ToolCall) bool, opts ...llm.LanguageModelOption) {
+// toolLimits is unused when shouldExecute is nil.
+func (a *API) handleNonStreamingLLMResponse(c *gin.Context, model llm.LanguageModel, toolLimits toolrunner.Limits, llmRequest llm.CompletionRequest, shouldExecute func(llm.ToolCall) bool, opts ...llm.LanguageModelOption) {
 	if shouldExecute == nil {
 		response, err := model.ChatCompletionNoStream(c.Request.Context(), llmRequest, opts...)
 		if err != nil {
@@ -767,7 +767,7 @@ func (a *API) handleNonStreamingLLMResponse(c *gin.Context, model llm.LanguageMo
 		return
 	}
 
-	runResult, err := toolrunner.New(model, toolrunner.WithMaxRounds(maxToolTurns)).Run(c.Request.Context(), llmRequest, shouldExecute, nil, opts...)
+	runResult, err := toolrunner.New(model, toolLimits).Run(c.Request.Context(), llmRequest, shouldExecute, nil, opts...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, bridgeclient.ErrorResponse{
 			Error: fmt.Sprintf("failed to complete LLM request: %v", err),
@@ -948,7 +948,7 @@ func (a *API) handleGetServices(c *gin.Context) {
 
 // llmResponder writes a completion response; streamLLMResponse and
 // handleNonStreamingLLMResponse both satisfy it.
-type llmResponder func(c *gin.Context, model llm.LanguageModel, maxToolTurns int, llmRequest llm.CompletionRequest, shouldExecute func(llm.ToolCall) bool, opts ...llm.LanguageModelOption)
+type llmResponder func(c *gin.Context, model llm.LanguageModel, toolLimits toolrunner.Limits, llmRequest llm.CompletionRequest, shouldExecute func(llm.ToolCall) bool, opts ...llm.LanguageModelOption)
 
 // handleAgentCompletion handles completion requests for a specific agent.
 func (a *API) handleAgentCompletion(c *gin.Context, operationSubType string, respond llmResponder) {
@@ -979,7 +979,14 @@ func (a *API) handleAgentCompletion(c *gin.Context, operationSubType string, res
 
 	// Both responders finish the whole completion before returning.
 	defer plan.request.Context.ReleaseScopedSession()
-	respond(c, plan.bot.LLM(), plan.bot.GetConfig().EffectiveMaxToolTurns(), plan.request, plan.shouldExecute, plan.opts...)
+	respond(c, plan.bot.LLM(), bridgeToolLimits(plan.bot), plan.request, plan.shouldExecute, plan.opts...)
+}
+
+// bridgeToolLimits bounds an agent completion's tool loop by the agent's round
+// cap. Tool errors reach the model as they are: unlike a conversation, a
+// bridge caller cannot offer the requester an MCP reconnect.
+func bridgeToolLimits(bot *bots.Bot) toolrunner.Limits {
+	return toolrunner.Limits{MaxRounds: bot.GetConfig().EffectiveMaxToolTurns(), ErrorResult: toolrunner.ErrorText}
 }
 
 // handleAgentCompletionStreaming handles streaming completion requests for a specific agent
@@ -1004,7 +1011,7 @@ func (a *API) handleServiceCompletion(c *gin.Context, operationSubType string, r
 	// the lease covers the whole completion.
 	defer release()
 
-	respond(c, model, 0, llmRequest, nil, opts...)
+	respond(c, model, toolrunner.Limits{}, llmRequest, nil, opts...)
 }
 
 // handleServiceCompletionStreaming handles streaming completion requests for a specific service

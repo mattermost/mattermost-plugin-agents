@@ -422,7 +422,7 @@ func (c *Conversations) prepareChannelAnalysisRegenerate(
 		c.contextBuilder.WithLLMContextTools(ctx, toolBot),
 	)
 
-	analyzer := channels.New(LicensedModel(bot.LLM(), c.licenseChecker), bot.GetConfig().EffectiveMaxToolTurns(), c.prompts, c.mmClient, c.convService)
+	analyzer := channels.New(LicensedModel(bot.LLM(), c.licenseChecker), AgentToolLimits(bot), c.prompts, c.mmClient, c.convService)
 	completionReq, err := analyzer.BuildRegenerateRequest(llmContext, conv, analyzedChannelID, post.Id, auth.SessionIDFromContext(ctx))
 	if err != nil {
 		return nil, err
