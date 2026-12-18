@@ -12,6 +12,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
+	"github.com/mattermost/mattermost-plugin-agents/v2/api"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -160,7 +161,7 @@ func TestMCPBackends_AuditRecordsSanitizationAndScopedRejection(t *testing.T) {
 	}
 	skCat := skills.NewCatalog(&stubMCPSkillRepo{items: map[string]skills.Skill{}}, pluginAPI, nil, enterprise.NewLicenseChecker(pluginAPI))
 
-	backends := newMCPBackends(pluginAPI, agMgr, nil, nil, skCat)
+	backends := newMCPBackends(pluginAPI, api.Domain{Agents: agMgr, Skills: skCat})
 
 	// 1. Skill create + stale patch propagate HTTP plugin.Context metadata, emit accurate status codes, and never leak template content.
 	reqCtx := auth.WithPluginContext(context.Background(), &plugin.Context{
@@ -318,7 +319,7 @@ func TestMCPBackends_RestoreVersionUserAccessLevel(t *testing.T) {
 				}},
 				LicenseChecker: enterprise.NewLicenseChecker(pluginAPI),
 			}
-			backends := newMCPBackends(pluginAPI, agMgr, nil, nil, nil)
+			backends := newMCPBackends(pluginAPI, api.Domain{Agents: agMgr})
 
 			restored, err := backends.Agents.RestoreVersion(context.Background(), ownerID, agentID, 1)
 			assert.False(t, policyDeleted, "restoring a version must not delete the access policy")

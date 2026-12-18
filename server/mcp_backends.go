@@ -13,6 +13,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
+	"github.com/mattermost/mattermost-plugin-agents/v2/api"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
@@ -30,19 +31,15 @@ import (
 
 var errScopedBackendDenied = errors.New("not found, or not accessible in this agent's scope")
 
-func newMCPBackends(
-	pluginAPI *pluginapi.Client,
-	agentsMgr *agents.Manager,
-	autoReplyChannels *autoreply.Channels,
-	convHistory *conversation.History,
-	skillsCatalog *skills.Catalog,
-) tools.PluginBackends {
+// newMCPBackends adapts the domain services, the same instances the REST
+// handlers use, to the in-process MCP tools.
+func newMCPBackends(pluginAPI *pluginapi.Client, domain api.Domain) tools.PluginBackends {
 	aud := mcpAuditor{pluginAPI: pluginAPI}
 	return tools.PluginBackends{
-		Agents:        &mcpAgentBackend{aud: aud, mgr: agentsMgr},
-		AutoReply:     &mcpAutoReplyBackend{aud: aud, channels: autoReplyChannels},
-		Conversations: &mcpConversationBackend{aud: aud, history: convHistory},
-		Skills:        &mcpSkillBackend{aud: aud, catalog: skillsCatalog},
+		Agents:        &mcpAgentBackend{aud: aud, mgr: domain.Agents},
+		AutoReply:     &mcpAutoReplyBackend{aud: aud, channels: domain.AutoReply},
+		Conversations: &mcpConversationBackend{aud: aud, history: domain.History},
+		Skills:        &mcpSkillBackend{aud: aud, catalog: domain.Skills},
 	}
 }
 

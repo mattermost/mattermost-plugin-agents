@@ -29,12 +29,6 @@ type dictationErrorResponse struct {
 	Error string `json:"error"`
 }
 
-// SetDictationService sets the service behind the /dictation routes. Without
-// one, both routes report dictation as unavailable.
-func (a *API) SetDictationService(svc *dictation.Service) {
-	a.dictationService = svc
-}
-
 // GET /dictation/availability
 func (a *API) handleGetDictationAvailability(c *gin.Context) {
 	if a.dictationService == nil {

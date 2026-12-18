@@ -66,7 +66,17 @@ func setupAdminTestEnvironment(t *testing.T) (*API, *plugintest.API, *adminTestS
 		clusterNotifier: &testClusterNotifier{},
 	}
 
-	api := New(nil, nil, nil, nil, nil, client, noopMetrics, nil, cfg, nil, nil, nil, nil, nil, nil, &mockMCPClientManager{}, nil, nil, stores.configStore, nil, stores.configUpdater, stores.clusterNotifier, nil, nil, nil, nil, nil, nil, nil, newPassthroughAccessChecker())
+	api := New(Deps{
+		PluginAPI:        client,
+		Metrics:          noopMetrics,
+		Config:           cfg,
+		MCPClientManager: &mockMCPClientManager{},
+		ConfigStore:      stores.configStore,
+		ConfigUpdater:    stores.configUpdater,
+		ClusterNotifier:  stores.clusterNotifier,
+		AccessChecker:    newPassthroughAccessChecker(),
+	})
+	api.domain = func() Domain { return testDomain(api, nil, nil) }
 
 	// Admin routes are exercised at Enterprise; license gating has its own tests.
 	api.licenseChecker = enterprisetest.CheckerAt(enterprise.LevelEnterprise)

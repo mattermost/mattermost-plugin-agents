@@ -52,7 +52,7 @@ func (a *API) handleCreateSkill(c *gin.Context) {
 		return
 	}
 
-	created, err := a.skills().Create(c.Request.Context(), userID, skills.CreateInput{
+	created, err := a.domain().Skills.Create(c.Request.Context(), userID, skills.CreateInput{
 		Name:        sk.Name,
 		Description: sk.Description,
 		Template:    sk.Template,
@@ -70,7 +70,7 @@ func (a *API) handleCreateSkill(c *gin.Context) {
 func (a *API) handleListSkills(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	list, err := a.skills().ListVisible(c.Request.Context(), userID)
+	list, err := a.domain().Skills.ListVisible(c.Request.Context(), userID)
 	if err != nil {
 		abortSkillError(c, err)
 		return
@@ -92,7 +92,7 @@ func (a *API) handleUpdateSkill(c *gin.Context) {
 			c.AbortWithError(http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", err))
 			return
 		}
-		if _, ownErr := a.skills().RequireOwnership(skillID, userID); ownErr != nil {
+		if _, ownErr := a.domain().Skills.RequireOwnership(skillID, userID); ownErr != nil {
 			abortSkillError(c, ownErr)
 			return
 		}
@@ -100,7 +100,7 @@ func (a *API) handleUpdateSkill(c *gin.Context) {
 		return
 	}
 
-	if _, err := a.skills().Update(c.Request.Context(), userID, skillID, sk); err != nil {
+	if _, err := a.domain().Skills.Update(c.Request.Context(), userID, skillID, sk); err != nil {
 		abortSkillError(c, err)
 		return
 	}
@@ -113,7 +113,7 @@ func (a *API) handleDeleteSkill(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	skillID := c.Param("id")
 
-	if err := a.skills().Delete(c.Request.Context(), userID, skillID); err != nil {
+	if err := a.domain().Skills.Delete(c.Request.Context(), userID, skillID); err != nil {
 		abortSkillError(c, err)
 		return
 	}
@@ -125,7 +125,7 @@ func (a *API) handleDeleteSkill(c *gin.Context) {
 func (a *API) handleGetSkillPins(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	ids, err := a.skills().Pins(c.Request.Context(), userID)
+	ids, err := a.domain().Skills.Pins(c.Request.Context(), userID)
 	if err != nil {
 		abortSkillError(c, err)
 		return
@@ -157,7 +157,7 @@ func (a *API) handleSetSkillPin(c *gin.Context) {
 		skillID = req.PromptID
 	}
 
-	if err := a.skills().SetPin(c.Request.Context(), userID, skillID, req.Pinned); err != nil {
+	if err := a.domain().Skills.SetPin(c.Request.Context(), userID, skillID, req.Pinned); err != nil {
 		abortSkillError(c, err)
 		return
 	}
@@ -178,7 +178,7 @@ type RenderRequest struct {
 // renderRequestBot returns the agent a render request selects, or nil when it
 // selects none or the agent is not available.
 func (a *API) renderRequestBot(req RenderRequest) (*bots.Bot, error) {
-	return a.skills().ResolveRenderBot(req.BotID, req.BotUsername)
+	return a.domain().Skills.ResolveRenderBot(req.BotID, req.BotUsername)
 }
 
 // handleRenderSkill renders a skill template with the current context.
@@ -192,7 +192,7 @@ func (a *API) handleRenderSkill(c *gin.Context) {
 		return
 	}
 
-	rendered, err := a.skills().Render(c.Request.Context(), userID, skillID, req.ChannelID, req.BotID, req.BotUsername)
+	rendered, err := a.domain().Skills.Render(c.Request.Context(), userID, skillID, req.ChannelID, req.BotID, req.BotUsername)
 	if err != nil {
 		abortSkillError(c, err)
 		return

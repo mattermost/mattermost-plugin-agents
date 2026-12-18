@@ -55,7 +55,7 @@ func (a *API) handleGetChannelAutoReply(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	channel := c.MustGet(ContextChannelKey).(*model.Channel)
 
-	setting, err := a.autoReply().GetForChannel(c.Request.Context(), userID, channel)
+	setting, err := a.domain().AutoReply.GetForChannel(c.Request.Context(), userID, channel)
 	if err != nil {
 		abortAutoReplyError(c, err)
 		return
@@ -69,7 +69,7 @@ func (a *API) handlePutChannelAutoReply(c *gin.Context) {
 	channel := c.MustGet(ContextChannelKey).(*model.Channel)
 	audit.AddParam(auditRec(c), audit.KeyChannelID, channel.Id)
 
-	channels := a.autoReply()
+	channels := a.domain().AutoReply
 	if err := channels.AuthorizeManage(userID, channel); err != nil {
 		abortAutoReplyError(c, err)
 		return

@@ -95,7 +95,7 @@ func setupSkillsTestEnvironment(t *testing.T) (*TestEnvironment, *skills.Store) 
 	skillsStore := skills.NewStore(setupTestDBClient(t, "skills_api_test"))
 
 	env := SetupTestEnvironment(t)
-	env.api.skillsStore = skillsStore
+	env.skillsRepo = skillsStore
 
 	return env, skillsStore
 }

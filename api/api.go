@@ -22,8 +22,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
-	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
-	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bifrost"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
@@ -44,7 +42,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
-	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -167,16 +164,6 @@ type ConversationStore interface {
 	ArchiveConversation(id string, archivedAt int64) error
 }
 
-// ChannelAutoReplyStore provides read/write access to per-channel auto-reply settings.
-// Implemented by *autoreply.Service (Phase 1). Get reads the database so API reads are
-// read-your-writes across cluster nodes; Set/Delete validate, persist, and handle
-// cluster cache invalidation internally.
-type ChannelAutoReplyStore interface {
-	Get(channelID string) (*autoreply.Setting, error)
-	Set(setting autoreply.Setting) (*autoreply.Setting, error)
-	Delete(channelID string) error
-}
-
 // ClusterAgentNotifier broadcasts agent update events to other cluster nodes.
 // agentID names a renamed agent that peers refresh individually first; it is
 // empty when no single agent needs that.
@@ -231,11 +218,11 @@ type API struct {
 	conversationStore     ConversationStore
 	convService           *conversation.Service
 	getSearchInitError    func() string
-	skillsStore           *skills.Store
-	autoReplyStore        ChannelAutoReplyStore
-	accessChecker         *accesscontrol.Checker
-	mcpRequestLimiter     *mcpRequestLimiter
-	dictationService      *dictation.Service
+	// domain returns the domain services built once in OnActivate.
+	domain            func() Domain
+	accessChecker     *accesscontrol.Checker
+	mcpRequestLimiter *mcpRequestLimiter
+	dictationService  *dictation.Service
 
 	// artifactSecretCache caches the HTML artifact bridge secret after
 	// its first load from the KV store.
@@ -256,146 +243,87 @@ func (a *API) SetExternalRebuilderForTest(rb externalServerRebuilder) {
 	a.externalRebuilderForTest = rb
 }
 
-// New creates a new API instance
-func New(
-	bots *bots.MMBots,
-	conversationsService *conversations.Conversations,
-	meetingsService *meetings.Service,
-	indexerService *indexer.Indexer,
-	searchService *search.Search,
-	pluginAPI *pluginapi.Client,
-	metricsService metrics.Metrics,
-	llmContextBuilder *llmcontext.Builder,
-	config Config,
-	prompts *llm.Prompts,
-	mmClient mmapi.Client,
-	dbClient *mmapi.DBClient,
-	licenseChecker *enterprise.LicenseChecker,
-	streamingService streaming.Service,
-	i18nBundle *i18n.Bundle,
-	mcpClientManager MCPClientManager,
-	mcpHandlers *mcpserver.PluginMCPHandlers,
-	llmUpstreamHTTPClient *http.Client,
-	configStore ConfigStore,
-	agentStore AgentStore,
-	configUpdater ConfigUpdater,
-	clusterNotifier ClusterNotifier,
-	clusterAgentNotifier ClusterAgentNotifier,
-	mcpClusterNotifier MCPClusterNotifier,
-	streamStopNotifier StreamStopClusterNotifier,
-	conversationStore ConversationStore,
-	getSearchInitError func() string,
-	skillsStore *skills.Store,
-	autoReplyStore ChannelAutoReplyStore,
-	accessChecker *accesscontrol.Checker,
-) *API {
-	// A nil checker would silently disable authorization gates (e.g. MCP listing).
-	if accessChecker == nil {
+// Deps are the collaborators of the API. OnActivate builds each service once
+// and passes the same instances here and to the in-process MCP tools.
+type Deps struct {
+	Bots                  *bots.MMBots
+	Conversations         *conversations.Conversations
+	Meetings              *meetings.Service
+	Indexer               *indexer.Indexer
+	Search                *search.Search
+	PluginAPI             *pluginapi.Client
+	Metrics               metrics.Metrics
+	ContextBuilder        *llmcontext.Builder
+	Config                Config
+	Prompts               *llm.Prompts
+	MMClient              mmapi.Client
+	DBClient              *mmapi.DBClient
+	LicenseChecker        *enterprise.LicenseChecker
+	Streaming             streaming.Service
+	I18n                  *i18n.Bundle
+	MCPClientManager      MCPClientManager
+	MCPHandlers           *mcpserver.PluginMCPHandlers
+	LLMUpstreamHTTPClient *http.Client
+	ConfigStore           ConfigStore
+	AgentStore            AgentStore
+	ConfigUpdater         ConfigUpdater
+	ClusterNotifier       ClusterNotifier
+	ClusterAgentNotifier  ClusterAgentNotifier
+	MCPClusterNotifier    MCPClusterNotifier
+	StreamStopNotifier    StreamStopClusterNotifier
+	ConversationStore     ConversationStore
+	ConversationService   *conversation.Service
+	Dictation             *dictation.Service
+	SearchInitError       func() string
+	Domain                Domain
+	// AccessChecker is required: a nil checker would silently disable
+	// authorization gates such as MCP listing.
+	AccessChecker *accesscontrol.Checker
+}
+
+// New creates a new API instance.
+func New(d Deps) *API {
+	if d.AccessChecker == nil {
 		panic("api: New requires a non-nil access checker")
 	}
 	a := &API{
 		mcpRequestLimiter:     newMCPRequestLimiter(),
-		bots:                  bots,
-		conversationsService:  conversationsService,
-		meetingsService:       meetingsService,
-		indexerService:        indexerService,
-		searchService:         searchService,
-		fileService:           files.New(mmClient),
-		pluginAPI:             pluginAPI,
-		metricsService:        metricsService,
-		metricsHandler:        metrics.NewMetricsHandler(metricsService),
-		contextBuilder:        llmContextBuilder,
-		prompts:               prompts,
-		config:                config,
-		mmClient:              mmClient,
-		dbClient:              dbClient,
-		licenseChecker:        licenseChecker,
-		streamingService:      streamingService,
-		i18nBundle:            i18nBundle,
-		mcpClientManager:      mcpClientManager,
-		mcpHandlers:           mcpHandlers,
-		llmUpstreamHTTPClient: llmUpstreamHTTPClient,
-		configStore:           configStore,
-		agentStore:            agentStore,
-		configUpdater:         configUpdater,
-		clusterNotifier:       clusterNotifier,
-		clusterAgentNotifier:  clusterAgentNotifier,
-		mcpClusterNotifier:    mcpClusterNotifier,
-		streamStopNotifier:    streamStopNotifier,
-		conversationStore:     conversationStore,
-		getSearchInitError:    getSearchInitError,
-		skillsStore:           skillsStore,
-		autoReplyStore:        autoReplyStore,
-		accessChecker:         accessChecker,
+		bots:                  d.Bots,
+		conversationsService:  d.Conversations,
+		meetingsService:       d.Meetings,
+		indexerService:        d.Indexer,
+		searchService:         d.Search,
+		fileService:           files.New(d.MMClient),
+		pluginAPI:             d.PluginAPI,
+		metricsService:        d.Metrics,
+		metricsHandler:        metrics.NewMetricsHandler(d.Metrics),
+		contextBuilder:        d.ContextBuilder,
+		prompts:               d.Prompts,
+		config:                d.Config,
+		mmClient:              d.MMClient,
+		dbClient:              d.DBClient,
+		licenseChecker:        d.LicenseChecker,
+		streamingService:      d.Streaming,
+		i18nBundle:            d.I18n,
+		mcpClientManager:      d.MCPClientManager,
+		mcpHandlers:           d.MCPHandlers,
+		llmUpstreamHTTPClient: d.LLMUpstreamHTTPClient,
+		configStore:           d.ConfigStore,
+		agentStore:            d.AgentStore,
+		configUpdater:         d.ConfigUpdater,
+		clusterNotifier:       d.ClusterNotifier,
+		clusterAgentNotifier:  d.ClusterAgentNotifier,
+		mcpClusterNotifier:    d.MCPClusterNotifier,
+		streamStopNotifier:    d.StreamStopNotifier,
+		conversationStore:     d.ConversationStore,
+		convService:           d.ConversationService,
+		dictationService:      d.Dictation,
+		getSearchInitError:    d.SearchInitError,
+		domain:                func() Domain { return d.Domain },
+		accessChecker:         d.AccessChecker,
 	}
 	a.auditEvents = buildAuditEventRegistry(a)
 	return a
-}
-
-// SetConversationService sets the conversation entity service for channel analysis.
-func (a *API) SetConversationService(svc *conversation.Service) {
-	a.convService = svc
-}
-
-func (a *API) acl() agents.ACL {
-	var settingsFn func() config.SettingsAccess
-	if a.config != nil {
-		settingsFn = a.config.SettingsAccess
-	}
-	return agents.ACL{
-		PluginAPI:      a.pluginAPI,
-		SettingsAccess: settingsFn,
-		AccessChecker:  a.accessChecker,
-	}
-}
-
-func (a *API) skills() *skills.Catalog {
-	var repo skills.Repository
-	if a.skillsStore != nil {
-		repo = a.skillsStore
-	}
-	var botLookup skills.BotLookup
-	if a.bots != nil {
-		botLookup = a.bots
-	}
-	return skills.NewCatalog(repo, a.pluginAPI, botLookup, a.licenseChecker)
-}
-
-func (a *API) autoReply() *autoreply.Channels {
-	var enableAmbient func() bool
-	if a.config != nil {
-		enableAmbient = a.config.EnableAmbientAutoReply
-	}
-	return autoreply.NewChannels(a.autoReplyStore, a.pluginAPI, a.mmClient, a.licenseChecker, enableAmbient)
-}
-
-func (a *API) history() *conversation.History {
-	return conversation.NewHistory(a.conversationStore, a.pluginAPI, a.mmClient, a.postBatchGetter(), func(botID string) string {
-		if a.bots == nil {
-			return ""
-		}
-		if bot := a.bots.GetBotByID(botID); bot != nil && bot.GetMMBot() != nil {
-			return bot.GetMMBot().Username
-		}
-		return ""
-	})
-}
-
-func (a *API) agents() *agents.Manager {
-	return &agents.Manager{
-		ACL:                  a.acl(),
-		Store:                a.agentStore,
-		ConfigStore:          a.configStore,
-		ConfigUpdater:        a.configUpdater,
-		Bots:                 a.bots,
-		MMClient:             a.mmClient,
-		LicenseChecker:       a.licenseChecker,
-		ClusterNotifier:      a.clusterNotifier,
-		ClusterAgentNotifier: a.clusterAgentNotifier,
-		ScopedSessionsSupported: func() bool {
-			return a.contextBuilder != nil && a.contextBuilder.ServerSupportsScopedSessions()
-		},
-	}
 }
 
 // clientContextKey holds the server's request context, which ends when the

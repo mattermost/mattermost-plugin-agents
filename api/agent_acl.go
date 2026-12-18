@@ -11,15 +11,15 @@ import (
 )
 
 func (a *API) canManageAgent(cfg *llm.BotConfig, userID string) bool {
-	return a.acl().CanManage(cfg, userID)
+	return a.domain().Agents.ACL.CanManage(cfg, userID)
 }
 
 func (a *API) canManageOthersAgents(userID string) bool {
-	return a.acl().CanManageOthers(userID)
+	return a.domain().Agents.ACL.CanManageOthers(userID)
 }
 
 func (a *API) canManageServiceAccounts(userID string) bool {
-	return a.acl().CanManageServiceAccounts(userID)
+	return a.domain().Agents.ACL.CanManageServiceAccounts(userID)
 }
 
 func serviceAccountPolicyWriteNeedsAdmin(cfg *llm.BotConfig) bool {
@@ -31,7 +31,7 @@ func isSystemAdmin(client *pluginapi.Client, userID string) bool {
 }
 
 func (a *API) canConfigureAgentServices(userID string) bool {
-	return a.acl().CanConfigureServices(userID)
+	return a.domain().Agents.ACL.CanConfigureServices(userID)
 }
 
 func serviceAccountChangeNeedsAdmin(stored, proposed llm.BotConfig) bool {

@@ -285,7 +285,7 @@ func setupNoToolsAPI(t *testing.T, mcpProvider *noToolsTestMCPProvider, mmClient
 	// thread analysis can create conversation entities.
 	convStore := newMockConvServiceStore()
 	convService := conversation.NewService(convStore, promptsObj, mmClient, e.bots)
-	e.api.SetConversationService(convService)
+	e.api.convService = convService
 	expectConversationTitleEvents(mmClient)
 
 	fakeLLM := NewFakeLLM("summary response")

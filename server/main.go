@@ -15,7 +15,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
-	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/api"
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -479,34 +478,31 @@ func (p *Plugin) OnActivate() error {
 
 	fileContentService := files.New(mmClient)
 	skillsStore := skills.NewStore(dbClient)
-	skillsCatalog := skills.NewCatalog(skillsStore, pluginAPI, bots, licenseChecker)
-	autoReplyChannels := autoreply.NewChannels(autoreplyService, pluginAPI, mmClient, licenseChecker, p.configuration.EnableAmbientAutoReply)
-	convHistory := conversation.NewHistory(p.store, pluginAPI, mmClient, dbClient, func(botID string) string {
-		if bot := bots.GetBotByID(botID); bot != nil && bot.GetMMBot() != nil {
-			return bot.GetMMBot().Username
-		}
-		return ""
-	})
 	var mcpClientManager *mcp.ClientManager
-	agentsManager := &agents.Manager{
-		ACL: agents.ACL{
-			PluginAPI:      pluginAPI,
-			SettingsAccess: p.configuration.SettingsAccess,
-			AccessChecker:  accessChecker,
-		},
-		Store:                p.store,
-		ConfigStore:          p.store,
-		ConfigUpdater:        &p.configuration,
-		Bots:                 bots,
+	// The domain services are built once: REST handlers and the in-process
+	// MCP tools share these instances.
+	domain := api.NewDomain(api.DomainDeps{
+		PluginAPI:            pluginAPI,
 		MMClient:             mmClient,
 		LicenseChecker:       licenseChecker,
+		AccessChecker:        accessChecker,
+		SettingsAccess:       p.configuration.SettingsAccess,
+		Bots:                 bots,
+		AgentStore:           p.store,
+		ConfigStore:          p.store,
+		ConfigUpdater:        &p.configuration,
 		ClusterNotifier:      p,
 		ClusterAgentNotifier: p,
 		ScopedSessionsSupported: func() bool {
 			return mcpClientManager != nil && mcpClientManager.ScopedSessionsAvailable()
 		},
-	}
-	pluginMCPBackends := newMCPBackends(pluginAPI, agentsManager, autoReplyChannels, convHistory, skillsCatalog)
+		SkillsRepo:             skillsStore,
+		AutoReplyStore:         autoreplyService,
+		EnableAmbientAutoReply: p.configuration.EnableAmbientAutoReply,
+		HistoryStore:           p.store,
+		PostBatchGetter:        dbClient,
+	})
+	pluginMCPBackends := newMCPBackends(pluginAPI, domain)
 
 	var (
 		embeddedMu     sync.Mutex
@@ -669,43 +665,40 @@ func (p *Plugin) OnActivate() error {
 		return licenseChecker.Allows(enterprise.CapSharedSkills)
 	}))
 
-	apiService := api.New(
-		bots,
-		conversationsService,
-		meetingsService,
-		indexerService,
-		searchService,
-		pluginAPI,
-		metricsService,
-		contextBuilder,
-		&p.configuration,
-		prompts,
-		mmClient,
-		dbClient,
-		licenseChecker,
-		streamingService,
-		i18nBundle,
-		mcpClientManager,
-		mcpHandlers,
-		llmUpstreamHTTPClient,
-		p.store,
-		p.store,
-		&p.configuration,
-		p,
-		p,
-		p,
-		p,
-		p.store,
-		getSearchInitError,
-		skillsStore,
-		autoreplyService,
-		accessChecker,
-	)
-
-	apiService.SetConversationService(convService)
-
 	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)
-	apiService.SetDictationService(p.dictationService)
+	apiService := api.New(api.Deps{
+		Bots:                  bots,
+		Conversations:         conversationsService,
+		Meetings:              meetingsService,
+		Indexer:               indexerService,
+		Search:                searchService,
+		PluginAPI:             pluginAPI,
+		Metrics:               metricsService,
+		ContextBuilder:        contextBuilder,
+		Config:                &p.configuration,
+		Prompts:               prompts,
+		MMClient:              mmClient,
+		DBClient:              dbClient,
+		LicenseChecker:        licenseChecker,
+		Streaming:             streamingService,
+		I18n:                  i18nBundle,
+		MCPClientManager:      mcpClientManager,
+		MCPHandlers:           mcpHandlers,
+		LLMUpstreamHTTPClient: llmUpstreamHTTPClient,
+		ConfigStore:           p.store,
+		AgentStore:            p.store,
+		ConfigUpdater:         &p.configuration,
+		ClusterNotifier:       p,
+		ClusterAgentNotifier:  p,
+		MCPClusterNotifier:    p,
+		StreamStopNotifier:    p,
+		ConversationStore:     p.store,
+		ConversationService:   convService,
+		Dictation:             p.dictationService,
+		SearchInitError:       getSearchInitError,
+		Domain:                domain,
+		AccessChecker:         accessChecker,
+	})
 
 	// Apply OpenTelemetry config now and re-apply on every config change so
 	// admins don't need to restart the plugin to switch modes.

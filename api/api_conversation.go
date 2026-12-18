@@ -59,7 +59,7 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
 
-	view, err := a.history().GetForUser(c.Request.Context(), userID, conversationID)
+	view, err := a.domain().History.GetForUser(c.Request.Context(), userID, conversationID)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrConversationNotFound):
@@ -126,7 +126,7 @@ func (a *API) handleGetConversation(c *gin.Context) {
 }
 
 func (a *API) checkRootPost(conv *store.Conversation) error {
-	return a.history().CheckRootPost(conv)
+	return a.domain().History.CheckRootPost(conv)
 }
 
 // postBatchGetter returns a.dbClient as a PostBatchGetter, or a nil interface

@@ -124,7 +124,7 @@ func setupDictationEnv(t *testing.T, level enterprise.Level, opts ...dictation.O
 	e.config.dictation = config.DictationConfig{Enabled: true, ServiceID: dictationServiceID, Model: "gpt-live-transcribe", Language: "en"}
 
 	de := &dictationEnv{TestEnvironment: e, t: t, fake: fake, leases: newMemoryLeaseStore(), ended: make(chan sessionEnd, 8)}
-	e.api.SetDictationService(de.newDictationService(e.api.accessChecker, opts...))
+	e.api.dictationService = de.newDictationService(e.api.accessChecker, opts...)
 	return de
 }
 
@@ -242,7 +242,7 @@ func TestCreateDictationSessionOutcomes(t *testing.T) {
 		{
 			name:       "service access denied",
 			level:      enterprise.LevelEnterprise,
-			setup:      func(e *dictationEnv) { e.api.SetDictationService(e.newDictationService(denyingAccess())) },
+			setup:      func(e *dictationEnv) { e.api.dictationService = e.newDictationService(denyingAccess()) },
 			wantStatus: http.StatusForbidden,
 		},
 		{
@@ -494,7 +494,7 @@ func TestDictationSessionsHungUpOnShutdown(t *testing.T) {
 	e := setupDictationEnv(t, enterprise.LevelEnterprise)
 	defer e.Cleanup(t)
 	svc := e.newDictationService(e.api.accessChecker)
-	e.api.SetDictationService(svc)
+	e.api.dictationService = svc
 	sessionID, callID := e.startSession(t)
 
 	svc.Shutdown()
@@ -509,9 +509,9 @@ func TestDictationConcurrentSessionCapAcrossNodes(t *testing.T) {
 	nodeA := e.newDictationService(e.api.accessChecker)
 	nodeB := e.newDictationService(e.api.accessChecker)
 
-	e.api.SetDictationService(nodeA)
+	e.api.dictationService = nodeA
 	_, firstCall := e.startSession(t)
-	e.api.SetDictationService(nodeB)
+	e.api.dictationService = nodeB
 	e.startSession(t)
 
 	recorder := e.postSession(offerBody(testOffer))
@@ -597,7 +597,7 @@ func TestDictationShutdownWaitsForStartsInProgress(t *testing.T) {
 	e := setupDictationEnv(t, enterprise.LevelEnterprise)
 	defer e.Cleanup(t)
 	svc := e.newDictationService(e.api.accessChecker)
-	e.api.SetDictationService(svc)
+	e.api.dictationService = svc
 	e.fake.CallDelay = 300 * time.Millisecond
 
 	result := make(chan int, 1)
@@ -751,10 +751,10 @@ func TestEndDictationSession(t *testing.T) {
 			e.mockAPI.On("GetUser", otherUserID).Return(&model.User{Id: otherUserID, Roles: model.SystemUserRoleId}, nil).Maybe()
 			// The session is watched by node A; the end request lands on node B.
 			nodeA := e.newDictationService(e.api.accessChecker)
-			e.api.SetDictationService(nodeA)
+			e.api.dictationService = nodeA
 			own, callID := e.startSession(t)
 			e.startSession(t)
-			e.api.SetDictationService(e.newDictationService(e.api.accessChecker))
+			e.api.dictationService = e.newDictationService(e.api.accessChecker)
 			records := e.CaptureAuditRecords()
 
 			deleteSession := func() int {
@@ -883,7 +883,7 @@ func TestGetDictationAvailability(t *testing.T) {
 		{
 			name:        "access denied",
 			level:       enterprise.LevelEnterprise,
-			setup:       func(e *dictationEnv) { e.api.SetDictationService(e.newDictationService(denyingAccess())) },
+			setup:       func(e *dictationEnv) { e.api.dictationService = e.newDictationService(denyingAccess()) },
 			wantEnabled: true,
 			wantReason:  dictation.ReasonUnavailable,
 		},

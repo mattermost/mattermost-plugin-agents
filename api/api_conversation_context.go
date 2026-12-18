@@ -24,7 +24,7 @@ func (a *API) handleGetConversationContext(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
 
-	conv, err := a.history().GetAuthorizedForUser(userID, conversationID)
+	conv, err := a.domain().History.GetAuthorizedForUser(userID, conversationID)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrConversationNotFound):

@@ -138,7 +138,7 @@ func (a *API) loadPluginConfigForAgents(c *gin.Context) (*config.Config, bool) {
 // handleCreateAgent handles POST /agents.
 func (a *API) handleCreateAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	mgr := a.agents()
+	mgr := a.domain().Agents
 
 	if err := mgr.CheckCreateAllowed(userID); err != nil {
 		abortAgentDomainError(c, err)
@@ -162,7 +162,7 @@ func (a *API) handleCreateAgent(c *gin.Context) {
 func (a *API) handleListAgents(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	res, err := a.agents().List(c.Request.Context(), userID)
+	res, err := a.domain().Agents.List(c.Request.Context(), userID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -178,7 +178,7 @@ func (a *API) handleGetAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	agentID := c.Param("agentid")
 
-	cfg, err := a.agents().Get(c.Request.Context(), userID, agentID)
+	cfg, err := a.domain().Agents.Get(c.Request.Context(), userID, agentID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -192,7 +192,7 @@ func (a *API) handleUpdateAgent(c *gin.Context) {
 	agentID := c.Param("agentid")
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	mgr := a.agents()
+	mgr := a.domain().Agents
 	cfg, err := mgr.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to modify this agent", nil)
 	if err != nil {
 		abortAgentDomainError(c, err)
@@ -220,7 +220,7 @@ func (a *API) handleDeleteAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	agentID := c.Param("agentid")
 
-	_, deactivateErr, err := a.agents().Delete(c.Request.Context(), userID, agentID)
+	_, deactivateErr, err := a.domain().Agents.Delete(c.Request.Context(), userID, agentID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -237,7 +237,7 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 	agentID := c.Param("agentid")
 	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
 
-	cfg, err := a.agents().LoadManageable(c.Request.Context(), agentID, userID, "not authorized to modify this agent", nil)
+	cfg, err := a.domain().Agents.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to modify this agent", nil)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -281,14 +281,14 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 }
 
 func (a *API) canBypassServicePolicies(userID string) bool {
-	return a.acl().CanBypassServicePolicies(userID)
+	return a.domain().Agents.ACL.CanBypassServicePolicies(userID)
 }
 
 // handleListServices handles GET /services (non-secret fields only).
 func (a *API) handleListServices(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
-	services, err := a.agents().ListProviders(c.Request.Context(), userID)
+	services, err := a.domain().Agents.ListProviders(c.Request.Context(), userID)
 	if err != nil {
 		abortAgentDomainError(c, err)
 		return
@@ -304,7 +304,7 @@ type FetchModelsForServiceRequest struct {
 // handleFetchModelsForService handles POST /agents/models/fetch.
 func (a *API) handleFetchModelsForService(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
-	mgr := a.agents()
+	mgr := a.domain().Agents
 	if !mgr.ACL.CanConfigureServices(userID) {
 		abortAgentRequest(c, http.StatusForbidden, errors.New("user does not have permission to fetch models"))
 		return

@@ -53,7 +53,7 @@ func (a *API) handleRenameConversation(c *gin.Context) {
 
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
-	if err := a.history().RenameForUser(c.Request.Context(), userID, conversationID, req.Title); err != nil {
+	if err := a.domain().History.RenameForUser(c.Request.Context(), userID, conversationID, req.Title); err != nil {
 		a.abortConversationManageError(c, conversationID, err)
 		return
 	}
@@ -66,7 +66,7 @@ func (a *API) handleRenameConversation(c *gin.Context) {
 func (a *API) handleArchiveConversation(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	conversationID := c.Param("conversationid")
-	if err := a.history().ArchiveForUser(c.Request.Context(), userID, conversationID); err != nil {
+	if err := a.domain().History.ArchiveForUser(c.Request.Context(), userID, conversationID); err != nil {
 		a.abortConversationManageError(c, conversationID, err)
 		return
 	}
