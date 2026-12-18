@@ -56,8 +56,10 @@ func (s *regenRecordingStreaming) GetStreamingContext(ctx context.Context, postI
 
 // allowPostRunReservation backs the post run reservation with an in-memory
 // compare-and-set, for tests that drive regenerate or tool decisions through
-// a MockClient.
+// a MockClient. It also allows the postupdate events a run publishes to its
+// post's clients (heartbeats, and the end of an approval run).
 func allowPostRunReservation(mm *mocks.MockClient) {
+	mm.On("PublishWebSocketEvent", "postupdate", mock.Anything, mock.Anything).Maybe().Return()
 	var mu sync.Mutex
 	held := map[string]any{}
 	isReservation := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, postrun.KeyPrefix) })

@@ -539,6 +539,8 @@ type fakeRecoveryClient struct {
 	posts     map[string]*model.Post
 	updated   []*model.Post
 	updateErr error
+	// events records each published event as "event:channel:post:control".
+	events []string
 }
 
 func (c *fakeRecoveryClient) GetPost(id string) (*model.Post, error) {
@@ -556,6 +558,10 @@ func (c *fakeRecoveryClient) UpdatePost(post *model.Post) error {
 	c.updated = append(c.updated, post.Clone())
 	c.posts[post.Id] = post.Clone()
 	return nil
+}
+
+func (c *fakeRecoveryClient) PublishWebSocketEvent(event string, payload map[string]any, broadcast *model.WebsocketBroadcast) {
+	c.events = append(c.events, fmt.Sprintf("%s:%s:%v:%v", event, broadcast.ChannelId, payload["post_id"], payload["control"]))
 }
 
 func (c *fakeRecoveryClient) LogWarn(string, ...any) {}
@@ -597,8 +603,11 @@ func TestRecoverAbandonedStreams(t *testing.T) {
 				assert.Equal(t, InterruptedReasonLost, post.GetProp(InterruptedProp))
 				assert.NotNil(t, post.GetProp(InterruptedAtProp))
 				assert.Equal(t, RecoveredStream{PostID: "post-1", ChannelID: "ch", TurnID: "turn-1"}, recovered[0])
+				// Clients still showing the dead run as generating are told it ended.
+				assert.Equal(t, []string{"postupdate:ch:post-1:" + PostStreamingControlEnd}, client.events)
 			} else {
 				assert.Nil(t, post.GetProp(InterruptedProp))
+				assert.Empty(t, client.events, "a post another node repairs is left to it")
 			}
 		})
 	}
@@ -614,6 +623,7 @@ func TestRecoverAbandonedStreams(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, recovered)
 		require.False(t, rs.claimed["turn-1"], "the turn must stay retryable")
+		require.Empty(t, client.events, "the post is still unrepaired")
 	})
 
 	t.Run("drains more stale turns than one batch", func(t *testing.T) {

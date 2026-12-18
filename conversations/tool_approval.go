@@ -303,7 +303,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		return err
 	}
 	toolRun := c.startToolRun(ctx, pendingTurn.ID, post)
-	defer c.endToolRun(toolRun)
+	defer func() { c.endToolRun(toolRun, post, followUpStarted) }()
 
 	// Execute approved tools and build results. Blocks resolved in a prior
 	// call keep their status and are not part of this decision, so they enter

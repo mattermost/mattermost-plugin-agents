@@ -49,6 +49,10 @@ func (c recoveryClient) UpdatePost(post *model.Post) error {
 	return c.api.Post.UpdatePost(post)
 }
 
+func (c recoveryClient) PublishWebSocketEvent(event string, payload map[string]any, broadcast *model.WebsocketBroadcast) {
+	c.api.Frontend.PublishWebSocketEvent(event, payload, broadcast)
+}
+
 func (c recoveryClient) LogWarn(msg string, kv ...any) { c.api.Log.Warn(msg, kv...) }
 func (c recoveryClient) LogInfo(msg string, kv ...any) { c.api.Log.Info(msg, kv...) }
 

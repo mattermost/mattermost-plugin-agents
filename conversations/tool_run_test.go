@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -49,7 +50,9 @@ type toolRunFixture struct {
 
 	mu         sync.Mutex
 	heartbeats int
-	updates    []*model.Post
+	// controls are the post's streaming controls clients were sent, in order.
+	controls []string
+	updates  []*model.Post
 }
 
 // newToolRunFixture seeds toolIDs as pending calls. Each execution signals
@@ -113,12 +116,22 @@ func newToolRunFixture(t *testing.T, dm bool, honorCancel bool, toolIDs ...strin
 		}
 	}
 	f.mmClient.On("GetChannel", mock.Anything).Maybe().Return(f.channel, nil)
+	// Replace the catch-all allowPostRunReservation registers, so the run's
+	// controls are recorded.
+	f.mmClient.ExpectedCalls = slices.DeleteFunc(f.mmClient.ExpectedCalls, func(call *mock.Call) bool {
+		return call.Method == "PublishWebSocketEvent"
+	})
 	f.mmClient.On("PublishWebSocketEvent", "postupdate", mock.Anything, mock.Anything).Maybe().Run(func(args mock.Arguments) {
 		payload := args.Get(1).(map[string]any)
-		if payload["control"] == streaming.PostStreamingControlHeartbeat && payload["post_id"] == toolRunPostID {
-			f.mu.Lock()
+		if payload["post_id"] != toolRunPostID {
+			return
+		}
+		control, _ := payload["control"].(string)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.controls = append(f.controls, control)
+		if control == streaming.PostStreamingControlHeartbeat {
 			f.heartbeats++
-			f.mu.Unlock()
 		}
 	}).Return()
 	f.mmClient.EXPECT().GetPost(toolRunPostID).RunAndReturn(func(string) (*model.Post, error) {
@@ -195,6 +208,31 @@ func (f *toolRunFixture) heartbeatCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.heartbeats
+}
+
+// postControls returns the post's streaming controls clients were sent,
+// heartbeats left out.
+func (f *toolRunFixture) postControls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var controls []string
+	for _, control := range f.controls {
+		if control != streaming.PostStreamingControlHeartbeat {
+			controls = append(controls, control)
+		}
+	}
+	return controls
+}
+
+// lastControl returns the last streaming control, heartbeats included, that
+// clients were sent for the post.
+func (f *toolRunFixture) lastControl() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.controls) == 0 {
+		return ""
+	}
+	return f.controls[len(f.controls)-1]
 }
 
 func (f *toolRunFixture) postUpdates() []*model.Post {
@@ -403,6 +441,95 @@ func TestHandleToolCallKeepsSweepVerdict(t *testing.T) {
 			assert.False(t, f.streaming.streamStarted)
 			assert.Empty(t, f.postUpdates(), "the sweep already marked the post")
 			assert.Equal(t, int64(0), f.c.ActiveToolRuns())
+		})
+	}
+}
+
+// An approved tool run's heartbeats tell clients its post is being worked on
+// (the composer and the sidebar show it as generating), so every way the run
+// ends without handing the post to a follow-up stream must tell them it ended.
+func TestHandleToolCallTellsClientsWhenTheRunEnds(t *testing.T) {
+	tests := []struct {
+		name string
+		dm   bool
+		// end ends the run once its tool is running.
+		end     func(t *testing.T, f *toolRunFixture)
+		wantErr error
+		// wantFollowUp is set when a follow-up stream takes over the post,
+		// which then tells clients itself.
+		wantFollowUp bool
+	}{
+		{
+			name: "channel results wait for a share decision",
+			end:  func(_ *testing.T, f *toolRunFixture) { close(f.release) },
+		},
+		{
+			name:         "a DM follow-up takes over the post",
+			dm:           true,
+			end:          func(_ *testing.T, f *toolRunFixture) { close(f.release) },
+			wantFollowUp: true,
+		},
+		{
+			name: "recovery marked the run interrupted",
+			dm:   true,
+			end: func(t *testing.T, f *toolRunFixture) {
+				claimed, err := f.convStore.TransitionTurnStatus(f.anchor(t).ID, store.TurnStatusStreaming, store.TurnStatusInterrupted)
+				require.NoError(t, err)
+				require.True(t, claimed)
+				close(f.release)
+			},
+			wantErr: ErrToolRunInterrupted,
+		},
+		{
+			name: "the run's turn could not be kept fresh",
+			dm:   true,
+			end: func(_ *testing.T, f *toolRunFixture) {
+				f.convStore.mu.Lock()
+				f.convStore.touchErr = errors.New("database unavailable")
+				f.convStore.mu.Unlock()
+			},
+			wantErr: ErrToolRunInterrupted,
+		},
+		{
+			name:    "plugin shutdown",
+			dm:      true,
+			end:     func(_ *testing.T, f *toolRunFixture) { f.cancelRoot(lifecycle.ErrShutdown) },
+			wantErr: ErrToolRunInterrupted,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prevMaxAge := toolRunHeartbeatMaxAge
+			toolRunHeartbeatMaxAge = 50 * time.Millisecond
+			t.Cleanup(func() { toolRunHeartbeatMaxAge = prevMaxAge })
+
+			f := newToolRunFixture(t, tt.dm, true, "tool-use-1")
+			f.c.SetToolRunHeartbeatInterval(5 * time.Millisecond)
+
+			errCh := f.click("tool-use-1")
+			f.waitRunning(t)
+			require.Eventually(t, func() bool { return f.heartbeatCount() > 0 }, 5*time.Second, 5*time.Millisecond,
+				"clients learn of the run from its heartbeats")
+			tt.end(t, f)
+
+			err := f.waitResult(t, errCh)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			f.streaming.waitForStreaming()
+
+			f.streaming.mu.Lock()
+			followUp := f.streaming.streamStarted
+			f.streaming.mu.Unlock()
+			require.Equal(t, tt.wantFollowUp, followUp)
+			if tt.wantFollowUp {
+				assert.Empty(t, f.postControls(), "the follow-up stream tells clients when it ends")
+				return
+			}
+			assert.Equal(t, []string{streaming.PostStreamingControlEnd}, f.postControls())
+			assert.Equal(t, streaming.PostStreamingControlEnd, f.lastControl(), "no heartbeat may follow the end")
 		})
 	}
 }

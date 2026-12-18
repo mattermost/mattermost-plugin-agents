@@ -143,12 +143,18 @@ func (c *Conversations) heartbeatToolRun(r *toolRun, turnID string, post *model.
 				r.cancel(errToolRunTakenOver)
 				return
 			}
-			c.mmClient.PublishWebSocketEvent("postupdate", map[string]any{
-				"post_id": post.Id,
-				"control": streaming.PostStreamingControlHeartbeat,
-			}, &model.WebsocketBroadcast{ChannelId: post.ChannelId, ReliableClusterSend: true})
+			c.publishPostControl(post, streaming.PostStreamingControlHeartbeat)
 		}
 	}
+}
+
+// publishPostControl tells the clients in post's channel that its run reached
+// control (one of the streaming.PostStreamingControl values).
+func (c *Conversations) publishPostControl(post *model.Post, control string) {
+	c.mmClient.PublishWebSocketEvent("postupdate", map[string]any{
+		"post_id": post.Id,
+		"control": control,
+	}, &model.WebsocketBroadcast{ChannelId: post.ChannelId, ReliableClusterSend: true})
 }
 
 // stopHeartbeat stops the heartbeat and waits for it to exit.
@@ -172,10 +178,17 @@ func (r *toolRun) halted() bool {
 }
 
 // endToolRun releases the run. It runs after the run's final turn and post
-// writes so that the shutdown wait covers them.
-func (c *Conversations) endToolRun(r *toolRun) {
+// writes so that the shutdown wait covers them, and while the run still holds
+// the post. The run's heartbeats told clients the post was being worked on,
+// so unless a follow-up stream took the post over (handedOff), every exit
+// tells them the run ended. A run that lost its post publishes nothing:
+// another run may own the post now.
+func (c *Conversations) endToolRun(r *toolRun, post *model.Post, handedOff bool) {
 	r.endOnce.Do(func() {
 		r.stopHeartbeat()
+		if !handedOff && !errors.Is(context.Cause(r.ctx), streaming.ErrRunOwnershipLost) {
+			c.publishPostControl(post, streaming.PostStreamingControlEnd)
+		}
 		r.stopRootWatch()
 		r.cancel(nil)
 		c.activeToolRuns.Add(-1)
@@ -219,11 +232,6 @@ func (c *Conversations) interruptToolRun(r *toolRun, turnID string, post *model.
 		}
 		return fmt.Errorf("failed to mark post %s interrupted: %w: %w", post.Id, err, ErrToolRunInterrupted)
 	}
-
-	c.mmClient.PublishWebSocketEvent("postupdate", map[string]any{
-		"post_id": post.Id,
-		"control": streaming.PostStreamingControlEnd,
-	}, &model.WebsocketBroadcast{ChannelId: post.ChannelId, ReliableClusterSend: true})
 	return fmt.Errorf("tool calls on post %s were interrupted by plugin shutdown: %w", post.Id, ErrToolRunInterrupted)
 }
 
