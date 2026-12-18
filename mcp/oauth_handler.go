@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -40,6 +41,7 @@ type userOAuthHandler struct {
 	server      ServerConfig
 	staticCreds *StaticOAuthCredentials
 	manager     *OAuthManager
+	usedOAuth   *atomic.Bool
 }
 
 func newUserOAuthHandler(userID string, serverConfig ServerConfig, manager *OAuthManager) *userOAuthHandler {
@@ -68,6 +70,10 @@ func (h *userOAuthHandler) TokenSource(ctx context.Context) (oauth2.TokenSource,
 	}
 	if envelope == nil {
 		return nil, nil
+	}
+	// Keep this client's catalog private even if the user later disconnects.
+	if h.usedOAuth != nil {
+		h.usedOAuth.Store(true)
 	}
 
 	return &persistingTokenSource{
@@ -464,7 +470,11 @@ func (s *persistingTokenSource) refreshCredentials() (*ClientCredentials, error)
 		}, nil
 	}
 
-	creds, err := s.manager.loadClientCredentials(s.envelope.AuthServerURL)
+	serverOrigin := s.envelope.ServerOrigin
+	if serverOrigin == "" {
+		serverOrigin = s.server.BaseURL
+	}
+	creds, err := s.manager.loadClientCredentialsForGrant(serverOrigin, s.envelope)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load client credentials for refresh: %w", err)
 	}

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -1232,6 +1233,77 @@ func TestHandleOAuthStartRedirectsToProviderAuthorizeURL(t *testing.T) {
 	require.NotEmpty(t, redirectURL.Query().Get("state"))
 	require.NotEmpty(t, redirectURL.Query().Get("code_challenge"))
 	require.Equal(t, "S256", redirectURL.Query().Get("code_challenge_method"))
+}
+
+func TestHandleOAuthStartReportsProviderChange(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		clientID   string
+		wantAction string
+	}{
+		{"dynamic registration", "", "Reset OAuth trust"},
+		{"pre-registered client", "private-client-id", "update the OAuth client credentials"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := SetupTestEnvironment(t)
+			defer e.Cleanup(t)
+			e.OverrideConfig(&model.Config{SupportSettings: model.SupportSettings{
+				ReportAProblemType: new(model.SupportSettingsReportAProblemTypeMail),
+				ReportAProblemMail: new("help@example.com"),
+			}})
+			var changed atomic.Bool
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				origin := "http://" + r.Host
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/.well-known/oauth-protected-resource":
+					_, _ = w.Write([]byte(`{"resource":"` + origin + `","authorization_servers":["` + origin + `"]}`))
+				case "/.well-known/oauth-authorization-server":
+					tokenOrigin := origin
+					if changed.Load() {
+						tokenOrigin = "https://new-provider.example.com"
+					}
+					_, _ = w.Write([]byte(`{"issuer":"` + origin + `","authorization_endpoint":"` + origin + `/authorize","token_endpoint":"` + tokenOrigin + `/token","registration_endpoint":"` + origin + `/register","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}`))
+				case "/register":
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"client_id":"private-client-id","client_secret":"private-client-secret"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer provider.Close()
+			server := mcp.ServerConfig{Name: "Docs <test>", Enabled: true, BaseURL: provider.URL, ClientID: tc.clientID}
+			e.config.mcpConfig = mcp.Config{Enabled: true, Servers: []mcp.ServerConfig{server}}
+			kv, _, _ := inMemoryKVPluginClient(t)
+			e.api.mcpClientManager = &mockMCPClientManager{
+				oauthManager: mcp.NewOAuthManager(mmapi.NewClient(kv), "https://site.example.com/oauth/callback", provider.Client(), e.api.getMCPServerConfig),
+			}
+			start := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, "/mcp/oauth/"+url.PathEscape(server.Name)+"/start?scope=private-scope", nil)
+				req.Header.Set("Mattermost-User-Id", testUserID)
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(nil, rec, req)
+				return rec
+			}
+			require.Equal(t, http.StatusFound, start().Code)
+			changed.Store(true)
+			rec := start()
+			require.Equal(t, http.StatusConflict, rec.Code)
+			require.Empty(t, rec.Header().Get("Location"))
+			body := rec.Body.String()
+			require.Contains(t, body, "System Admin")
+			require.Contains(t, body, "Copy message")
+			require.Contains(t, body, "Docs &lt;test&gt;")
+			require.Contains(t, body, tc.wantAction)
+			if tc.clientID != "" {
+				require.NotContains(t, body, "Reset OAuth trust")
+			}
+			require.Contains(t, body, `href="https://docs.mattermost.com/agents/docs/mcp_integrations#reset-oauth-trust-after-a-provider-change"`)
+			for _, value := range []string{"Report a problem", "mailto:", server.Name, provider.URL, "new-provider.example.com", "private-client", "private-scope"} {
+				require.NotContains(t, body, value)
+			}
+		})
+	}
 }
 
 func TestHandleOAuthStartRejectsResourceMetadataWrongOrigin(t *testing.T) {

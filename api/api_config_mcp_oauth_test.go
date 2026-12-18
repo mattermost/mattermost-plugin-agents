@@ -102,6 +102,11 @@ func TestHandleSaveConfigClearsMCPServerSignIns(t *testing.T) {
 			next: []config.MCPServerConfig{with(jira, func(s *config.MCPServerConfig) { s.BaseURL = "https://jira.example.com/v2/mcp" }), docs},
 		},
 		{
+			name:        "resetting dynamic OAuth trust removes only that server's sign-ins",
+			next:        []config.MCPServerConfig{with(jira, func(s *config.MCPServerConfig) { s.ResetOAuthTrust = true }), docs},
+			wantDeleted: []string{token(alice, "Jira"), token(bob, "Jira"), needed(bob, "Jira")},
+		},
+		{
 			name:        "deleting a server removes its sign-ins",
 			next:        []config.MCPServerConfig{jira},
 			wantDeleted: []string{token(alice, "my_docs")},
@@ -147,6 +152,65 @@ func TestHandleSaveConfigClearsMCPServerSignIns(t *testing.T) {
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			assert.ElementsMatch(t, tt.wantDeleted, deleted())
 			assert.Equal(t, 1, updater.callCount)
+		})
+	}
+}
+
+func TestHandleSaveConfigResetOAuthTrust(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		oldClient, newClient string
+		create, forged       bool
+	}{
+		{name: "dynamic registration"},
+		{name: "static registration", oldClient: "static", newClient: "static"},
+		{name: "removing static credentials", oldClient: "static"},
+		{name: "adding static credentials", newClient: "static"},
+		{name: "new server", create: true},
+		{name: "caller-selected trust ID", forged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := config.MCPServerConfig{ID: model.NewId(), Name: "Docs", BaseURL: "https://docs.example.com/mcp", ClientID: tc.oldClient}
+			cfgStore := &testConfigStore{cfg: &config.Config{}}
+			if !tc.create {
+				cfgStore.cfg.MCP.Servers = []config.MCPServerConfig{server}
+			}
+			client, _ := kvKeysPluginClient(nil)
+			router := setupConfigTestRouter(&API{
+				configStore: cfgStore, configUpdater: &testConfigUpdater{}, clusterNotifier: &testClusterNotifier{},
+				licenseChecker: enterprisetest.CheckerAt(enterprise.LevelEnterpriseAdvanced), pluginAPI: client,
+			})
+			save := func(s config.MCPServerConfig) *httptest.ResponseRecorder {
+				body, err := json.Marshal(config.Config{MCP: config.MCPConfig{Servers: []config.MCPServerConfig{s}}})
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPut, "/admin/config", bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				return w
+			}
+			server.ClientID = tc.newClient
+			server.ResetOAuthTrust = true
+			if tc.forged {
+				server.OAuthTrustID = "caller-selected"
+			}
+			w := save(server)
+			if tc.create || tc.forged || tc.oldClient != "" || tc.newClient != "" {
+				require.Equal(t, http.StatusConflict, w.Code)
+				return
+			}
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var response config.Config
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			require.Len(t, response.MCP.Servers, 1)
+			saved := response.MCP.Servers[0]
+			require.NotEmpty(t, saved.OAuthTrustID)
+			require.False(t, saved.ResetOAuthTrust)
+			require.Equal(t, http.StatusConflict, save(server).Code, "retry must not reset twice")
+			server.ResetOAuthTrust = false
+			require.Equal(t, http.StatusConflict, save(server).Code, "stale save must not restore the previous trust")
+			require.Equal(t, http.StatusOK, save(saved).Code)
+			require.Equal(t, saved.OAuthTrustID, cfgStore.cfg.MCP.Servers[0].OAuthTrustID)
 		})
 	}
 }

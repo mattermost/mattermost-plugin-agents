@@ -44,6 +44,8 @@ Some MCP servers need you to sign in with your own account before their tools ap
 
 Use web or desktop to connect. The mobile apps can't start MCP OAuth.
 
+If sign-in pauses because the provider settings changed, select **Copy message** and send it to your System Admin. The **MCP OAuth documentation** link opens the recovery instructions for your admin. Try connecting again after your admin verifies the change.
+
 ## Agents that use a service account
 
 For an agent your admin set to use a shared service account, you're never asked to connect and the **Tools** menu isn't shown. External tools act as the shared account, not as you, so ask your admin what the agent can reach.

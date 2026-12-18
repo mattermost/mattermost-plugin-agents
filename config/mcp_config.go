@@ -105,6 +105,10 @@ type MCPServerConfig struct {
 	ClientID     string `json:"clientID,omitempty"`
 	ClientSecret string `json:"clientSecret,omitempty"`
 
+	// OAuthTrustID is server-minted on explicit reset. Empty preserves existing sign-ins.
+	OAuthTrustID    string `json:"oauthTrustID,omitempty"`
+	ResetOAuthTrust bool   `json:"resetOAuthTrust,omitempty"` // Consumed by the admin config save.
+
 	// AuthorizationParams are extra query parameters added to the OAuth
 	// authorization URL, such as access_type=offline. They are not secret and
 	// are not sent on the token or refresh requests. See

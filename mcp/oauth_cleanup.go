@@ -40,12 +40,12 @@ type OAuthStateClear struct {
 //     state left under its new name by an earlier server with that name;
 //   - a server moved to another origin (scheme, host, port) has its grants
 //     cleared; a path-only change keeps them;
+//   - resetting OAuth trust clears sign-ins issued before the reset;
 //   - a new server clears state left under its name by an earlier server.
 //
 // Servers are matched by ID. A previous server without an ID (saved before
 // IDs were minted) is matched by name, so the save that mints its ID keeps
-// its users' grants. A server whose identity, name, and origin are unchanged
-// keeps its users' grants.
+// its users' grants.
 func OAuthStateToClear(prev, next []ServerConfig) []OAuthStateClear {
 	nextByID := make(map[string]int, len(next))
 	nextByName := make(map[string]int, len(next))
@@ -84,7 +84,7 @@ func OAuthStateToClear(prev, next []ServerConfig) []OAuthStateClear {
 		case updated.Name != old.Name:
 			add(updated.ID, old.Name)
 			add(updated.ID, updated.Name)
-		case originChanged(old.BaseURL, updated.BaseURL):
+		case old.OAuthTrustID != updated.OAuthTrustID || originChanged(old.BaseURL, updated.BaseURL):
 			add(updated.ID, old.Name)
 		}
 	}

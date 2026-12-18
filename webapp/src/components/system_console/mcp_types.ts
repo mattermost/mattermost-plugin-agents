@@ -23,6 +23,8 @@ export type MCPServerConfig = {
     tool_configs?: MCPToolConfig[];
     clientID?: string;
     clientSecret?: string;
+    oauthTrustID?: string; // Opaque, server-issued identity. Preserve it on edits.
+    resetOAuthTrust?: boolean; // Request only, consumed by the settings save.
 
     // Extra query parameters for the OAuth authorization URL. The backend tag
     // has omitempty, so it may be absent.

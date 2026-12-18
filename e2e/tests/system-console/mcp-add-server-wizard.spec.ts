@@ -2,8 +2,10 @@
 // See LICENSE.txt for license information.
 
 import {expect, type Locator, type Page} from '@playwright/test';
+import {GenericContainer, Wait} from 'testcontainers';
 
 import {containerTest, type Own} from 'helpers/container-fixture';
+import {withDeadline} from 'helpers/deadline';
 import MattermostContainer from 'helpers/mmcontainer';
 import {MattermostPage} from 'helpers/mm';
 import {SystemConsoleHelper} from 'helpers/system-console';
@@ -11,6 +13,7 @@ import {SECRET_PLACEHOLDER} from 'helpers/bot-config';
 import {OpenAIMockContainer, RunOpenAIMocks} from 'helpers/openai-mock';
 import RunSystemConsoleContainer, {adminUsername, adminPassword, type MCPServerConfig} from 'helpers/system-console-container';
 import {
+    MOCK_MCP_PATH,
     MOCK_OAUTH_AUTHORIZE_URL,
     MOCK_OAUTH_SERVER_URL,
     buildMCPOAuthConnectedMocks,
@@ -52,6 +55,7 @@ async function shot(target: Page | Locator, name: string) {
 
 type SavedMCPServer = {
     name: string;
+    oauthTrustID?: string;
     description?: string;
     serviceAccountHeaders?: Record<string, string>;
     tool_configs?: Array<{name: string; policy: string; enabled: boolean}>;
@@ -86,10 +90,29 @@ async function openAddServerWizard(page: Page, baseURL: string): Promise<Locator
     return dialog;
 }
 
+// The provider lives on the Docker network. Approve the redirect using the
+// admin's browser session, leaving registration and token exchange to the plugin.
+async function approveOAuth(dialog: Locator, authorizeURL: string, clientID: string) {
+    const page = dialog.page();
+    const context = page.context();
+    const authorizeRequest = context.waitForEvent('request', (request) => request.url().startsWith(`${authorizeURL}?`));
+    const signInWindow = context.waitForEvent('page');
+    await dialog.getByRole('button', {name: 'Sign in', exact: true}).click();
+    const params = new URL((await authorizeRequest).url()).searchParams;
+    expect(params.get('client_id')).toBe(clientID);
+    const callbackURL = new URL(params.get('redirect_uri') ?? '');
+    callbackURL.searchParams.set('code', 'mock-authorization-code');
+    callbackURL.searchParams.set('state', params.get('state') ?? '');
+    const callback = await context.request.get(callbackURL.toString());
+    expect(callback.status()).toBe(200);
+    await (await signInWindow).close();
+    await page.bringToFront();
+}
+
 let mattermost: MattermostContainer;
 let openAIMock: OpenAIMockContainer;
 
-async function runPanel(own: Own, servers: MCPServerConfig[]) {
+async function runPanel(own: Own, servers: MCPServerConfig[], allowedConnections: string[] = []) {
     const mattermost = own(await RunSystemConsoleContainer({
         mcp: {
             enabled: true,
@@ -121,7 +144,7 @@ async function runPanel(own: Own, servers: MCPServerConfig[]) {
                 enabledNativeTools: [],
             },
         ],
-    }));
+    }, allowedConnections));
     const openAIMock = own(await RunOpenAIMocks(mattermost.network));
     return {mattermost, openAIMock};
 }
@@ -138,7 +161,7 @@ test.describe('MCP add server wizard', () => {
         ]);
     });
 
-    test('connects through OAuth and saves the reviewed policies for every tool', async ({page, context}) => {
+    test('connects through OAuth and saves the reviewed policies for every tool', async ({page}) => {
         test.setTimeout(120000);
         await page.setViewportSize({width: 1280, height: 1000});
 
@@ -154,19 +177,7 @@ test.describe('MCP add server wizard', () => {
         await expect(dialog.getByText(`Sign in to ${OAUTH_SERVER_NAME}`)).toBeVisible({timeout: 30000});
         await shot(dialog, 'add2');
 
-        // The provider lives on the Docker network, so the test approves as
-        // the provider: it sends the admin's session back to the callback.
-        const authorizeRequest = context.waitForEvent('request', (request) => request.url().startsWith(MOCK_OAUTH_AUTHORIZE_URL));
-        const signInWindow = context.waitForEvent('page');
-        await dialog.getByRole('button', {name: 'Sign in'}).click();
-        const authorizeURL = new URL((await authorizeRequest).url());
-        const callbackURL = new URL(authorizeURL.searchParams.get('redirect_uri') ?? '');
-        callbackURL.searchParams.set('code', 'mock-authorization-code');
-        callbackURL.searchParams.set('state', authorizeURL.searchParams.get('state') ?? '');
-        const callback = await context.request.get(callbackURL.toString());
-        expect(callback.status()).toBe(200);
-        await (await signInWindow).close();
-        await page.bringToFront();
+        await approveOAuth(dialog, MOCK_OAUTH_AUTHORIZE_URL, 'test-client-id');
 
         // Signing in moves the wizard on to the review, pre-set from the annotations.
         const readGroup = dialog.getByRole('group', {name: 'Read-only tools'});
@@ -240,6 +251,80 @@ test.describe('MCP add server wizard', () => {
             {name: 'search_docs', policy: 'auto_run_in_dm', enabled: true},
         ]);
     });
+});
+
+const migrationTest = containerTest(async (own) => {
+    const panel = await runPanel(own, [], ['127.0.0.1/32']);
+    // The SDK only discovers OAuth metadata over HTTP on loopback. Forward
+    // Mattermost's own loopback to Smocker so dynamic registration runs.
+    own(await withDeadline('Starting the OAuth loopback proxy', 5 * 60000, () =>
+        new GenericContainer('alpine/socat:1.8.1.3')
+            .withNetworkMode(`container:${panel.mattermost.container.getId()}`)
+            .withCommand(['-d', '-d', 'TCP4-LISTEN:8080,bind=127.0.0.1,reuseaddr,fork', 'TCP:openai:8080'])
+            .withWaitStrategy(Wait.forLogMessage('listening on'))
+            .start()));
+    return panel;
+});
+
+migrationTest('requires an admin trust reset when the OAuth issuer changes at the same MCP URL', async ({page, containers}) => {
+    migrationTest.setTimeout(120000);
+    await page.setViewportSize({width: 1280, height: 1600});
+    const baseURL = containers.mattermost.url();
+    const origin = 'http://127.0.0.1:8080';
+    const serverURL = `${origin}${MOCK_MCP_PATH}`;
+    const success = page.getByText(`Connected to ${OAUTH_SERVER_NAME}. Tool policies saved.`, {exact: true});
+    const policy = {name: 'get_ticket', policy: 'ask', enabled: true};
+
+    async function useProvider(name: string, description: string) {
+        const provider = {issuer: `${origin}/${name}`, clientID: `${name}-client`};
+        await containers.openAIMock.addMocks([
+            ...buildMCPOAuthMocks(undefined, provider),
+            ...buildMCPOAuthConnectedMocks([{name: policy.name, description, readOnlyHint: true}]),
+        ]);
+        return provider;
+    }
+
+    const first = await useProvider('original', 'Get one ticket');
+    const add = await openAddServerWizard(page, baseURL);
+    await add.getByLabel('Name', {exact: true}).fill(OAUTH_SERVER_NAME);
+    await add.getByLabel('Server URL').fill(serverURL);
+    await add.getByRole('button', {name: 'Save and connect'}).click();
+    await approveOAuth(add, `${first.issuer}/authorize`, first.clientID);
+    await expect(add.getByText('Get one ticket', {exact: true})).toBeVisible({timeout: 30000});
+    const approval = add.getByRole('combobox', {name: 'Approval policy for get_ticket'});
+    await expect(approval).toHaveText('Auto Run (DM)');
+    await approval.click();
+    await page.getByRole('option', {name: 'Ask Every Time'}).click();
+    await add.getByRole('button', {name: 'Accept and save'}).click();
+    await expect(success).toBeVisible();
+    await expect.poll(() => savedToolConfigs(page, OAUTH_SERVER_NAME)).toEqual([policy]);
+
+    const next = await useProvider('replacement', 'Get a ticket with its full history');
+    const start = `${baseURL}/plugins/mattermost-ai/mcp/oauth/${encodeURIComponent(OAUTH_SERVER_NAME)}/start`;
+    const paused = await page.context().newPage();
+    const conflict = await paused.goto(start);
+    expect(conflict?.status()).toBe(409);
+    await expect(paused.getByText(OAUTH_SERVER_NAME, {exact: false})).toBeVisible();
+    await expect(paused.getByText(/System Admin/)).toBeVisible();
+    await expect(paused.getByRole('button', {name: 'Copy message'})).toBeVisible();
+    await expect(paused.getByRole('link', {name: 'MCP OAuth documentation'})).toHaveAttribute('href', 'https://docs.mattermost.com/agents/docs/mcp_integrations#reset-oauth-trust-after-a-provider-change');
+    await expect(paused.getByRole('link', {name: 'Report a problem'})).toHaveCount(0);
+    await paused.close();
+    expect(await containers.openAIMock.countRequestsContaining('/replacement/register')).toBe(0);
+
+    await page.getByRole('button', {name: `Edit ${OAUTH_SERVER_NAME}`}).click();
+    const edit = page.getByRole('dialog', {name: `Edit ${OAUTH_SERVER_NAME}`});
+    await expect(edit.getByLabel('Server URL')).toHaveValue(serverURL);
+    await edit.getByRole('button', {name: 'Reset OAuth trust'}).click();
+    await edit.getByRole('button', {name: 'Reset trust'}).click();
+    await approveOAuth(edit, `${next.issuer}/authorize`, next.clientID);
+    await expect(edit.getByText('Get a ticket with its full history', {exact: true})).toBeVisible({timeout: 30000});
+    await expect(edit.getByRole('combobox', {name: 'Approval policy for get_ticket'})).toHaveText('Ask Every Time');
+    await expect(success).toBeHidden({timeout: 15000});
+    await edit.getByRole('button', {name: 'Accept and save'}).click();
+    await expect(success).toBeVisible();
+    await expect(edit).toBeHidden();
+    expect(await savedToolConfigs(page, OAUTH_SERVER_NAME)).toEqual([policy]);
 });
 
 // A server whose tools an admin already reviewed, for editing.
@@ -321,5 +406,21 @@ editTest.describe('MCP server editing', () => {
         await expect.poll(async () => (await savedServer(page, renamed))?.name).toBe(renamed);
         expect(await savedToolConfigs(page, renamed)).toEqual(reviewedTools);
         await expect(list.getByText(renamed, {exact: true})).toBeVisible();
+
+        // A provider migration keeps the server and its policies. Nothing
+        // changes until the admin confirms the impact on existing sign-ins.
+        await list.getByRole('button', {name: `Edit ${renamed}`}).click();
+        await renamedDialog.getByRole('button', {name: 'Reset OAuth trust'}).click();
+        await expect(renamedDialog.getByText(/register a new client/)).toBeVisible();
+        expect((await savedServer(page, renamed))?.oauthTrustID).toBeFalsy();
+        await shot(renamedDialog, 'oauth_trust_confirmation');
+        await renamedDialog.getByRole('button', {name: 'Reset trust'}).click();
+        await expect(renamedDialog.getByRole('group', {name: 'Read-only tools'})).toBeVisible({timeout: 30000});
+        const trustID = (await savedServer(page, renamed))?.oauthTrustID;
+        expect(trustID).toBeTruthy();
+        await renamedDialog.getByRole('button', {name: 'Accept and save'}).click();
+        await expect(renamedDialog).toBeHidden({timeout: 30000});
+        expect((await savedServer(page, renamed))?.oauthTrustID).toBe(trustID);
+        expect(await savedToolConfigs(page, renamed)).toEqual(reviewedTools);
     });
 });

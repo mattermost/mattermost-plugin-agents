@@ -1,22 +1,22 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import { type OpenAIMockContainer } from './openai-mock';
+import type { OpenAIMockContainer } from './openai-mock';
 
 /**
  * Registers Smocker mocks that simulate an MCP server requiring OAuth authentication.
  *
  * The mock server:
  * 1. Returns 401 with WWW-Authenticate header on any MCP connection attempt
- * 2. Serves OAuth protected-resource metadata at /.well-known/oauth-protected-resource
- * 3. Serves authorization-server metadata at /.well-known/oauth-authorization-server
+ * 2. Serves protected-resource and authorization-server metadata
+ * 3. Optionally registers clients for a path-scoped issuer on the MCP origin
  *
  * The plugin's MCP client will detect the 401, discover OAuth endpoints,
  * and populate authURL / needsOAuth in the GET /mcp/tools response.
  */
 
 const MOCK_MCP_BASE = 'http://openai:8080';
-const MOCK_MCP_PATH = '/mock-mcp';
+export const MOCK_MCP_PATH = '/mock-mcp';
 
 export const MOCK_OAUTH_SERVER_NAME = 'Mock OAuth Server';
 export const MOCK_OAUTH_SERVER_URL = `${MOCK_MCP_BASE}${MOCK_MCP_PATH}`;
@@ -35,8 +35,15 @@ export type SmockerMock = {
     };
 };
 
-export function buildMCPOAuthMocks(completionResponse?: string): SmockerMock[] {
+export function buildMCPOAuthMocks(
+    completionResponse?: string,
+    provider?: { issuer: string; clientID: string },
+): SmockerMock[] {
     const mocks: SmockerMock[] = [];
+    const issuer = provider?.issuer ?? MOCK_MCP_BASE;
+    const { origin: base, pathname } = new URL(issuer);
+    const issuerPath = pathname.replace(/\/$/, '');
+    const metadataPath = '/.well-known/oauth-protected-resource' + (provider ? MOCK_MCP_PATH : '');
 
     if (completionResponse) {
         mocks.push({
@@ -66,7 +73,7 @@ export function buildMCPOAuthMocks(completionResponse?: string): SmockerMock[] {
             response: {
                 status: 401,
                 headers: {
-                    'WWW-Authenticate': `Bearer resource_metadata="${MOCK_MCP_BASE}/.well-known/oauth-protected-resource"`,
+                    'WWW-Authenticate': `Bearer resource_metadata="${base}${metadataPath}"`,
                 },
                 body: 'Unauthorized',
             },
@@ -80,7 +87,7 @@ export function buildMCPOAuthMocks(completionResponse?: string): SmockerMock[] {
             response: {
                 status: 401,
                 headers: {
-                    'WWW-Authenticate': `Bearer resource_metadata="${MOCK_MCP_BASE}/.well-known/oauth-protected-resource"`,
+                    'WWW-Authenticate': `Bearer resource_metadata="${base}${metadataPath}"`,
                 },
                 body: 'Unauthorized',
             },
@@ -88,31 +95,32 @@ export function buildMCPOAuthMocks(completionResponse?: string): SmockerMock[] {
         {
             request: {
                 method: 'GET',
-                path: '/.well-known/oauth-protected-resource',
+                path: metadataPath,
             },
             context: { times: 100 },
             response: {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    resource: MOCK_OAUTH_SERVER_URL,
-                    authorization_servers: [MOCK_MCP_BASE],
+                    resource: `${base}${MOCK_MCP_PATH}`,
+                    authorization_servers: [issuer],
                 }),
             },
         },
         {
             request: {
                 method: 'GET',
-                path: '/.well-known/oauth-authorization-server',
+                path: `/.well-known/oauth-authorization-server${issuerPath}`,
             },
             context: { times: 100 },
             response: {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    issuer: MOCK_MCP_BASE,
-                    authorization_endpoint: `${MOCK_MCP_BASE}/authorize`,
-                    token_endpoint: `${MOCK_MCP_BASE}/token`,
+                    issuer,
+                    authorization_endpoint: `${issuer}/authorize`,
+                    token_endpoint: `${base}/token`,
+                    ...(provider && { registration_endpoint: `${issuer}/register` }),
                     response_types_supported: ['code'],
                     grant_types_supported: ['authorization_code'],
                     code_challenge_methods_supported: ['S256'],
@@ -120,6 +128,17 @@ export function buildMCPOAuthMocks(completionResponse?: string): SmockerMock[] {
             },
         },
     );
+
+    if (provider) {
+        mocks.push({
+            request: { method: 'POST', path: `${issuerPath}/register` },
+            response: {
+                status: 201,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ client_id: provider.clientID, client_secret: 'mock-secret' }),
+            },
+        });
+    }
 
     return mocks;
 }

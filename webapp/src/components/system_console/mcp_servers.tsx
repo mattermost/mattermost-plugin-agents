@@ -13,6 +13,7 @@ import {Button} from '@mattermost/compass-ui/components/button';
 import {Divider} from '@mattermost/compass-ui/components/divider';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {Icon} from '@mattermost/compass-ui/components/icon';
+import {Toast} from '@mattermost/compass-ui/components/toast';
 
 import {useMCPConnectionEvents} from '../../hooks/use_mcp_connection_events';
 
@@ -104,6 +105,7 @@ const MCPServers = ({mcpConfig, savedServers = [], onChange, onPersistServer, on
     const remoteMcpLicensed = useIsLicensedFor('remote_mcp');
     const [activeTab, setActiveTab] = useState<'config' | 'tools'>('config');
     const [wizardMode, setWizardMode] = useState<MCPServerWizardMode | null>(null);
+    const [connectedServer, setConnectedServer] = useState('');
     const [idleTimeoutInputValue, setIdleTimeoutInputValue] = useState<string>(() => getIdleTimeoutInputValue(mcpConfig?.idleTimeoutMinutes));
     const normalizedServers = Array.isArray(mcpConfig?.servers) ? mcpConfig.servers : [];
 
@@ -120,6 +122,7 @@ const MCPServers = ({mcpConfig, savedServers = [], onChange, onPersistServer, on
             url: s.baseURL,
             enabled: s.enabled,
             clientID: s.clientID || '',
+            oauthTrustID: s.oauthTrustID,
             hasClientSecret: Boolean(s.clientSecret),
         })),
         embeddedEnabled: mcpConfig?.embeddedServer?.enabled,
@@ -147,6 +150,14 @@ const MCPServers = ({mcpConfig, savedServers = [], onChange, onPersistServer, on
     useEffect(() => {
         setIdleTimeoutInputValue(getIdleTimeoutInputValue(mcpConfig?.idleTimeoutMinutes));
     }, [mcpConfig?.idleTimeoutMinutes]);
+
+    useEffect(() => {
+        if (connectedServer && !wizardMode) {
+            const timer = window.setTimeout(() => setConnectedServer(''), 5000);
+            return () => window.clearTimeout(timer);
+        }
+        return undefined; // eslint-disable-line no-undefined
+    }, [connectedServer, wizardMode]);
 
     const config = normalizeMCPConfig(mcpConfig);
 
@@ -343,11 +354,22 @@ const MCPServers = ({mcpConfig, savedServers = [], onChange, onPersistServer, on
                         mode={wizardMode}
                         existingNames={[...new Set([...normalizedServers, ...savedServers].map((server) => server.name))]}
                         onPersist={onPersistServer}
-                        onClose={() => {
+                        onClose={(connectedServerName = '') => {
                             setWizardMode(null);
+                            setConnectedServer(connectedServerName);
                             refreshTools();
                         }}
                     />
+                )}
+                {connectedServer && !wizardMode && (
+                    <ToastPosition>
+                        <Toast
+                            type='success'
+                            message={intl.formatMessage({defaultMessage: 'Connected to {server}. Tool policies saved.'}, {server: connectedServer})}
+                            onDismiss={() => setConnectedServer('')}
+                            dismissLabel={intl.formatMessage({defaultMessage: 'Dismiss'})}
+                        />
+                    </ToastPosition>
                 )}
             </MCPPanelBody>
         </MCPPanel>
@@ -355,6 +377,15 @@ const MCPServers = ({mcpConfig, savedServers = [], onChange, onPersistServer, on
 };
 
 // Styled components
+
+const ToastPosition = styled.div`
+    position: fixed;
+    inset-block-end: var(--spacing-xxl);
+    inset-inline: var(--spacing-l);
+    width: fit-content;
+    margin-inline: auto;
+    z-index: var(--z-modal);
+`;
 
 const RemoteServersSection = styled.div`
 	display: flex;

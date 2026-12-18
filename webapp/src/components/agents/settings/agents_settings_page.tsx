@@ -167,6 +167,11 @@ const AgentsSettingsPage = ({section = DEFAULT_SETTINGS_SECTION, onSelectSection
         if (server.id && !stored) {
             throw new Error(intl.formatMessage({defaultMessage: 'The server is no longer configured. Reload the page.'}));
         }
+
+        // Merging the latest config must not silently rebase an edit across a trust reset.
+        if (stored && (stored.oauthTrustID ?? '') !== (server.oauthTrustID ?? '')) {
+            throw new Error(intl.formatMessage({defaultMessage: 'OAuth trust changed for this server. Reload the page and review the settings before saving.'}));
+        }
         let next = server;
         if (stored && scope === 'tool_configs') {
             next = {...stored, tool_configs: server.tool_configs};

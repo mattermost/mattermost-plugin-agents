@@ -24,6 +24,7 @@ import MCPServerDescription from './mcp_server_description';
 import MCPServerToolRow from './mcp_server_tool_row';
 import {reviewToolConfigs} from './mcp_tool_review';
 import {MCPServerConfig, MCPServerInfo, PersistMCPServerScope} from './mcp_types';
+import {useSettingsReadOnly} from './settings_read_only';
 
 // persistServer saves server within scope and returns it as saved.
 export type PersistMCPServer = (server: MCPServerConfig, scope?: PersistMCPServerScope) => Promise<MCPServerConfig>;
@@ -40,6 +41,7 @@ export const connectionSettings = (server: MCPServerConfig) => JSON.stringify([
     server.headers || {},
     server.clientID || '',
     server.clientSecret || '',
+    server.oauthTrustID,
 ]);
 
 // serverOrigin returns a server URL's origin (scheme, host, and port), or ''
@@ -71,8 +73,9 @@ export const originChanged = (before: string, after: string): boolean => {
 //     were issued for the old server. A path-only change keeps them.
 //   - clientID: refreshes must use the client a grant was issued to, so a
 //     grant from another client cannot be renewed once its token expires.
+//   - resetOAuthTrust: the next sign-in registers a new dynamic client.
 // The client secret, headers, and service account headers only reconnect.
-export type ReauthReason = 'name' | 'url' | 'clientID';
+export type ReauthReason = 'name' | 'url' | 'clientID' | 'resetOAuthTrust';
 
 const authorizationParamRows = (params?: Record<string, string>) => (
     Object.entries(params ?? {}).map(([name, value]) => newKeyValueRow(name, value))
@@ -98,6 +101,9 @@ export const reauthReasons = (before: MCPServerConfig, after: MCPServerConfig): 
     if ((before.clientID ?? '') !== (after.clientID ?? '')) {
         reasons.push('clientID');
     }
+    if (after.resetOAuthTrust) {
+        reasons.push('resetOAuthTrust');
+    }
     return reasons;
 };
 
@@ -107,10 +113,10 @@ type Props = {
     // Names of the other configured servers, which a new server must not reuse.
     existingNames: string[];
     onPersist: PersistMCPServer;
-    onClose: () => void;
+    onClose: (connectedServerName?: string) => void;
 };
 
-type Step = 'loading' | 'details' | 'skip' | 'reauth' | 'connect' | 'review';
+type Step = 'loading' | 'details' | 'skip' | 'reauth' | 'reset' | 'connect' | 'review';
 
 type Connection =
     | {status: 'connecting'}
@@ -134,6 +140,8 @@ const initialStep = (mode: MCPServerWizardMode): Step => (mode.kind === 'add' ? 
 
 const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
     const intl = useIntl();
+    const readOnly = useSettingsReadOnly();
+    const trustHelpId = useId();
     const authorizationParamsErrorId = useId();
     const remoteMcpLicensed = useIsLicensedFor('remote_mcp');
     const serviceAccountLicensed = useIsLicensedFor('mcp_service_account');
@@ -247,6 +255,8 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
 
     const trimmedName = details.name.trim();
     const trimmedURL = details.baseURL.trim();
+    const trimmedClientID = (details.clientID ?? '').trim();
+    const canResetTrust = mode.kind === 'edit' && savedServer?.id && !savedServer.clientID && !trimmedClientID;
     const nameError = (() => {
         if (!trimmedName) {
             return intl.formatMessage({defaultMessage: 'Enter a name for the server.'});
@@ -288,7 +298,8 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             ...details,
             name: trimmedName,
             baseURL: trimmedURL,
-            clientID: (details.clientID ?? '').trim(),
+            clientID: trimmedClientID,
+            ...(canResetTrust && step === 'reset' ? {resetOAuthTrust: true} : {}),
             authorizationParams: Object.fromEntries(cleanAuthorizationParams(authorizationParams).map(({name, value}) => [name, value])),
         };
         if (savedServer && originChanged(savedServer.baseURL, trimmedURL)) {
@@ -344,13 +355,14 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
 
     // An edit that ends users' sign-ins is confirmed first, then the admin
     // signs in again and reviews the tools; any other edit just saves.
-    const handleEditSave = async () => {
+    const handleEditSave = async (action: 'save' | 'reset') => {
         setShowErrors(true);
         if (!detailsValid) {
             return;
         }
-        if (reasons.length > 0) {
-            setStep('reauth');
+        if (action === 'reset' || reasons.length > 0) {
+            setSaveError(null);
+            setStep(action === 'reset' ? 'reset' : 'reauth');
             return;
         }
         const saved = await saveDetails();
@@ -389,8 +401,8 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
         setSaving(true);
         setSaveError(null);
         try {
-            await onPersist({...savedServer, tool_configs: review.tool_configs}, 'tool_configs');
-            onClose();
+            const saved = await onPersist({...savedServer, tool_configs: review.tool_configs}, 'tool_configs');
+            onClose(saved.name);
         } catch (err) {
             setSaveError(errorMessage(err, intl.formatMessage({defaultMessage: 'Failed to save the tool policies.'})));
         } finally {
@@ -539,6 +551,25 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                     />
                 )}
             </FieldGroup>
+            {canResetTrust && (
+                <FieldGroup>
+                    <FieldTitleRow>
+                        <Button
+                            emphasis='tertiary'
+                            destructive={true}
+                            size='small'
+                            disabled={saving || readOnly}
+                            aria-describedby={trustHelpId}
+                            onClick={() => handleEditSave('reset')}
+                        >
+                            <FormattedMessage defaultMessage='Reset OAuth trust'/>
+                        </Button>
+                    </FieldTitleRow>
+                    <FieldHelp id={trustHelpId}>
+                        <FormattedMessage defaultMessage='Only reset trust after you verify the OAuth provider change. Everyone will need to sign in again.'/>
+                    </FieldHelp>
+                </FieldGroup>
+            )}
             {mode.kind === 'edit' && savedServer?.id && (
                 <ConsolePolicySection
                     resourceType='mcp'
@@ -553,6 +584,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
         name: intl.formatMessage({defaultMessage: 'Renaming removes saved sign-ins, which are keyed by name.'}),
         url: intl.formatMessage({defaultMessage: 'Changing the host removes saved sign-ins and resets tool policies for re-review.'}),
         clientID: intl.formatMessage({defaultMessage: 'Changing the OAuth client ID prevents renewing existing sign-ins.'}),
+        resetOAuthTrust: intl.formatMessage({defaultMessage: 'Verify the provider change before resetting OAuth trust. At the next sign-in, Mattermost will trust the OAuth server it discovers and register a new client.'}),
     };
 
     const renderReauth = () => (
@@ -573,9 +605,16 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                     </ReasonList>
                 )}
             />
-            <ReviewIntro>
-                <FormattedMessage defaultMessage='After saving, sign in to verify the connection and review tools.'/>
-            </ReviewIntro>
+            {step === 'reset' && (
+                <ReviewIntro>
+                    <FormattedMessage defaultMessage='Resetting trust also saves any other changes you made to this server.'/>
+                </ReviewIntro>
+            )}
+            {details.enabled && (
+                <ReviewIntro>
+                    <FormattedMessage defaultMessage='After saving, sign in to verify the connection and review tools.'/>
+                </ReviewIntro>
+            )}
         </StepBody>
     );
 
@@ -686,7 +725,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                         </Button>
                         <Button
                             emphasis='primary'
-                            onClick={handleEditSave}
+                            onClick={() => handleEditSave('save')}
                             disabled={saving}
                         >
                             <FormattedMessage defaultMessage='Save'/>
@@ -738,6 +777,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                     </Button>
                 </>
             );
+        case 'reset':
         case 'reauth':
             return (
                 <>
@@ -752,9 +792,13 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                         emphasis='primary'
                         destructive={true}
                         onClick={handleReauthConfirm}
-                        disabled={saving}
+                        disabled={saving || readOnly}
                     >
-                        <FormattedMessage defaultMessage='Save and sign in again'/>
+                        {step === 'reset' ? (
+                            <FormattedMessage defaultMessage='Reset trust'/>
+                        ) : (
+                            <FormattedMessage defaultMessage='Save and sign in again'/>
+                        )}
                     </Button>
                 </>
             );
@@ -850,7 +894,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                         )}
                         {step === 'details' && renderDetails()}
                         {step === 'skip' && renderSkip()}
-                        {step === 'reauth' && renderReauth()}
+                        {(step === 'reauth' || step === 'reset') && renderReauth()}
                         {step === 'connect' && renderConnect()}
                         {step === 'review' && renderReview()}
                     </Body>
@@ -898,7 +942,7 @@ const ReasonList = styled.ul`
 const FieldHelp = styled.div`
     font-size: var(--font-size-75);
     line-height: var(--line-height-75);
-    color: rgba(var(--center-channel-color-rgb), 0.72);
+    color: rgba(var(--center-channel-color-rgb), 0.75);
 `;
 
 const ReviewIntro = styled.p`

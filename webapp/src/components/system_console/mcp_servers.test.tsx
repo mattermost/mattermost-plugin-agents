@@ -100,7 +100,7 @@ import {IntlProvider} from 'react-intl';
 
 import {useIsLicensedFor} from '@/license';
 
-import {getMCPTools, getPluginConfig} from '../../client';
+import {getMCPServerTools, getMCPTools, getPluginConfig} from '../../client';
 import {notifyMCPConnectionUpdated} from '../../hooks/use_mcp_connection_events';
 
 import MCPServers, {type MCPConfig, type MCPServerConfig} from './mcp_servers';
@@ -138,12 +138,13 @@ function makeRemoteServer(overrides: Partial<MCPServerConfig> = {}): MCPServerCo
 
 function renderServers(mcpConfig: MCPConfig, savedServers?: MCPServerConfig[]) {
     const onChange = jest.fn();
+    const onPersistServer = jest.fn();
     const onDeleteServer = jest.fn(async () => undefined); // eslint-disable-line no-undefined
     return {
         ...render(
             <IntlProvider locale='en'>
                 <MCPServers
-                    onPersistServer={jest.fn()}
+                    onPersistServer={onPersistServer}
                     onDeleteServer={onDeleteServer}
                     mcpConfig={mcpConfig}
                     savedServers={savedServers}
@@ -152,6 +153,7 @@ function renderServers(mcpConfig: MCPConfig, savedServers?: MCPServerConfig[]) {
             </IntlProvider>,
         ),
         onChange,
+        onPersistServer,
         onDeleteServer,
     };
 }
@@ -229,6 +231,29 @@ describe('MCPServers remote server list', () => {
         expect(within(list).getAllByText('Disabled')).toHaveLength(1);
         expect(screen.queryByPlaceholderText('https://mcp.example.com')).toBeNull();
         expect(screen.queryByText('Service Account Authentication')).toBeNull();
+    });
+
+    test('confirms a reconnect only once the reviewed policies are saved', async () => {
+        mockGetPluginConfig.mockResolvedValue({mcp: {servers: [existingServer]}});
+        (getMCPServerTools as jest.Mock).mockResolvedValue({
+            name: 'Jira',
+            tools: [{name: 'search', description: 'Find issues', defaultPolicy: 'ask'}],
+        });
+        const {onPersistServer} = renderServers(makeMCPConfig([existingServer]));
+        onPersistServer.mockResolvedValueOnce(existingServer).mockRejectedValueOnce(new Error('Save failed')).mockResolvedValueOnce(existingServer);
+
+        fireEvent.click(screen.getByRole('button', {name: 'Edit Jira'}));
+        fireEvent.click(await screen.findByRole('button', {name: 'Reset OAuth trust'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Reset trust'}));
+        fireEvent.click(await screen.findByRole('button', {name: 'Accept and save'}));
+        await screen.findByText('Save failed');
+        const message = 'Connected to Jira. Tool policies saved.';
+        expect(screen.queryByText(message)).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Accept and save'}));
+        expect(await screen.findByText(message)).not.toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Dismiss'}));
+        expect(screen.queryByText(message)).toBeNull();
     });
 
     test('counts the tools of a server that have no chosen policy', async () => {

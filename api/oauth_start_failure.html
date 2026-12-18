@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{.Title}}</title>
+    <style>
+        :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+        main { max-width: 32rem; margin: 10vh auto; padding: 0 1rem; }
+        h1 { font-size: 1.5rem; line-height: 1.25; }
+        #message { border-inline-start: .2rem solid GrayText; padding-inline-start: 1rem; overflow-wrap: anywhere; user-select: all; }
+        button, a { font: inherit; padding: .5rem .75rem; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>{{.Title}}</h1>
+        <p>{{.Help}}</p>
+        <p id="message">{{.Message}}</p>
+        <button type="button" id="copy" hidden>{{.Copy}}</button>
+        <a href="https://docs.mattermost.com/agents/docs/mcp_integrations#{{.DocsSection}}" rel="noreferrer" target="_blank">{{.Docs}}</a>
+        <p role="status" id="status"></p>
+    </main>
+    <script>
+        const copy = document.getElementById('copy');
+        if (navigator.clipboard) {
+            copy.hidden = false;
+            copy.addEventListener('click', async () => {
+                const status = document.getElementById('status');
+                try {
+                    await navigator.clipboard.writeText(document.getElementById('message').textContent);
+                    status.textContent = {{.Copied}};
+                } catch {
+                    status.textContent = {{.Manual}};
+                }
+            });
+        }
+    </script>
+</body>
+</html>

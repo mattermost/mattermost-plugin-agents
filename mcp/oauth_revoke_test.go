@@ -88,7 +88,7 @@ func TestDeleteUserTokenRevokesGrant(t *testing.T) {
 			// Seed matching client credentials so a confidential-client
 			// revocation can authenticate.
 			if tt.secret != "" {
-				require.NoError(t, manager.storeClientCredentials(&ClientCredentials{
+				require.NoError(t, manager.storeClientCredentials(env.Resource, env.TokenEndpoint, "", &ClientCredentials{
 					ClientID:                env.ClientID,
 					ClientSecret:            tt.secret,
 					ServerURL:               env.AuthServerURL,

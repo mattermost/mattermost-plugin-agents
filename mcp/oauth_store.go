@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -21,12 +22,34 @@ func buildSessionKey(userID, state string) string {
 	return fmt.Sprintf("%s_%s_%s", oauthSessionKeyPrefix, userID, state)
 }
 
-func buildClientCredentialsKey(serverURL string) string {
-	oauthClientKeyPrefix := "mcp_oauth_client_v2"
-	// Create a hash of the server URL to use as a consistent key
-	hash := sha256.Sum256([]byte(serverURL))
-	urlHash := hex.EncodeToString(hash[:])
-	return fmt.Sprintf("%s_%s", oauthClientKeyPrefix, urlHash)
+func normalizeServerOrigin(raw string) string {
+	if origin := canonicalOriginFromString(raw); origin != "" {
+		return strings.ToLower(origin)
+	}
+	return strings.ToLower(raw)
+}
+
+// A reset starts a private namespace without deleting registrations that
+// other servers at the same origin may still use.
+func oauthTrustKey(key, trustID string) string {
+	if trustID == "" {
+		return key
+	}
+	return key + "_" + trustID
+}
+
+func buildClientCredentialsKey(mcpServerOrigin, authServerURL, tokenEndpointOrigin string) string {
+	const oauthClientKeyPrefix = "mcp_oauth_client_v3"
+	origin := normalizeServerOrigin(mcpServerOrigin)
+	tokenOrigin := normalizeServerOrigin(tokenEndpointOrigin)
+	hash := sha256.Sum256([]byte(origin + "|" + authServerURL + "|" + tokenOrigin))
+	return fmt.Sprintf("%s_%s", oauthClientKeyPrefix, hex.EncodeToString(hash[:]))
+}
+
+func buildLegacyClientCredentialsKey(authServerURL string) string {
+	const oauthClientKeyPrefix = "mcp_oauth_client_v2"
+	hash := sha256.Sum256([]byte(authServerURL))
+	return fmt.Sprintf("%s_%s", oauthClientKeyPrefix, hex.EncodeToString(hash[:]))
 }
 
 func buildTokenKey(userID, serverID string) string {
@@ -94,6 +117,7 @@ type storedTokenEnvelope struct {
 	// the current server's ID when first loaded) and for servers saved before
 	// server IDs existed.
 	ServerConfigID string `json:"serverConfigID,omitempty"`
+	OAuthTrustID   string `json:"oauthTrustID,omitempty"`
 }
 
 // loadTokenEnvelope retrieves the stored OAuth grant for a user and server.
@@ -223,7 +247,7 @@ func (m *OAuthManager) loadGrantForServer(userID string, server ServerConfig) (*
 		if err != nil {
 			return nil, nil, err
 		}
-		if envelope == nil || envelope.Version == 0 {
+		if envelope == nil || envelope.Version == 0 || envelope.OAuthTrustID != server.OAuthTrustID {
 			return nil, nil, nil
 		}
 
@@ -339,10 +363,12 @@ func (m *OAuthManager) DeleteUserToken(ctx context.Context, userID, serverID str
 }
 
 type ClientCredentials struct {
-	ClientID     string    `json:"clientID"`
-	ClientSecret string    `json:"clientSecret"`
-	ServerURL    string    `json:"serverURL"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ClientID            string    `json:"clientID"`
+	ClientSecret        string    `json:"clientSecret"`
+	ServerURL           string    `json:"serverURL"`
+	MCPServerOrigin     string    `json:"mcpServerOrigin,omitempty"`
+	TokenEndpointOrigin string    `json:"tokenEndpointOrigin,omitempty"`
+	CreatedAt           time.Time `json:"createdAt"`
 	// TokenEndpointAuthMethod is the RFC 7591 auth method returned by dynamic
 	// client registration. "none" identifies a public client, whose empty
 	// secret is valid. Empty means the pre-existing default
@@ -361,9 +387,7 @@ func (c *ClientCredentials) isPublicClient() bool {
 	return c.TokenEndpointAuthMethod == "none"
 }
 
-func (m *OAuthManager) loadClientCredentials(serverURL string) (*ClientCredentials, error) {
-	credKey := buildClientCredentialsKey(serverURL)
-
+func (m *OAuthManager) loadClientCredentialsAtKey(credKey, expectedOrigin, authServerURL, expectedTokenOrigin string) (*ClientCredentials, error) {
 	var creds ClientCredentials
 	err := m.pluginAPI.KVGet(credKey, &creds)
 	if err != nil {
@@ -386,18 +410,70 @@ func (m *OAuthManager) loadClientCredentials(serverURL string) (*ClientCredentia
 		return nil, nil
 	}
 
-	// Verify URL matches
-	if creds.ServerURL != serverURL {
+	// Verify stored authorization server URL, MCP server origin, and token endpoint origin match.
+	if creds.ServerURL != authServerURL {
 		return nil, fmt.Errorf("server URL mismatch in stored credentials (possible hash collision)")
+	}
+	if expectedOrigin != "" && creds.MCPServerOrigin != expectedOrigin {
+		return nil, fmt.Errorf("server origin mismatch in stored credentials (possible hash collision)")
+	}
+	if expectedTokenOrigin != "" && creds.TokenEndpointOrigin != expectedTokenOrigin {
+		return nil, fmt.Errorf("token endpoint origin mismatch in stored credentials (possible hash collision)")
 	}
 
 	return &creds, nil
 }
 
-func (m *OAuthManager) storeClientCredentials(creds *ClientCredentials) error {
-	credKey := buildClientCredentialsKey(creds.ServerURL)
+func (m *OAuthManager) loadClientCredentials(mcpServerOrigin, authServerURL, tokenEndpoint, trustID string) (*ClientCredentials, error) {
+	normalizedOrigin := normalizeServerOrigin(mcpServerOrigin)
+	normalizedTokenOrigin := normalizeServerOrigin(tokenEndpoint)
+	return m.loadClientCredentialsAtKey(
+		oauthTrustKey(buildClientCredentialsKey(normalizedOrigin, authServerURL, normalizedTokenOrigin), trustID),
+		normalizedOrigin,
+		authServerURL,
+		normalizedTokenOrigin,
+	)
+}
 
-	credData, err := json.Marshal(creds) //nolint:gosec // OAuth client credentials are persisted to the plugin KV store by design.
+func (m *OAuthManager) loadLegacyClientCredentials(authServerURL string) (*ClientCredentials, error) {
+	return m.loadClientCredentialsAtKey(buildLegacyClientCredentialsKey(authServerURL), "", authServerURL, "")
+}
+
+// loadClientCredentialsForGrant loads client credentials for an existing grant,
+// preferring the origin-scoped registration and falling back to the legacy
+// authorization-server-only entry only when its client ID matches the grant's.
+func (m *OAuthManager) loadClientCredentialsForGrant(mcpServerOrigin string, grant *storedTokenEnvelope) (*ClientCredentials, error) {
+	if mcpServerOrigin != "" && grant.TokenEndpoint != "" {
+		creds, err := m.loadClientCredentials(mcpServerOrigin, grant.AuthServerURL, grant.TokenEndpoint, grant.OAuthTrustID)
+		if err != nil {
+			return nil, err
+		}
+		if creds != nil && (grant.ClientID == "" || creds.ClientID == grant.ClientID) {
+			return creds, nil
+		}
+	}
+	if grant.ClientID == "" || grant.OAuthTrustID != "" {
+		return nil, nil
+	}
+	legacy, err := m.loadLegacyClientCredentials(grant.AuthServerURL)
+	if err != nil {
+		return nil, err
+	}
+	if legacy != nil && legacy.ClientID == grant.ClientID {
+		return legacy, nil
+	}
+	return nil, nil
+}
+
+func (m *OAuthManager) storeClientCredentials(mcpServerOrigin, tokenEndpoint, trustID string, creds *ClientCredentials) error {
+	normalizedOrigin := normalizeServerOrigin(mcpServerOrigin)
+	normalizedTokenOrigin := normalizeServerOrigin(tokenEndpoint)
+	stored := *creds
+	stored.MCPServerOrigin = normalizedOrigin
+	stored.TokenEndpointOrigin = normalizedTokenOrigin
+	credKey := oauthTrustKey(buildClientCredentialsKey(normalizedOrigin, stored.ServerURL, normalizedTokenOrigin), trustID)
+
+	credData, err := json.Marshal(&stored) //nolint:gosec // OAuth client credentials are persisted to the plugin KV store by design.
 	if err != nil {
 		return fmt.Errorf("failed to marshal client credentials: %w", err)
 	}
@@ -416,6 +492,7 @@ type OAuthSession struct {
 	// ServerConfigID is the stable ID of the server configuration the
 	// sign-in was started for (ServerID holds its name).
 	ServerConfigID    string    `json:"serverConfigID,omitempty"`
+	OAuthTrustID      string    `json:"oauthTrustID,omitempty"`
 	ServerMetadataURL string    `json:"serverMetadataURL"`
 	CodeVerifier      string    `json:"codeVerifier"`
 	State             string    `json:"state"`
@@ -443,6 +520,10 @@ type OAuthSession struct {
 	// RevocationEndpoint is the AS's RFC 7009 revocation endpoint, carried
 	// into the stored grant so disconnect can revoke at the provider.
 	RevocationEndpoint string `json:"revocationEndpoint,omitempty"`
+	// FallbackDiscovery reports whether initiation fell back to conventional
+	// endpoints because authorization server metadata could not be fetched.
+	// When true, the issuer pin is persisted only after the code exchange succeeds.
+	FallbackDiscovery bool `json:"fallbackDiscovery,omitempty"`
 }
 
 // Unlike the other loaders, a missing key surfaces as an error here:

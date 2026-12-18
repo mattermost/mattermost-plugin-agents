@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
@@ -83,6 +84,7 @@ type Client struct {
 	userID             string
 	log                pluginapi.LogService
 	oauthManager       *OAuthManager
+	usedOAuth          atomic.Bool
 	httpClient         *http.Client
 	toolsCache         *ToolsCache
 	embeddedClient     *EmbeddedServerClient // for reconnection (nil for remote servers)
@@ -112,10 +114,9 @@ func staticOAuthCreds(s ServerConfig) *StaticOAuthCredentials {
 	}
 }
 
-// sharedToolsCacheAllowedForServer reports whether user-mode connections may use the
-// shared tools cache; static OAuth credentials make the catalog user-specific.
+// Servers with static credentials or a reset trust ID are known to use OAuth.
 func sharedToolsCacheAllowedForServer(serverConfig ServerConfig) bool {
-	return staticOAuthCreds(serverConfig) == nil
+	return serverConfig.ClientID == "" && serverConfig.OAuthTrustID == ""
 }
 
 // serviceAccountToolsCacheID namespaces service-account tool lists away from the
@@ -137,7 +138,7 @@ func (c *Client) useSharedToolsCache() bool {
 	if c.serviceAccount {
 		return true
 	}
-	return sharedToolsCacheAllowedForServer(c.config)
+	return sharedToolsCacheAllowedForServer(c.config) && !c.usedOAuth.Load()
 }
 
 // remoteConnectionHeaders builds the static headers for a remote MCP connection.
@@ -487,13 +488,11 @@ func (c *Client) connectAndDiscover(ctx context.Context, serverConfig ServerConf
 		return nil, fmt.Errorf("failed to create MCP session for server %s: %w", serverConfig.Name, err)
 	}
 
-	sharedToolsCache := c.useSharedToolsCache()
 	maybeInvalidateSharedToolsBeforeOAuthListTools(c.userID, serverConfig, c.log, c.toolsCache, c.oauthManager)
-	serverID := c.toolsCacheServerID()
 
 	// Try to get tools from global cache first.
-	if c.toolsCache != nil && sharedToolsCache && !forceRefresh {
-		cachedTools := c.toolsCache.GetToolsForURL(serverID, serverConfig.BaseURL)
+	if !forceRefresh && c.toolsCache != nil && c.useSharedToolsCache() {
+		cachedTools := c.toolsCache.GetToolsForURL(c.toolsCacheServerID(), serverConfig.BaseURL)
 		if len(cachedTools) > 0 {
 			// Cache hit - use cached tools
 			c.toolsMu.Lock()
@@ -515,14 +514,22 @@ func (c *Client) connectAndDiscover(ctx context.Context, serverConfig ServerConf
 		return nil, err
 	}
 
-	// Update the global cache with fetched tools.
-	if c.toolsCache != nil && sharedToolsCache {
-		if err := c.toolsCache.SetTools(serverID, serverConfig.Name, serverConfig.BaseURL, c.Tools(), time.Now()); err != nil {
-			c.log.Warn("Failed to update tools cache", "server", serverConfig.Name, "error", err)
-		}
-	}
-
+	c.cacheDiscoveredTools()
 	return session, nil
+}
+
+func (c *Client) cacheDiscoveredTools() {
+	if c.toolsCache == nil {
+		return
+	}
+	tools := c.Tools()
+	// A user can sign in between the handshake and any page of tools/list.
+	if !c.useSharedToolsCache() {
+		return
+	}
+	if err := c.toolsCache.SetTools(c.toolsCacheServerID(), c.config.Name, c.config.BaseURL, tools, time.Now()); err != nil {
+		c.log.Warn("Failed to update tools cache", "server", c.config.Name, "error", err)
+	}
 }
 
 // NewPluginClient creates a per-user MCP client for a plugin-registered server.
@@ -618,6 +625,7 @@ func (c *Client) createSession(ctx context.Context, serverConfig ServerConfig) (
 	var oauthHandler *userOAuthHandler
 	if c.oauthManager != nil {
 		oauthHandler = newUserOAuthHandler(c.userID, serverConfig, c.oauthManager)
+		oauthHandler.usedOAuth = &c.usedOAuth
 	}
 
 	// Try the modern Streamable HTTP transport first. The SDK auto-negotiates the
@@ -799,14 +807,7 @@ func (c *Client) callTool(ctx context.Context, toolName string, args map[string]
 					return "", fmt.Errorf("failed to reconnect to MCP server %s: %w", c.config.Name, adoptErr)
 				}
 
-				if c.toolsCache != nil && c.useSharedToolsCache() {
-					if cacheErr := c.toolsCache.SetTools(c.toolsCacheServerID(), c.config.Name, c.config.BaseURL, c.Tools(), time.Now()); cacheErr != nil {
-						c.log.Warn("Failed to update tools cache after MCP reconnect",
-							"server", c.config.Name,
-							"userID", c.userID,
-							"error", cacheErr)
-					}
-				}
+				c.cacheDiscoveredTools()
 				c.log.Debug("Successfully reconnected to MCP server", "userID", c.userID, "server", c.config.Name)
 			}
 
