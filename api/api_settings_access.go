@@ -16,13 +16,13 @@ import (
 // settingsAccessLevel returns how much of the plugin configuration userID may
 // reach: system admins everything, other users what the delegation lists grant.
 func (a *API) settingsAccessLevel(userID string) config.SettingsAccessLevel {
-	return a.domain().Agents.ACL.SettingsAccessLevel(userID)
+	return a.acl().SettingsAccessLevel(userID)
 }
 
 // settingsAccess returns userID's level and whether that level comes from
 // being a system admin rather than from the delegation lists.
 func (a *API) settingsAccess(userID string) (config.SettingsAccessLevel, bool) {
-	return a.domain().Agents.ACL.ResolveSettingsAccess(userID)
+	return a.acl().ResolveSettingsAccess(userID)
 }
 
 func (a *API) requireSettingsAccess(c *gin.Context, minimum config.SettingsAccessLevel) {
@@ -56,7 +56,7 @@ func (a *API) handleGetMySettingsAccess(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 	c.JSON(http.StatusOK, mySettingsAccessResponse{
 		Level:              a.settingsAccessLevel(userID).String(),
-		ManageOthersAgents: a.canManageOthersAgents(userID),
+		ManageOthersAgents: a.acl().CanManageOthers(userID),
 	})
 }
 

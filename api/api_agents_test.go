@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
@@ -142,7 +143,7 @@ func doRequest(api *API, method, path string, body any, userID string) *httptest
 	return recorder
 }
 
-// createAgentBody returns a CreateAgentRequest populated via a JSON map.
+// createAgentBody returns a agents.CreateInput populated via a JSON map.
 // Callers may override any field via `overrides`. By default the agent auto-enables
 // every MCP tool, which matches the UI default for new agents.
 func createAgentBody(overrides map[string]any) map[string]any {
@@ -743,7 +744,7 @@ func TestListAgentsFiltersByAccess(t *testing.T) {
 	defer e.Cleanup(t)
 
 	mockLicensed(e.mockAPI)
-	// sanitizeAgentForUser → canManageAgent checks PermissionManageOthersAgent for each accessible agent.
+	// agents.ACL.SanitizeForUser → CanManage checks PermissionManageOthersAgent for each accessible agent.
 	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOthersAgent).Return(false).Maybe()
 	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Maybe()
 	e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
@@ -1338,7 +1339,7 @@ func TestListServicesNoSecrets(t *testing.T) {
 	resp := recorder.Result()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	var services []ServiceInfo
+	var services []agents.ProviderInfo
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&services))
 	require.Len(t, services, 1)
 	assert.Equal(t, "svc-1", services[0].ID)
@@ -2429,7 +2430,7 @@ func TestAgentSaveErrorsAreActionable(t *testing.T) {
 }
 
 func TestCreateAgentRequestJSONRoundTrip(t *testing.T) {
-	req := CreateAgentRequest{
+	req := agents.CreateInput{
 		DisplayName:           "My Agent",
 		ServiceID:             "svc-1",
 		CustomInstructions:    "Be brief",
@@ -2464,7 +2465,7 @@ func TestCreateAgentRequestJSONRoundTrip(t *testing.T) {
 	assert.NotContains(t, s, `"admin_user_ids"`)
 	assert.NotContains(t, s, `"enabled_tools"`)
 
-	var decoded CreateAgentRequest
+	var decoded agents.CreateInput
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	assert.Equal(t, req.DisplayName, decoded.DisplayName)
 	assert.Equal(t, req.ServiceID, decoded.ServiceID)

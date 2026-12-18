@@ -79,7 +79,7 @@ func (m *Manager) RestoreVersion(ctx context.Context, userID, agentID string, ve
 		return nil, fmt.Errorf("%w: version %d of this agent does not exist", ErrVersionNotFound, version)
 	}
 
-	pluginCfg, err := m.loadPluginConfig()
+	pluginCfg, err := m.LoadPluginConfig()
 	if err != nil {
 		return nil, err
 	}

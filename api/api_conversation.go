@@ -137,32 +137,3 @@ func (a *API) postBatchGetter() conversation.PostBatchGetter {
 	}
 	return a.dbClient
 }
-
-// turnsToResponse adapts conversation.SanitizeTurnsForViewer for unit tests.
-func turnsToResponse(
-	turns []store.Turn,
-	filterForNonRequester bool,
-	agentUsername string,
-	anchored *conversation.AnchoredPosts,
-) ([]TurnResponse, bool, error) {
-	sanitized, states, openingChanged, err := conversation.SanitizeTurnsForViewer(turns, filterForNonRequester, agentUsername, anchored)
-	if err != nil {
-		return nil, false, err
-	}
-	out := make([]TurnResponse, len(sanitized))
-	for i, turn := range sanitized {
-		out[i] = TurnResponse{
-			ID:            turn.ID,
-			PostID:        turn.PostID,
-			Role:          turn.Role,
-			Content:       turn.Content,
-			TokensIn:      turn.TokensIn,
-			TokensOut:     turn.TokensOut,
-			Sequence:      turn.Sequence,
-			ApprovalState: states[i],
-			Status:        turn.Status,
-			RunPostID:     turn.RunPostID,
-		}
-	}
-	return out, openingChanged, nil
-}

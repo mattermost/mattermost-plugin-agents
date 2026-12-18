@@ -8,7 +8,7 @@ export interface EnabledTool {
     tool_name: string;
 }
 
-// CreateAgentRequest matches api.CreateAgentRequest in Go.
+// CreateAgentRequest matches agents.CreateInput in Go.
 //
 // Create is an explicit full-object request: the UI / calling helper is the sole
 // source of truth for create-time defaults; the backend no longer substitutes hidden
@@ -42,7 +42,7 @@ export interface CreateAgentRequest {
     maxToolTurns?: number;
 }
 
-// UpdateAgentRequest matches api.UpdateAgentRequest in Go.
+// UpdateAgentRequest matches agents.UpdateInput in Go.
 //
 // Update is a full-object replacement, not a patch: every mutable field the caller
 // wants to keep must be included in the request. Fields omitted from the payload are

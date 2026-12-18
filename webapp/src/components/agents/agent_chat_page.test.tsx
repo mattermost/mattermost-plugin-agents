@@ -491,7 +491,7 @@ describe('AgentChatPage', () => {
 
     const agent = (overrides: Record<string, unknown>) => ({id: 'agent1', botUserID: 'bot1', creatorID: 'someone', adminUserIDs: [], ...overrides});
 
-    // Who may manage an agent is the server's rule (api.canManageAgent); the page follows its flag.
+    // Who may manage an agent is the server's rule (agents.ACL.CanManage); the page follows its flag.
     test.each([
         {name: 'the server says the user may manage the agent', agents: [agent({canManage: true})], permissions: [], allowed: true},
         {name: 'the server says the user may not', agents: [agent({creatorID: 'me', canManage: false})], permissions: ['manage_others_agent'], allowed: false},

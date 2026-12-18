@@ -120,7 +120,7 @@ func (a *API) resolveMCPToolsCatalog(c *gin.Context, userID string) (mcp.Catalog
 	}
 
 	if agentID == "" {
-		if !a.canManageServiceAccounts(userID) {
+		if !a.acl().CanManageServiceAccounts(userID) {
 			c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view the service account catalog"))
 			return mcp.CatalogRequest{}, false
 		}
@@ -137,11 +137,11 @@ func (a *API) resolveMCPToolsCatalog(c *gin.Context, userID string) (mcp.Catalog
 		c.AbortWithStatus(http.StatusNotFound)
 		return mcp.CatalogRequest{}, false
 	}
-	if !a.canManageAgent(cfg, userID) {
+	if !a.acl().CanManage(cfg, userID) {
 		c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view this agent's catalog"))
 		return mcp.CatalogRequest{}, false
 	}
-	if !cfg.UseServiceAccountAuth && !a.canManageServiceAccounts(userID) {
+	if !cfg.UseServiceAccountAuth && !a.acl().CanManageServiceAccounts(userID) {
 		c.AbortWithError(http.StatusForbidden, errors.New("not authorized to view the service account catalog"))
 		return mcp.CatalogRequest{}, false
 	}

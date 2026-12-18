@@ -668,7 +668,7 @@ func TestAgentVersionReadsAreNotAudited(t *testing.T) {
 // Restore rebuilds a full update request from a stored config, so a
 // request field that requestFieldsFromConfig misses would silently be reset.
 func TestRequestFieldsFromConfigRoundTrip(t *testing.T) {
-	var want AgentRequestFields
+	var want agents.Fields
 	v := reflect.ValueOf(&want).Elem()
 	for i := range v.NumField() {
 		f := v.Field(i)

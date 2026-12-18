@@ -15,7 +15,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
-	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -50,17 +49,6 @@ const (
 	agentErrorUsernameHeldByDeactivatedBot agentErrorCode = "username_held_by_deactivated_bot"
 	agentErrorAgentModified                agentErrorCode = "agent_modified"
 )
-
-// AgentRequestFields, CreateAgentRequest, UpdateAgentRequest, and ServiceInfo
-// alias the canonical domain types in package agents.
-type (
-	AgentRequestFields = agents.Fields
-	CreateAgentRequest = agents.CreateInput
-	UpdateAgentRequest = agents.UpdateInput
-	ServiceInfo        = agents.ProviderInfo
-)
-
-var errServiceAccountAuthRequiresAdmin = agents.ErrServiceAccountAuthRequiresAdmin
 
 func abortAgentRequest(c *gin.Context, status int, err error) {
 	_ = c.Error(err)
@@ -121,20 +109,6 @@ func bindAgentRequestJSON(c *gin.Context, dst any) bool {
 	return true
 }
 
-// loadPluginConfigForAgents loads plugin config; used by api_access_control.go.
-func (a *API) loadPluginConfigForAgents(c *gin.Context) (*config.Config, bool) {
-	cfg, err := a.configStore.GetConfig()
-	if err != nil {
-		abortAgentRequest(c, http.StatusInternalServerError, fmt.Errorf("failed to read config: %w", err))
-		return nil, false
-	}
-	if cfg == nil {
-		abortAgentRequest(c, http.StatusInternalServerError, errors.New("no plugin configuration available"))
-		return nil, false
-	}
-	return cfg, true
-}
-
 // handleCreateAgent handles POST /agents.
 func (a *API) handleCreateAgent(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
@@ -145,7 +119,7 @@ func (a *API) handleCreateAgent(c *gin.Context) {
 		return
 	}
 
-	var req CreateAgentRequest
+	var req agents.CreateInput
 	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
@@ -199,7 +173,7 @@ func (a *API) handleUpdateAgent(c *gin.Context) {
 		return
 	}
 
-	var req UpdateAgentRequest
+	var req agents.UpdateInput
 	if !bindAgentRequestJSON(c, &req) {
 		return
 	}
@@ -281,7 +255,7 @@ func (a *API) handleUploadAgentAvatar(c *gin.Context) {
 }
 
 func (a *API) canBypassServicePolicies(userID string) bool {
-	return a.domain().Agents.ACL.CanBypassServicePolicies(userID)
+	return a.acl().CanBypassServicePolicies(userID)
 }
 
 // handleListServices handles GET /services (non-secret fields only).

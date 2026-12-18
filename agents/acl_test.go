@@ -1,7 +1,7 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-package api
+package agents
 
 import (
 	"reflect"
@@ -99,7 +99,7 @@ func TestServiceAccountChangeNeedsAdmin(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, serviceAccountChangeNeedsAdmin(tc.stored, tc.proposed))
+			assert.Equal(t, tc.want, ServiceAccountChangeNeedsAdmin(tc.stored, tc.proposed))
 		})
 	}
 }
@@ -117,7 +117,7 @@ func TestServiceAccountPolicyWriteNeedsAdmin(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, serviceAccountPolicyWriteNeedsAdmin(tc.cfg))
+			assert.Equal(t, tc.want, ServiceAccountPolicyWriteNeedsAdmin(tc.cfg))
 		})
 	}
 }
@@ -138,7 +138,7 @@ func TestServiceAccountSensitiveFieldsAreExhaustive(t *testing.T) {
 
 			mutateBotConfigField(t, &proposed, field.Name)
 
-			needsAdmin := serviceAccountChangeNeedsAdmin(stored, proposed)
+			needsAdmin := ServiceAccountChangeNeedsAdmin(stored, proposed)
 			if managerEditableBotConfigFields[field.Name] {
 				assert.False(t, needsAdmin,
 					"field %s is listed as manager-editable; changing it while SA is on must not require admin",

@@ -87,3 +87,8 @@ func NewDomain(d DomainDeps) Domain {
 		History:   conversation.NewHistory(d.HistoryStore, d.PluginAPI, d.MMClient, d.PostBatchGetter, agentUsername),
 	}
 }
+
+// acl returns the agent access rules of the injected domain services.
+func (a *API) acl() agents.ACL {
+	return a.domain().Agents.ACL
+}

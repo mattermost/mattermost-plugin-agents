@@ -122,7 +122,7 @@ export type UserAgent = {
     deleteAt?: number;
 }
 
-// CreateAgentRequest matches api.CreateAgentRequest in Go.
+// CreateAgentRequest matches agents.CreateInput in Go.
 //
 // Create is an explicit full-object request: the UI is the sole source of truth for
 // create-time defaults, so clients send every field they want persisted. There are no
@@ -166,7 +166,7 @@ export type CreateAgentRequest = {
     skills: SkillsConfig;
 }
 
-// UpdateAgentRequest matches api.UpdateAgentRequest in Go.
+// UpdateAgentRequest matches agents.UpdateInput in Go.
 //
 // Update is a full-object replacement, not a patch: every mutable field the caller wants
 // to keep must be sent on every save. Fields omitted here are overwritten with their
@@ -200,7 +200,7 @@ export type UpdateAgentRequest = {
     updateAt?: number;
 }
 
-// ServiceInfo matches api.ServiceInfo in Go (safe subset, no secrets).
+// ServiceInfo matches agents.ProviderInfo in Go (safe subset, no secrets).
 export type ServiceInfo = {
     id: string;
     name: string;

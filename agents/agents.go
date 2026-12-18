@@ -309,7 +309,9 @@ func (m *Manager) pluginConfigOrEmpty() *config.Config {
 	return cfg
 }
 
-func (m *Manager) loadPluginConfig() (*config.Config, error) {
+// LoadPluginConfig reads the stored plugin configuration. A missing
+// configuration is an error.
+func (m *Manager) LoadPluginConfig() (*config.Config, error) {
 	if m.ConfigStore == nil {
 		return nil, errors.New("no plugin configuration available")
 	}
@@ -333,7 +335,7 @@ func serviceIDExistsInConfig(cfg *config.Config, serviceID string) bool {
 }
 
 func (m *Manager) validateServiceID(serviceID string) (*config.Config, error) {
-	cfg, err := m.loadPluginConfig()
+	cfg, err := m.LoadPluginConfig()
 	if err != nil {
 		return nil, err
 	}
