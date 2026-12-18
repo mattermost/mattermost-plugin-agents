@@ -479,7 +479,7 @@ func applyMCPDiscoveryResult(info *MCPServerInfo, tools []MCPToolInfo, err error
 // serverOrigin to the API response shape. When pluginCfg is non-nil, plugin
 // defaults drive both DefaultPolicy and SuggestedPolicy.
 func (a *API) toMCPToolInfos(serverOrigin string, toolInfos []mcp.ToolInfo, pluginCfg *mcp.PluginServerConfig) []MCPToolInfo {
-	resolver := mcp.PolicyResolver{PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
+	resolver := mcp.PolicyResolver{Config: a.config.MCP(), PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
 	tools := make([]MCPToolInfo, 0, len(toolInfos))
 	for _, toolInfo := range toolInfos {
 		tools = append(tools, MCPToolInfo{

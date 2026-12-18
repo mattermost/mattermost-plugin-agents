@@ -9,6 +9,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/stretchr/testify/require"
 )
 
@@ -551,6 +552,43 @@ func TestPolicyResolverSuggested(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, PolicyResolver{PoliciesLicensed: tt.licensed}.Suggested(tt.origin, tt.toolName, tt.readOnlyHint, nil))
+		})
+	}
+}
+
+// Runtime approval reads a plugin's declared defaults from the configuration,
+// which every node shares; the tool views must report the same default even
+// when this node's live registration holds another copy.
+func TestPolicyResolverPluginDefaultsFollowConfig(t *testing.T) {
+	const tool = "com_example_plugin__read"
+	origin := config.PluginServerOrigin("com.example.plugin")
+	stored := PluginServerConfig{
+		PluginID:            "com.example.plugin",
+		Enabled:             true,
+		DefaultToolPolicies: map[string]string{tool: ToolPolicyAutoRunInDM},
+	}
+	live := stored
+	live.DefaultToolPolicies = map[string]string{tool: ToolPolicyAsk}
+
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{name: "configuration row wins over the live copy", cfg: Config{PluginServers: []PluginServerConfig{stored}}, want: ToolPolicyAutoRunInDM},
+		{name: "live registration before its row exists", cfg: Config{}, want: ToolPolicyAsk},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resolver := PolicyResolver{Config: tt.cfg, PoliciesLicensed: true}
+			require.Equal(t, tt.want, resolver.Default(origin, tool, &live))
+			// The user's tool list sees the runtime name, namespaced by server.
+			policy, _ := resolver.EffectiveForServer(&ServerConfig{Name: "Plugin", Enabled: true, BaseURL: origin}, &live, llm.NamespaceMCPToolName("plugin", tool))
+			require.Equal(t, tt.want, policy)
+			if len(tt.cfg.PluginServers) > 0 {
+				runtimePolicy, _ := resolver.Effective(origin, tool)
+				require.Equal(t, policy, runtimePolicy, "the view must match runtime approval")
+			}
 		})
 	}
 }

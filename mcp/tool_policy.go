@@ -49,7 +49,7 @@ type PolicyResolver struct {
 func (r PolicyResolver) Default(origin, toolName string, plugin *PluginServerConfig) string {
 	switch {
 	case plugin != nil && r.PoliciesLicensed:
-		return pluginDefaultToolPolicy(plugin, toolName)
+		return pluginDefaultToolPolicy(r.declaredDefaults(plugin), toolName)
 	case plugin != nil:
 		return ToolPolicyAsk
 	case r.PoliciesLicensed:
@@ -76,6 +76,19 @@ func (r PolicyResolver) Suggested(origin, toolName string, readOnlyHint bool, pl
 		}
 	}
 	return ToolPolicyAutoRunInDM
+}
+
+// declaredDefaults returns the registration whose declared default policies
+// apply to plugin's tools: the configuration's row for the plugin, which
+// registration keeps current and every node reads, so runtime approval and
+// the tool views agree; plugin itself only before its row exists.
+func (r PolicyResolver) declaredDefaults(plugin *PluginServerConfig) *PluginServerConfig {
+	for i := range r.Config.PluginServers {
+		if r.Config.PluginServers[i].PluginID == plugin.PluginID {
+			return &r.Config.PluginServers[i]
+		}
+	}
+	return plugin
 }
 
 // Effective is the policy and enabled state a tool runs with. Unknown or

@@ -306,7 +306,7 @@ func (a *API) buildUserMCPServerInfo(
 	authErrorsByOrigin map[string]llm.ToolAuthError,
 	serviceAccount bool,
 ) UserMCPServerInfo {
-	resolver := mcp.PolicyResolver{PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
+	resolver := mcp.PolicyResolver{Config: a.config.MCP(), PoliciesLicensed: a.licenseChecker.Allows(enterprise.CapToolApprovalPolicies)}
 	toolInfos := make([]UserMCPToolInfo, 0, len(originTools))
 	for _, t := range originTools {
 		policy, enabled := resolver.EffectiveForServer(serverConfig, pluginServerConfig, t.Name)
