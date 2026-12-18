@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/react"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
@@ -205,44 +207,35 @@ func (a *API) handleThreadAnalysis(c *gin.Context) {
 		a.contextBuilder.WithLLMContextNoTools(),
 	)
 
-	// Create thread analyzer with conversation service
 	botUserID := bot.GetMMBot().UserId
 	analyzer := threads.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), a.prompts, a.mmClient, a.convService)
-	var analyzeResult *threads.AnalyzeResult
-	var title string
+	var promptName, title string
 	switch data.AnalysisType {
 	case "summarize_thread":
-		title = TitleThreadSummary
-		analyzeResult, err = analyzer.Summarize(c.Request.Context(), post.Id, llmContext, botUserID, userID)
+		promptName, title = prompts.PromptSummarizeThreadSystem, TitleThreadSummary
 	case "action_items":
-		title = TitleFindActionItems
-		analyzeResult, err = analyzer.FindActionItems(c.Request.Context(), post.Id, llmContext, botUserID, userID)
+		promptName, title = prompts.PromptFindActionItemsSystem, TitleFindActionItems
 	case "open_questions":
-		title = TitleFindOpenQuestions
-		analyzeResult, err = analyzer.FindOpenQuestions(c.Request.Context(), post.Id, llmContext, botUserID, userID)
+		promptName, title = prompts.PromptFindOpenQuestionsSystem, TitleFindOpenQuestions
 	}
+	analysisPost, err := a.conversationsService.StartOperation(c.Request.Context(), conversations.Operation{
+		Bot:          bot,
+		User:         user,
+		Post:         makeAnalysisPost(post.Id, data.AnalysisType),
+		RespondingTo: post.Id,
+		RootedAtPost: true,
+		Title:        title,
+		Start: func(ctx context.Context) (*conversations.StartedOperation, error) {
+			result, analyzeErr := analyzer.Analyze(ctx, post.Id, llmContext, promptName, botUserID, userID)
+			if analyzeErr != nil {
+				return nil, fmt.Errorf("failed to analyze thread: %w", analyzeErr)
+			}
+			return &conversations.StartedOperation{ConversationID: result.ConversationID, Stream: result.Stream}, nil
+		},
+	})
 	if err != nil {
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to analyze thread: %w", err))
-		return
-	}
-
-	// Create analysis post with conversation ID
-	analysisPost := makeAnalysisPost(post.Id, data.AnalysisType, analyzeResult.ConversationID)
-	if err := a.streamingService.StreamToNewDM(telemetry.DetachContext(c.Request.Context()), botUserID, analyzeResult.Stream, user.Id, analysisPost, post.Id); err != nil {
 		c.AbortWithError(http.StatusInternalServerError, err)
 		return
-	}
-
-	// Update conversation's RootPostID to the analysis DM post (now that it's been created)
-	if a.convService != nil {
-		if updateErr := a.convService.UpdateConversationRootPostID(analyzeResult.ConversationID, analysisPost.Id); updateErr != nil {
-			// Log the error but don't fail the request -- the analysis was already streamed
-			a.mmClient.LogError("Failed to update conversation root post ID", "error", updateErr.Error())
-		}
-		// Set title directly (no LLM call needed for fixed analysis titles)
-		if titleErr := a.convService.UpdateConversationTitle(analyzeResult.ConversationID, title); titleErr != nil {
-			a.mmClient.LogError("Failed to set conversation title", "error", titleErr.Error())
-		}
 	}
 
 	c.JSON(http.StatusOK, map[string]string{
@@ -625,25 +618,17 @@ func loopInAgentHTTPStatus(err error) int {
 }
 
 // makeAnalysisPost creates a post for thread analysis results
-func makeAnalysisPost(postIDToAnalyze string, analysisType string, conversationID string) *model.Post {
+func makeAnalysisPost(postIDToAnalyze string, analysisType string) *model.Post {
 	post := &model.Post{}
 	post.AddProp(conversations.ThreadIDProp, postIDToAnalyze)
 	post.AddProp(conversations.AnalysisTypeProp, analysisType)
-	if conversationID != "" {
-		post.AddProp(streaming.ConversationIDProp, conversationID)
-	}
-
 	return post
 }
 
 // makeChannelAnalysisPost creates a post for channel analysis results.
-func makeChannelAnalysisPost(channelID string, analysisType string, conversationID string) *model.Post {
+func makeChannelAnalysisPost(channelID string, analysisType string) *model.Post {
 	post := &model.Post{}
 	post.AddProp(conversations.AnalyzedChannelIDProp, channelID)
 	post.AddProp(conversations.AnalysisTypeProp, analysisType)
-	if conversationID != "" {
-		post.AddProp(streaming.ConversationIDProp, conversationID)
-	}
-
 	return post
 }

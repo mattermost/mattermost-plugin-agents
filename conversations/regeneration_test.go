@@ -19,7 +19,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
-	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
@@ -87,6 +86,15 @@ type fakeMeetingRegenerator struct {
 	postIDs []string
 	during  func(ctx context.Context)
 	err     error
+}
+
+// fakeMeetingSummaryProp marks a meeting summary post for
+// fakeMeetingRegenerator, as the meetings service's transcript and recording
+// props do.
+const fakeMeetingSummaryProp = "fake_meeting_summary"
+
+func (f *fakeMeetingRegenerator) IsSummaryPost(post *model.Post) bool {
+	return post.GetProp(fakeMeetingSummaryProp) != nil
 }
 
 func (f *fakeMeetingRegenerator) BuildRegenerateRequest(ctx context.Context, _ *bots.Bot, llmContext *llm.Context, _ *store.Conversation, post *model.Post) (*llm.CompletionRequest, error) {
@@ -286,19 +294,19 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:      "meeting summary from captions regenerates through meetings",
 			operation: llm.OperationMeetingSummary,
-			postProps: map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps: map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			wantPath:  pathMeeting,
 		},
 		{
 			name:      "meeting summary from a recording regenerates through meetings",
 			operation: llm.OperationMeetingSummary,
-			postProps: map[string]any{meetings.ReferencedRecordingFileID: "recording-file"},
+			postProps: map[string]any{fakeMeetingSummaryProp: "recording-file"},
 			wantPath:  pathMeeting,
 		},
 		{
 			name:       "meeting summary denied by the transcript file policy",
 			operation:  llm.OperationMeetingSummary,
-			postProps:  map[string]any{meetings.ReferencedRecordingFileID: "recording-file"},
+			postProps:  map[string]any{fakeMeetingSummaryProp: "recording-file"},
 			meetingErr: mmapi.ErrFileActionForbidden,
 			wantErrIs:  mmapi.ErrFileActionForbidden,
 		},
@@ -364,14 +372,14 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:           "a regenerate outlasting the reservation TTL renews it",
 			operation:      llm.OperationMeetingSummary,
-			postProps:      map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps:      map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			waitForRenewal: true,
 			wantPath:       pathMeeting,
 		},
 		{
 			name:         "losing the reservation mid-run stops the run",
 			operation:    llm.OperationMeetingSummary,
-			postProps:    map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps:    map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			stolenMidRun: true,
 			wantPath:     pathMeeting,
 		},
@@ -386,7 +394,7 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:                "a regenerate that fails after settling a dead run leaves the post interrupted",
 			operation:           llm.OperationMeetingSummary,
-			postProps:           map[string]any{meetings.ReferencedRecordingFileID: "recording-file"},
+			postProps:           map[string]any{fakeMeetingSummaryProp: "recording-file"},
 			anchorStreamingAge:  2 * streaming.StaleStreamThreshold.Milliseconds(),
 			meetingErr:          mmapi.ErrFileActionForbidden,
 			wantErrIs:           mmapi.ErrFileActionForbidden,
@@ -435,7 +443,7 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:         "meeting summary below Enterprise",
 			operation:    llm.OperationMeetingSummary,
-			postProps:    map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps:    map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			licenseLevel: enterprise.LevelProfessional,
 			wantLicense:  enterprise.CapMeetings,
 		},

@@ -175,20 +175,19 @@ func (c *Conversations) streamTurn(ctx context.Context, run *postrun.Run, t turn
 		convID:       t.convID,
 		unshared:     t.policy.isDM,
 	})
-	c.streamOnRun(run, stream, t.post, t.policy.user, t.policy.channel, t.continuation)
+	c.streamOnRun(run, stream, t.post, t.policy.user.Id, c.responseLocale(t.policy.user, t.policy.channel), t.continuation)
 	return nil
 }
 
-// streamOnRun streams stream onto post in the background on run's context
-// and closes the run when the stream ends.
-func (c *Conversations) streamOnRun(run *postrun.Run, stream *llm.TextStreamResult, post *model.Post, postingUser *model.User, channel *model.Channel, continuation bool) {
-	locale := c.responseLocale(postingUser, channel)
+// streamOnRun streams stream onto post in the background on run's context,
+// for userID in locale, and closes the run when the stream ends.
+func (c *Conversations) streamOnRun(run *postrun.Run, stream *llm.TextStreamResult, post *model.Post, userID, locale string, continuation bool) {
 	go func() {
 		defer run.Close()
 		if continuation {
-			c.streamingService.StreamContinuationToPost(run.Ctx, stream, post, locale, postingUser.Id)
+			c.streamingService.StreamContinuationToPost(run.Ctx, stream, post, locale, userID)
 		} else {
-			c.streamingService.StreamToPost(run.Ctx, stream, post, locale, postingUser.Id)
+			c.streamingService.StreamToPost(run.Ctx, stream, post, locale, userID)
 		}
 	}()
 }

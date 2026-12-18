@@ -48,6 +48,8 @@ func ToolBot(bot *bots.Bot) *bots.Bot {
 type AnalysisResult struct {
 	ConversationID string
 	Stream         *llm.TextStreamResult
+	// Done, when set, closes once the analysis' tool runner has exited.
+	Done <-chan struct{}
 }
 
 type Channels struct {
@@ -199,7 +201,7 @@ func (c *Channels) AnalyzeChannelWithRequest(
 	}
 	completionRequest.OperationSubType = operationSubType
 
-	stream, _, err := c.RunAnalysis(ctx, *completionRequest, convResult.ConversationID, "")
+	stream, done, err := c.RunAnalysis(ctx, *completionRequest, convResult.ConversationID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +209,7 @@ func (c *Channels) AnalyzeChannelWithRequest(
 	return &AnalysisResult{
 		ConversationID: convResult.ConversationID,
 		Stream:         stream,
+		Done:           done,
 	}, nil
 }
 

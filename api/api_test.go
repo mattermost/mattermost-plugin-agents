@@ -23,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
@@ -33,11 +34,13 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	mmapimocks "github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	prompttemplates "github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -65,6 +68,28 @@ type TestEnvironment struct {
 	agentStore        *mockAgentStore
 	mcp               *mockMCPClientManager
 	autoReplyStore    *fakeChannelAutoReplyStore
+	// leases records the post run reservations taken, when a test tracks
+	// them.
+	leases *postRunLeases
+}
+
+// useConversationsWith replaces the API's conversations service with one
+// that creates and streams posts through mmClient and streamingService.
+func (e *TestEnvironment) useConversationsWith(mmClient mmapi.Client, streamingService streaming.Service, convService *conversation.Service) {
+	conversationsService := conversations.New(
+		e.api.prompts,
+		mmClient,
+		streamingService,
+		e.api.contextBuilder,
+		e.bots,
+		nil,
+		e.api.licenseChecker,
+		nil,
+		e.config,
+		askForEveryTool,
+	)
+	conversationsService.SetConversationService(convService)
+	e.api.conversationsService = conversationsService
 }
 
 // testConfigImpl is a minimal implementation of Config for testing

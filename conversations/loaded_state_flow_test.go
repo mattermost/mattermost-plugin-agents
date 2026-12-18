@@ -527,14 +527,6 @@ type loadedStateStreamingService struct {
 	active int
 }
 
-func (s *loadedStateStreamingService) StreamToNewPost(context.Context, string, string, *llm.TextStreamResult, *model.Post, string) error {
-	return nil
-}
-
-func (s *loadedStateStreamingService) StreamToNewDM(context.Context, string, *llm.TextStreamResult, string, *model.Post, string) error {
-	return nil
-}
-
 func (s *loadedStateStreamingService) StreamToPost(context.Context, *llm.TextStreamResult, *model.Post, string, string) {
 }
 
@@ -1204,14 +1196,6 @@ func TestHandleToolResultScopesSharedToClickedPost(t *testing.T) {
 // noopStreamingService serves tests that resume a run without waiting on its
 // stream.
 type noopStreamingService struct{}
-
-func (noopStreamingService) StreamToNewPost(context.Context, string, string, *llm.TextStreamResult, *model.Post, string) error {
-	return nil
-}
-
-func (noopStreamingService) StreamToNewDM(context.Context, string, *llm.TextStreamResult, string, *model.Post, string) error {
-	return nil
-}
 
 func (noopStreamingService) StreamToPost(context.Context, *llm.TextStreamResult, *model.Post, string, string) {
 }

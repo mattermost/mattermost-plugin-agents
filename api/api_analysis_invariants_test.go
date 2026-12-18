@@ -31,32 +31,11 @@ var errInvariantStopped = errors.New("generation stopped by user")
 
 // invariantStreamingService mirrors the real streaming service's post
 // registry: a post's stream context is registered until its stream finishes,
-// Stop cancels the registered context and is dropped for a post that has
-// none, and new posts register only once they exist.
+// and Stop cancels the registered context and is dropped for a post that has
+// none.
 type invariantStreamingService struct {
 	mu      sync.Mutex
 	cancels map[string]context.CancelCauseFunc
-}
-
-func (s *invariantStreamingService) StreamToNewPost(ctx context.Context, _ string, _ string, stream *llm.TextStreamResult, post *model.Post, _ string) error {
-	return s.streamToCreatedPost(ctx, stream, post)
-}
-
-func (s *invariantStreamingService) StreamToNewDM(ctx context.Context, _ string, stream *llm.TextStreamResult, _ string, post *model.Post, _ string) error {
-	return s.streamToCreatedPost(ctx, stream, post)
-}
-
-func (s *invariantStreamingService) streamToCreatedPost(ctx context.Context, stream *llm.TextStreamResult, post *model.Post) error {
-	post.Id = model.NewId()
-	streamCtx, err := s.GetStreamingContext(ctx, post.Id)
-	if err != nil {
-		return err
-	}
-	go func() {
-		defer s.FinishStreaming(post.Id)
-		s.StreamToPost(streamCtx, stream, post, "", "")
-	}()
-	return nil
 }
 
 func (s *invariantStreamingService) StreamToPost(ctx context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
@@ -162,11 +141,6 @@ type analysisEntryPoint struct {
 	// mcpTools are the embedded tools the agent's catalog offers.
 	mcpTools []llm.Tool
 	setup    func(e *TestEnvironment, mmClient *mmapimocks.MockClient)
-	// reserveGap and stopGap name known gaps: the analysis post is created,
-	// and its stream registered, only after the first model call returned, so
-	// nothing reserves it meanwhile and a Stop cannot reach that call.
-	reserveGap string
-	stopGap    string
 }
 
 var analysisEntryPoints = []analysisEntryPoint{
@@ -179,8 +153,6 @@ var analysisEntryPoints = []analysisEntryPoint{
 			e.mockAPI.On("GetPost", "postid").Return(threadPost, nil)
 			mmClient.On("GetPostThread", "postid").Return(&model.PostList{Order: []string{"postid"}, Posts: map[string]*model.Post{"postid": threadPost}}, nil)
 		},
-		reserveGap: "analysis post created after the model call",
-		stopGap:    "analysis post created after the model call",
 	},
 	{
 		name: "channel analysis",
@@ -190,8 +162,6 @@ var analysisEntryPoints = []analysisEntryPoint{
 			{Name: "mattermost__read_channel", ServerOrigin: mcp.EmbeddedClientKey},
 			{Name: "mattermost__get_channel_info", ServerOrigin: mcp.EmbeddedClientKey},
 		},
-		reserveGap: "analysis post created after the model call",
-		stopGap:    "analysis post created after the model call",
 	},
 	{
 		name: "interval summary",
@@ -201,20 +171,7 @@ var analysisEntryPoints = []analysisEntryPoint{
 			channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
 			mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
 		},
-		reserveGap: "analysis post created after the model call",
-		stopGap:    "analysis post created after the model call",
 	},
-}
-
-// assertUnlessKnownGap asserts ok, unless gap names a known gap, in which case
-// it asserts the gap is still there, so that fixing it also updates the table.
-func assertUnlessKnownGap(t *testing.T, gap string, ok bool, msg string) {
-	t.Helper()
-	if gap != "" {
-		assert.False(t, ok, "known gap %q is fixed: remove it from the entry point", gap)
-		return
-	}
-	assert.True(t, ok, msg)
 }
 
 // TestAnalysisEntryPointInvariants pins that every thread and channel analysis
@@ -234,8 +191,7 @@ func TestAnalysisEntryPointInvariants(t *testing.T) {
 			defer e.Cleanup(t)
 			streamingService := &invariantStreamingService{}
 			e.api.streamingService = streamingService
-			leases := &postRunLeases{}
-			leases.expect(mmClient)
+			e.useConversationsWith(mmClient, streamingService, e.api.convService)
 
 			calls := make(chan context.Context, 1)
 			release := make(chan struct{})
@@ -294,7 +250,7 @@ func TestAnalysisEntryPointInvariants(t *testing.T) {
 				require.FailNow(t, "the analysis sent no model request")
 			}
 
-			assertUnlessKnownGap(t, entry.reserveGap, leases.any(), "the analysis post must be reserved while the first model call is pending")
+			assert.True(t, e.leases.any(), "the analysis post must be reserved while the first model call is pending")
 
 			streamingService.stopAll()
 			stopped := false
@@ -303,7 +259,7 @@ func TestAnalysisEntryPointInvariants(t *testing.T) {
 				stopped = true
 			case <-time.After(time.Second):
 			}
-			assertUnlessKnownGap(t, entry.stopGap, stopped, "Stop must cancel the analysis's pending model call")
+			assert.True(t, stopped, "Stop must cancel the analysis's pending model call")
 
 			close(release)
 			select {

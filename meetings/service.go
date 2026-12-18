@@ -4,8 +4,11 @@
 package meetings
 
 import (
+	"context"
+
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -13,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
+	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
 
@@ -33,8 +37,15 @@ type Service struct {
 	contextBuilder   *llmcontext.Builder
 	convService      *conversation.Service
 	licenseChecker   *enterprise.LicenseChecker
+	operations       OperationStarter
 
 	ffmpegPath string
+}
+
+// OperationStarter starts an analysis on a run of its answer post (see
+// conversations.Conversations.StartOperation).
+type OperationStarter interface {
+	StartOperation(ctx context.Context, op conversations.Operation) (*model.Post, error)
 }
 
 // NewService creates a new meetings service
@@ -49,6 +60,7 @@ func NewService(
 	contextBuilder *llmcontext.Builder,
 	convService *conversation.Service,
 	licenseChecker *enterprise.LicenseChecker,
+	operations OperationStarter,
 ) *Service {
 	service := &Service{
 		pluginAPI:        pluginAPI,
@@ -61,6 +73,7 @@ func NewService(
 		contextBuilder:   contextBuilder,
 		convService:      convService,
 		licenseChecker:   licenseChecker,
+		operations:       operations,
 	}
 
 	service.ffmpegPath = resolveFFMPEGPath()

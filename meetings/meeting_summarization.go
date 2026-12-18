@@ -16,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/chunking"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
@@ -193,28 +194,40 @@ func (s *Service) newCallTranscriptionSummaryThread(bot *bots.Bot, requestingUse
 			channel,
 			s.contextBuilder.WithLLMContextNoTools(),
 		)
-		summary, err := s.SummarizeTranscription(lifecycle.Context(), bot, text, requestContext, SummaryParams{
+		params := SummaryParams{
 			UserID:           requestingUser.Id,
 			RootPostID:       surePost.Id,
 			TranscriptFileID: transcriptionFileID,
 			SessionID:        sessionID,
-		})
+		}
+		// A long transcript is summarized in chunks before the answer post
+		// exists, so the post appears once its summary starts streaming.
+		request, err := s.prepareSummary(lifecycle.Context(), bot, text, requestContext, params)
 		if err != nil {
 			return fmt.Errorf("unable to summarize transcription: %w", err)
 		}
 
-		summaryPost := &model.Post{
-			RootId:    workerPost.Id,
-			ChannelId: workerPost.ChannelId,
-			Message:   "",
-		}
+		summaryPost := &model.Post{RootId: workerPost.Id}
 		summaryPost.AddProp(ReferencedTranscriptPostID, transcriptionPost.Id)
-		summaryPost.AddProp(streaming.ConversationIDProp, summary.ConversationID)
-		if err := s.streamingService.StreamToNewPost(lifecycle.Context(), bot.GetMMBot().UserId, requestingUser.Id, summary.Stream, summaryPost, transcriptionPost.Id); err != nil {
-			return fmt.Errorf("unable to stream result to post: %w", err)
+		_, err = s.operations.StartOperation(lifecycle.Context(), conversations.Operation{
+			Bot:          bot,
+			User:         requestingUser,
+			Post:         summaryPost,
+			RespondingTo: transcriptionPost.Id,
+			Start: func(ctx stdcontext.Context) (*conversations.StartedOperation, error) {
+				summary, summaryErr := s.startSummary(ctx, bot, request, params)
+				if summaryErr != nil {
+					return nil, fmt.Errorf("unable to summarize transcription: %w", summaryErr)
+				}
+				return &conversations.StartedOperation{ConversationID: summary.ConversationID, Stream: summary.Stream}, nil
+			},
+		})
+		if err != nil && summaryPost.Id != "" {
+			// The summary post shows the error; the request post stays as is.
+			s.pluginAPI.Log.Error("Failed to start meeting summary", "error", err)
+			return nil
 		}
-
-		return nil
+		return err
 	}() //nolint:errcheck
 
 	return surePost, nil
@@ -359,10 +372,20 @@ type SummaryParams struct {
 // conversation; the transcript itself is attached as a file.
 const summaryUserMessage = "Summarize the attached meeting transcript."
 
-// SummarizeTranscription creates a meeting summary conversation owned by
-// params.UserID, rooted at params.RootPostID, whose user turn references the
-// transcript file, and starts streaming the summary of transcription.
+// SummarizeTranscription prepares the summary of transcription and starts
+// streaming it.
 func (s *Service) SummarizeTranscription(ctx stdcontext.Context, bot *bots.Bot, transcription *subtitles.Subtitles, context *llm.Context, params SummaryParams) (*SummaryResult, error) {
+	request, err := s.prepareSummary(ctx, bot, transcription, context, params)
+	if err != nil {
+		return nil, err
+	}
+	return s.startSummary(ctx, bot, request, params)
+}
+
+// prepareSummary checks that params.SessionID may summarize the transcript
+// file and builds the request that summarizes transcription, summarizing a
+// long transcript in chunks first.
+func (s *Service) prepareSummary(ctx stdcontext.Context, bot *bots.Bot, transcription *subtitles.Subtitles, context *llm.Context, params SummaryParams) (*llm.CompletionRequest, error) {
 	if err := s.checkMeetingsLicense(); err != nil {
 		return nil, err
 	}
@@ -373,11 +396,13 @@ func (s *Service) SummarizeTranscription(ctx stdcontext.Context, bot *bots.Bot, 
 		return nil, fmt.Errorf("unable to access transcript file: %w", err)
 	}
 
-	request, err := s.buildSummaryRequest(ctx, bot, transcription, context)
-	if err != nil {
-		return nil, err
-	}
+	return s.buildSummaryRequest(ctx, bot, transcription, context)
+}
 
+// startSummary creates a meeting summary conversation owned by params.UserID,
+// rooted at params.RootPostID, whose user turn references the transcript
+// file, and starts streaming the summary request prepareSummary built.
+func (s *Service) startSummary(ctx stdcontext.Context, bot *bots.Bot, request *llm.CompletionRequest, params SummaryParams) (*SummaryResult, error) {
 	convParams := conversation.CreateConversationParams{
 		UserID:       params.UserID,
 		SessionID:    params.SessionID,
@@ -399,11 +424,11 @@ func (s *Service) SummarizeTranscription(ctx stdcontext.Context, bot *bots.Bot, 
 	if err != nil {
 		return nil, fmt.Errorf("unable to create meeting summary conversation: %w", err)
 	}
-	if titleErr := s.convService.UpdateConversationTitle(convResult.ConversationID, TitleMeetingSummary); titleErr != nil {
-		s.pluginAPI.Log.Error("Failed to set meeting summary conversation title", "error", titleErr, "conversation_id", convResult.ConversationID)
+	if err = s.convService.UpdateConversationTitle(convResult.ConversationID, TitleMeetingSummary); err != nil {
+		return nil, fmt.Errorf("unable to title meeting summary conversation: %w", err)
 	}
 
-	summaryStream, err := bot.LLM().ChatCompletion(ctx, *request, llm.WithToolsDisabled())
+	summaryStream, err := conversations.LicensedModel(bot.LLM(), s.licenseChecker).ChatCompletion(ctx, *request, llm.WithToolsDisabled())
 	if err != nil {
 		return nil, fmt.Errorf("unable to get meeting summary: %w", err)
 	}
@@ -412,6 +437,15 @@ func (s *Service) SummarizeTranscription(ctx stdcontext.Context, bot *bots.Bot, 
 		Stream:         summaryStream,
 		ConversationID: convResult.ConversationID,
 	}, nil
+}
+
+// IsSummaryPost reports whether post, authored by the agent, is a meeting
+// summary: summaries carry the transcript post or recording file they were
+// made from.
+func (s *Service) IsSummaryPost(post *model.Post) bool {
+	recording, _ := post.GetProp(ReferencedRecordingFileID).(string)
+	transcript, _ := post.GetProp(ReferencedTranscriptPostID).(string)
+	return recording != "" || transcript != ""
 }
 
 // BuildRegenerateRequest builds the request that re-runs the meeting summary

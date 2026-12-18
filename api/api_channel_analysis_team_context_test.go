@@ -116,7 +116,7 @@ func TestChannelAnalysisTeamContextResolution(t *testing.T) {
 			resp := recorder.Result()
 
 			require.Equal(t, http.StatusOK, resp.StatusCode, recorder.Body.String())
-			require.Equal(t, 1, streamingService.newDMCalls)
+			require.Len(t, streamingService.waitForStreams(t, 1), 1)
 			require.NotEmpty(t, fakeLLM.requests)
 
 			completion := fakeLLM.requests[0]

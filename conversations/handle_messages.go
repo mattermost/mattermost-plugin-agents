@@ -541,12 +541,21 @@ func (c *Conversations) setPlaceholderMessage(post *model.Post, userLocale, mess
 	}
 }
 
+// responseLocale is the locale of a reply to postingUser in channel: theirs
+// in their DM with the bot, the server's where others read it.
 func (c *Conversations) responseLocale(postingUser *model.User, channel *model.Channel) string {
-	defaultLocale := c.fallbackLocale("")
-	if channel != nil && channel.Type == model.ChannelTypeDirect && postingUser != nil && postingUser.Locale != "" {
-		return postingUser.Locale
+	if channel != nil && channel.Type == model.ChannelTypeDirect {
+		return c.dmLocale(postingUser)
 	}
-	return defaultLocale
+	return c.fallbackLocale("")
+}
+
+// dmLocale is the locale of a reply in user's DM with the bot.
+func (c *Conversations) dmLocale(user *model.User) string {
+	if user == nil {
+		return c.fallbackLocale("")
+	}
+	return c.fallbackLocale(user.Locale)
 }
 
 // postMultiplayerChannelsUnavailable replies in the thread as the agent so

@@ -128,11 +128,15 @@ func setupChannelAnalysisAPI(t *testing.T, dynamicLoading bool) (*TestEnvironmen
 
 	mmClient := mmapimocks.NewMockClient(t)
 	e.api.mmClient = mmClient
-	streamingService := &noToolsStreamingService{}
+	streamingService := newNoToolsStreamingService()
 	e.api.streamingService = streamingService
 	convStore := newMockConvServiceStore()
-	e.api.SetConversationService(conversation.NewService(convStore, promptsObj, mmClient, e.bots))
+	convService := conversation.NewService(convStore, promptsObj, mmClient, e.bots)
+	e.api.SetConversationService(convService)
 	expectConversationTitleEvents(mmClient)
+	expectAnswerPosts(mmClient)
+	(&postRunLeases{}).expect(mmClient)
+	e.useConversationsWith(mmClient, streamingService, convService)
 
 	fakeLLM := &channelAnalysisSequenceLLM{
 		calls: [][]llm.TextStreamEvent{
@@ -194,7 +198,7 @@ func TestHandleChannelAnalysisPreloadsRequiredMCPTools(t *testing.T) {
 			resp := recorder.Result()
 
 			require.Equal(t, http.StatusOK, resp.StatusCode)
-			require.Equal(t, 1, streamingService.newDMCalls)
+			require.Len(t, streamingService.waitForStreams(t, 1), 1)
 			require.NotEmpty(t, fakeLLM.requests)
 			require.ElementsMatch(t, []string{"read_channel", "get_channel_info"}, channelAnalysisVisibleToolNames(fakeLLM.requests[0].Context.Tools))
 		})

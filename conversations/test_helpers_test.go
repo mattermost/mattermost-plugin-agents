@@ -410,7 +410,6 @@ func (c *fakeMMClient) SendEphemeralPost(userID string, post *model.Post) {
 }
 
 type fakeStreamingService struct {
-	streamedPosts []*model.Post
 	// contextErr, when set, fails GetStreamingContext.
 	contextErr error
 	// finished, when set, receives the ID of each post whose stream ends.
@@ -437,15 +436,6 @@ func (s *fakeStreamingService) streamedEvents(postID string) []llm.TextStreamEve
 
 // errFakeStopped is the cancellation cause of a stream the requester stopped.
 var errFakeStopped = errors.New("generation stopped by user")
-
-func (s *fakeStreamingService) StreamToNewPost(_ context.Context, _ string, _ string, _ *llm.TextStreamResult, post *model.Post, _ string) error {
-	s.streamedPosts = append(s.streamedPosts, post.Clone())
-	return nil
-}
-
-func (s *fakeStreamingService) StreamToNewDM(context.Context, string, *llm.TextStreamResult, string, *model.Post, string) error {
-	return nil
-}
 
 func (s *fakeStreamingService) consume(stream *llm.TextStreamResult, postID string) {
 	if stream == nil {

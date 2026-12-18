@@ -611,6 +611,7 @@ func (p *Plugin) OnActivate() error {
 		contextBuilder,
 		convService,
 		licenseChecker,
+		conversationsService,
 	)
 	conversationsService.SetMeetingSummaryRegenerator(meetingsService)
 

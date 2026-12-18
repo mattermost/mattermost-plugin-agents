@@ -39,13 +39,28 @@ type summaryLLM struct {
 	mu         sync.Mutex
 	inputLimit int
 	streamed   []llm.CompletionRequest
-	chunkCalls int
+	// streamedConfigs are the options each streamed request was made with.
+	streamedConfigs []llm.LanguageModelConfig
+	chunkCalls      int
+	// onChunk runs on each chunk summary call; chunkErr and streamErr fail
+	// chunk and streamed calls.
+	onChunk   func()
+	chunkErr  error
+	streamErr error
 }
 
-func (l *summaryLLM) ChatCompletion(_ context.Context, request llm.CompletionRequest, _ ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+func (l *summaryLLM) ChatCompletion(_ context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var cfg llm.LanguageModelConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	l.streamed = append(l.streamed, request)
+	l.streamedConfigs = append(l.streamedConfigs, cfg)
+	if l.streamErr != nil {
+		return nil, l.streamErr
+	}
 	return llm.NewStreamFromString("summary"), nil
 }
 
@@ -53,7 +68,19 @@ func (l *summaryLLM) ChatCompletionNoStream(context.Context, llm.CompletionReque
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.chunkCalls++
+	if l.onChunk != nil {
+		l.onChunk()
+	}
+	if l.chunkErr != nil {
+		return "", l.chunkErr
+	}
 	return fmt.Sprintf("chunk summary %d", l.chunkCalls), nil
+}
+
+func (l *summaryLLM) chunks() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.chunkCalls
 }
 
 func (l *summaryLLM) CountTokens(context.Context, llm.CompletionRequest, ...llm.LanguageModelOption) (int, error) {

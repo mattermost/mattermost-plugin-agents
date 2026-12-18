@@ -15,7 +15,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
-	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -25,9 +24,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// MeetingSummaryRegenerator builds the request that re-runs a meeting summary
-// from the transcript file its conversation references.
+// MeetingSummaryRegenerator regenerates meeting summaries.
 type MeetingSummaryRegenerator interface {
+	// IsSummaryPost reports whether post is a meeting summary rather than a
+	// follow-up answer in its conversation. Only post props it reads, so the
+	// caller must only ask about a post the conversation's bot authored.
+	IsSummaryPost(post *model.Post) bool
+	// BuildRegenerateRequest builds the request that re-runs the summary
+	// answered by post from the transcript its conversation references.
 	BuildRegenerateRequest(ctx stdcontext.Context, bot *bots.Bot, llmContext *llm.Context, conv *store.Conversation, post *model.Post) (*llm.CompletionRequest, error)
 }
 
@@ -53,7 +57,7 @@ var ErrNotRegenerable = errors.New("this post cannot be regenerated")
 // selectRegeneratePath picks how post is regenerated from server-stored state
 // and props of the bot-authored post only. Follow-up replies in an
 // operation's conversation regenerate as ordinary conversation turns.
-func selectRegeneratePath(conv *store.Conversation, post *model.Post) (regeneratePath, error) {
+func (c *Conversations) selectRegeneratePath(conv *store.Conversation, post *model.Post) (regeneratePath, error) {
 	isOperationRoot := conv.RootPostID != nil && *conv.RootPostID == post.Id
 	switch conv.Operation {
 	case "", llm.OperationConversation, llm.OperationSearch:
@@ -75,11 +79,12 @@ func selectRegeneratePath(conv *store.Conversation, post *model.Post) (regenerat
 		return regenerateConversation, nil
 	case llm.OperationMeetingSummary:
 		// Summary posts reply under the request post, so the conversation
-		// root never matches them. The prop only selects the path; the
+		// root never matches them. Their props only select the path; the
 		// transcript comes from the conversation.
-		recording, _ := post.GetProp(meetings.ReferencedRecordingFileID).(string)
-		transcript, _ := post.GetProp(meetings.ReferencedTranscriptPostID).(string)
-		if recording != "" || transcript != "" {
+		if c.meetingSummaries == nil {
+			return 0, errors.New("meeting summary regeneration not available")
+		}
+		if c.meetingSummaries.IsSummaryPost(post) {
 			return regenerateMeetingSummary, nil
 		}
 		return regenerateConversation, nil
@@ -139,7 +144,7 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		return err
 	}
 
-	path, err := selectRegeneratePath(conv, post)
+	path, err := c.selectRegeneratePath(conv, post)
 	if err != nil {
 		return err
 	}
