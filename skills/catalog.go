@@ -4,14 +4,11 @@
 package skills
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"text/template"
-	"text/template/parse"
 	"time"
 	"unicode"
 
@@ -401,65 +398,16 @@ func (c *Catalog) Render(ctx context.Context, userID, skillID, channelID, botID,
 }
 
 // renderSafeTemplate parses and executes a user-authored skill template in an
-// isolated template set (no access to embedded plugin templates), rejecting
-// sub-template definitions/invocations and capping output size.
+// isolated template set and caps the rendered output size.
 func renderSafeTemplate(tmplStr string, vars map[string]string) (string, error) {
-	tmpl, err := template.New("skill").Option("missingkey=zero").Parse(tmplStr)
+	rendered, err := llm.RenderSimpleTemplate(tmplStr, vars, MaxRenderedSkillBytes)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid skill template: %w", ErrValidation, err)
-	}
-	if len(tmpl.Templates()) > 1 {
-		return "", fmt.Errorf("%w: skill templates may not define nested templates", ErrValidation)
-	}
-	if tmpl.Tree != nil && hasTemplateCallNode(tmpl.Root) {
-		return "", fmt.Errorf("%w: skill templates may not invoke nested templates", ErrValidation)
-	}
-
-	var buf cappedBuffer
-	buf.limit = MaxRenderedSkillBytes
-	if err := tmpl.Execute(&buf, vars); err != nil {
-		if errors.Is(err, errRenderedOutputTooLarge) {
+		if errors.Is(err, llm.ErrInvalidTemplate) {
 			return "", fmt.Errorf("%w: %w", ErrValidation, err)
 		}
 		return "", fmt.Errorf("failed to render skill: %w", err)
 	}
-	return buf.buf.String(), nil
-}
-
-var errRenderedOutputTooLarge = errors.New("rendered skill output exceeds maximum allowed size")
-
-type cappedBuffer struct {
-	buf   bytes.Buffer
-	limit int
-}
-
-func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if b.buf.Len()+len(p) > b.limit {
-		return 0, errRenderedOutputTooLarge
-	}
-	return b.buf.Write(p)
-}
-
-func hasTemplateCallNode(node parse.Node) bool {
-	if node == nil {
-		return false
-	}
-	switch n := node.(type) {
-	case *parse.TemplateNode:
-		return true
-	case *parse.ListNode:
-		if n == nil {
-			return false
-		}
-		return slices.ContainsFunc(n.Nodes, hasTemplateCallNode)
-	case *parse.IfNode:
-		return hasTemplateCallNode(n.List) || hasTemplateCallNode(n.ElseList)
-	case *parse.RangeNode:
-		return hasTemplateCallNode(n.List) || hasTemplateCallNode(n.ElseList)
-	case *parse.WithNode:
-		return hasTemplateCallNode(n.List) || hasTemplateCallNode(n.ElseList)
-	}
-	return false
+	return rendered, nil
 }
 
 func sanitizeProfileField(s string) string {

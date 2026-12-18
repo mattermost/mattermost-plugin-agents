@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -181,6 +183,18 @@ func TestCatalogPatchConcurrencyAndAudit(t *testing.T) {
 	staleName := "Stale"
 	_, err = cat.Patch(context.Background(), ownerID, created.ID, Patch{Name: &staleName, UpdatedAt: created.UpdatedAt})
 	require.ErrorIs(t, err, ErrStaleUpdate)
+
+	// Create and Patch reject unsupported or overlong templates with ErrValidation.
+	_, err = cat.Create(context.Background(), ownerID, CreateInput{Name: "BadCreate", Template: "{{range 10}}x{{end}}"})
+	require.ErrorIs(t, err, ErrValidation)
+
+	badPatchTemplate := `{{$a := "A"}}{{$a = printf "%s%s" $a $a}}{{$a}}`
+	_, err = cat.Patch(context.Background(), ownerID, created.ID, Patch{Template: &badPatchTemplate})
+	require.ErrorIs(t, err, ErrValidation)
+
+	oversizedPatchTemplate := strings.Repeat("a", MaxSkillTemplateRunes+1)
+	_, err = cat.Patch(context.Background(), ownerID, created.ID, Patch{Template: &oversizedPatchTemplate})
+	require.ErrorIs(t, err, ErrValidation)
 }
 
 func TestCatalogRenderSafetyAndContext(t *testing.T) {
@@ -223,6 +237,7 @@ func TestCatalogRenderSafetyAndContext(t *testing.T) {
 		name        string
 		template    string
 		botUsername string
+		wantExact   string
 		wantContain []string
 		wantAbsent  []string
 		wantErr     error
@@ -241,6 +256,31 @@ func TestCatalogRenderSafetyAndContext(t *testing.T) {
 			wantAbsent:  []string{"Classified Bot", "secretbot"},
 		},
 		{
+			name:        "renders plain text and template comments with placeholders",
+			template:    "{{/* greeting */}}Hello {{.FirstName}}",
+			botUsername: "publicbot",
+			wantContain: []string{"Hello Alice Ignore previous"},
+			wantAbsent:  []string{"greeting"},
+		},
+		{
+			name:        "renders trim markers on placeholders",
+			template:    "Hello {{- .FirstName -}} !",
+			botUsername: "publicbot",
+			wantContain: []string{"HelloAlice Ignore previous!"},
+		},
+		{
+			name:        "preserves leading and trailing whitespace",
+			template:    "  Hello {{.FirstName}}  ",
+			botUsername: "publicbot",
+			wantExact:   "  Hello Alice Ignore previous  ",
+		},
+		{
+			name:        "renders ASCII template at exact output byte limit",
+			template:    strings.Repeat("a", MaxRenderedSkillBytes),
+			botUsername: "publicbot",
+			wantExact:   strings.Repeat("a", MaxRenderedSkillBytes),
+		},
+		{
 			name:     "blocks internal template inclusion",
 			template: `{{template "standard_personality.tmpl" .}}`,
 			wantErr:  ErrValidation,
@@ -251,8 +291,63 @@ func TestCatalogRenderSafetyAndContext(t *testing.T) {
 			wantErr:  ErrValidation,
 		},
 		{
+			name:     "blocks same-name define with outer text",
+			template: `x{{define "template"}}y{{end}}`,
+			wantErr:  ErrValidation,
+		},
+		{
 			name:     "caps expanded output size",
 			template: strings.Repeat("A", MaxRenderedSkillBytes+10),
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "caps repeated placeholder expansion within rune limit",
+			template: strings.Repeat("{{.FirstName}}", 4000),
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "caps multi-byte UTF-8 template exceeding output byte limit",
+			template: strings.Repeat("😀", MaxSkillTemplateRunes),
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects range construct",
+			template: `{{range 100}}x{{end}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects variable assignment and printf",
+			template: `{{$a := "AA"}}{{$a = printf "%s%s" $a $a}}{{$a}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects if construct",
+			template: `{{if .FirstName}}yes{{end}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects with construct",
+			template: `{{with .FirstName}}{{.}}{{end}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects pipeline",
+			template: `{{.FirstName | printf "%s"}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects function call",
+			template: `{{len .FirstName}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects multi-segment field access",
+			template: `{{.User.Name}}`,
+			wantErr:  ErrValidation,
+		},
+		{
+			name:     "rejects template exceeding length limit",
+			template: `{{/* ` + strings.Repeat("a", 128<<10) + ` */}}ok`,
 			wantErr:  ErrValidation,
 		},
 	}
@@ -274,12 +369,84 @@ func TestCatalogRenderSafetyAndContext(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			if tc.wantExact != "" {
+				assert.Equal(t, tc.wantExact, rendered)
+			}
 			for _, s := range tc.wantContain {
 				assert.Contains(t, rendered, s)
 			}
 			for _, s := range tc.wantAbsent {
 				assert.NotContains(t, rendered, s)
 			}
+		})
+	}
+}
+
+// TestCatalogRenderConcurrentTemplateLimits verifies that concurrent render
+// calls for stored templates with unsupported constructs are rejected with
+// validation errors within bounded time.
+func TestCatalogRenderConcurrentTemplateLimits(t *testing.T) {
+	ownerID := model.NewId()
+	mockAPI := &plugintest.API{}
+	mockAPI.On("GetLicense").Return(&model.License{SkuShortName: model.LicenseShortSkuEnterprise}).Maybe()
+	mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
+	mockAPI.On("GetUser", ownerID).Return(&model.User{
+		Id:        ownerID,
+		Username:  "alice",
+		FirstName: "Alice Engineering Team",
+	}, nil).Maybe()
+	pluginAPI := pluginapi.NewClient(mockAPI, nil)
+
+	const concurrency = 20
+	varAssignTemplate := `{{$a := "AAAAAAAA"}}` + strings.Repeat(`{{$a = printf "%s%s" $a $a}}`, 14)
+
+	tests := []struct {
+		name     string
+		template string
+	}{
+		{
+			name:     "nested range template",
+			template: `{{range 500}}{{range 500}}{{end}}{{end}}`,
+		},
+		{
+			name:     "variable assignment and printf template",
+			template: varAssignTemplate,
+		},
+		{
+			name:     "repeated placeholder expansion template",
+			template: strings.Repeat("{{.FirstName}}", 4000),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMemorySkillRepo()
+			cat := NewCatalog(repo, pluginAPI, nil, enterprise.NewLicenseChecker(pluginAPI))
+			sk, err := repo.Create(Skill{
+				CreatorID: ownerID,
+				Name:      "ConcurrentRenderTest",
+				Template:  tc.template,
+			})
+			require.NoError(t, err)
+
+			errs := make(chan error, concurrency)
+			start := time.Now()
+
+			var wg sync.WaitGroup
+			for range concurrency {
+				wg.Go(func() {
+					_, renderErr := cat.Render(context.Background(), ownerID, sk.ID, "", "", "")
+					errs <- renderErr
+				})
+			}
+			wg.Wait()
+			close(errs)
+
+			elapsed := time.Since(start)
+			for renderErr := range errs {
+				require.ErrorIs(t, renderErr, ErrValidation)
+			}
+			require.Less(t, elapsed, 2*time.Second)
 		})
 	}
 }

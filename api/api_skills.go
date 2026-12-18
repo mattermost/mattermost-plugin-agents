@@ -15,6 +15,9 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 )
 
+// skillMaxRequestBodyBytes caps skill create and update JSON request bodies.
+const skillMaxRequestBodyBytes = 512 << 10 // 512 KiB
+
 func abortSkillError(c *gin.Context, err error) {
 	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
 		abortNotLicensed(c, err)
@@ -38,8 +41,13 @@ func abortSkillError(c *gin.Context, err error) {
 func (a *API) handleCreateSkill(c *gin.Context) {
 	userID := c.GetHeader("Mattermost-User-Id")
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, skillMaxRequestBodyBytes)
 	var sk skills.Skill
 	if err := c.ShouldBindJSON(&sk); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			c.AbortWithError(http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", err))
+			return
+		}
 		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
 		return
 	}
@@ -77,8 +85,13 @@ func (a *API) handleUpdateSkill(c *gin.Context) {
 	skillID := c.Param("id")
 	audit.AddParam(auditRec(c), "skill_id", audit.TruncateID(skillID))
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, skillMaxRequestBodyBytes)
 	var sk skills.Skill
 	if err := c.ShouldBindJSON(&sk); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			c.AbortWithError(http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", err))
+			return
+		}
 		if _, ownErr := a.skills().RequireOwnership(skillID, userID); ownErr != nil {
 			abortSkillError(c, ownErr)
 			return

@@ -593,3 +593,324 @@ func TestAuditSkills(t *testing.T) {
 		})
 	}
 }
+
+// TestSkillTemplateAndBodyLimits checks template syntax validation, request
+// body size limits, and render error status codes on skill endpoints.
+func TestSkillTemplateAndBodyLimits(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e, skillsStore := setupSkillsTestEnvironment(t)
+	defer e.Cleanup(t)
+
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
+	e.mockAPI.On("GetUser", testUserID).Return(&model.User{
+		Id:        testUserID,
+		Username:  "testuser",
+		FirstName: "Alice Engineering Team",
+	}, nil).Maybe()
+	adminUserID := model.NewId()
+	e.mockAPI.On("GetUser", testOtherUserID).Return(&model.User{
+		Id:       testOtherUserID,
+		Username: "guestuser",
+		Roles:    model.SystemGuestRoleId,
+	}, nil).Maybe()
+	e.mockAPI.On("GetUser", adminUserID).Return(&model.User{
+		Id:       adminUserID,
+		Username: "sysadmin",
+		Roles:    model.SystemAdminRoleId,
+	}, nil).Maybe()
+
+	oversizedBody := `{"name":"Large","description":"d","template":"` + strings.Repeat("a", 2<<20+1024) + `"}`
+	oversizedCommentTemplate := `{{/* ` + strings.Repeat("a", 128<<10) + ` */}}ok`
+	baseBody := `{"name":"Boundary","description":"d","template":"hello"}`
+	exactMaxBody := strings.Repeat(" ", skillMaxRequestBodyBytes-len(baseBody)) + baseBody
+	overMaxBodyByOne := " " + exactMaxBody
+
+	tests := []struct {
+		name           string
+		method         string
+		pathPrefix     string
+		actorID        string
+		storedOwnerID  string
+		storedShared   bool
+		storedDeleted  bool
+		storedTemplate string
+		targetID       string
+		body           string
+		renderAction   bool
+		wantStatus     int
+		wantRendered   string
+	}{
+		{
+			name:       "unauthenticated create returns 401",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    "",
+			body:       baseBody,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "create accepts placeholders and comment",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    testUserID,
+			body:       `{"name":"Greeting","description":"d","template":"{{/* note */}}Hello {{.Username}}"}`,
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name:       "create accepts exact max request body size",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    testUserID,
+			body:       exactMaxBody,
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name:       "create rejects request body one byte over limit",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    testUserID,
+			body:       overMaxBodyByOne,
+			wantStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:           "update accepts placeholders",
+			method:         http.MethodPut,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: "hello",
+			body:           `{"name":"Greeting","description":"d","template":"Hello {{.Username}}"}`,
+			wantStatus:     http.StatusNoContent,
+		},
+		{
+			name:           "update accepts exact max request body size",
+			method:         http.MethodPut,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: "hello",
+			body:           exactMaxBody,
+			wantStatus:     http.StatusNoContent,
+		},
+		{
+			name:           "update rejects request body one byte over limit",
+			method:         http.MethodPut,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: "hello",
+			body:           overMaxBodyByOne,
+			wantStatus:     http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:           "update returns 413 for oversized body from non-owner",
+			method:         http.MethodPut,
+			pathPrefix:     "/skills",
+			actorID:        testOtherUserID,
+			storedOwnerID:  testUserID,
+			storedTemplate: "hello",
+			body:           overMaxBodyByOne,
+			wantStatus:     http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:       "update returns 413 for oversized body for nonexistent id",
+			method:     http.MethodPut,
+			pathPrefix: "/skills",
+			actorID:    testOtherUserID,
+			targetID:   model.NewId(),
+			body:       overMaxBodyByOne,
+			wantStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:           "render expands placeholders and comments",
+			method:         http.MethodPost,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: "{{/* note */}}Hello {{.Username}}",
+			body:           `{}`,
+			renderAction:   true,
+			wantStatus:     http.StatusOK,
+			wantRendered:   "Hello testuser",
+		},
+		{
+			name:       "create rejects range template on /skills",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    testUserID,
+			body:       `{"name":"Loop","description":"d","template":"{{range 100}}x{{end}}"}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "create rejects range template from guest user",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    testOtherUserID,
+			body:       `{"name":"Loop","description":"d","template":"{{range 100}}x{{end}}"}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "create rejects range template from system admin",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    adminUserID,
+			body:       `{"name":"Loop","description":"d","template":"{{range 100}}x{{end}}"}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "create rejects oversized body from system admin",
+			method:     http.MethodPost,
+			pathPrefix: "/skills",
+			actorID:    adminUserID,
+			body:       overMaxBodyByOne,
+			wantStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:       "create rejects variable assignment and printf template on /custom-prompts",
+			method:     http.MethodPost,
+			pathPrefix: "/custom-prompts",
+			actorID:    testUserID,
+			body:       `{"name":"VarAssign","description":"d","template":"{{$a := \"A\"}}{{$a = printf \"%s%s\" $a $a}}{{$a}}"}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:           "update rejects range template on /skills",
+			method:         http.MethodPut,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: "hello",
+			body:           `{"name":"Loop","description":"d","template":"{{range 100}}x{{end}}"}`,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "update rejects if template on /custom-prompts",
+			method:         http.MethodPut,
+			pathPrefix:     "/custom-prompts",
+			actorID:        testUserID,
+			storedTemplate: "hello",
+			body:           `{"name":"Branch","description":"d","template":"{{if .Username}}hi{{end}}"}`,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "render returns 400 for stored range template on /skills",
+			method:         http.MethodPost,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: `{{range 100}}x{{end}}`,
+			body:           `{}`,
+			renderAction:   true,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "render returns 400 for stored shared invalid template accessed by another user",
+			method:         http.MethodPost,
+			pathPrefix:     "/skills",
+			actorID:        testOtherUserID,
+			storedOwnerID:  testUserID,
+			storedShared:   true,
+			storedTemplate: `{{range 100}}x{{end}}`,
+			body:           `{}`,
+			renderAction:   true,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "render returns 404 for soft-deleted skill",
+			method:         http.MethodPost,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedDeleted:  true,
+			storedTemplate: `Hello {{.Username}}`,
+			body:           `{}`,
+			renderAction:   true,
+			wantStatus:     http.StatusNotFound,
+		},
+		{
+			name:           "render returns 400 for repeated placeholder expansion exceeding cap",
+			method:         http.MethodPost,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: strings.Repeat("{{.FirstName}}", 4000),
+			body:           `{}`,
+			renderAction:   true,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "render returns 400 for stored variable assignment and printf template on /custom-prompts",
+			method:         http.MethodPost,
+			pathPrefix:     "/custom-prompts",
+			actorID:        testUserID,
+			storedTemplate: `{{$a := "AA"}}{{$a = printf "%s%s" $a $a}}{{$a}}`,
+			body:           `{}`,
+			renderAction:   true,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "render returns 400 for stored oversized template on /skills",
+			method:         http.MethodPost,
+			pathPrefix:     "/skills",
+			actorID:        testUserID,
+			storedTemplate: oversizedCommentTemplate,
+			body:           `{}`,
+			renderAction:   true,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:       "create returns 413 for oversized body on /custom-prompts",
+			method:     http.MethodPost,
+			pathPrefix: "/custom-prompts",
+			actorID:    testUserID,
+			body:       oversizedBody,
+			wantStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:           "update returns 413 for oversized body on /custom-prompts",
+			method:         http.MethodPut,
+			pathPrefix:     "/custom-prompts",
+			actorID:        testUserID,
+			storedTemplate: "hello",
+			body:           oversizedBody,
+			wantStatus:     http.StatusRequestEntityTooLarge,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.pathPrefix
+			if tc.targetID != "" {
+				path = tc.pathPrefix + "/" + tc.targetID
+			} else if tc.storedTemplate != "" {
+				ownerID := tc.storedOwnerID
+				if ownerID == "" {
+					ownerID = testUserID
+				}
+				stored, err := skillsStore.Create(skills.Skill{
+					CreatorID:   ownerID,
+					Name:        "Stored " + model.NewId()[:8],
+					Description: "test",
+					Template:    tc.storedTemplate,
+					IsShared:    tc.storedShared,
+				})
+				require.NoError(t, err)
+				if tc.storedDeleted {
+					require.NoError(t, skillsStore.Delete(stored.ID, ownerID))
+				}
+				path = tc.pathPrefix + "/" + stored.ID
+				if tc.renderAction {
+					path += "/render"
+				}
+			}
+
+			req := httptest.NewRequest(tc.method, path, strings.NewReader(tc.body))
+			if tc.actorID != "" {
+				req.Header.Set("Mattermost-User-Id", tc.actorID)
+			}
+			recorder := httptest.NewRecorder()
+			e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+
+			require.Equal(t, tc.wantStatus, recorder.Code)
+			if tc.wantRendered != "" {
+				var resp map[string]string
+				require.NoError(t, json.NewDecoder(recorder.Body).Decode(&resp))
+				assert.Equal(t, tc.wantRendered, resp["rendered"])
+			}
+		})
+	}
+}
