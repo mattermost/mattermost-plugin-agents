@@ -233,7 +233,7 @@ func (p *MattermostToolProvider) toolRenderSkill(mcpContext *MCPToolContext, arg
 		return "", err
 	}
 
-	rendered, err := p.pluginBackends.Skills.Render(mcpContext.Ctx, userID, args.SkillID, args.ChannelID, args.BotID, "")
+	rendered, err := p.pluginBackends.Skills.Render(mcpContext.Ctx, userID, args.SkillID, args.ChannelID, args.BotID)
 	if err != nil {
 		return "", fmt.Errorf("failed to render skill: %w", err)
 	}

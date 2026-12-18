@@ -383,11 +383,11 @@ func (b *mcpSkillBackend) SetPin(ctx context.Context, userID, skillID string, pi
 	return b.aud.sanitizeError("set_skill_pin", b.catalog.SetPin(ctx, userID, skillID, pinned))
 }
 
-func (b *mcpSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID, botUsername string) (string, error) {
+func (b *mcpSkillBackend) Render(ctx context.Context, userID, skillID, channelID, botID string) (string, error) {
 	if err := checkUnscoped(ctx); err != nil {
 		return "", err
 	}
-	rendered, err := b.catalog.Render(ctx, userID, skillID, channelID, botID, botUsername)
+	rendered, err := b.catalog.Render(ctx, userID, skillID, channelID, botID, "")
 	if err != nil {
 		return "", b.aud.sanitizeError("render_skill", err)
 	}
