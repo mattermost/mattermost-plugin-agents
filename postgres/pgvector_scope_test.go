@@ -35,7 +35,16 @@ func TestSearchWithScope(t *testing.T) {
 		{id: "team_policy", allowOpenInvite: true, policy: true},
 		{id: "deleted_team", allowOpenInvite: true, deleteAt: 1},
 	}
+	teamsByID := make(map[string]*model.Team, len(teams))
 	for _, team := range teams {
+		teamsByID[team.id] = &model.Team{
+			Id:               team.id,
+			AllowOpenInvite:  team.allowOpenInvite,
+			DeleteAt:         team.deleteAt,
+			GroupConstrained: model.NewPointer(team.groupConstrained),
+			AllowedDomains:   team.allowedDomains,
+			PolicyEnforced:   team.policy,
+		}
 		_, err = db.Exec("INSERT INTO Teams (Id, AllowOpenInvite, DeleteAt, GroupConstrained, AllowedDomains) VALUES ($1, $2, $3, $4, $5)",
 			team.id, team.allowOpenInvite, team.deleteAt, team.groupConstrained, team.allowedDomains)
 		require.NoError(t, err)
@@ -159,6 +168,18 @@ func TestSearchWithScope(t *testing.T) {
 				got = append(got, result.Document.ChannelID)
 			}
 			assert.ElementsMatch(t, tt.expected, got)
+
+			// The SQL predicate re-implements the server's scope rule, so it
+			// must agree with model.SessionScopeAllowsChannel on every fixture.
+			var allowed []string
+			scope := &model.SessionScope{Resources: tt.scope}
+			for _, channel := range channels {
+				modelChannel := &model.Channel{Id: channel.id, TeamId: channel.teamID, Type: channel.kind, DeleteAt: channel.deleteAt, PolicyEnforced: channel.policy}
+				if model.SessionScopeAllowsChannel(scope, modelChannel, teamsByID[channel.teamID], model.SessionScopeLimits{}) {
+					allowed = append(allowed, channel.id)
+				}
+			}
+			assert.ElementsMatch(t, allowed, got, "the SQL scope filter must match model.SessionScopeAllowsChannel")
 		})
 	}
 }
