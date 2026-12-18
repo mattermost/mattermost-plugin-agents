@@ -7,11 +7,15 @@ import (
 	"fmt"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/mattermost/mattermost-plugin-agents/llm"
 	"github.com/mattermost/mattermost-plugin-agents/mmapi"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-const MaxPromptNameLength = 64
+const (
+	MaxPromptNameLength    = 64
+	MaxPromptTemplateRunes = llm.MaxPromptTemplateRunes
+)
 
 // CustomPrompt represents a user-created prompt template
 type CustomPrompt struct {
@@ -36,6 +40,9 @@ func (p *CustomPrompt) Validate() error {
 	}
 	if p.Template == "" {
 		return fmt.Errorf("template is required")
+	}
+	if _, err := llm.ParseSimpleTemplate(p.Template); err != nil {
+		return err
 	}
 	return nil
 }
