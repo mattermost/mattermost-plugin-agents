@@ -434,3 +434,23 @@ func assertStrings(t *testing.T, label string, got, want []string) {
 		t.Errorf("%s = %q, want %q", label, got, want)
 	}
 }
+
+func TestProviderDisplayName(t *testing.T) {
+	tests := []struct {
+		provider string
+		want     string
+	}{
+		{"openai", "OpenAI"},
+		{"vertex", "Google Vertex AI"},
+		{"somethingnew", "somethingnew"},
+		{"anthropic+openai", "Anthropic, falling back to OpenAI"},
+		{"unavailable+gemini+openai", "Unavailable service, falling back to Google Gemini, then OpenAI"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.provider, func(t *testing.T) {
+			if got := providerDisplayName(tc.provider); got != tc.want {
+				t.Errorf("providerDisplayName(%q) = %q, want %q", tc.provider, got, tc.want)
+			}
+		})
+	}
+}

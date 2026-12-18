@@ -462,7 +462,10 @@ EVAL_TEST_FLAGS = -run 'Eval$$' -timeout 30m $(if $(EVAL_TEST_PARALLEL),-p $(EVA
 
 ## Runs evaluations interactively with TUI for packages with evals.
 ## Environment variables:
-##   LLM_PROVIDER: openai, anthropic, azure, all, or comma-separated (default: all)
+##   LLM_PROVIDER: openai, anthropic, azure, mistral, bedrock, cohere, gemini, vertex,
+##     openaicompatible, all, or comma-separated (default: all). Join providers with
+##     "+" for a fallback chain, e.g. anthropic+openai; "unavailable+openai" fails
+##     every request on the primary so the fallback answers.
 ##   OPENAI_API_KEY: OpenAI API key
 ##   OPENAI_MODEL: Model to use for OpenAI (overrides code default)
 ##   ANTHROPIC_API_KEY: Anthropic API key
@@ -470,6 +473,9 @@ EVAL_TEST_FLAGS = -run 'Eval$$' -timeout 30m $(if $(EVAL_TEST_PARALLEL),-p $(EVA
 ##   AZURE_OPENAI_API_KEY: Azure OpenAI API key
 ##   AZURE_OPENAI_ENDPOINT: Azure OpenAI endpoint URL
 ##   AZURE_OPENAI_MODEL: Model to use for Azure OpenAI (overrides code default)
+##   GEMINI_API_KEY, GEMINI_MODEL: Google Gemini key and optional model
+##   VERTEX_PROJECT_ID, VERTEX_REGION, VERTEX_AUTH_CREDENTIALS, VERTEX_MODEL: Google Vertex AI
+##     project, optional region (default global), service-account JSON (default ADC) and model
 ##   GOEVALS: Runs per eval; repeated runs are combined by majority vote (default: 1)
 .PHONY: evals
 evals: evalviewer

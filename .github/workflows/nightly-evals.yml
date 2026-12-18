@@ -73,7 +73,7 @@ jobs:
           ./bin/evalviewer report \
             --results eval-results \
             --baseline eval-baseline \
-            --providers openai,anthropic,azure,mistral,bedrock \
+            --providers openai,anthropic,azure,mistral,bedrock,gemini,vertex,anthropic+openai,bedrock+openai,unavailable+openai \
             --comment regressions.md \
             --summary summary.md \
             --json summary.json \

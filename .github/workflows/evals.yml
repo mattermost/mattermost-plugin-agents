@@ -37,6 +37,19 @@ jobs:
             parallel: '1'
           - name: bedrock
             display_name: AWS Bedrock
+          - name: gemini
+            display_name: Google Gemini
+          - name: vertex
+            display_name: Google Vertex AI
+          # Fallback chains: the Responses API reaches these primaries only
+          # through the OpenAI fallback, and "unavailable" fails every request
+          # so the fallback serves the whole run.
+          - name: anthropic+openai
+            display_name: Anthropic with an OpenAI fallback
+          - name: bedrock+openai
+            display_name: AWS Bedrock with an OpenAI fallback
+          - name: unavailable+openai
+            display_name: OpenAI as a fallback
     name: evals-${{ matrix.provider.name }}
     timeout-minutes: 90
     steps:
@@ -76,6 +89,14 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_BEDROCK_ACCESS_KEY_SECRET }}
           AWS_BEDROCK_REGION: ${{ vars.AWS_BEDROCK_REGION || 'us-east-1' }}
           AWS_BEDROCK_MODEL: ${{ vars.AWS_BEDROCK_MODEL }}
+          # Google Gemini
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          # Google Vertex AI; empty credentials use Application Default Credentials.
+          VERTEX_PROJECT_ID: ${{ vars.VERTEX_PROJECT_ID }}
+          VERTEX_REGION: ${{ vars.VERTEX_REGION }}
+          VERTEX_AUTH_CREDENTIALS: ${{ secrets.VERTEX_AUTH_CREDENTIALS }}
+          VERTEX_MODEL: ${{ vars.VERTEX_MODEL }}
           # Grader
           GRADER_LLM_MODEL: ${{ vars.GRADER_LLM_MODEL }}
           # Failed evals are left to the caller's report job. This job fails only

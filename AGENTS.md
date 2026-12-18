@@ -19,7 +19,7 @@ Mattermost server plugin (`mattermost-ai`) that integrates LLM providers. Go bac
 - E2E (self-contained, no env setup needed; slow, defer to CI when possible): `make e2e`
 - Single e2e spec (rebuild the plugin bundle first with `MM_DEBUG= make dist` or `make dist-ci` after server/webapp changes; pass `--project=chromium` to match CI): `cd e2e && npx playwright test --project=chromium tests/path/spec.ts --reporter=list`
 - Prompt evals (non-interactive): `make evals-ci` (includes `./mcpserver`, which boots Mattermost containers and needs Docker)
-  Provider: `LLM_PROVIDER=openai|anthropic|azure|mistral|bedrock|cohere|openaicompatible|all make evals-ci`
+  Provider: `LLM_PROVIDER=openai|anthropic|azure|mistral|bedrock|cohere|gemini|vertex|openaicompatible|all make evals-ci`; join with `+` for a fallback chain (`anthropic+openai`)
   Model: `ANTHROPIC_MODEL=claude-opus-5-5 make evals-ci`
  Subset: `EVAL_PACKAGES=./react make evals-ci`
  On pull requests, CI runs evals only while the PR has the `Run Evals` label.
