@@ -616,14 +616,22 @@ func (m *ClientManager) deniedMCPServerOrigins(ctx context.Context, userID strin
 // use it. ID-less servers remain available until migration assigns their
 // durable IDs.
 func (m *ClientManager) canUseServer(ctx context.Context, userID, serverID, name string) bool {
-	if m.accessChecker == nil || serverID == "" {
-		return true
-	}
-	if err := m.accessChecker.CanUseMCPServer(accesscontrol.WithResourceName(ctx, name), userID, serverID); err != nil {
+	if ServerAccessDenied(ctx, m.accessChecker, userID, serverID, name) {
 		m.log.Debug("Omitting MCP server for user by access policy", "userID", userID, "serverID", serverID)
 		return false
 	}
 	return true
+}
+
+// ServerAccessDenied is the access policy decision for one MCP server, shared by
+// agent catalogs and the external MCP endpoint: whether checker denies userID
+// the server with serverID, which policy evaluation names name. A server
+// without an ID has no policy; an evaluation error denies.
+func ServerAccessDenied(ctx context.Context, checker ServerAccessChecker, userID, serverID, name string) bool {
+	if checker == nil || serverID == "" {
+		return false
+	}
+	return checker.CanUseMCPServer(accesscontrol.WithResourceName(ctx, name), userID, serverID) != nil
 }
 
 func joinMCPErrors(groups ...*Errors) *Errors {

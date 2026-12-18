@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	mcppkg "github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	loggerlib "github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/logger"
@@ -459,13 +458,10 @@ func (h *PluginMCPHandlers) toolAccessDenied(ctx context.Context, userID string,
 	if owner.ownerKey == nativeMattermostToolOwner {
 		serverID = h.currentEmbeddedServerID()
 	}
-	if serverID == "" {
-		return false
-	}
 	if denied, cached := cache[serverID]; cached {
 		return denied
 	}
-	denied := h.accessChecker.CanUseMCPServer(accesscontrol.WithResourceName(ctx, owner.ownerKey), userID, serverID) != nil
+	denied := mcppkg.ServerAccessDenied(ctx, h.accessChecker, userID, serverID, owner.ownerKey)
 	cache[serverID] = denied
 	if denied {
 		h.logger.Debug("Omitting MCP server for user by access policy", "userID", userID, "serverID", serverID)
