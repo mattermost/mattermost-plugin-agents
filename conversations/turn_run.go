@@ -157,12 +157,22 @@ type turnStream struct {
 // keeps running after it, and the run waits for its tool runner to exit
 // before it gives up the post.
 func (c *Conversations) streamTurn(ctx context.Context, run *postrun.Run, t turnStream) error {
+	stream, done, err := c.runTurn(ctx, t)
+	if err != nil {
+		return err
+	}
+	run.Defer(func() { c.awaitToolRunner(done, t.post.Id) })
+	c.streamOnRun(run, stream, t.post, t.policy.user.Id, c.responseLocale(t.policy.user, t.policy.channel), t.continuation)
+	return nil
+}
+
+// runTurn runs t's tool loop on ctx and returns its decorated answer stream
+// and a channel that closes once its tool runner has exited.
+func (c *Conversations) runTurn(ctx context.Context, t turnStream) (*llm.TextStreamResult, <-chan struct{}, error) {
 	result, err := t.policy.runToolLoop(ctx, t.llmContext, t.convID, *t.request, t.writeFailMsg)
 	if err != nil {
-		return fmt.Errorf("tool runner failed: %w", err)
+		return nil, nil, fmt.Errorf("tool runner failed: %w", err)
 	}
-	run.Defer(func() { c.awaitToolRunner(result.Done, t.post.Id) })
-
 	stream := c.decorateRunStream(ctx, result.Stream, runDecoration{
 		bot:          t.policy.bot,
 		post:         t.post,
@@ -172,8 +182,7 @@ func (c *Conversations) streamTurn(ctx context.Context, run *postrun.Run, t turn
 		convID:       t.convID,
 		unshared:     t.policy.isDM,
 	})
-	c.streamOnRun(run, stream, t.post, t.policy.user.Id, c.responseLocale(t.policy.user, t.policy.channel), t.continuation)
-	return nil
+	return stream, result.Done, nil
 }
 
 // streamOnRun streams stream onto post in the background on run's context,

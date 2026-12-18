@@ -334,6 +334,14 @@ type preparedRegenerate struct {
 	run func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error)
 }
 
+// toolLessRegenerate runs request on bot's licensed model without tools.
+func (c *Conversations) toolLessRegenerate(bot *bots.Bot, request *llm.CompletionRequest) *preparedRegenerate {
+	return &preparedRegenerate{run: func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
+		stream, err := LicensedModel(bot.LLM(), c.licenseChecker).ChatCompletion(ctx, *request, llm.WithToolsDisabled())
+		return stream, nil, err
+	}}
+}
+
 // prepareThreadAnalysisRegenerate builds the re-run of a tool-less thread
 // analysis from its stored system prompt and user turn.
 func (c *Conversations) prepareThreadAnalysisRegenerate(
@@ -358,10 +366,7 @@ func (c *Conversations) prepareThreadAnalysisRegenerate(
 		return nil, err
 	}
 
-	return &preparedRegenerate{run: func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
-		stream, err := LicensedModel(bot.LLM(), c.licenseChecker).ChatCompletion(ctx, *completionReq, llm.WithToolsDisabled())
-		return stream, nil, err
-	}}, nil
+	return c.toolLessRegenerate(bot, completionReq), nil
 }
 
 // prepareMeetingSummaryRegenerate builds the re-run of a meeting summary from
@@ -382,10 +387,7 @@ func (c *Conversations) prepareMeetingSummaryRegenerate(
 	if err != nil {
 		return nil, err
 	}
-	return &preparedRegenerate{run: func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
-		stream, err := LicensedModel(bot.LLM(), c.licenseChecker).ChatCompletion(ctx, *completionReq, llm.WithToolsDisabled())
-		return stream, nil, err
-	}}, nil
+	return c.toolLessRegenerate(bot, completionReq), nil
 }
 
 // prepareChannelAnalysisRegenerate builds the re-run of a channel summary in
@@ -467,18 +469,14 @@ func (c *Conversations) prepareConversationRegenerate(ctx stdcontext.Context, po
 		// as "no change".
 		post.FileIds = []string{}
 
-		runResult, runErr := policy.runToolLoop(ctx, llmContext, conv.ID, *completionReq, "Failed to write tool turns on regen")
-		if runErr != nil {
-			return nil, nil, fmt.Errorf("tool runner failed on regen: %w", runErr)
-		}
-		return c.decorateRunStream(ctx, runResult.Stream, runDecoration{
-			bot:      policy.bot,
-			post:     post,
-			contexts: []*llm.Context{llmContext},
-			sandbox:  llmContext,
-			convID:   conv.ID,
-			unshared: true,
-		}), runResult.Done, nil
+		return c.runTurn(ctx, turnStream{
+			policy:       policy,
+			llmContext:   llmContext,
+			convID:       conv.ID,
+			request:      completionReq,
+			post:         post,
+			writeFailMsg: "Failed to write tool turns on regen",
+		})
 	}
 	return &preparedRegenerate{run: run}, nil
 }
