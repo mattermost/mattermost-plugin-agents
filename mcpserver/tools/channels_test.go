@@ -91,3 +91,62 @@ func TestToolGetChannelInfoChannelRole(t *testing.T) {
 		})
 	}
 }
+
+func TestToolReadChannelWithAttachments(t *testing.T) {
+	channelID := model.NewId()
+	teamID := model.NewId()
+	userID := model.NewId()
+	postID := model.NewId()
+	fileID := model.NewId()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(fmt.Sprintf("/api/v4/channels/%s", channelID), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.Channel{Id: channelID, TeamId: teamID, DisplayName: "Design", Type: model.ChannelTypeOpen})
+	})
+	mux.HandleFunc(fmt.Sprintf("/api/v4/teams/%s", teamID), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.Team{Id: teamID, DisplayName: "Product"})
+	})
+	mux.HandleFunc(fmt.Sprintf("/api/v4/channels/%s/posts", channelID), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.PostList{
+			Order: []string{postID},
+			Posts: map[string]*model.Post{
+				postID: {
+					Id:        postID,
+					ChannelId: channelID,
+					UserId:    userID,
+					Message:   "",
+					CreateAt:  1710878490000,
+					FileIds:   model.StringArray{fileID},
+					Metadata: &model.PostMetadata{
+						Files: []*model.FileInfo{{
+							Id:       fileID,
+							Name:     "screenshot.png",
+							MimeType: "image/png",
+							Size:     12345,
+						}},
+					},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/api/v4/users/ids", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]*model.User{{Id: userID, Username: "alice"}})
+	})
+
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	provider := newTestProvider(t, ts.URL)
+	mcpCtx := &MCPToolContext{Client: newTestClient(ts.URL), Ctx: t.Context(), UserID: userID}
+
+	out, err := provider.toolReadChannel(mcpCtx, ReadChannelArgs{ChannelID: channelID})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Name: screenshot.png")
+	assert.Contains(t, out, "File ID: "+fileID)
+	assert.Contains(t, out, "Type: image/png")
+	assert.Contains(t, out, "Size: 12345 bytes")
+}

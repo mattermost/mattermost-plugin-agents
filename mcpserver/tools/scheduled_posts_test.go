@@ -216,7 +216,14 @@ func TestToolListScheduledPosts(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc(fmt.Sprintf("/api/v4/posts/scheduled/team/%s", teamID), func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		sp := &model.ScheduledPost{ChannelId: channelID, Message: "queued", ScheduledAt: time.Now().Add(time.Hour).UnixMilli()}
+		sp := &model.ScheduledPost{
+			ChannelId: channelID,
+			Message:   "queued",
+			Metadata: &model.PostMetadata{
+				Files: []*model.FileInfo{{Id: "sfile1", Name: "agenda.txt", MimeType: "text/plain", Size: 55}},
+			},
+			ScheduledAt: time.Now().Add(time.Hour).UnixMilli(),
+		}
 		sp.Id = model.NewId()
 		_ = json.NewEncoder(w).Encode(map[string][]*model.ScheduledPost{channelID: {sp}})
 	})
@@ -230,4 +237,6 @@ func TestToolListScheduledPosts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "queued")
 	assert.Contains(t, out, channelID)
+	assert.Contains(t, out, "Name: agenda.txt")
+	assert.Contains(t, out, "File ID: sfile1")
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/files"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -810,6 +811,99 @@ func TestCreatePostAcceptsGetChannelInfoNames(t *testing.T) {
 				Message:            "hello",
 			})
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestReadPostAttachmentOnlyAndReadFileRoundTrip(t *testing.T) {
+	postID := model.NewId()
+	channelID := model.NewId()
+	teamID := model.NewId()
+	userID := model.NewId()
+	fileID := model.NewId()
+
+	attachmentPost := &model.Post{
+		Id:        postID,
+		ChannelId: channelID,
+		UserId:    userID,
+		Message:   "",
+		FileIds:   model.StringArray{fileID},
+		Metadata: &model.PostMetadata{
+			Files: []*model.FileInfo{{
+				Id:       fileID,
+				Name:     "release-notes.txt",
+				MimeType: "text/plain",
+				Size:     28,
+			}},
+		},
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v4/posts/"+postID+"/thread", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.PostList{
+			Order: []string{postID},
+			Posts: map[string]*model.Post{postID: attachmentPost},
+		})
+	})
+	mux.HandleFunc("/api/v4/posts/"+postID, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(attachmentPost)
+	})
+	mux.HandleFunc("/api/v4/channels/"+channelID, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.Channel{Id: channelID, TeamId: teamID, DisplayName: "Town Square"})
+	})
+	mux.HandleFunc("/api/v4/teams/"+teamID, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.Team{Id: teamID, DisplayName: "Core Team"})
+	})
+	mux.HandleFunc("/api/v4/users/"+userID, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(&model.User{Id: userID, Username: "alice"})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	tests := []struct {
+		name          string
+		includeThread *bool
+	}{
+		{name: "include_thread default true", includeThread: nil},
+		{name: "include_thread false", includeThread: new(false)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeFiles := &fakeFileContentService{content: files.Content{
+				Name: "release-notes.txt", MimeType: "text/plain",
+				TotalRunes: 28, Offset: 0, Returned: 28, HasText: true,
+				Text: "Shipped attachment metadata.",
+			}}
+			provider := newTestProvider(t, ts.URL)
+			provider.fileContentService = fakeFiles
+			mcpCtx := &MCPToolContext{Ctx: t.Context(), Client: newTestClient(ts.URL), UserID: userID}
+
+			out, err := provider.toolReadPost(mcpCtx, ReadPostArgs{PostID: postID, IncludeThread: tt.includeThread})
+			require.NoError(t, err)
+			assert.Contains(t, out, "Name: release-notes.txt")
+			assert.Contains(t, out, "Type: text/plain")
+			assert.Contains(t, out, "Size: 28 bytes")
+			assert.Contains(t, out, "File ID: "+fileID)
+
+			var surfacedFileID string
+			for line := range strings.SplitSeq(out, "\n") {
+				if id, ok := strings.CutPrefix(line, "File ID: "); ok {
+					surfacedFileID = id
+					break
+				}
+			}
+			require.Equal(t, fileID, surfacedFileID)
+
+			fileOut, err := provider.toolReadFile(mcpCtx, ReadFileArgs{FileID: surfacedFileID})
+			require.NoError(t, err)
+			assert.Equal(t, fileID, fakeFiles.gotFileID)
+			assert.Contains(t, fileOut, "Shipped attachment metadata.")
 		})
 	}
 }

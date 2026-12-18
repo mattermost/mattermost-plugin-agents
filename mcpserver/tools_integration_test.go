@@ -21,8 +21,8 @@ func TestMCPToolsIntegration(t *testing.T) {
 	suite := SetupTestSuite(t)
 	defer suite.TearDown()
 
-	// Create MCP server
-	suite.CreateMCPServer(false)
+	// Create MCP server with a file content service so read_file works end-to-end.
+	suite.CreateMCPServerWithFileService(false, fileEvalService(suite))
 
 	// Create Mattermost client for setup
 	client := model.NewAPIv4Client(suite.serverURL)
@@ -268,6 +268,67 @@ func TestMCPToolsIntegration(t *testing.T) {
 					assert.Contains(t, textContent.Text, "Test post for reading", "Response should contain post message")
 				}
 			}
+		})
+
+		t.Run("AttachmentOnlyPost", func(t *testing.T) {
+			ctx := context.Background()
+			body := []byte("Hello from attachment-only post!")
+			upload, _, err := client.UploadFile(ctx, body, testData.Channel.Id, "attachment-only.txt")
+			require.NoError(t, err, "UploadFile should succeed")
+			require.NotEmpty(t, upload.FileInfos, "UploadFile should return file info")
+			fileInfo := upload.FileInfos[0]
+
+			attachmentPost, _, err := client.CreatePost(ctx, &model.Post{
+				ChannelId: testData.Channel.Id,
+				Message:   "",
+				FileIds:   []string{fileInfo.Id},
+			})
+			require.NoError(t, err, "CreatePost for attachment-only post should succeed")
+
+			for _, includeThread := range []bool{true, false} {
+				result, readPostErr := executeToolWithMCP(t, suite, "read_post", map[string]any{
+					"post_id":        attachmentPost.Id,
+					"include_thread": includeThread,
+				})
+				require.NoError(t, readPostErr, "read_post should succeed")
+				require.NotEmpty(t, result.Content)
+
+				textContent, ok := result.Content[0].(*mcp.TextContent)
+				require.True(t, ok)
+				assert.Contains(t, textContent.Text, "Name: attachment-only.txt")
+				assert.Contains(t, textContent.Text, "File ID: "+fileInfo.Id)
+				assert.Contains(t, textContent.Text, "Type: text/plain")
+				assert.Contains(t, textContent.Text, "Size: 32 bytes")
+
+				var surfacedFileID string
+				for line := range strings.SplitSeq(textContent.Text, "\n") {
+					if id, found := strings.CutPrefix(line, "File ID: "); found {
+						surfacedFileID = id
+						break
+					}
+				}
+				require.Equal(t, fileInfo.Id, surfacedFileID)
+
+				readResult, readFileErr := executeToolWithMCP(t, suite, "read_file", map[string]any{
+					"file_id": surfacedFileID,
+				})
+				require.NoError(t, readFileErr, "read_file with File ID from read_post should succeed")
+				require.NotEmpty(t, readResult.Content)
+				readText, ok := readResult.Content[0].(*mcp.TextContent)
+				require.True(t, ok)
+				assert.Contains(t, readText.Text, string(body))
+			}
+
+			channelResult, err := executeToolWithMCP(t, suite, "read_channel", map[string]any{
+				"channel_id": testData.Channel.Id,
+				"limit":      10,
+			})
+			require.NoError(t, err, "read_channel should succeed")
+			require.NotEmpty(t, channelResult.Content)
+			channelText, ok := channelResult.Content[0].(*mcp.TextContent)
+			require.True(t, ok)
+			assert.Contains(t, channelText.Text, "File ID: "+fileInfo.Id)
+			assert.Contains(t, channelText.Text, "Name: attachment-only.txt")
 		})
 
 		t.Run("InvalidPostID", func(t *testing.T) {

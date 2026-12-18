@@ -174,8 +174,15 @@ func TestToolListDrafts(t *testing.T) {
 		{"no drafts", []*model.Draft{}, []string{"no drafts found"}, false},
 		{"most recent first", []*model.Draft{
 			{ChannelId: olderChannel, Message: "older draft", UpdateAt: 1000},
-			{ChannelId: newerChannel, Message: "newer draft", UpdateAt: 2000},
-		}, []string{"Found 2 draft(s)", "older draft", "newer draft", olderChannel, newerChannel}, true},
+			{
+				ChannelId: newerChannel,
+				Message:   "newer draft",
+				UpdateAt:  2000,
+				Metadata: &model.PostMetadata{
+					Files: []*model.FileInfo{{Id: "dfile1", Name: "draft.pdf", MimeType: "application/pdf", Size: 128}},
+				},
+			},
+		}, []string{"Found 2 draft(s)", "older draft", "newer draft", olderChannel, newerChannel, "Name: draft.pdf", "File ID: dfile1"}, true},
 	}
 
 	for _, tt := range tests {

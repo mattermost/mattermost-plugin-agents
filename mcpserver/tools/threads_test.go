@@ -99,7 +99,16 @@ func TestToolGetThreads(t *testing.T) {
 				ReplyCount:    3,
 				UnreadReplies: 1,
 				LastReplyAt:   1700000000000,
-				Post:          &model.Post{Id: "root123", UserId: authorID, Message: "thread root"},
+				Post: &model.Post{
+					Id:      "root123",
+					UserId:  authorID,
+					Message: "thread root",
+					Metadata: &model.PostMetadata{
+						Files: []*model.FileInfo{{
+							Id: "tfile123", Name: "root.png", MimeType: "image/png", Size: 64,
+						}},
+					},
+				},
 			}},
 		})
 	})
@@ -118,6 +127,8 @@ func TestToolGetThreads(t *testing.T) {
 	assert.Contains(t, out, "Root Post ID: root123")
 	assert.Contains(t, out, "thread root")
 	assert.Contains(t, out, "starter")
+	assert.Contains(t, out, "Name: root.png")
+	assert.Contains(t, out, "File ID: tfile123")
 }
 
 func TestToolGetChannelUnread(t *testing.T) {
