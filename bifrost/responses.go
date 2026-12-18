@@ -392,17 +392,9 @@ func (b *LLM) responsesRequestForHop(request llm.CompletionRequest, cfg llm.Lang
 
 // streamResponses handles the streaming Responses API completion.
 func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest, cfg, fallbackCfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
-	span := telemetry.SpanFromContext(ctx)
-	span.SetAttributes(
-		telemetry.LLMPath.String("responses"),
-		telemetry.LLMUseResponsesAPI.Bool(b.useResponsesAPI),
-	)
-	bifrostCtx, cancel := schemas.NewBifrostContextWithTimeout(ctx, b.streamingTimeout*10)
+	span, bifrostCtx, cancel, request := b.startStream(ctx, "responses", request, fallbackCfg)
 	defer cancel()
 	b.applyCompletionBetaHeaders(bifrostCtx)
-	request = bufferFiles(request)
-	b.withHopRequest(bifrostCtx, request, fallbackCfg)
-	trackAttemptErrors(bifrostCtx)
 
 	// Convert to Bifrost Responses API request
 	bifrostReq, err := b.convertToBifrostResponsesRequest(request, cfg)
@@ -719,16 +711,8 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 
 				// Usage comes before the tool calls: a round that ends in
 				// tool calls returns below, and it must still be counted.
-				if resp.Response != nil && resp.Response.Usage != nil {
-					usage := convertResponsesUsage(resp.Response.Usage)
-					if usage.InputTokens > 0 || usage.OutputTokens > 0 {
-						setTokenUsageSpanAttributes(span, usage)
-						setCompositionSpanAttributes(span, request, usage)
-						output <- llm.TextStreamEvent{
-							Type:  llm.EventTypeUsage,
-							Value: usage,
-						}
-					}
+				if resp.Response != nil {
+					emitUsage(ctx, span, request, resp.Response.Usage.ToBifrostLLMUsage(), output)
 				}
 
 				// Response completed - emit tool calls if any, in sorted key order
@@ -739,32 +723,16 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 					span.SetAttributes(telemetry.LLMFinishReason.String(reason))
 				}
 				if len(toolCalls) > 0 {
-					output <- llm.TextStreamEvent{
-						Type:  llm.EventTypeToolCalls,
-						Value: toolCalls,
-					}
+					finishStream(ctx, output, toolCalls)
 					return
 				}
 			}
 		}
 	}
 
-	// If we have pending tool calls, emit them in sorted key order
-	if len(toolCallsBuffer) > 0 && len(toolCalls) == 0 {
-		toolCalls = flushToolCallBuffers(toolCallsBuffer, true)
-		if len(toolCalls) > 0 {
-			output <- llm.TextStreamEvent{
-				Type:  llm.EventTypeToolCalls,
-				Value: toolCalls,
-			}
-			return
-		}
-	}
-
-	output <- llm.TextStreamEvent{
-		Type:  llm.EventTypeEnd,
-		Value: nil,
-	}
+	// A stream that ended without a completed response may still have made
+	// named tool calls; emit them in sorted key order.
+	finishStream(ctx, output, flushToolCallBuffers(toolCallsBuffer, true))
 }
 
 // responsesFinishReason reports why a Responses API turn ended: the

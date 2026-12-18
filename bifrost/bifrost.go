@@ -412,12 +412,22 @@ func (b *LLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest,
 		defer close(eventStream)
 		defer span.End()
 		firstToken := true
+		forward := true
 		for event := range providerStream {
 			if firstToken && isModelOutputEvent(event) {
 				firstToken = false
 				span.SetAttributes(telemetry.LLMTimeToFirstTokenMs.Int64(time.Since(start).Milliseconds()))
 			}
-			eventStream <- event
+			if !forward {
+				continue
+			}
+			select {
+			case eventStream <- event:
+			case <-ctx.Done():
+				// The caller stopped reading. Keep draining so the request,
+				// which ctx also ends, can finish.
+				forward = false
+			}
 		}
 	}()
 

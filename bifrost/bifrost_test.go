@@ -3885,7 +3885,7 @@ func TestConvertChatUsage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := convertChatUsage(tt.usage)
+			got := convertUsage(tt.usage)
 			assert.Equal(t, tt.want.InputTokens, got.InputTokens)
 			assert.Equal(t, tt.want.OutputTokens, got.OutputTokens)
 			assert.Equal(t, tt.want.CachedReadTokens, got.CachedReadTokens)
