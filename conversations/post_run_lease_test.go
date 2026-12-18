@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,4 +61,57 @@ func TestRunStopsBeforeItsReservationCanExpire(t *testing.T) {
 		require.FailNow(t, "a run that cannot renew its reservation must stop")
 	}
 	assert.Less(t, time.Since(start), ttl, "the run must stop before its reservation can expire")
+}
+
+// TestRegenerateRightAfterStopWaitsForTheStoppedRun pins that a regenerate
+// clicked right after Stop waits for the stopped run to release the post,
+// while its tool runner exits, instead of failing as if the post were still
+// streaming.
+func TestRegenerateRightAfterStopWaitsForTheStoppedRun(t *testing.T) {
+	env := setupInvariantEnv(t, policyBotConfig(),
+		dmMakeToolCallStream([]llm.ToolCall{policyWeatherCall}),
+		dmMakeTextStream("It's sunny"),
+		dmMakeTextStream("It's sunny"),
+		dmMakeTextStream("It's sunny"),
+	)
+	env.checker.setPolicy(policyToolOrigin, policyToolName, mcp.ToolPolicyAutoRunInDM)
+	// The first run's stream ends once its tool starts, as a Stop ends it.
+	env.streaming.stopAtExecuting = true
+	started := make(chan struct{})
+	finishTool := make(chan struct{})
+	var calls atomic.Int32
+	env.mcpMgr.tools[0].Resolver = func(context.Context, *llm.Context, llm.ToolArgumentGetter) (string, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-finishTool
+		}
+		return "72F and sunny", nil
+	}
+	botPost := env.seedRun(t, env.dm, nil, humanPost("what is the weather"), earlierAnswer(), nil)
+
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.dm)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(finishTool)
+		require.FailNow(t, "the first run never ran its tool")
+	}
+
+	regenerated := make(chan error, 1)
+	go func() {
+		regenerated <- env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.dm)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(finishTool)
+
+	require.NoError(t, <-stopped)
+	select {
+	case err := <-regenerated:
+		require.NoError(t, err, "the regenerate must wait for the stopped run, not fail")
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the regenerate never finished")
+	}
 }

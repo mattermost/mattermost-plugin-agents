@@ -17,14 +17,13 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
 	"go.opentelemetry.io/otel/trace"
 )
-
-const postRunReservationKeyPrefix = "post_run_reservation_"
 
 // MeetingSummaryRegenerator builds the request that re-runs a meeting summary
 // from the transcript file its conversation references.
@@ -160,29 +159,19 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		return err
 	}
 
-	ctx, release, err := c.reservePostRun(ctx, post.Id)
+	// A run that was just stopped still holds the post while it releases;
+	// wait for it. A stream that is still running on some node refuses here,
+	// before this run could claim that live run's turn.
+	run, err := c.acquireWhenReleased(ctx, post.Id, func() (bool, error) {
+		return c.convService.HasLiveStreamingTurn(post.Id, streaming.StaleStreamThreshold)
+	})
 	if err != nil {
-		return err
+		return fmt.Errorf("unable to regenerate post: %w", err)
 	}
-	defer release()
-
-	// Taken before settling: the node still running this post's stream
-	// refuses here, before it could claim that live run's turn.
-	ctx, err = c.streamingService.GetStreamingContext(ctx, post.Id)
-	if err != nil {
-		return fmt.Errorf("unable to get post streaming context: %w", err)
-	}
-	// Finishing cancels the run; its tool runner must exit before the
-	// deferred release hands the post to another run.
-	var runDone <-chan struct{}
-	var releaseRun func()
-	defer func() {
-		c.streamingService.FinishStreaming(post.Id)
-		c.awaitToolRunner(runDone, post.Id)
-		if releaseRun != nil {
-			releaseRun()
-		}
-	}()
+	// Closing cancels the run; its tool runner must exit before the post goes
+	// to another run.
+	defer run.Close()
+	ctx = run.Ctx
 
 	// The local stream map only covers this node. A fresh heartbeat on the
 	// post's turn means a stream (and possibly its tool loop) is still running
@@ -221,7 +210,9 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 	if err != nil {
 		return fmt.Errorf("could not regenerate %s post: %w", conv.Operation, err)
 	}
-	releaseRun = prepared.release
+	if prepared.release != nil {
+		run.Defer(prepared.release)
+	}
 
 	// The request is built, so nothing below refuses the regenerate. Restore
 	// an archived conversation before scrubbing the old response, so a
@@ -232,11 +223,11 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 	if err = c.convService.DeleteResponseTurns(conv.ID, post.Id); err != nil {
 		return fmt.Errorf("failed to scrub prior response turns on regen: %w", err)
 	}
-	var result *llm.TextStreamResult
-	result, runDone, err = prepared.run(ctx)
+	result, runDone, err := prepared.run(ctx)
 	if err != nil {
 		return fmt.Errorf("could not regenerate %s post: %w", conv.Operation, err)
 	}
+	run.Defer(func() { c.awaitToolRunner(runDone, post.Id) })
 
 	post.Message = ""
 
@@ -255,11 +246,27 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 
 // postRunReservationTTL is how long a run's post reservation outlives its
 // last renewal, so the post is freed if this node dies.
-var postRunReservationTTL = streaming.StaleStreamThreshold
+var postRunReservationTTL = postrun.DefaultTTL
 
 // postRunReservationRenewInterval is how often a run extends its reservation;
 // a run (model calls and tool rounds included) can outlast the TTL.
 var postRunReservationRenewInterval = postRunReservationTTL / 3
+
+// runReleaseWait bounds how long a regenerate or tool decision waits for an
+// ended run that still holds the post to release it.
+var runReleaseWait = 10 * time.Second
+
+// postRuns returns the leases that give one run at a time a post.
+func (c *Conversations) postRuns() *postrun.Leases {
+	return postrun.New(c.mmClient, c.streamingService).WithTiming(postRunReservationTTL, postRunReservationRenewInterval)
+}
+
+// acquireWhenReleased acquires postID for a run, waiting up to runReleaseWait
+// for an ended run that still holds it. live reports a holder that is still
+// running, which is refused at once.
+func (c *Conversations) acquireWhenReleased(ctx stdcontext.Context, postID string, live func() (bool, error)) (*postrun.Run, error) {
+	return c.postRuns().AcquireWhenReleased(ctx, postID, runReleaseWait, live)
+}
 
 // markAbandonedPostInterrupted repairs the post of a turn claimed from a dead
 // run, as the recovery sweep would, so it shows the interrupted notice if this
@@ -295,70 +302,6 @@ func (c *Conversations) awaitToolRunner(done <-chan struct{}, postID string) {
 	case <-time.After(toolRunnerExitWait):
 		c.mmClient.LogWarn("Tool runner still running after its run ended; releasing the post", "post_id", postID)
 	}
-}
-
-// reservePostRun atomically claims postID, across all nodes, for the one run
-// that writes to it: a new reply (see claimResponsePost), a regenerate, or a
-// tool decision. It is held from before the run's first model call until its
-// stream ends, so no second run can start on the post meanwhile. The claim is
-// renewed until released, and its TTL frees it if this node dies. The returned
-// context is canceled if the claim is lost, or could not be renewed for half
-// its TTL, so the run stops before another node's can overlap it.
-func (c *Conversations) reservePostRun(ctx stdcontext.Context, postID string) (stdcontext.Context, func(), error) {
-	key := postRunReservationKeyPrefix + postID
-	token := model.NewId()
-	// A run keeps going without renewing for at most half the TTL, which
-	// leaves it time to stop before the key can expire and another node can
-	// take the post.
-	ttl, renewEvery := postRunReservationTTL, postRunReservationRenewInterval
-	maxAge := ttl / 2
-	claimed, err := c.mmClient.KVCompareAndSetWithExpiry(key, nil, token, ttl)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to reserve post for a run: %w", err)
-	}
-	if !claimed {
-		return nil, nil, fmt.Errorf("post already has a run in progress: %w", streaming.ErrAlreadyStreamingToPost)
-	}
-
-	ctx, cancelCause := stdcontext.WithCancelCause(ctx)
-	cancel := func() { cancelCause(nil) }
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(renewEvery)
-		defer ticker.Stop()
-		lastRenewed := time.Now()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				renewed, renewErr := c.mmClient.KVCompareAndSetWithExpiry(key, token, token, ttl)
-				if renewErr != nil {
-					c.mmClient.LogWarn("Failed to renew post run reservation", "error", renewErr, "post_id", postID)
-					if time.Since(lastRenewed) < maxAge {
-						continue
-					}
-				} else if renewed {
-					lastRenewed = time.Now()
-					continue
-				}
-				c.mmClient.LogWarn("Post run reservation was lost; stopping the run", "post_id", postID)
-				cancelCause(streaming.ErrRunOwnershipLost)
-				return
-			}
-		}
-	}()
-
-	return ctx, func() {
-		close(stop)
-		<-done
-		cancel()
-		if _, err := c.mmClient.KVCompareAndSet(key, token, nil); err != nil {
-			c.mmClient.LogWarn("Failed to release post run reservation", "error", err, "post_id", postID)
-		}
-	}, nil
 }
 
 // checkRegenerateLicense gates regenerating any post of a conversation by the

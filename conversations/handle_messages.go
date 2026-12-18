@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
@@ -24,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -319,10 +319,10 @@ func (c *Conversations) handleMentionViaConversation(
 	if err != nil {
 		return err
 	}
-	// The run owns the scoped session until its stream finishes.
-	scopedHandedOff := false
+	// The run owns the scoped session once it holds the post.
+	claimed := false
 	defer func() {
-		if !scopedHandedOff {
+		if !claimed {
 			llmContext.ReleaseScopedSession()
 		}
 	}()
@@ -349,29 +349,31 @@ func (c *Conversations) handleMentionViaConversation(
 	if convErr != nil {
 		return fmt.Errorf("failed to get or create conversation: %w", convErr)
 	}
-	ctx, releaseRun, claimErr := c.claimResponsePost(ctx, responsePost, convResult.Conversation.ID)
+	run, claimErr := c.claimResponsePost(ctx, responsePost, convResult.Conversation.ID)
 	if claimErr != nil {
 		return claimErr
 	}
+	claimed = true
+	// The streaming goroutine closes the run once streaming starts, so it
+	// covers the whole response.
+	streamStarted := false
+	defer func() {
+		if !streamStarted {
+			run.Close()
+		}
+	}()
 	llmContext.ResponsePostID = responsePost.Id
 	llmContext.SetScopedTurnConversation(convResult.Conversation.ID)
 
-	ctx, runSpan := c.startAgentRunSpan(ctx, agentRunInfo{
+	ctx, runSpan := c.startAgentRunSpan(run.Ctx, agentRunInfo{
 		convID:     convResult.Conversation.ID,
 		userTurnID: convResult.UserTurnID,
 		bot:        bot,
 		post:       post,
 		response:   responsePost,
 	}, progress)
-	// Ownership of runSpan and the run reservation passes to the streaming
-	// goroutine once streaming starts, so they cover the whole response.
-	runHandedOff := false
-	defer func() {
-		if !runHandedOff {
-			runSpan.End()
-			releaseRun()
-		}
-	}()
+	run.Defer(func() { runSpan.End() })
+	run.Defer(llmContext.ReleaseScopedSession)
 
 	threadData, threadErr := mmapi.GetThreadData(c.mmClient, responsePost.RootId)
 	if threadErr != nil {
@@ -398,32 +400,19 @@ func (c *Conversations) handleMentionViaConversation(
 	}
 
 	progress.Advance(responseProgressConnectingProvider)
-	// The tool loop ends with the stream, however the stream ends (Stop, a
-	// lost turn lease, shutdown), so no tool keeps running after it.
-	loopCtx, cancelLoop := context.WithCancel(ctx)
-	result, runErr := policy.runToolLoop(loopCtx, llmContext, convResult.Conversation.ID, *completionRequest, "Failed to write tool turns")
-
+	// The tool loop runs on the run's context, so however the run ends
+	// (Stop, a lost turn lease, shutdown) no tool keeps running after it.
+	result, runErr := policy.runToolLoop(ctx, llmContext, convResult.Conversation.ID, *completionRequest, "Failed to write tool turns")
 	if runErr != nil {
-		cancelLoop()
 		return fmt.Errorf("tool runner failed: %w", runErr)
 	}
+	run.Defer(func() { c.awaitToolRunner(result.Done, responsePost.Id) })
 
 	stream := decorateStreamWithWebSearchAnnotations(result.Stream, llmContext)
 	stream = c.decorateStreamWithCreatedFiles(ctx, bot, stream, responsePost, nil, llmContext, llmContext)
 
-	if streamErr := c.streamToExistingPost(ctx, stream, responsePost, postingUser, channel, false, func() {
-		cancelLoop()
-		c.awaitToolRunner(result.Done, responsePost.Id)
-		llmContext.ReleaseScopedSession()
-		runSpan.End()
-		releaseRun()
-	}); streamErr != nil {
-		cancelLoop()
-		c.awaitToolRunner(result.Done, responsePost.Id)
-		return fmt.Errorf("unable to stream response: %w", streamErr)
-	}
-	runHandedOff = true
-	scopedHandedOff = true
+	c.streamOnRun(run, stream, responsePost, postingUser, channel, false)
+	streamStarted = true
 
 	if convResult.IsNew {
 		titleCtx := telemetry.DetachContext(ctx)
@@ -533,28 +522,28 @@ func (c *Conversations) streamDMConversation(
 ) error {
 	bot, channel, postingUser := policy.bot, policy.channel, policy.user
 	ensureDMWebSearchTracking(llmContext)
-	ctx, releaseRun, claimErr := c.claimResponsePost(ctx, responsePost, convResult.ConversationID)
+	run, claimErr := c.claimResponsePost(ctx, responsePost, convResult.ConversationID)
 	if claimErr != nil {
 		return claimErr
 	}
+	// The streaming goroutine closes the run once streaming starts, so it
+	// covers the whole response.
+	streamStarted := false
+	defer func() {
+		if !streamStarted {
+			run.Close()
+		}
+	}()
 	llmContext.ResponsePostID = responsePost.Id
 
-	ctx, runSpan := c.startAgentRunSpan(ctx, agentRunInfo{
+	ctx, runSpan := c.startAgentRunSpan(run.Ctx, agentRunInfo{
 		convID:     convResult.ConversationID,
 		userTurnID: convResult.UserTurnID,
 		bot:        bot,
 		post:       post,
 		response:   responsePost,
 	}, progress)
-	// Ownership of runSpan and the run reservation passes to the streaming
-	// goroutine once streaming starts, so they cover the whole response.
-	runHandedOff := false
-	defer func() {
-		if !runHandedOff {
-			runSpan.End()
-			releaseRun()
-		}
-	}()
+	run.Defer(func() { runSpan.End() })
 
 	progress.Advance(responseProgressPreparingRequest)
 	dmStream, err := c.processDMRequest(ctx, convResult.ConversationID, policy, llmContext, func() {
@@ -563,20 +552,15 @@ func (c *Conversations) streamDMConversation(
 	if err != nil {
 		return fmt.Errorf("unable to process DM request: %w", err)
 	}
+	run.Defer(func() {
+		dmStream.release()
+		c.awaitToolRunner(dmStream.runnerDone, responsePost.Id)
+	})
 
 	stream := c.decorateStreamWithCreatedFiles(ctx, bot, dmStream.Stream, responsePost, nil, llmContext, llmContext)
 
-	if streamErr := c.streamToExistingPost(ctx, stream, responsePost, postingUser, channel, false, func() {
-		dmStream.release()
-		c.awaitToolRunner(dmStream.runnerDone, responsePost.Id)
-		runSpan.End()
-		releaseRun()
-	}); streamErr != nil {
-		dmStream.release()
-		c.awaitToolRunner(dmStream.runnerDone, responsePost.Id)
-		return fmt.Errorf("unable to stream response: %w", streamErr)
-	}
-	runHandedOff = true
+	c.streamOnRun(run, stream, responsePost, postingUser, channel, false)
+	streamStarted = true
 
 	if convResult.IsNew {
 		titleCtx := telemetry.DetachContext(ctx)
@@ -691,53 +675,35 @@ func (c *Conversations) createResponsePlaceholder(botID string, post *model.Post
 	return c.mmClient.CreatePost(post)
 }
 
-// claimResponsePost reserves a new response post for this run (see
-// reservePostRun) and only then links it to its conversation. Regenerate and
-// tool decisions reach a post only through that link, so none can start on
-// it while this run holds it. release frees the reservation; it is idempotent.
-func (c *Conversations) claimResponsePost(ctx context.Context, post *model.Post, conversationID string) (context.Context, func(), error) {
-	ctx, release, err := c.reservePostRun(ctx, post.Id)
+// claimResponsePost acquires a new response post for this run and only then
+// links it to its conversation. Regenerate and tool decisions reach a post
+// only through that link, so none can start on it while this run holds it,
+// and a Stop, which needs the link too, reaches the run from the start.
+func (c *Conversations) claimResponsePost(ctx context.Context, post *model.Post, conversationID string) (*postrun.Run, error) {
+	run, err := c.postRuns().Acquire(ctx, post.Id)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to reserve response post: %w", err)
+		return nil, fmt.Errorf("failed to reserve response post: %w", err)
 	}
-	release = sync.OnceFunc(release)
 	post.AddProp(streaming.ConversationIDProp, conversationID)
 	if err := c.mmClient.UpdatePost(post); err != nil {
-		release()
-		return nil, nil, fmt.Errorf("failed to attach conversation to response placeholder: %w", err)
+		run.Close()
+		return nil, fmt.Errorf("failed to attach conversation to response placeholder: %w", err)
 	}
-	return ctx, release, nil
+	return run, nil
 }
 
-// streamToExistingPost streams an LLM response onto an existing post. With
-// continuation=true it streams a tool-approval follow-up instead (see
+// streamOnRun streams stream onto post in the background on run's context
+// and closes the run when the stream ends. With continuation=true it streams
+// a tool-approval follow-up instead (see
 // streamingService.StreamContinuationToPost).
-//
-// onFinish, when non-nil, runs after streaming ends; callers use it to end
-// a span that should cover the whole response. It is not called when an
-// error is returned.
-func (c *Conversations) streamToExistingPost(ctx context.Context, stream *llm.TextStreamResult, post *model.Post, postingUser *model.User, channel *model.Channel, continuation bool, onFinish func()) error {
-	streamCtx, err := c.streamingService.GetStreamingContext(ctx, post.Id)
-	if err != nil {
-		return err
-	}
-	c.streamToExistingPostOnContext(streamCtx, stream, post, postingUser, channel, continuation, onFinish)
-	return nil
-}
-
-// streamToExistingPostOnContext streams on a streaming context the caller
-// already holds for post. It releases that context when the stream ends.
-func (c *Conversations) streamToExistingPostOnContext(streamCtx context.Context, stream *llm.TextStreamResult, post *model.Post, postingUser *model.User, channel *model.Channel, continuation bool, onFinish func()) {
+func (c *Conversations) streamOnRun(run *postrun.Run, stream *llm.TextStreamResult, post *model.Post, postingUser *model.User, channel *model.Channel, continuation bool) {
 	locale := c.responseLocale(postingUser, channel)
 	go func() {
-		if onFinish != nil {
-			defer onFinish()
-		}
-		defer c.streamingService.FinishStreaming(post.Id)
+		defer run.Close()
 		if continuation {
-			c.streamingService.StreamContinuationToPost(streamCtx, stream, post, locale, postingUser.Id)
+			c.streamingService.StreamContinuationToPost(run.Ctx, stream, post, locale, postingUser.Id)
 		} else {
-			c.streamingService.StreamToPost(streamCtx, stream, post, locale, postingUser.Id)
+			c.streamingService.StreamToPost(run.Ctx, stream, post, locale, postingUser.Id)
 		}
 	}()
 }

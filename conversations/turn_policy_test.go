@@ -668,11 +668,6 @@ type turnEntryPoint struct {
 	// preStreamTool is set when the entry point itself runs the weather tool
 	// before its response stream starts (an auto-resumed marked call).
 	preStreamTool bool
-	// stopGap names a known gap: a Stop that arrives while the run's first
-	// model call is pending is dropped, because the run registers its stream
-	// only once that call returned. The invariant test expects the gap until
-	// it is fixed.
-	stopGap string
 	// seed prepares what the entry point acts on and returns the call that
 	// starts the turn.
 	seed func(t *testing.T, env *policyEnv) func() error
@@ -725,31 +720,27 @@ func earlierAnswer() []conversation.ContentBlock {
 
 var turnEntryPoints = []turnEntryPoint{
 	{
-		name:    "DM message",
-		stopGap: "stream registered after the first model call",
-		dm:      true,
+		name: "DM message",
+		dm:   true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			return postMessage(env, dmMessage(env, "what is the weather"))
 		},
 	},
 	{
-		name:    "@agent in its own DM",
-		stopGap: "stream registered after the first model call",
-		dm:      true,
+		name: "@agent in its own DM",
+		dm:   true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			return postMessage(env, dmMessage(env, "@"+autoReplyBotUsername+" what is the weather"))
 		},
 	},
 	{
-		name:    "channel mention",
-		stopGap: "stream registered after the first model call",
+		name: "channel mention",
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			return postMessage(env, env.rootPost(autoReplyUserID, "@"+autoReplyBotUsername+" what is the weather"))
 		},
 	},
 	{
 		name:      "channel auto-reply",
-		stopGap:   "stream registered after the first model call",
 		autoReply: true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeRootPosts})
@@ -758,7 +749,6 @@ var turnEntryPoints = []turnEntryPoint{
 	},
 	{
 		name:       "loop-in from the mention reminder",
-		stopGap:    "stream registered after the first model call",
 		returnsErr: true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			reply := env.threadReply(autoReplyUserID, "what is the weather", true)
@@ -769,7 +759,6 @@ var turnEntryPoints = []turnEntryPoint{
 	},
 	{
 		name:       "bot activate_ai mention",
-		stopGap:    "stream registered after the first model call",
 		unattended: true,
 		requester:  autoReplyForeignBotID,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
@@ -907,7 +896,6 @@ var turnEntryPoints = []turnEntryPoint{
 	},
 	{
 		name:       "search",
-		stopGap:    "stream registered after the first model call",
 		dm:         true,
 		returnsErr: true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
@@ -1241,18 +1229,6 @@ func TestTurnEntryPointStreamEndStopsTools(t *testing.T) {
 	}
 }
 
-// assertUnlessKnownGap asserts ok, unless gap names a known gap of the entry
-// point, in which case it asserts the gap is still there, so that fixing it
-// also removes it from the table.
-func assertUnlessKnownGap(t *testing.T, gap string, ok bool, msg string) {
-	t.Helper()
-	if gap != "" {
-		assert.False(t, ok, "known gap %q is fixed: remove it from the entry point", gap)
-		return
-	}
-	assert.True(t, ok, msg)
-}
-
 // stopEveryPost stops every post a run of env could be writing to, as the
 // requester's Stop does for the post they see streaming.
 func stopEveryPost(env *policyEnv) {
@@ -1308,7 +1284,7 @@ func TestTurnEntryPointStopEndsTheRun(t *testing.T) {
 				stopped = true
 			case <-time.After(time.Second):
 			}
-			assertUnlessKnownGap(t, entry.stopGap, stopped, "Stop must cancel the run's pending model call")
+			assert.True(t, stopped, "Stop must cancel the run's pending model call")
 			close(release)
 			select {
 			case <-done:

@@ -273,7 +273,9 @@ func TestHandleToolResultStreamsFollowUpOnceUnderConcurrentClicks(t *testing.T) 
 
 	require.Len(t, errs, 2)
 	assert.NoError(t, errs[0], "the inner click reads first and wins")
-	assert.ErrorIs(t, errs[1], ErrStaleToolClick)
+	if errs[1] != nil {
+		assert.ErrorIs(t, errs[1], ErrStaleToolClick, "the outer click is refused or finds the decision recorded")
+	}
 	assert.Len(t, lm.requests, 1, "the follow-up must stream once")
 }
 
@@ -282,9 +284,9 @@ func TestHandleToolResultStreamsFollowUpOnceUnderConcurrentClicks(t *testing.T) 
 // click in that window waits for the release instead of failing; a click on a
 // post a streaming run owns is refused at once.
 func TestHandleToolCallWaitsForTheEarlierRunToRelease(t *testing.T) {
-	// Trace correlation, turn settling and policy resolution each read the
-	// turns before the post is reserved.
-	const readsBeforeReservation = 3
+	// Trace correlation and policy resolution each read the turns before the
+	// post is reserved.
+	const readsBeforeReservation = 2
 
 	tests := []struct {
 		name            string
@@ -327,8 +329,9 @@ func TestHandleToolCallWaitsForTheEarlierRunToRelease(t *testing.T) {
 					return "result", nil
 				})
 
-			_, releaseEarlierRun, err := c.reservePostRun(context.Background(), postID)
+			earlierRun, err := c.postRuns().Acquire(context.Background(), postID)
 			require.NoError(t, err)
+			releaseEarlierRun := earlierRun.Close
 			released := false
 			totalReads := 0
 			convStore.afterTurnsRead = func(reads int) {

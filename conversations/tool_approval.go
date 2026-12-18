@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
-	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
@@ -20,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -91,27 +90,28 @@ func isUserRejectedToolUse(block conversation.ContentBlock) bool {
 // toolDecision carries the shared state resolved by beginToolDecision for a
 // tool-approval handler: the resumed trace context and its open span, the
 // conversation behind the clicked post, the request's audit record, the
-// loaded conversation turns, and the policy of the run being resumed.
+// loaded conversation turns, the policy of the run being resumed, and the run
+// holding the post.
 type toolDecision struct {
-	ctx      context.Context
 	span     trace.Span
 	auditRec *model.AuditRecord
 	convID   string
 	conv     *store.Conversation
 	turns    []store.Turn
 	policy   *turnPolicy
-	// release frees the post's run reservation; idempotent.
-	release func()
+	// run holds the post through the approved tools and the follow-up
+	// stream. The handler closes it unless a follow-up stream took it over.
+	run *postrun.Run
 }
 
 // beginToolDecision performs the preamble shared by HandleToolCall and
 // HandleToolResult: resume into the originating run's trace (falling back to a
 // fresh trace when the post or its assistant turn is missing), open a new-root
 // span named spanName, resolve the bot and conversation for the clicked post,
-// verify the caller is the conversation requester, load the turns, resolve
-// the run's policy, and refuse decisions on a run whose tools are disabled.
-// On error the span is ended before returning; on success the caller must
-// defer span.End().
+// verify the caller is the conversation requester, resolve the run's policy,
+// refuse decisions on a run whose tools are disabled, acquire the post, and
+// load the turns. On error the span is ended before returning; on success the
+// caller must defer span.End() and close the run.
 func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg, userID string, post *model.Post, channel *model.Channel, acceptedCount int) (*toolDecision, error) {
 	ctx = c.rehydrateRunTrace(ctx, post)
 
@@ -152,16 +152,6 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 		return fail(err)
 	}
 
-	// The webapp shows Accept as soon as the live tool_call event arrives,
-	// which can be before the stream finalizes the clicked post's turn. Wait
-	// briefly for that turn to settle instead of rejecting the click as stale.
-	turns, err := awaitSettledPostTurns(ctx, func() ([]store.Turn, error) {
-		return c.convService.GetTurns(convID)
-	}, post.Id, settleStreamingTurnTimeout, settleStreamingTurnPollInterval)
-	if err != nil {
-		return fail(fmt.Errorf("failed to get turns: %w", err))
-	}
-
 	user, err := c.mmClient.GetUser(userID)
 	if err != nil {
 		return fail(fmt.Errorf("unable to get user: %w", err))
@@ -174,9 +164,16 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 		return fail(ErrToolCallingDisabled)
 	}
 
-	// Held through the approved tools and the follow-up stream, so a
-	// regenerate on another node can't scrub and rerun the response meanwhile.
-	ctx, release, err := c.reservePostRunAfterRunEnds(ctx, post.Id, convID)
+	// The webapp shows Accept as soon as the live tool_call event arrives,
+	// which can be before the run that produced the call has settled its
+	// turn and released the post: wait for that run instead of rejecting the
+	// click as stale. An approval run already running on the post (a
+	// duplicate click) is refused at once. The run is held through the
+	// approved tools and the follow-up stream, so a regenerate on another
+	// node can't scrub and rerun the response meanwhile.
+	run, err := c.acquireWhenReleased(ctx, post.Id, func() (bool, error) {
+		return c.postHasToolRun(convID, post.Id)
+	})
 	if errors.Is(err, streaming.ErrAlreadyStreamingToPost) {
 		// A duplicate click, or a regenerate replacing this response.
 		return fail(fmt.Errorf("post already has a run in progress: %w", ErrStaleToolClick))
@@ -185,9 +182,14 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 		return fail(err)
 	}
 
+	turns, err := c.convService.GetTurns(convID)
+	if err != nil {
+		run.Close()
+		return fail(fmt.Errorf("failed to get turns: %w", err))
+	}
+
 	return &toolDecision{
-		release:  sync.OnceFunc(release),
-		ctx:      ctx,
+		run:      run,
 		span:     span,
 		auditRec: audit.RecordFromContext(ctx),
 		convID:   convID,
@@ -195,6 +197,18 @@ func (c *Conversations) beginToolDecision(ctx context.Context, spanName, logMsg,
 		turns:    turns,
 		policy:   policy,
 	}, nil
+}
+
+// postHasToolRun reports whether an approved tool run is in progress on
+// postID: a streaming turn with tool calls a claim already accepted.
+func (c *Conversations) postHasToolRun(convID, postID string) (bool, error) {
+	turns, err := c.convService.GetTurns(convID)
+	if err != nil {
+		return false, fmt.Errorf("failed to get turns: %w", err)
+	}
+	return slices.ContainsFunc(turns, func(t store.Turn) bool {
+		return t.Role == "assistant" && t.PostID != nil && *t.PostID == postID && isClaimedToolRunTurn(t)
+	}), nil
 }
 
 // activate un-archives the decision's conversation. Handlers call it once the
@@ -223,10 +237,10 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	followUpStarted := false
 	defer func() {
 		if !followUpStarted {
-			d.release()
+			d.run.Close()
 		}
 	}()
-	ctx = d.ctx
+	ctx = d.run.Ctx
 	auditRec, convID, turns, policy := d.auditRec, d.convID, d.turns, d.policy
 
 	pendingTurn, pendingBlocks, err := findPendingToolTurn(turns, post.Id)
@@ -276,16 +290,6 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		return err
 	}
 
-	// Hold the post's streaming context before recording the decision: a
-	// click that arrives while the earlier stream is still finishing fails
-	// here, leaving the decision pending so the click can be retried.
-	followUp, err := c.acquireFollowUpStream(ctx, post.Id)
-	if err != nil {
-		return err
-	}
-	defer followUp.release()
-	ctx = followUp.ctx
-
 	autoExec := policy.autoExecute(llmContext)
 	claimedContent, err := c.claimToolDecision(pendingTurn, pendingBlocks, func(block conversation.ContentBlock) bool {
 		return slices.Contains(acceptedToolIDs, block.ID) ||
@@ -298,8 +302,8 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		c.undoToolDecisionClaim(pendingTurn, claimedContent)
 		return err
 	}
-	run := c.startToolRun(ctx, pendingTurn.ID, post)
-	defer c.endToolRun(run)
+	toolRun := c.startToolRun(ctx, pendingTurn.ID, post)
+	defer c.endToolRun(toolRun)
 
 	// Execute approved tools and build results. Blocks resolved in a prior
 	// call keep their status and are not part of this decision, so they enter
@@ -312,7 +316,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	for i := range pendingBlocks {
 		// No further tool may start once shutdown or recovery has halted the
 		// run; its turn is recorded as interrupted below.
-		if run.halted() {
+		if toolRun.halted() {
 			break
 		}
 		block := &pendingBlocks[i]
@@ -338,7 +342,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 			})
 		case slices.Contains(acceptedToolIDs, block.ID):
 			acceptedToolNames = append(acceptedToolNames, block.Name)
-			result, resolveErr := resolveApprovedToolUseBlock(run.ctx, llmContext, *block, telemetry.ToolExecutionApproved)
+			result, resolveErr := resolveApprovedToolUseBlock(toolRun.ctx, llmContext, *block, telemetry.ToolExecutionApproved)
 			if resolveErr != nil {
 				block.Status = conversation.StatusError
 				toolResults = append(toolResults, toolrunner.ToolResult{
@@ -378,7 +382,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 			// auto-run a tool the user was asked to approve (or rejected) nor
 			// run one whose policy was since revoked. Shared and terminal, like
 			// any auto-run round.
-			result, resolveErr := resolveApprovedToolUseBlock(run.ctx, llmContext, *block, telemetry.ToolExecutionAuto)
+			result, resolveErr := resolveApprovedToolUseBlock(toolRun.ctx, llmContext, *block, telemetry.ToolExecutionAuto)
 			autoExecutedNow[block.ID] = true
 			block.Shared = new(true)
 			if resolveErr != nil {
@@ -431,10 +435,10 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	audit.AddParam(auditRec, "accepted_tools", acceptedToolNames)
 	audit.AddParam(auditRec, "rejected_tools", rejectedToolNames)
 
-	if run.halted() {
-		return c.interruptToolRun(run, pendingTurn.ID, post)
+	if toolRun.halted() {
+		return c.interruptToolRun(toolRun, pendingTurn.ID, post)
 	}
-	run.stopHeartbeat()
+	toolRun.stopHeartbeat()
 
 	// Record the resolved statuses and end the run in one write, only while
 	// the turn is still the claimed, streaming one: a sweep that declared the
@@ -522,7 +526,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		return nil
 	}
 
-	err = c.streamToolFollowUp(ctx, policy, post, d.conv, followUpOptions{UserRejected: userRejected, ApprovalContext: llmContext, OnRunEnd: d.release, Stream: followUp})
+	err = c.streamToolFollowUp(d.run, policy, post, d.conv, followUpOptions{UserRejected: userRejected, ApprovalContext: llmContext})
 	followUpStarted = err == nil
 	return err
 }
@@ -584,10 +588,9 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 	followUpStarted := false
 	defer func() {
 		if !followUpStarted {
-			d.release()
+			d.run.Close()
 		}
 	}()
-	ctx = d.ctx
 	auditRec, turns, policy := d.auditRec, d.turns, d.policy
 
 	acceptedSet := make(map[string]bool, len(acceptedToolIDs))
@@ -730,18 +733,6 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 		}
 	}
 
-	var followUp *followUpStream
-	if !policy.isDM && clickedPostHasExecutedTool {
-		// As in HandleToolCall, take the streaming context before the
-		// decision is written so a failed acquire leaves it retryable.
-		followUp, err = c.acquireFollowUpStream(ctx, post.Id)
-		if err != nil {
-			return err
-		}
-		defer followUp.release()
-		ctx = followUp.ctx
-	}
-
 	updates := slices.Concat(decisionUpdates, otherUpdates)
 	for i, update := range updates {
 		swapped, updateErr := c.convService.CompareAndSwapTurnContent(update.turn.ID, update.turn.Content, update.content)
@@ -780,7 +771,7 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 
 	// Channel second-stage follow-up rebuilds a fresh llmContext without in-request
 	// WebSearch data; citation decoration is DM-only via HandleToolCall's llmContext.
-	err = c.streamToolFollowUp(ctx, policy, post, d.conv, followUpOptions{UserRejected: clickedPostUserRejected, OnRunEnd: d.release, Stream: followUp})
+	err = c.streamToolFollowUp(d.run, policy, post, d.conv, followUpOptions{UserRejected: clickedPostUserRejected})
 	followUpStarted = err == nil
 	return err
 }
@@ -794,62 +785,26 @@ type followUpOptions struct {
 	// ApprovalContext is the in-request context whose created files and web
 	// search data decorate the stream; nil on the channel second-stage path.
 	ApprovalContext *llm.Context
-	// OnRunEnd, when set, runs once the follow-up stream ends.
-	OnRunEnd func()
-	// Stream is the post's streaming context when the caller already holds
-	// it; streamToolFollowUp acquires it otherwise.
-	Stream *followUpStream
-}
-
-// followUpStream is a held streaming context for a post. The holder releases
-// it unless a stream took it over.
-type followUpStream struct {
-	c         *Conversations
-	postID    string
-	ctx       context.Context
-	handedOff bool
-}
-
-func (c *Conversations) acquireFollowUpStream(ctx context.Context, postID string) (*followUpStream, error) {
-	streamCtx, err := c.streamingService.GetStreamingContext(ctx, postID)
-	if err != nil {
-		return nil, err
-	}
-	return &followUpStream{c: c, postID: postID, ctx: streamCtx}, nil
-}
-
-func (f *followUpStream) release() {
-	if !f.handedOff {
-		f.c.streamingService.FinishStreaming(f.postID)
-	}
 }
 
 // streamToolFollowUp rebuilds the completion request from the conversation and
-// streams a follow-up LLM response after tool execution. The request redacts
-// tool_result content the user kept private before reaching the LLM — for DMs
-// this is a no-op (all tool_results are shared=true), for channels it is the
-// privacy guarantee that keeps unshared tool output from leaking into a
-// channel-visible reply.
+// streams a follow-up LLM response after tool execution on run, which holds
+// post. On success the stream closes the run when it ends; on error the
+// caller still owns it. The request redacts tool_result content the user kept
+// private before reaching the LLM — for DMs this is a no-op (all tool_results
+// are shared=true), for channels it is the privacy guarantee that keeps
+// unshared tool output from leaking into a channel-visible reply.
 func (c *Conversations) streamToolFollowUp(
-	ctx context.Context,
+	run *postrun.Run,
 	policy *turnPolicy,
 	post *model.Post,
 	conv *store.Conversation,
 	opts followUpOptions,
 ) error {
-	ctx, span := telemetry.Tracer().Start(ctx, "tool followup completion")
+	// Stop must reach the tool loop, not only the stream that follows it, so
+	// the loop runs on the run's context.
+	ctx, span := telemetry.Tracer().Start(run.Ctx, "tool followup completion")
 	defer span.End()
-
-	// Stop must reach the tool loop, not only the stream that follows it.
-	followUp := opts.Stream
-	if followUp == nil {
-		var err error
-		if followUp, err = c.acquireFollowUpStream(ctx, post.Id); err != nil {
-			return err
-		}
-		defer followUp.release()
-	}
-	ctx = followUp.ctx
 
 	if opts.Unattended {
 		unattended := *policy
@@ -861,12 +816,7 @@ func (c *Conversations) streamToolFollowUp(
 		return err
 	}
 	llmContext.ResponsePostID = post.Id
-	scopedHandedOff := false
-	defer func() {
-		if !scopedHandedOff {
-			llmContext.ReleaseScopedSession()
-		}
-	}()
+	run.Defer(llmContext.ReleaseScopedSession)
 	// The continuation post may already carry attachments from an earlier round.
 	llmContext.SetResponseAttachmentBudget(maxResponseAttachments - len(post.FileIds))
 
@@ -885,15 +835,11 @@ func (c *Conversations) streamToolFollowUp(
 	completionReq.Operation = llm.OperationConversationToolFollowup
 	completionReq.OperationSubType = llm.SubTypeToolCall
 
-	// The tool loop ends with the stream, however the stream ends (Stop, a
-	// lost turn lease, shutdown), so no tool keeps running after it.
-	loopCtx, cancelLoop := context.WithCancel(ctx)
-	runResult, err := policy.runToolLoop(loopCtx, llmContext, conv.ID, *completionReq, "Failed to write tool turns on follow-up")
-
+	runResult, err := policy.runToolLoop(ctx, llmContext, conv.ID, *completionReq, "Failed to write tool turns on follow-up")
 	if err != nil {
-		cancelLoop()
 		return fmt.Errorf("tool runner failed on tool follow-up: %w", err)
 	}
+	run.Defer(func() { c.awaitToolRunner(runResult.Done, post.Id) })
 
 	stream := decorateStreamWithWebSearchAnnotations(runResult.Stream, opts.ApprovalContext)
 
@@ -907,16 +853,7 @@ func (c *Conversations) streamToolFollowUp(
 
 	// Stream onto the same post; finalize demotes the prior anchor so
 	// resolved tool cards remain visible alongside the new round.
-	followUp.handedOff = true
-	scopedHandedOff = true
-	c.streamToExistingPostOnContext(ctx, stream, post, policy.user, policy.channel, true, func() {
-		cancelLoop()
-		c.awaitToolRunner(runResult.Done, post.Id)
-		llmContext.ReleaseScopedSession()
-		if opts.OnRunEnd != nil {
-			opts.OnRunEnd()
-		}
-	})
+	c.streamOnRun(run, stream, post, policy.user, policy.channel, true)
 	return nil
 }
 
@@ -979,68 +916,6 @@ func resolveApprovedToolUseBlock(ctx context.Context, llmContext *llm.Context, b
 		llm.ToolCallInfo{ID: block.ID, Execution: execution},
 		func(args any) error { return json.Unmarshal(block.Input, args) },
 		llmContext)
-}
-
-const (
-	settleStreamingTurnTimeout      = 10 * time.Second
-	settleStreamingTurnPollInterval = 50 * time.Millisecond
-)
-
-// awaitSettledPostTurns loads the conversation turns, reloading until no
-// assistant turn anchored to postID is still streaming (other than an approval
-// run, which never settles back to pending) or timeout elapses.
-// On timeout it returns the latest turns; callers treat a still-streaming
-// turn as not yet actionable.
-func awaitSettledPostTurns(ctx context.Context, load func() ([]store.Turn, error), postID string, timeout, interval time.Duration) ([]store.Turn, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		turns, err := load()
-		if err != nil {
-			return nil, err
-		}
-		stillStreaming := slices.ContainsFunc(turns, func(t store.Turn) bool {
-			return t.Role == "assistant" && t.PostID != nil && *t.PostID == postID && t.Status == store.TurnStatusStreaming && !isClaimedToolRunTurn(t)
-		})
-		if !stillStreaming || !time.Now().Before(deadline) {
-			return turns, nil
-		}
-		select {
-		case <-ctx.Done():
-			return turns, nil
-		case <-time.After(interval):
-		}
-	}
-}
-
-// reservePostRunAfterRunEnds reserves postID for a tool decision. The client
-// shows the approval card as soon as the run that produced it has settled its
-// turn, but that run keeps the post reserved until its tool runner exits, so a
-// prompt click can land while the run is still releasing. It waits for that
-// release instead of failing the click. A turn still streaming means a real
-// run owns the post (a duplicate click, regenerate, or an approval already
-// running), which is refused at once.
-func (c *Conversations) reservePostRunAfterRunEnds(ctx context.Context, postID, convID string) (context.Context, func(), error) {
-	deadline := time.Now().Add(settleStreamingTurnTimeout)
-	for {
-		runCtx, release, err := c.reservePostRun(ctx, postID)
-		if !errors.Is(err, streaming.ErrAlreadyStreamingToPost) || !time.Now().Before(deadline) {
-			return runCtx, release, err
-		}
-		turns, turnsErr := c.convService.GetTurns(convID)
-		if turnsErr != nil {
-			return nil, nil, fmt.Errorf("failed to get turns: %w", turnsErr)
-		}
-		if slices.ContainsFunc(turns, func(t store.Turn) bool {
-			return t.Role == "assistant" && t.PostID != nil && *t.PostID == postID && t.Status == store.TurnStatusStreaming
-		}) {
-			return runCtx, release, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		case <-time.After(settleStreamingTurnPollInterval):
-		}
-	}
 }
 
 // turnUpdate is a conditional rewrite of turn from its read content to content.

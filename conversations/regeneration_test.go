@@ -22,6 +22,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -58,7 +59,7 @@ func (s *regenRecordingStreaming) GetStreamingContext(ctx context.Context, _ str
 func allowPostRunReservation(mm *mocks.MockClient) {
 	var mu sync.Mutex
 	held := map[string]any{}
-	isReservation := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, postRunReservationKeyPrefix) })
+	isReservation := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, postrun.KeyPrefix) })
 	mm.On("KVCompareAndSetWithExpiry", isReservation, mock.Anything, mock.Anything, mock.Anything).
 		Return(func(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
 			mu.Lock()
@@ -505,7 +506,7 @@ func TestHandleRegenerate(t *testing.T) {
 			var kvMu sync.Mutex
 			kv := map[string]any{}
 			renewals := make(chan struct{}, 1)
-			reservationKey := postRunReservationKeyPrefix + regenPostID
+			reservationKey := postrun.KeyPrefix + regenPostID
 			if tt.reservedElsewhere {
 				kv[reservationKey] = "other-node-token"
 			}
@@ -822,7 +823,7 @@ func TestRegenerateChannelSummaryWaitsForRunningTool(t *testing.T) {
 	}
 	var kvMu sync.Mutex
 	held := map[string]any{}
-	reservationKey := postRunReservationKeyPrefix + regenPostID
+	reservationKey := postrun.KeyPrefix + regenPostID
 	mm.On("KVCompareAndSetWithExpiry", reservationKey, mock.Anything, mock.Anything, mock.Anything).
 		Return(func(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
 			kvMu.Lock()

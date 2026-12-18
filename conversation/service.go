@@ -374,6 +374,12 @@ func (s *Service) SettleAbandonedStreamingTurn(postID string, staleAfter time.Du
 	return live, claimed, err
 }
 
+// HasLiveStreamingTurn reports whether postID has a streaming turn whose
+// heartbeat is fresher than staleAfter: a stream still running on some node.
+func (s *Service) HasLiveStreamingTurn(postID string, staleAfter time.Duration) (bool, error) {
+	return s.store.HasLiveStreamingTurn(postID, staleAfter.Milliseconds())
+}
+
 // ReleaseStreamingTurnClaim undoes SettleAbandonedStreamingTurn's claim.
 func (s *Service) ReleaseStreamingTurnClaim(turnID string) error {
 	return s.store.ReleaseStreamingTurnClaim(turnID)

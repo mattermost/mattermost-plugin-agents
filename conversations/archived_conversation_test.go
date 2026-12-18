@@ -466,7 +466,7 @@ func TestRegenerateDeletedRootHandling(t *testing.T) {
 			rootID := *convs[0].RootPostID
 			before := env.state()
 
-			// Fail the root lookup once reservePostRun succeeds (after entry gates, before BuildRegenerateRequest).
+			// Fail the root lookup once the post run is acquired (after entry gates, before BuildRegenerateRequest).
 			env.mmClient.onKVReserve = func(string) {
 				tt.failRoot(env, rootID)
 			}

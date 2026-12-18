@@ -408,6 +408,7 @@ func TestToolApprovalAuditRecords(t *testing.T) {
 			defer e.Cleanup(t)
 
 			records := e.CaptureAuditRecords()
+			e.api.streamingService = &recordingStreamingService{}
 			convStore := e.useConversations()
 
 			e.setupTestBot(llm.BotConfig{Name: "permtest", DisplayName: "Permission Bot"})

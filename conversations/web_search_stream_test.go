@@ -151,7 +151,7 @@ func TestStreamToolFollowUpDecoratesWebSearchAnnotations(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = c.streamToolFollowUp(context.Background(), policy, post, conv, followUpOptions{ApprovalContext: testWebSearchApprovalContext()})
+	err = c.streamToolFollowUp(acquireTestRun(t, c, post.Id), policy, post, conv, followUpOptions{ApprovalContext: testWebSearchApprovalContext()})
 	require.NoError(t, err)
 	streamingService.waitForStreaming()
 
@@ -191,7 +191,7 @@ func TestStreamToolFollowUpSkipsAnnotationDecorationWithoutApprovalContext(t *te
 	})
 	require.NoError(t, err)
 
-	err = c.streamToolFollowUp(context.Background(), policy, post, conv, followUpOptions{})
+	err = c.streamToolFollowUp(acquireTestRun(t, c, post.Id), policy, post, conv, followUpOptions{})
 	require.NoError(t, err)
 	streamingService.waitForStreaming()
 
