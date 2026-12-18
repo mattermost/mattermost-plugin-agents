@@ -6,9 +6,13 @@ package main
 import (
 	"testing"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,4 +56,19 @@ func TestLegacyBotAsUserAgent(t *testing.T) {
 			assert.Equal(t, bc.UseServiceAccountAuth, ua.UseServiceAccountAuth)
 		})
 	}
+}
+
+// The migration runs on every config update on every node. Without config
+// bots it must not take the cluster mutex or read the database.
+func TestMigrateLegacyConfigBotsSkipsWithoutConfigBots(t *testing.T) {
+	api := &plugintest.API{}
+	defer api.AssertExpectations(t)
+
+	var container config.Container
+	container.Update(&config.Config{Services: []llm.ServiceConfig{{ID: "svc"}}})
+
+	migrated, err := migrateLegacyConfigBotsToUserAgents(api, pluginapi.NewClient(api, nil), nil, &container)
+	require.NoError(t, err)
+	require.False(t, migrated)
+	api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
 }

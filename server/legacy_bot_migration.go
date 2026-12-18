@@ -22,6 +22,15 @@ const legacyConfigBotsMigratedKey = "legacy_config_bots_migrated"
 // then removes them from stored plugin config to avoid duplicate bot registration in EnsureBots.
 // Returns true if migration was actually performed (agents were created), false if already done or no-op.
 func migrateLegacyConfigBotsToUserAgents(api plugin.API, pluginAPI *pluginapi.Client, st *store.Store, cfg *config.Container) (bool, error) {
+	// This runs on every config update on every node, and there is almost
+	// never anything to migrate. This node's config mirrors the stored one,
+	// so without bots in it skip the cluster mutex and database reads. Bots
+	// still to migrate come from a migrated config.json or from a save on an
+	// older node in a rolling upgrade, and either way reach this node's config.
+	if len(cfg.GetBots()) == 0 {
+		return false, nil
+	}
+
 	mtx, err := cluster.NewMutex(api, "ai_legacy_bots_migration")
 	if err != nil {
 		return false, fmt.Errorf("failed to create legacy bot migration mutex: %w", err)
