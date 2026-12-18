@@ -14,7 +14,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost/server/public/model"
-	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
 
@@ -76,10 +75,6 @@ func (l *mcpRequestLimiter) release(userID string) {
 	}
 }
 
-// pluginContextGinKey is the gin context key under which the per-request
-// *plugin.Context is stored for the /mcp-server route group (set in ServeHTTP).
-const pluginContextGinKey = "pluginContext"
-
 const (
 	// mcpSessionGrantLoggedKeyPrefix marks sessions whose grant to an
 	// external MCP client has already been audited, keeping reconnects
@@ -97,12 +92,7 @@ const (
 // dedicated session that holds API access as the user — so the record carries
 // the actor identity and trace ID, never the minted session ID itself.
 func mcpSessionGrantRecord(c *gin.Context, userID string) *model.AuditRecord {
-	pluginCtx := &plugin.Context{}
-	if v, exists := c.Get(pluginContextGinKey); exists {
-		if pc, ok := v.(*plugin.Context); ok && pc != nil {
-			pluginCtx = pc
-		}
-	}
+	pluginCtx := requestPluginContext(c.Request)
 
 	return NewAuditRecord(c.Request.Context(), AuditEventMCPSessionGrant, userID, c.Request.URL.Path, pluginCtx)
 }
@@ -204,11 +194,7 @@ func (a *API) delegateToMCPHandler(c *gin.Context, handler http.Handler) {
 	// X-Mattermost-UserID on outbound PluginHTTP calls. userID is trustworthy:
 	// the Mattermost server strips Mattermost-User-Id from external callers.
 	ctx = context.WithValue(ctx, auth.UserIDContextKey, userID)
-	if v, exists := c.Get(pluginContextGinKey); exists {
-		if pc, ok := v.(*plugin.Context); ok && pc != nil {
-			ctx = auth.WithPluginContext(ctx, pc)
-		}
-	}
+	ctx = auth.WithPluginContext(ctx, requestPluginContext(c.Request))
 	r := c.Request.WithContext(ctx)
 
 	// Delegate to the specified MCP handler

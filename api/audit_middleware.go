@@ -10,7 +10,6 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost/server/public/model"
-	"github.com/mattermost/mattermost/server/public/plugin"
 )
 
 // auditRecordGinKey is the gin context key under which the middleware stores
@@ -34,49 +33,47 @@ const auditRecordGinKey = "auditRecord"
 // the HTTP status code; the full error text stays available to operators in
 // the server log (ginlogger logs every gin error verbatim) and correlates
 // with the record via timestamp, actor, and the trace_id meta.
-func (a *API) auditMiddleware(pluginCtx *plugin.Context) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		event, audited := a.auditEvents[c.HandlerName()]
-		if !audited {
-			c.Next()
-			return
+func (a *API) auditMiddleware(c *gin.Context) {
+	event, audited := a.auditEvents[c.HandlerName()]
+	if !audited {
+		c.Next()
+		return
+	}
+
+	// The otelgin middleware runs first, so the server span is already
+	// in the request context and the record carries its trace ID.
+	rec := NewAuditRecord(c.Request.Context(), event, c.GetHeader("Mattermost-User-Id"), c.Request.URL.Path, requestPluginContext(c.Request))
+
+	// Expose the record to handlers (gin context) and to services below
+	// them (request context), mirroring ambient-span enrichment.
+	c.Set(auditRecordGinKey, rec)
+	c.Request = c.Request.WithContext(audit.WithRecord(c.Request.Context(), rec))
+
+	// Emit from a defer so a panicking handler still produces a fail
+	// record; the panic is re-raised for gin's Recovery middleware,
+	// which turns it into the 500 response.
+	defer func() {
+		if r := recover(); r != nil {
+			rec.AddErrorCode(http.StatusInternalServerError)
+			// Static marker only — panic values can carry anything.
+			rec.AddErrorDesc("panic during request handling")
+			a.pluginAPI.Audit.Record(rec)
+			panic(r)
 		}
 
-		// The otelgin middleware runs first, so the server span is already
-		// in the request context and the record carries its trace ID.
-		rec := NewAuditRecord(c.Request.Context(), event, c.GetHeader("Mattermost-User-Id"), c.Request.URL.Path, pluginCtx)
+		status := c.Writer.Status()
+		if status < 400 {
+			// 3xx counts as success: OAuth start answers with a 302.
+			rec.Success()
+		} else {
+			// Status code only; see the free-form-text note above.
+			rec.AddErrorCode(status)
+		}
 
-		// Expose the record to handlers (gin context) and to services below
-		// them (request context), mirroring ambient-span enrichment.
-		c.Set(auditRecordGinKey, rec)
-		c.Request = c.Request.WithContext(audit.WithRecord(c.Request.Context(), rec))
+		a.pluginAPI.Audit.Record(rec)
+	}()
 
-		// Emit from a defer so a panicking handler still produces a fail
-		// record; the panic is re-raised for gin's Recovery middleware,
-		// which turns it into the 500 response.
-		defer func() {
-			if r := recover(); r != nil {
-				rec.AddErrorCode(http.StatusInternalServerError)
-				// Static marker only — panic values can carry anything.
-				rec.AddErrorDesc("panic during request handling")
-				a.pluginAPI.Audit.Record(rec)
-				panic(r)
-			}
-
-			status := c.Writer.Status()
-			if status < 400 {
-				// 3xx counts as success: OAuth start answers with a 302.
-				rec.Success()
-			} else {
-				// Status code only; see the free-form-text note above.
-				rec.AddErrorCode(status)
-			}
-
-			a.pluginAPI.Audit.Record(rec)
-		}()
-
-		c.Next()
-	}
+	c.Next()
 }
 
 // auditRec returns the audit record for the current request, or nil when the

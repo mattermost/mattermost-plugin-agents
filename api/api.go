@@ -233,6 +233,10 @@ type API struct {
 	// that emit server audit records. Built once in New; read-only after.
 	auditEvents map[string]string
 
+	// router is built on the first request and serves every request after.
+	routerOnce sync.Once
+	router     *gin.Engine
+
 	// externalRebuilderForTest must be nil in production; SetExternalRebuilderForTest
 	// is the only supported entry point for tests.
 	externalRebuilderForTest externalServerRebuilder
@@ -330,39 +334,68 @@ func New(d Deps) *API {
 // client goes away, under the uncancelled context handlers run with.
 type clientContextKey struct{}
 
+// pluginContextKey holds the request's *plugin.Context.
+type pluginContextKey struct{}
+
 // clientGone reports whether the client of c's request disconnected.
 func clientGone(c *gin.Context) bool {
 	ctx, ok := c.Request.Context().Value(clientContextKey{}).(context.Context)
 	return ok && ctx.Err() != nil
 }
 
-// ServeHTTP handles HTTP requests to the plugin
-func (a *API) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
-	// Servers with context-aware plugin HTTP cancel the request context when
-	// the request ends, but handlers hand LLM streams and tool loops that
-	// outlive the request to goroutines on this context.
-	serverCtx := r.Context()
-	r = r.WithContext(context.WithValue(context.WithoutCancel(serverCtx), clientContextKey{}, serverCtx))
-	if c != nil {
-		r = r.WithContext(auth.WithSessionID(r.Context(), c.SessionId))
+// clientContext returns the server's request context of r, which ends when
+// the client goes away.
+func clientContext(r *http.Request) context.Context {
+	if ctx, ok := r.Context().Value(clientContextKey{}).(context.Context); ok {
+		return ctx
 	}
-
-	router := a.newRouter(serverCtx, c)
-	router.ServeHTTP(w, r)
+	return r.Context()
 }
 
-func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engine {
+// requestPluginContext returns the *plugin.Context of r, never nil.
+func requestPluginContext(r *http.Request) *plugin.Context {
+	if c, ok := r.Context().Value(pluginContextKey{}).(*plugin.Context); ok && c != nil {
+		return c
+	}
+	return &plugin.Context{}
+}
+
+// withRequestContexts prepares r for the router. Servers with context-aware
+// plugin HTTP cancel the request context when the request ends, but handlers
+// hand LLM streams and tool loops that outlive the request to goroutines on
+// this context, so handlers run on an uncancelled context that still carries
+// the server's one and the request's plugin.Context.
+func withRequestContexts(r *http.Request, c *plugin.Context) *http.Request {
+	serverCtx := r.Context()
+	ctx := context.WithValue(context.WithoutCancel(serverCtx), clientContextKey{}, serverCtx)
+	ctx = context.WithValue(ctx, pluginContextKey{}, c)
+	if c != nil {
+		ctx = auth.WithSessionID(ctx, c.SessionId)
+	}
+	return r.WithContext(ctx)
+}
+
+// ServeHTTP handles HTTP requests to the plugin
+func (a *API) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
+	a.routerOnce.Do(func() { a.router = a.newRouter() })
+	a.router.ServeHTTP(w, withRequestContexts(r, c))
+}
+
+// newRouter registers every route. Per-request state comes from the request
+// context (see withRequestContexts), and the external MCP endpoint is gated
+// on the live configuration, so one router serves every request.
+func (a *API) newRouter() *gin.Engine {
 	// Use gin.New() instead of gin.Default(): gin.Recovery dumps full request
 	// headers (including cookies) in debug mode, and gin.Logger writes raw
 	// query strings and client IPs to stdout (plugin_stdout at INFO) while
 	// a.ginlogger, metricsMiddleware, otelgin, and auditMiddleware cover
 	// plugin-side observability.
 	router := gin.New()
-	router.Use(a.recovery(serverCtx))
+	router.Use(a.recovery)
 	router.Use(httpTracingMiddleware())
 	router.Use(a.ginlogger)
 	router.Use(a.metricsMiddleware)
-	router.Use(a.auditMiddleware(c))
+	router.Use(a.auditMiddleware)
 
 	// LLM Bridge API v1 routes - inter-plugin only
 	llmBridgeRoute := router.Group("/bridge/v1")
@@ -384,38 +417,31 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	llmBridgeRoute.POST("/mcp/unregister", a.handleMCPUnregister)
 
 	// MCP server endpoints - grouped under /mcp-server/
-	if a.mcpHandlers != nil && a.config.MCP().EnablePluginServer {
-		mcpServerGroup := router.Group("/mcp-server")
+	mcpServerGroup := router.Group("/mcp-server", a.mcpServerEnabled)
 
-		// Store plugin.Context in gin.Context for MCP endpoints
-		mcpServerGroup.Use(func(gc *gin.Context) {
-			gc.Set(pluginContextGinKey, c)
-			gc.Next()
-		})
+	// MCP requests do their work within the request, and a client that
+	// disconnects from a long-lived stream must release its slot.
+	mcpServerGroup.Use(func(gc *gin.Context) {
+		serverCtx := clientContext(gc.Request)
+		ctx, cancel := context.WithCancelCause(gc.Request.Context())
+		stop := context.AfterFunc(serverCtx, func() { cancel(context.Cause(serverCtx)) })
+		defer func() {
+			stop()
+			cancel(nil)
+		}()
+		gc.Request = gc.Request.WithContext(ctx)
+		gc.Next()
+	})
 
-		// MCP requests do their work within the request, and a client that
-		// disconnects from a long-lived stream must release its slot.
-		mcpServerGroup.Use(func(gc *gin.Context) {
-			ctx, cancel := context.WithCancelCause(gc.Request.Context())
-			stop := context.AfterFunc(serverCtx, func() { cancel(context.Cause(serverCtx)) })
-			defer func() {
-				stop()
-				cancel(nil)
-			}()
-			gc.Request = gc.Request.WithContext(ctx)
-			gc.Next()
-		})
+	mcpServerGroup.GET("/.well-known/oauth-protected-resource", func(gc *gin.Context) {
+		a.mcpHandlers.OAuthMetadataHandler(gc.Writer, gc.Request)
+	})
 
-		mcpServerGroup.GET("/.well-known/oauth-protected-resource", func(gc *gin.Context) {
-			a.mcpHandlers.OAuthMetadataHandler(gc.Writer, gc.Request)
-		})
-
-		// MCP endpoint with authentication
-		mcpServerGroup.Use(a.mcpAuthMiddleware)
-		mcpServerGroup.Any("/mcp", func(gc *gin.Context) {
-			a.delegateToMCPHandler(gc, a.mcpHandlers.MCPHandler)
-		})
-	}
+	// MCP endpoint with authentication
+	mcpServerGroup.Use(a.mcpAuthMiddleware)
+	mcpServerGroup.Any("/mcp", func(gc *gin.Context) {
+		a.delegateToMCPHandler(gc, a.mcpHandlers.MCPHandler)
+	})
 
 	router.Use(a.MattermostAuthorizationRequired)
 
@@ -648,42 +674,45 @@ func (a *API) aiBotRequired(c *gin.Context) {
 	c.Set(ContextBotKey, bot)
 }
 
-func (a *API) recovery(serverCtx context.Context) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		defer func() {
-			rec := recover()
-			if rec == nil {
-				return
-			}
-			// Check the server request context rather than c.Request.Context():
-			// ServeHTTP detaches c.Request.Context() with context.WithoutCancel
-			// for background streams, while inner middleware (such as /mcp-server)
-			// cancels its derived context in a defer during panic unwinding.
-			clientCtx := serverCtx
-			if clientCtx == nil {
-				clientCtx = c.Request.Context()
-			}
-			if clientCtx.Err() != nil {
-				a.pluginAPI.Log.Debug("client disconnected before response",
-					"method", c.Request.Method,
-					"path", c.FullPath(),
-				)
-				c.Abort()
-				return
-			}
-			a.pluginAPI.Log.Error("Panic recovered in HTTP handler",
-				"panic", fmt.Sprint(rec),
+func (a *API) recovery(c *gin.Context) {
+	// Check the server request context rather than c.Request.Context():
+	// ServeHTTP detaches c.Request.Context() with context.WithoutCancel for
+	// background streams, while inner middleware (such as /mcp-server) cancels
+	// its derived context in a defer during panic unwinding.
+	clientCtx := clientContext(c.Request)
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		if clientCtx.Err() != nil {
+			a.pluginAPI.Log.Debug("client disconnected before response",
 				"method", c.Request.Method,
 				"path", c.FullPath(),
-				"stack", string(debug.Stack()),
 			)
-			if !c.Writer.Written() {
-				c.AbortWithStatus(http.StatusInternalServerError)
-			} else {
-				c.Abort()
-			}
-		}()
-		c.Next()
+			c.Abort()
+			return
+		}
+		a.pluginAPI.Log.Error("Panic recovered in HTTP handler",
+			"panic", fmt.Sprint(rec),
+			"method", c.Request.Method,
+			"path", c.FullPath(),
+			"stack", string(debug.Stack()),
+		)
+		if !c.Writer.Written() {
+			c.AbortWithStatus(http.StatusInternalServerError)
+		} else {
+			c.Abort()
+		}
+	}()
+	c.Next()
+}
+
+// mcpServerEnabled answers 404 for the external MCP endpoint while it is
+// turned off, reading the live configuration on every request.
+func (a *API) mcpServerEnabled(c *gin.Context) {
+	if a.mcpHandlers == nil || !a.config.MCP().EnablePluginServer {
+		c.AbortWithStatus(http.StatusNotFound)
 	}
 }
 

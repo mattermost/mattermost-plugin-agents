@@ -236,8 +236,7 @@ func TestDelegateToMCPHandler_AuditsSessionGrant(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/plugins/mattermost-ai/mcp-server/mcp", nil)
 			c, _ := gin.CreateTestContext(rec)
-			c.Request = req.WithContext(spanCtx)
-			c.Set(pluginContextGinKey, &plugin.Context{})
+			c.Request = withRequestContexts(req.WithContext(spanCtx), &plugin.Context{})
 			c.Set("userID", testUserID)
 
 			e.api.delegateToMCPHandler(c, downstream)

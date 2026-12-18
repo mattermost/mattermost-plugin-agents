@@ -168,13 +168,13 @@ func TestServeHTTPRecovery(t *testing.T) {
 				assert.NotContains(t, w.statusCodes, http.StatusInternalServerError,
 					"canceled request must not write 500")
 			case tt.panicAfterBody:
-				router := e.api.newRouter(reqCtx, &plugin.Context{})
+				router := e.api.newRouter()
 				router.GET("/test-panic-after-body", func(c *gin.Context) {
 					c.String(http.StatusOK, tt.wantBody)
 					panic("boom after write")
 				})
 				rec := httptest.NewRecorder()
-				router.ServeHTTP(rec, req)
+				router.ServeHTTP(rec, withRequestContexts(req, &plugin.Context{}))
 				assert.Equal(t, tt.wantStatus, rec.Code)
 				assert.Equal(t, tt.wantBody, rec.Body.String())
 			default:

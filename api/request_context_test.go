@@ -84,3 +84,37 @@ func TestServeHTTPMCPServerRequestEndsWithTheServerRequest(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	require.ErrorIs(t, handlerCtxErr, context.Canceled)
 }
+
+// The router is built once, so the external MCP endpoint must follow the live
+// configuration: turning it off answers 404 without a plugin restart, and
+// turning it back on serves it again.
+func TestServeHTTPMCPServerFollowsLiveConfig(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e := SetupTestEnvironment(t)
+	defer e.Cleanup(t)
+	e.mockAPI.On("KVGet", mock.Anything).Return(([]byte)(nil), (*model.AppError)(nil)).Maybe()
+	e.mockAPI.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, (*model.AppError)(nil)).Maybe()
+	e.api.mcpHandlers = &mcpserver.PluginMCPHandlers{
+		MCPHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+
+	for _, step := range []struct {
+		enabled    bool
+		wantStatus int
+	}{
+		{enabled: true, wantStatus: http.StatusOK},
+		{enabled: false, wantStatus: http.StatusNotFound},
+		{enabled: true, wantStatus: http.StatusOK},
+	} {
+		e.config.mcpConfig.EnablePluginServer = step.enabled
+		req := httptest.NewRequest(http.MethodGet, "/mcp-server/mcp", nil)
+		req.Header.Set("Mattermost-User-Id", "uzr1234567890123456789012X")
+		recorder := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, recorder, req)
+		require.Equal(t, step.wantStatus, recorder.Code, "enabled=%t", step.enabled)
+	}
+}
