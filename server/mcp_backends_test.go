@@ -30,15 +30,27 @@ import (
 )
 
 type stubMCPAgentStore struct {
-	items map[string]*llm.BotConfig
+	items    map[string]*llm.BotConfig
+	versions map[string]map[int]*store.AgentVersionDetail
 }
 
 func (s *stubMCPAgentStore) CreateAgent(*llm.BotConfig, store.AgentVersionMeta) error { return nil }
-func (s *stubMCPAgentStore) GetAgent(id string) (*llm.BotConfig, error)               { return s.items[id], nil }
-func (s *stubMCPAgentStore) ListAgents() ([]*llm.BotConfig, error)                    { return nil, nil }
-func (s *stubMCPAgentStore) ListAgentsByCreator(string) ([]*llm.BotConfig, error)     { return nil, nil }
-func (s *stubMCPAgentStore) CountActiveAgents() (int, error)                          { return len(s.items), nil }
-func (s *stubMCPAgentStore) UpdateAgent(*llm.BotConfig, store.AgentVersionMeta) error { return nil }
+func (s *stubMCPAgentStore) GetAgent(id string) (*llm.BotConfig, error) {
+	cfg, ok := s.items[id]
+	if !ok || cfg == nil {
+		return nil, nil
+	}
+	cp := *cfg
+	return &cp, nil
+}
+func (s *stubMCPAgentStore) ListAgents() ([]*llm.BotConfig, error)                { return nil, nil }
+func (s *stubMCPAgentStore) ListAgentsByCreator(string) ([]*llm.BotConfig, error) { return nil, nil }
+func (s *stubMCPAgentStore) CountActiveAgents() (int, error)                      { return len(s.items), nil }
+func (s *stubMCPAgentStore) UpdateAgent(cfg *llm.BotConfig, _ store.AgentVersionMeta) error {
+	cp := *cfg
+	s.items[cfg.ID] = &cp
+	return nil
+}
 func (s *stubMCPAgentStore) DeleteAgent(id string) error {
 	delete(s.items, id)
 	return nil
@@ -46,8 +58,16 @@ func (s *stubMCPAgentStore) DeleteAgent(id string) error {
 func (s *stubMCPAgentStore) ListAgentVersions(string, int, int) (store.AgentVersionPage, error) {
 	return store.AgentVersionPage{}, nil
 }
-func (s *stubMCPAgentStore) GetAgentVersion(string, int) (*store.AgentVersionDetail, error) {
-	return nil, nil
+func (s *stubMCPAgentStore) GetAgentVersion(agentID string, version int) (*store.AgentVersionDetail, error) {
+	if s.versions == nil {
+		return nil, nil
+	}
+	d := s.versions[agentID][version]
+	if d == nil {
+		return nil, nil
+	}
+	cp := *d
+	return &cp, nil
 }
 func (s *stubMCPAgentStore) DeleteAgentVersions(string, []int) (int64, error) { return 0, nil }
 func (s *stubMCPAgentStore) DeletePreviousAgentVersions(string) (int64, error) {
@@ -209,5 +229,116 @@ func TestMCPBackends_AuditRecordsSanitizationAndScopedRejection(t *testing.T) {
 		require.NoError(t, marshalErr)
 		assert.NotContains(t, string(raw), sentinelTemplate)
 		assert.NotContains(t, string(raw), sentinelUpstream)
+	}
+}
+
+func TestMCPBackends_RestoreVersionUserAccessLevel(t *testing.T) {
+	tests := []struct {
+		name                string
+		snapshotAccessLevel llm.UserAccessLevel
+		liveAccessLevel     llm.UserAccessLevel
+		wantErr             error
+		wantAuditStatus     string
+		wantAuditCode       int
+	}{
+		{
+			name:                "non-attribute-based snapshot onto attribute-based agent is rejected",
+			snapshotAccessLevel: llm.UserAccessLevelAll,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			wantErr:             agents.ErrValidation,
+			wantAuditStatus:     model.AuditStatusFail,
+			wantAuditCode:       http.StatusBadRequest,
+		},
+		{
+			name:                "attribute-based snapshot onto attribute-based agent succeeds",
+			snapshotAccessLevel: llm.UserAccessLevelAttributeBased,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			wantAuditStatus:     model.AuditStatusSuccess,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ownerID := model.NewId()
+			agentID := model.NewId()
+			botUserID := model.NewId()
+
+			mockAPI := &plugintest.API{}
+			mockAPI.On("GetLicense").Return(&model.License{SkuShortName: model.LicenseShortSkuEnterpriseAdvanced}).Maybe()
+			mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
+			mockAPI.On("HasPermissionTo", ownerID, model.PermissionManageSystem).Return(true).Maybe()
+			mockAPI.On("HasPermissionTo", ownerID, mock.Anything).Return(false).Maybe()
+			mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+			mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+			mockAPI.On("GetAccessControlVisualAST", mock.Anything, accesscontrol.ResourceTypeAgent, mock.Anything).
+				Return(&model.VisualExpression{Conditions: []model.Condition{}}, nil).Maybe()
+
+			policyDeleted := false
+			mockAPI.On("DeleteAccessControlPolicy", mock.Anything, accesscontrol.ResourceTypeAgent, agentID).
+				Run(func(mock.Arguments) { policyDeleted = true }).Return(nil).Maybe()
+
+			var auditRecs []*model.AuditRecord
+			mockAPI.On("LogAuditRec", mock.Anything).Run(func(args mock.Arguments) {
+				if rec, ok := args.Get(0).(*model.AuditRecord); ok {
+					auditRecs = append(auditRecs, rec)
+				}
+			}).Maybe()
+
+			pluginAPI := pluginapi.NewClient(mockAPI, nil)
+			ac := accesscontrol.New(accesscontrol.PassthroughClient{}, mockAPI, accesscontrol.NoMCPServerIDs, &pluginAPI.Log)
+
+			live := &llm.BotConfig{
+				ID:                 agentID,
+				BotUserID:          botUserID,
+				CreatorID:          ownerID,
+				Name:               "bot1",
+				DisplayName:        "Bot 1",
+				ServiceID:          "svc1",
+				CustomInstructions: "live instructions",
+				UserAccessLevel:    tt.liveAccessLevel,
+				MaxToolTurns:       10,
+			}
+			snapshot := *live
+			snapshot.CustomInstructions = "v1 instructions"
+			snapshot.UserAccessLevel = tt.snapshotAccessLevel
+
+			agStore := &stubMCPAgentStore{
+				items: map[string]*llm.BotConfig{agentID: live},
+				versions: map[string]map[int]*store.AgentVersionDetail{
+					agentID: {
+						1: {AgentVersion: store.AgentVersion{Version: 1}, Config: snapshot},
+					},
+				},
+			}
+			agMgr := &agents.Manager{
+				ACL:   agents.ACL{PluginAPI: pluginAPI, AccessChecker: ac},
+				Store: agStore,
+				ConfigStore: &stubMCPConfigStore{cfg: &config.Config{
+					Services: []llm.ServiceConfig{{ID: "svc1", Name: "OpenAI", Type: llm.ServiceTypeOpenAI, APIKey: "sk-test", DefaultModel: "gpt-4o"}},
+				}},
+				LicenseChecker: enterprise.NewLicenseChecker(pluginAPI),
+			}
+			backends := newMCPBackends(pluginAPI, agMgr, nil, nil, nil)
+
+			restored, err := backends.Agents.RestoreVersion(context.Background(), ownerID, agentID, 1)
+			assert.False(t, policyDeleted, "restoring a version must not delete the access policy")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.Nil(t, restored)
+				assert.Equal(t, tt.liveAccessLevel, agStore.items[agentID].UserAccessLevel)
+				assert.Equal(t, "live instructions", agStore.items[agentID].CustomInstructions)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, restored)
+				assert.Equal(t, "v1 instructions", agStore.items[agentID].CustomInstructions)
+			}
+
+			require.Len(t, auditRecs, 1)
+			assert.Equal(t, audit.EventRestoreAgentVersion, auditRecs[0].EventName)
+			assert.Equal(t, tt.wantAuditStatus, auditRecs[0].Status)
+			if tt.wantAuditCode != 0 {
+				assert.Equal(t, tt.wantAuditCode, auditRecs[0].Error.Code)
+			}
+		})
 	}
 }

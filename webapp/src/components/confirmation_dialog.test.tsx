@@ -43,22 +43,30 @@ describe('ConfirmationDialog', () => {
     });
 
     it.each([
-        {name: 'primary confirm', isDestructive: false},
-        {name: 'destructive confirm', isDestructive: true},
-    ])('focuses the $name button on open with managed accessibility', async ({isDestructive}) => {
-        renderDialog({managedAccessibility: true, isDestructive});
+        {name: 'primary confirm', isDestructive: false, confirmDisabled: false, expectFocused: true},
+        {name: 'destructive confirm', isDestructive: true, confirmDisabled: false, expectFocused: true},
+        {name: 'disabled confirm', isDestructive: false, confirmDisabled: true, expectFocused: false},
+    ])('handles initial focus for $name button on open with managed accessibility', async ({isDestructive, confirmDisabled, expectFocused}) => {
+        renderDialog({managedAccessibility: true, isDestructive, confirmDisabled});
 
         const confirm = screen.getByRole('button', {name: 'Delete'});
-        await waitFor(() => expect(document.activeElement).toBe(confirm));
+        if (expectFocused) {
+            await waitFor(() => expect(document.activeElement).toBe(confirm));
+        } else {
+            await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+            expect(document.activeElement).not.toBe(confirm);
+        }
     });
 
     it.each([
-        {name: 'confirm fires onConfirm', button: 'Delete', pending: false, expectConfirm: 1, expectCancel: 0},
-        {name: 'cancel fires onCancel', button: 'Cancel', pending: false, expectConfirm: 0, expectCancel: 1},
-        {name: 'pending blocks confirm', button: 'Delete', pending: true, expectConfirm: 0, expectCancel: 0},
-        {name: 'pending blocks cancel', button: 'Cancel', pending: true, expectConfirm: 0, expectCancel: 0},
-    ])('$name', ({button, pending, expectConfirm, expectCancel}) => {
-        const {onConfirm, onCancel} = renderDialog({confirmPending: pending});
+        {name: 'confirm fires onConfirm', button: 'Delete', pending: false, disabled: false, expectConfirm: 1, expectCancel: 0},
+        {name: 'cancel fires onCancel', button: 'Cancel', pending: false, disabled: false, expectConfirm: 0, expectCancel: 1},
+        {name: 'pending blocks confirm', button: 'Delete', pending: true, disabled: false, expectConfirm: 0, expectCancel: 0},
+        {name: 'pending blocks cancel', button: 'Cancel', pending: true, disabled: false, expectConfirm: 0, expectCancel: 0},
+        {name: 'confirmDisabled blocks confirm', button: 'Delete', pending: false, disabled: true, expectConfirm: 0, expectCancel: 0},
+        {name: 'confirmDisabled leaves cancel enabled', button: 'Cancel', pending: false, disabled: true, expectConfirm: 0, expectCancel: 1},
+    ])('$name', ({button, pending, disabled, expectConfirm, expectCancel}) => {
+        const {onConfirm, onCancel} = renderDialog({confirmPending: pending, confirmDisabled: disabled});
 
         fireEvent.click(screen.getByRole('button', {name: button}));
 
