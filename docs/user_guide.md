@@ -79,9 +79,9 @@ Dictation also stops when you type in the message box, send the message, switch 
 
 You can attach files in the Agents pane, in direct messages, and when you @mention an agent in a channel.
 
-- Images are used only when your admin turned on vision for that agent and the model supports it. Images larger than the provider's maximum dimensions are left out, and the agent tells you so.
+- Images are used only when your admin turned on vision for that agent and the model supports it. Agents send Mattermost's preview image when one exists, and fall back to the original file otherwise. Images that exceed the provider's maximum dimensions or per-image size limit are left out with a note so the conversation can continue.
 - Other files contribute text only when Mattermost can read text from them, such as plain-text files or documents with extracted text. If the agent can't read a PDF or Office file, ask your admin to check document text extraction. Very large text may be shortened. If one attachment can't be read, the agent skips it and continues.
-- In a thread, a later @mention can include images attached to earlier posts in that thread.
+- In a thread, a later @mention can include images attached to earlier posts in that thread. When a thread exceeds the provider's image count or total request size limit, images from your latest message are kept first, followed by the newest images in the thread, and older images are replaced with a note listing their file name, dimensions, and file ID.
 
 ## Ask for output as a file
 
