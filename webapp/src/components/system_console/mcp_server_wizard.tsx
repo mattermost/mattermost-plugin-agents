@@ -6,7 +6,6 @@ import styled from 'styled-components';
 import {FormattedMessage, useIntl} from 'react-intl';
 
 import {Button} from '@mattermost/compass-ui/components/button';
-import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {ErrorMessage} from '@mattermost/compass-ui/components/error-message';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
@@ -117,7 +116,7 @@ type Props = {
     onClose: (connectedServerName?: string) => void;
 };
 
-type Step = 'loading' | 'details' | 'skip' | 'reauth' | 'connect' | 'review';
+type Step = 'loading' | 'details' | 'skip' | 'reauth' | 'reset' | 'connect' | 'review';
 
 type Connection =
     | {status: 'connecting'}
@@ -150,7 +149,6 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
     const [details, setDetails] = useState<MCPServerConfig>(mode.kind === 'add' ? emptyServer : mode.server);
     const [authorizationParams, setAuthorizationParams] = useState<KeyValueRow[]>(() => authorizationParamRows(mode.kind === 'add' ? {} : mode.server.authorizationParams));
     const [savedServer, setSavedServer] = useState<MCPServerConfig | null>(mode.kind === 'add' ? null : mode.server);
-    const [resetOAuthTrust, setResetOAuthTrust] = useState(false);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [connection, setConnection] = useState<Connection>({status: 'connecting'});
     const [discovered, setDiscovered] = useState<MCPServerInfo | null>(null);
@@ -301,7 +299,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             name: trimmedName,
             baseURL: trimmedURL,
             clientID: trimmedClientID,
-            ...(canResetTrust && resetOAuthTrust ? {resetOAuthTrust: true} : {}),
+            ...(canResetTrust && step === 'reset' ? {resetOAuthTrust: true} : {}),
             authorizationParams: Object.fromEntries(cleanAuthorizationParams(authorizationParams).map(({name, value}) => [name, value])),
         };
         if (savedServer && originChanged(savedServer.baseURL, trimmedURL)) {
@@ -318,7 +316,6 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             const saved = await onPersist(server, mode.kind === 'add' ? 'server' : 'settings');
             setSavedServer(saved);
             setDetails(saved);
-            setResetOAuthTrust(false);
             setAuthorizationParams(authorizationParamRows(saved.authorizationParams));
             return saved;
         } catch (err) {
@@ -358,13 +355,14 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
 
     // An edit that ends users' sign-ins is confirmed first, then the admin
     // signs in again and reviews the tools; any other edit just saves.
-    const handleEditSave = async () => {
+    const handleEditSave = async (action: 'save' | 'reset') => {
         setShowErrors(true);
         if (!detailsValid) {
             return;
         }
-        if (reasons.length > 0) {
-            setStep('reauth');
+        if (action === 'reset' || reasons.length > 0) {
+            setSaveError(null);
+            setStep(action === 'reset' ? 'reset' : 'reauth');
             return;
         }
         const saved = await saveDetails();
@@ -434,7 +432,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
 
     // Auto-fill connects to the server with its saved settings, so it waits
     // until the server is saved and its connection settings are unchanged.
-    const connectionSaved = !resetOAuthTrust && Boolean(savedServer) && connectionSettings(savedServer as MCPServerConfig) === connectionSettings(details);
+    const connectionSaved = Boolean(savedServer) && connectionSettings(savedServer as MCPServerConfig) === connectionSettings(details);
 
     const renderDetails = () => (
         <StepBody>
@@ -518,10 +516,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             <TextItem
                 label={intl.formatMessage({defaultMessage: 'OAuth client ID'})}
                 value={details.clientID ?? ''}
-                onChange={(e) => {
-                    setResetOAuthTrust(false);
-                    setDetails({...details, clientID: e.target.value});
-                }}
+                onChange={(e) => setDetails({...details, clientID: e.target.value})}
                 helptext={intl.formatMessage({defaultMessage: 'Optional; needed only if the server lacks dynamic client registration.'})}
             />
             <TextItem
@@ -558,14 +553,18 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
             </FieldGroup>
             {canResetTrust && (
                 <FieldGroup>
-                    <Checkbox
-                        checked={resetOAuthTrust}
-                        disabled={saving || readOnly}
-                        aria-describedby={trustHelpId}
-                        onChange={(e) => setResetOAuthTrust(e.target.checked)}
-                    >
-                        <FormattedMessage defaultMessage='Reset OAuth trust'/>
-                    </Checkbox>
+                    <FieldTitleRow>
+                        <Button
+                            emphasis='tertiary'
+                            destructive={true}
+                            size='small'
+                            disabled={saving || readOnly}
+                            aria-describedby={trustHelpId}
+                            onClick={() => handleEditSave('reset')}
+                        >
+                            <FormattedMessage defaultMessage='Reset OAuth trust'/>
+                        </Button>
+                    </FieldTitleRow>
                     <FieldHelp id={trustHelpId}>
                         <FormattedMessage defaultMessage='Only reset trust after you verify the OAuth provider change. Everyone will need to sign in again.'/>
                     </FieldHelp>
@@ -606,9 +605,16 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                     </ReasonList>
                 )}
             />
-            <ReviewIntro>
-                <FormattedMessage defaultMessage='After saving, sign in to verify the connection and review tools.'/>
-            </ReviewIntro>
+            {step === 'reset' && (
+                <ReviewIntro>
+                    <FormattedMessage defaultMessage='Resetting trust also saves any other changes you made to this server.'/>
+                </ReviewIntro>
+            )}
+            {details.enabled && (
+                <ReviewIntro>
+                    <FormattedMessage defaultMessage='After saving, sign in to verify the connection and review tools.'/>
+                </ReviewIntro>
+            )}
         </StepBody>
     );
 
@@ -719,7 +725,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                         </Button>
                         <Button
                             emphasis='primary'
-                            onClick={handleEditSave}
+                            onClick={() => handleEditSave('save')}
                             disabled={saving}
                         >
                             <FormattedMessage defaultMessage='Save'/>
@@ -771,6 +777,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                     </Button>
                 </>
             );
+        case 'reset':
         case 'reauth':
             return (
                 <>
@@ -785,9 +792,13 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                         emphasis='primary'
                         destructive={true}
                         onClick={handleReauthConfirm}
-                        disabled={saving}
+                        disabled={saving || readOnly}
                     >
-                        <FormattedMessage defaultMessage='Save and sign in again'/>
+                        {step === 'reset' ? (
+                            <FormattedMessage defaultMessage='Reset trust'/>
+                        ) : (
+                            <FormattedMessage defaultMessage='Save and sign in again'/>
+                        )}
                     </Button>
                 </>
             );
@@ -883,7 +894,7 @@ const MCPServerWizard = ({mode, existingNames, onPersist, onClose}: Props) => {
                         )}
                         {step === 'details' && renderDetails()}
                         {step === 'skip' && renderSkip()}
-                        {step === 'reauth' && renderReauth()}
+                        {(step === 'reauth' || step === 'reset') && renderReauth()}
                         {step === 'connect' && renderConnect()}
                         {step === 'review' && renderReview()}
                     </Body>

@@ -301,20 +301,22 @@ migrationTest('requires an admin trust reset when the OAuth issuer changes at th
 
     const next = await useProvider('replacement', 'Get a ticket with its full history');
     const start = `${baseURL}/plugins/mattermost-ai/mcp/oauth/${encodeURIComponent(OAUTH_SERVER_NAME)}/start`;
-    const conflict = await page.request.get(start, {maxRedirects: 0});
-    expect(conflict.status()).toBe(409);
-    const message = await conflict.text();
-    expect(message).toContain(OAUTH_SERVER_NAME);
-    expect(message).toContain('System Admin');
-    expect(message).toContain('Copy message');
+    const paused = await page.context().newPage();
+    const conflict = await paused.goto(start);
+    expect(conflict?.status()).toBe(409);
+    await expect(paused.getByText(OAUTH_SERVER_NAME, {exact: false})).toBeVisible();
+    await expect(paused.getByText(/System Admin/)).toBeVisible();
+    await expect(paused.getByRole('button', {name: 'Copy message'})).toBeVisible();
+    await expect(paused.getByRole('link', {name: 'MCP OAuth documentation'})).toHaveAttribute('href', 'https://docs.mattermost.com/agents/docs/mcp_integrations#reset-oauth-trust-after-a-provider-change');
+    await expect(paused.getByRole('link', {name: 'Report a problem'})).toHaveCount(0);
+    await paused.close();
     expect(await containers.openAIMock.countRequestsContaining('/replacement/register')).toBe(0);
 
     await page.getByRole('button', {name: `Edit ${OAUTH_SERVER_NAME}`}).click();
     const edit = page.getByRole('dialog', {name: `Edit ${OAUTH_SERVER_NAME}`});
     await expect(edit.getByLabel('Server URL')).toHaveValue(serverURL);
-    await edit.getByRole('checkbox', {name: 'Reset OAuth trust'}).check();
-    await edit.getByRole('button', {name: 'Save', exact: true}).click();
-    await edit.getByRole('button', {name: 'Save and sign in again'}).click();
+    await edit.getByRole('button', {name: 'Reset OAuth trust'}).click();
+    await edit.getByRole('button', {name: 'Reset trust'}).click();
     await approveOAuth(edit, `${next.issuer}/authorize`, next.clientID);
     await expect(edit.getByText('Get a ticket with its full history', {exact: true})).toBeVisible({timeout: 30000});
     await expect(edit.getByRole('combobox', {name: 'Approval policy for get_ticket'})).toHaveText('Ask Every Time');
@@ -408,12 +410,11 @@ editTest.describe('MCP server editing', () => {
         // A provider migration keeps the server and its policies. Nothing
         // changes until the admin confirms the impact on existing sign-ins.
         await list.getByRole('button', {name: `Edit ${renamed}`}).click();
-        await renamedDialog.getByRole('checkbox', {name: 'Reset OAuth trust'}).check();
-        await renamedDialog.getByRole('button', {name: 'Save', exact: true}).click();
+        await renamedDialog.getByRole('button', {name: 'Reset OAuth trust'}).click();
         await expect(renamedDialog.getByText(/register a new client/)).toBeVisible();
         expect((await savedServer(page, renamed))?.oauthTrustID).toBeFalsy();
         await shot(renamedDialog, 'oauth_trust_confirmation');
-        await renamedDialog.getByRole('button', {name: 'Save and sign in again'}).click();
+        await renamedDialog.getByRole('button', {name: 'Reset trust'}).click();
         await expect(renamedDialog.getByRole('group', {name: 'Read-only tools'})).toBeVisible({timeout: 30000});
         const trustID = (await savedServer(page, renamed))?.oauthTrustID;
         expect(trustID).toBeTruthy();

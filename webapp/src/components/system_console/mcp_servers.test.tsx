@@ -243,9 +243,8 @@ describe('MCPServers remote server list', () => {
         onPersistServer.mockResolvedValueOnce(existingServer).mockRejectedValueOnce(new Error('Save failed')).mockResolvedValueOnce(existingServer);
 
         fireEvent.click(screen.getByRole('button', {name: 'Edit Jira'}));
-        fireEvent.click(await screen.findByRole('checkbox', {name: 'Reset OAuth trust'}));
-        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
-        fireEvent.click(screen.getByRole('button', {name: 'Save and sign in again'}));
+        fireEvent.click(await screen.findByRole('button', {name: 'Reset OAuth trust'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Reset trust'}));
         fireEvent.click(await screen.findByRole('button', {name: 'Accept and save'}));
         await screen.findByText('Save failed');
         const message = 'Connected to Jira. Tool policies saved.';
