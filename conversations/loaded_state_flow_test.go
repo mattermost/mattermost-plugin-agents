@@ -41,6 +41,8 @@ type loadedStateFlowStore struct {
 	// second request between a read and the write that depends on it.
 	afterTurnsRead func(reads int)
 	turnsReads     int
+	// touchErr, when set, fails every heartbeat of a streaming turn.
+	touchErr error
 }
 
 func newLoadedStateFlowStore() *loadedStateFlowStore {
@@ -254,6 +256,12 @@ func (s *loadedStateFlowStore) CompareAndSwapTurnContentAndStatus(id string, exp
 }
 
 func (s *loadedStateFlowStore) TouchStreamingTurn(id string) (bool, error) {
+	s.mu.Lock()
+	touchErr := s.touchErr
+	s.mu.Unlock()
+	if touchErr != nil {
+		return false, touchErr
+	}
 	return s.TransitionTurnStatus(id, store.TurnStatusStreaming, store.TurnStatusStreaming)
 }
 

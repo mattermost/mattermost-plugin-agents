@@ -245,9 +245,13 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 	return nil
 }
 
+// postRunReservationTTL is how long a run's post reservation outlives its
+// last renewal, so the post is freed if this node dies.
+var postRunReservationTTL = streaming.StaleStreamThreshold
+
 // postRunReservationRenewInterval is how often a run extends its reservation;
 // a run (model calls and tool rounds included) can outlast the TTL.
-var postRunReservationRenewInterval = streaming.StaleStreamThreshold / 3
+var postRunReservationRenewInterval = postRunReservationTTL / 3
 
 // markAbandonedPostInterrupted repairs the post of a turn claimed from a dead
 // run, as the recovery sweep would, so it shows the interrupted notice if this
@@ -288,13 +292,19 @@ func (c *Conversations) awaitToolRunner(done <-chan struct{}, postID string) {
 // reservePostRun atomically claims postID, across all nodes, for the one run
 // that writes to it: a new reply (see claimResponsePost), a regenerate, or a
 // tool decision. It is held from before the run's first model call until its
-// stream ends, so no second run can start on the post meanwhile. The claim is renewed until released, and
-// its TTL frees it if this node dies. The returned context is canceled if the
-// claim is lost, so the run stops before another node's can overlap it.
+// stream ends, so no second run can start on the post meanwhile. The claim is
+// renewed until released, and its TTL frees it if this node dies. The returned
+// context is canceled if the claim is lost, or could not be renewed for half
+// its TTL, so the run stops before another node's can overlap it.
 func (c *Conversations) reservePostRun(ctx stdcontext.Context, postID string) (stdcontext.Context, func(), error) {
 	key := postRunReservationKeyPrefix + postID
 	token := model.NewId()
-	claimed, err := c.mmClient.KVCompareAndSetWithExpiry(key, nil, token, streaming.StaleStreamThreshold)
+	// A run keeps going without renewing for at most half the TTL, which
+	// leaves it time to stop before the key can expire and another node can
+	// take the post.
+	ttl, renewEvery := postRunReservationTTL, postRunReservationRenewInterval
+	maxAge := ttl / 2
+	claimed, err := c.mmClient.KVCompareAndSetWithExpiry(key, nil, token, ttl)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to reserve post for a run: %w", err)
 	}
@@ -308,7 +318,7 @@ func (c *Conversations) reservePostRun(ctx stdcontext.Context, postID string) (s
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(postRunReservationRenewInterval)
+		ticker := time.NewTicker(renewEvery)
 		defer ticker.Stop()
 		lastRenewed := time.Now()
 		for {
@@ -316,10 +326,10 @@ func (c *Conversations) reservePostRun(ctx stdcontext.Context, postID string) (s
 			case <-stop:
 				return
 			case <-ticker.C:
-				renewed, renewErr := c.mmClient.KVCompareAndSetWithExpiry(key, token, token, streaming.StaleStreamThreshold)
+				renewed, renewErr := c.mmClient.KVCompareAndSetWithExpiry(key, token, token, ttl)
 				if renewErr != nil {
 					c.mmClient.LogWarn("Failed to renew post run reservation", "error", renewErr, "post_id", postID)
-					if time.Since(lastRenewed) < streaming.StaleStreamThreshold {
+					if time.Since(lastRenewed) < maxAge {
 						continue
 					}
 				} else if renewed {

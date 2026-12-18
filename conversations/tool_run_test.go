@@ -267,6 +267,34 @@ func TestHandleToolCallKeepsClaimedTurnStreamingWhileToolsRun(t *testing.T) {
 	assert.Empty(t, f.postUpdates(), "a finished run does not mark the post")
 }
 
+// TestHandleToolCallStopsWhenItsTurnCannotBeKeptFresh pins that an approved
+// tool run whose turn heartbeats keep failing stops itself well before a
+// recovery sweep could treat the turn as abandoned and hand the post to
+// another run.
+func TestHandleToolCallStopsWhenItsTurnCannotBeKeptFresh(t *testing.T) {
+	prevMaxAge := toolRunHeartbeatMaxAge
+	toolRunHeartbeatMaxAge = 50 * time.Millisecond
+	t.Cleanup(func() { toolRunHeartbeatMaxAge = prevMaxAge })
+
+	f := newToolRunFixture(t, true, true, "tool-use-1")
+	f.c.SetToolRunHeartbeatInterval(5 * time.Millisecond)
+	f.convStore.mu.Lock()
+	f.convStore.touchErr = errors.New("database unavailable")
+	f.convStore.mu.Unlock()
+
+	errCh := f.click("tool-use-1")
+	f.waitRunning(t)
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, ErrToolRunInterrupted)
+	case <-time.After(2 * time.Second):
+		close(f.release)
+		require.Fail(t, "a run that cannot heartbeat its turn must stop")
+	}
+	assert.Zero(t, f.c.ActiveToolRuns())
+}
+
 func TestHandleToolCallInterruptedByShutdown(t *testing.T) {
 	tests := []struct {
 		name        string

@@ -42,7 +42,10 @@ type fakeMMClient struct {
 	users       map[string]*model.User
 	postThreads map[string]*model.PostList
 	// kvMu guards kv: run reservations are released from stream goroutines.
-	kvMu            sync.Mutex
+	kvMu sync.Mutex
+	// kvRenewErr, when set, fails every compare-and-set that renews an
+	// existing value with an expiry, as when the KV store is unreachable.
+	kvRenewErr      error
 	kv              map[string]any
 	createdPosts    []*model.Post
 	allowCreatePost bool
@@ -199,6 +202,12 @@ func (c *fakeMMClient) KVCompareAndSet(key string, oldValue, newValue any) (bool
 }
 
 func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
+	c.kvMu.Lock()
+	renewErr := c.kvRenewErr
+	c.kvMu.Unlock()
+	if oldValue != nil && renewErr != nil {
+		return false, renewErr
+	}
 	ok, err := c.KVCompareAndSet(key, oldValue, newValue)
 	if ok && err == nil && oldValue == nil && c.onKVReserve != nil {
 		c.onKVReserve(key)

@@ -28,6 +28,16 @@ var ErrToolRunInterrupted = errors.New("approved tool calls were interrupted")
 // state while its tools ran (a recovery sweep marked it interrupted).
 var errToolRunTakenOver = errors.New("approval tool run was marked interrupted by stream recovery")
 
+// errToolRunHeartbeatLost cancels a run that could not heartbeat its claimed
+// turn for toolRunHeartbeatMaxAge: a recovery sweep would soon treat it as
+// abandoned, so it must not keep running tools.
+var errToolRunHeartbeatLost = errors.New("approval tool run could not heartbeat its turn")
+
+// toolRunHeartbeatMaxAge is how long an approved tool run goes on without a
+// successful heartbeat, half the age at which a sweep treats its turn as
+// abandoned.
+var toolRunHeartbeatMaxAge = streaming.StaleStreamThreshold / 2
+
 // toolRun covers approved tool calls from the claim until their results are
 // saved. The claimed turn stays in the streaming state and heartbeats, so a
 // recovery sweep treats a run whose node died like any abandoned stream, and
@@ -99,7 +109,7 @@ func (c *Conversations) startToolRun(ctx context.Context, turnID string, post *m
 	if interval <= 0 {
 		interval = streaming.DefaultHeartbeatInterval
 	}
-	go c.heartbeatToolRun(r, turnID, post, interval)
+	go c.heartbeatToolRun(r, turnID, post, interval, toolRunHeartbeatMaxAge)
 	return r
 }
 
@@ -107,10 +117,11 @@ func (c *Conversations) startToolRun(ctx context.Context, turnID string, post *m
 // tells clients the post is still being worked on. It stops on shutdown so
 // that a run which cannot record its interruption in time is left stale for
 // the next activation's sweep.
-func (c *Conversations) heartbeatToolRun(r *toolRun, turnID string, post *model.Post, interval time.Duration) {
+func (c *Conversations) heartbeatToolRun(r *toolRun, turnID string, post *model.Post, interval, maxAge time.Duration) {
 	defer close(r.done)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	lastBeat := time.Now()
 	for {
 		select {
 		case <-r.stop:
@@ -121,8 +132,13 @@ func (c *Conversations) heartbeatToolRun(r *toolRun, turnID string, post *model.
 			still, err := c.convService.TouchStreamingTurn(turnID)
 			if err != nil {
 				c.mmClient.LogWarn("Failed to heartbeat approved tool run", "error", err, "post_id", post.Id, "turn_id", turnID)
-				continue
+				if time.Since(lastBeat) < maxAge {
+					continue
+				}
+				r.cancel(errToolRunHeartbeatLost)
+				return
 			}
+			lastBeat = time.Now()
 			if !still {
 				r.cancel(errToolRunTakenOver)
 				return
@@ -151,7 +167,8 @@ func (r *toolRun) shuttingDown() bool {
 
 // halted reports whether no further approved tool may start.
 func (r *toolRun) halted() bool {
-	return r.shuttingDown() || errors.Is(context.Cause(r.ctx), errToolRunTakenOver)
+	cause := context.Cause(r.ctx)
+	return r.shuttingDown() || errors.Is(cause, errToolRunTakenOver) || errors.Is(cause, errToolRunHeartbeatLost)
 }
 
 // endToolRun releases the run. It runs after the run's final turn and post
@@ -173,6 +190,12 @@ func (c *Conversations) interruptToolRun(r *toolRun, turnID string, post *model.
 	r.stopHeartbeat()
 
 	if !r.shuttingDown() {
+		if errors.Is(context.Cause(r.ctx), errToolRunHeartbeatLost) {
+			// The turn stays streaming without a heartbeat; the recovery
+			// sweep marks the post.
+			c.mmClient.LogError("Approved tool run stopped after its turn could not be kept fresh; results discarded", "post_id", post.Id, "turn_id", turnID)
+			return fmt.Errorf("turn %s could not be kept fresh while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
+		}
 		c.mmClient.LogError("Approved tool run was marked interrupted by stream recovery while its tools ran; results discarded", "post_id", post.Id, "turn_id", turnID)
 		return fmt.Errorf("turn %s left the streaming state while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
 	}

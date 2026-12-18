@@ -5,6 +5,7 @@ package conversations
 
 import (
 	"context"
+	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 
@@ -33,5 +34,15 @@ const AmbientChannelBurst = ambientChannelBurst
 func (c *Conversations) ResumeWakesInline(errp *error) {
 	c.resumeWake = func(job WakeJob) {
 		*errp = c.ResumeConversation(context.Background(), job)
+	}
+}
+
+// SetPostRunReservationTiming overrides the post run reservation's TTL and
+// renew interval until the returned func restores them.
+func SetPostRunReservationTiming(ttl, renewEvery time.Duration) (restore func()) {
+	prevTTL, prevRenew := postRunReservationTTL, postRunReservationRenewInterval
+	postRunReservationTTL, postRunReservationRenewInterval = ttl, renewEvery
+	return func() {
+		postRunReservationTTL, postRunReservationRenewInterval = prevTTL, prevRenew
 	}
 }
