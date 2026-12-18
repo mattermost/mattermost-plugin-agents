@@ -424,6 +424,15 @@ type fakeStreamingService struct {
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelCauseFunc
+	// events holds the events of each post's streams.
+	events map[string][]llm.TextStreamEvent
+}
+
+// streamedEvents returns the events streamed onto postID so far.
+func (s *fakeStreamingService) streamedEvents(postID string) []llm.TextStreamEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]llm.TextStreamEvent(nil), s.events[postID]...)
 }
 
 // errFakeStopped is the cancellation cause of a stream the requester stopped.
@@ -438,15 +447,24 @@ func (s *fakeStreamingService) StreamToNewDM(context.Context, string, *llm.TextS
 	return nil
 }
 
-func (s *fakeStreamingService) consume(stream *llm.TextStreamResult) {
+func (s *fakeStreamingService) consume(stream *llm.TextStreamResult, postID string) {
 	if stream == nil {
 		return
 	}
-	if !s.stopAtExecuting {
-		_, _ = stream.ReadAll()
-		return
-	}
 	for event := range stream.Stream {
+		s.mu.Lock()
+		if s.events == nil {
+			s.events = map[string][]llm.TextStreamEvent{}
+		}
+		s.events[postID] = append(s.events[postID], event)
+		s.mu.Unlock()
+		// Like the real service, stop reading at the stream's end.
+		if event.Type == llm.EventTypeEnd || event.Type == llm.EventTypeError {
+			return
+		}
+		if !s.stopAtExecuting {
+			continue
+		}
 		if batch, ok := event.Value.(llm.ToolCallBatch); ok && batch.Phase == llm.ToolCallPhaseExecuting {
 			if s.stopAfter != nil {
 				<-s.stopAfter
@@ -456,12 +474,12 @@ func (s *fakeStreamingService) consume(stream *llm.TextStreamResult) {
 	}
 }
 
-func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
-	s.consume(stream)
+func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, post *model.Post, _ string, _ string) {
+	s.consume(stream, post.Id)
 }
 
-func (s *fakeStreamingService) StreamContinuationToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
-	s.consume(stream)
+func (s *fakeStreamingService) StreamContinuationToPost(_ context.Context, stream *llm.TextStreamResult, post *model.Post, _ string, _ string) {
+	s.consume(stream, post.Id)
 }
 
 // StopStreaming, GetStreamingContext and FinishStreaming mirror the real

@@ -119,13 +119,12 @@ func (c *Conversations) answer(ctx context.Context, t newTurn) (err error) {
 
 	t.reply.progress.Advance(responseProgressConnectingProvider)
 	if err = c.streamTurn(ctx, run, turnStream{
-		policy:           t.policy,
-		llmContext:       llmContext,
-		convID:           conv.conv.ID,
-		request:          req,
-		post:             t.reply.post,
-		webSearchContext: llmContext,
-		writeFailMsg:     "Failed to write tool turns",
+		policy:       t.policy,
+		llmContext:   llmContext,
+		convID:       conv.conv.ID,
+		request:      req,
+		post:         t.reply.post,
+		writeFailMsg: "Failed to write tool turns",
 	}); err != nil {
 		return err
 	}
@@ -146,10 +145,8 @@ type turnStream struct {
 	// continuation streams a follow-up round onto a post that already has
 	// an answer (see streamingService.StreamContinuationToPost).
 	continuation bool
-	// webSearchContext holds the web search results the answer cites.
-	webSearchContext *llm.Context
-	// approvalContext is the tool decision's context, whose created files
-	// attach to the post too.
+	// approvalContext is the tool decision's context, whose web search
+	// results and created files count as the run's too.
 	approvalContext *llm.Context
 	// extraFileIDs are files created earlier in the run, recovered from its
 	// saved turns, to attach to the post.
@@ -169,9 +166,15 @@ func (c *Conversations) streamTurn(ctx context.Context, run *postrun.Run, t turn
 	}
 	run.Defer(func() { c.awaitToolRunner(result.Done, t.post.Id) })
 
-	stream := decorateStreamWithWebSearchAnnotations(result.Stream, t.webSearchContext)
-	stream = c.decorateStreamWithCreatedFiles(ctx, t.policy.bot, stream, t.post, t.extraFileIDs, t.llmContext, t.llmContext, t.approvalContext)
-
+	stream := c.decorateRunStream(ctx, result.Stream, runDecoration{
+		bot:          t.policy.bot,
+		post:         t.post,
+		contexts:     []*llm.Context{t.llmContext, t.approvalContext},
+		sandbox:      t.llmContext,
+		extraFileIDs: t.extraFileIDs,
+		convID:       t.convID,
+		unshared:     t.policy.isDM,
+	})
 	c.streamOnRun(run, stream, t.post, t.policy.user, t.policy.channel, t.continuation)
 	return nil
 }

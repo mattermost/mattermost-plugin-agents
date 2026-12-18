@@ -464,7 +464,14 @@ func (c *Conversations) prepareConversationRegenerate(ctx stdcontext.Context, po
 		if runErr != nil {
 			return nil, nil, fmt.Errorf("tool runner failed on regen: %w", runErr)
 		}
-		return c.decorateStreamWithCreatedFiles(ctx, policy.bot, runResult.Stream, post, nil, llmContext, llmContext), runResult.Done, nil
+		return c.decorateRunStream(ctx, runResult.Stream, runDecoration{
+			bot:      policy.bot,
+			post:     post,
+			contexts: []*llm.Context{llmContext},
+			sandbox:  llmContext,
+			convID:   conv.ID,
+			unshared: policy.isDM,
+		}), runResult.Done, nil
 	}
 	return &preparedRegenerate{run: run, release: llmContext.ReleaseScopedSession}, nil
 }

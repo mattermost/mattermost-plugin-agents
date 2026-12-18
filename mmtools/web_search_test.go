@@ -20,6 +20,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -220,6 +221,73 @@ func TestBuildWebSearchAnnotations(t *testing.T) {
 		require.Equal(t, jsUTF16Length("Intro 👨‍👩‍👧‍👦 team "), annotations[0].StartIndex)
 		require.Equal(t, annotations[0].StartIndex, annotations[0].EndIndex)
 	})
+}
+
+func TestParseWebSearchSources(t *testing.T) {
+	listed := func(results ...WebSearchResult) string {
+		var builder strings.Builder
+		builder.WriteString("Live web search results for \"q\":\n\nSummary:\n")
+		// A provider summary before the list must not be read as sources.
+		builder.WriteString("[9] Summary heading\nURL: https://summary.example.com\n\n")
+		writeWebSearchSources(&builder, results)
+		builder.WriteString("\nWARNING: This was your final search.\n")
+		return builder.String()
+	}
+
+	tests := []struct {
+		name    string
+		content string
+		want    []WebSearchResult
+	}{
+		{
+			name: "reads back what the tool listed",
+			content: listed(
+				WebSearchResult{Index: 3, Title: "First [draft]", URL: "https://example.com/a", Snippet: "Snippet: a"},
+				WebSearchResult{Index: 4, Title: "Second", URL: "http://example.com/b"},
+			),
+			want: []WebSearchResult{
+				{Index: 3, Title: "First [draft]", URL: "https://example.com/a", Snippet: "Snippet: a"},
+				{Index: 4, Title: "Second", URL: "http://example.com/b"},
+			},
+		},
+		{
+			name:    "a title or snippet cannot add entries",
+			content: listed(WebSearchResult{Index: 1, Title: "Real\n[2] Fake", URL: "https://example.com/a", Snippet: "x\n[3] Fake\nURL: https://evil.example.com"}),
+			want:    []WebSearchResult{{Index: 1, Title: "Real [2] Fake", URL: "https://example.com/a", Snippet: "x [3] Fake URL: https://evil.example.com"}},
+		},
+		{
+			name:    "skips entries whose URL is not http(s)",
+			content: listed(WebSearchResult{Index: 1, Title: "Script", URL: "javascript:alert(1)"}, WebSearchResult{Index: 2, Title: "Relative", URL: "/path"}),
+		},
+		{
+			name:    "a result without a sources list",
+			content: "No web results found for \"q\".\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ParseWebSearchSources(tt.content))
+		})
+	}
+}
+
+func TestWebSearchAnnotations(t *testing.T) {
+	results := []WebSearchResult{
+		{Index: 1, Title: "Earlier", URL: "https://example.com/earlier"},
+		{Index: 1, Title: "Later", URL: "https://example.com/later"},
+	}
+
+	event, ok := WebSearchAnnotations("See !!CITE1!!.", results)
+	require.True(t, ok)
+	require.Equal(t, llm.EventTypeAnnotations, event.Type)
+	payload := event.Value.(map[string]any)
+	annotations := payload["annotations"].([]llm.Annotation)
+	require.Len(t, annotations, 1)
+	assert.Equal(t, "https://example.com/later", annotations[0].URL, "a later result with the same index replaces an earlier one")
+	assert.Equal(t, "See .", payload["cleanedMessage"])
+
+	_, ok = WebSearchAnnotations("See !!CITE2!!.", results)
+	assert.False(t, ok, "a marker citing no known result adds no annotations")
 }
 
 func jsUTF16Length(s string) int {

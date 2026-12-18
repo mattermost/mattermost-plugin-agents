@@ -841,16 +841,15 @@ func (c *Conversations) streamToolFollowUp(
 	// Stream onto the same post; finalize demotes the prior anchor so
 	// resolved tool cards remain visible alongside the new round.
 	return c.streamTurn(ctx, run, turnStream{
-		policy:           policy,
-		llmContext:       llmContext,
-		convID:           conv.ID,
-		request:          completionReq,
-		post:             post,
-		continuation:     true,
-		webSearchContext: opts.ApprovalContext,
-		approvalContext:  opts.ApprovalContext,
-		extraFileIDs:     c.collectCreatedFileIDsFromTurns(conv.ID, post.Id),
-		writeFailMsg:     "Failed to write tool turns on follow-up",
+		policy:          policy,
+		llmContext:      llmContext,
+		convID:          conv.ID,
+		request:         completionReq,
+		post:            post,
+		continuation:    true,
+		approvalContext: opts.ApprovalContext,
+		extraFileIDs:    c.collectCreatedFileIDsFromTurns(conv.ID, post.Id),
+		writeFailMsg:    "Failed to write tool turns on follow-up",
 	})
 }
 

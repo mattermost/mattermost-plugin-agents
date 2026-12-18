@@ -18,30 +18,6 @@ import (
 
 const maxResponseAttachments = llm.MaxPostAttachments
 
-// decorateStreamWithCreatedFiles emits EventTypeFiles immediately before End
-// so the streaming layer can merge IDs into post.FileIds. Over-collection is
-// safe: UpdatePost only attaches still-unattached files. bot may be nil; then
-// only tool-created files attach.
-func (c *Conversations) decorateStreamWithCreatedFiles(ctx context.Context, bot *bots.Bot, stream *llm.TextStreamResult, post *model.Post, extraFileIDs []string, sandboxContext *llm.Context, createdFileContexts ...*llm.Context) *llm.TextStreamResult {
-	if stream == nil {
-		return nil
-	}
-	output := make(chan llm.TextStreamEvent)
-	go func() {
-		defer close(output)
-		for event := range stream.Stream {
-			if event.Type == llm.EventTypeEnd {
-				c.attachSandboxOutputFiles(ctx, bot, sandboxContext)
-				if ids := c.collectAttachableFileIDs(post, extraFileIDs, createdFileContexts); len(ids) > 0 {
-					output <- llm.TextStreamEvent{Type: llm.EventTypeFiles, Value: ids}
-				}
-			}
-			output <- event
-		}
-	}()
-	return &llm.TextStreamResult{Stream: output}
-}
-
 func (c *Conversations) attachSandboxOutputFiles(ctx context.Context, bot *bots.Bot, llmCtx *llm.Context) {
 	if llmCtx == nil || !bot.CanAttachSandboxFiles() {
 		return
@@ -101,15 +77,13 @@ func (c *Conversations) collectCreatedFileIDsFromTurns(convID, postID string) []
 	return createdFileIDsFromTurnWindow(turns, postID)
 }
 
-// createdFileIDsFromTurnWindow scans the turns of the agent run that produced
-// postID for built-in CreateFile tool_use blocks and their successful
-// results, returning the parsed file IDs in order of appearance. The window is
-// every turn after the nearest preceding user turn; unlike
-// conversation.Service.GetInitiatingUserTurn it stops at synthetic wake turns,
-// so a wake post does not collect files of the run it resumed. When no
-// assistant turn matches postID it falls back to scanning from the last user
-// turn onward, which at worst over-collects within the newest run.
-func createdFileIDsFromTurnWindow(turns []store.Turn, postID string) []string {
+// runTurnWindow returns the turns of the agent run that produced postID:
+// every turn after the nearest preceding user turn. Unlike
+// conversation.Service.GetInitiatingUserTurn it stops at synthetic wake
+// turns, so a wake post's window does not reach into the run it resumed. When
+// no assistant turn matches postID it starts after the last user turn, which
+// at worst over-collects within the newest run.
+func runTurnWindow(turns []store.Turn, postID string) []store.Turn {
 	anchorSeq, anchorFound := 0, false
 	for i := range turns {
 		if turns[i].Role == "assistant" && turns[i].PostID != nil && *turns[i].PostID == postID {
@@ -117,31 +91,31 @@ func createdFileIDsFromTurnWindow(turns []store.Turn, postID string) []string {
 			break
 		}
 	}
-	// Exclusive lower bound of the scan: the initiating user turn's sequence.
-	// When no user turn qualifies, the whole conversation is scanned.
-	windowStart, windowFound := 0, false
-	for _, turn := range slices.Backward(turns) {
+	for i, turn := range slices.Backward(turns) {
 		if turn.Role != "user" {
 			continue
 		}
 		if anchorFound && turn.Sequence >= anchorSeq {
 			continue
 		}
-		windowStart, windowFound = turn.Sequence, true
-		break
+		return turns[i+1:]
 	}
+	return turns
+}
 
+// createdFileIDsFromTurnWindow scans the turns of the agent run that produced
+// postID (see runTurnWindow) for built-in CreateFile tool_use blocks and
+// their successful results, returning the parsed file IDs in order of
+// appearance.
+func createdFileIDsFromTurnWindow(turns []store.Turn, postID string) []string {
 	createFileUses := make(map[string]bool)
 	seen := make(map[string]bool)
 	var ids []string
-	for i := range turns {
-		if windowFound && turns[i].Sequence <= windowStart {
+	for _, turn := range runTurnWindow(turns, postID) {
+		if turn.Role != "assistant" && turn.Role != "tool_result" {
 			continue
 		}
-		if turns[i].Role != "assistant" && turns[i].Role != "tool_result" {
-			continue
-		}
-		blocks, err := conversation.UnmarshalBlocks(turns[i].Content)
+		blocks, err := conversation.UnmarshalBlocks(turn.Content)
 		if err != nil {
 			continue
 		}
@@ -149,7 +123,7 @@ func createdFileIDsFromTurnWindow(turns []store.Turn, postID string) []string {
 			switch b.Type {
 			case conversation.BlockTypeToolUse:
 				// Empty ServerOrigin excludes MCP tools that share the name.
-				if turns[i].Role == "assistant" && b.Name == mmtools.CreateFileToolName && b.ServerOrigin == "" && b.ID != "" {
+				if turn.Role == "assistant" && b.Name == mmtools.CreateFileToolName && b.ServerOrigin == "" && b.ID != "" {
 					createFileUses[b.ID] = true
 				}
 			case conversation.BlockTypeToolResult:
@@ -167,4 +141,37 @@ func createdFileIDsFromTurnWindow(turns []store.Turn, postID string) []string {
 		}
 	}
 	return ids
+}
+
+// webSearchResultsFromTurns returns the sources listed by the built-in
+// WebSearch tool results saved in the turns of the agent run that produced
+// postID (see runTurnWindow), in order. Unless unshared is set, only results
+// the requester shared count: the model was not shown the others.
+func webSearchResultsFromTurns(turns []store.Turn, postID string, unshared bool) []mmtools.WebSearchResult {
+	searches := make(map[string]bool)
+	var results []mmtools.WebSearchResult
+	for _, turn := range runTurnWindow(turns, postID) {
+		if turn.Role != "assistant" && turn.Role != "tool_result" {
+			continue
+		}
+		blocks, err := conversation.UnmarshalBlocks(turn.Content)
+		if err != nil {
+			continue
+		}
+		for _, b := range blocks {
+			switch b.Type {
+			case conversation.BlockTypeToolUse:
+				// Empty ServerOrigin excludes MCP tools that share the name.
+				if turn.Role == "assistant" && b.Name == mmtools.WebSearchToolName && b.ServerOrigin == "" && b.ID != "" {
+					searches[b.ID] = true
+				}
+			case conversation.BlockTypeToolResult:
+				if !searches[b.ToolUseID] || (!unshared && (b.Shared == nil || !*b.Shared)) {
+					continue
+				}
+				results = append(results, mmtools.ParseWebSearchSources(b.Content)...)
+			}
+		}
+	}
+	return results
 }

@@ -130,7 +130,7 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 			c := &Conversations{}
 			post := &model.Post{Id: "post-id", ChannelId: "channel-id", FileIds: tt.postFileIDs}
 
-			decorated := c.decorateStreamWithCreatedFiles(context.Background(), nil, makeEventStream(tt.events...), post, tt.extraFileIDs, nil, tt.contexts...)
+			decorated := c.decorateRunStream(context.Background(), makeEventStream(tt.events...), runDecoration{post: post, extraFileIDs: tt.extraFileIDs, contexts: tt.contexts})
 			events := drainTextStreamEvents(t, decorated)
 
 			assert.Equal(t, tt.wantEventTypes, eventTypes(events))
@@ -152,7 +152,7 @@ func TestDecorateStreamWithCreatedFiles(t *testing.T) {
 
 	t.Run("nil stream returns nil", func(t *testing.T) {
 		c := &Conversations{}
-		assert.Nil(t, c.decorateStreamWithCreatedFiles(context.Background(), nil, nil, &model.Post{}, nil, nil))
+		assert.Nil(t, c.decorateRunStream(context.Background(), nil, runDecoration{post: &model.Post{}}))
 	})
 }
 
@@ -184,15 +184,15 @@ func TestDecorateStreamAttachesSandboxFilesOnlyFromActiveContext(t *testing.T) {
 	historicalContext.AddSandboxFiles(llm.ProviderFileReference{ID: "historical", ProviderRoute: "anthropic::old"})
 
 	c := &Conversations{mmClient: client}
-	decorated := c.decorateStreamWithCreatedFiles(
+	decorated := c.decorateRunStream(
 		context.Background(),
-		bot,
 		makeEventStream(llm.TextStreamEvent{Type: llm.EventTypeEnd}),
-		&model.Post{Id: "post-id", ChannelId: channelID},
-		nil,
-		activeContext,
-		activeContext,
-		historicalContext,
+		runDecoration{
+			bot:      bot,
+			post:     &model.Post{Id: "post-id", ChannelId: channelID},
+			contexts: []*llm.Context{activeContext, historicalContext},
+			sandbox:  activeContext,
+		},
 	)
 	events := drainTextStreamEvents(t, decorated)
 
