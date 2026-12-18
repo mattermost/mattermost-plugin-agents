@@ -74,30 +74,55 @@ func (c *Conversations) collectCreatedFileIDsFromTurns(convID, postID string) []
 	return createdFileIDsFromTurnWindow(turns, postID)
 }
 
-// runTurnWindow returns the turns of the agent run that produced postID:
-// every turn after the nearest preceding user turn. Unlike
+// runTurnWindow returns the turns of the agent run that produced postID: the
+// turns after the user turn that started it, up to the next user turn, plus
+// any later turn its run wrote (RunPostID), such as a follow-up written after
+// a later question arrived. Turns another run wrote are left out, so a later
+// reply's tool results never count as this run's. Unlike
 // conversation.Service.GetInitiatingUserTurn it stops at synthetic wake
 // turns, so a wake post's window does not reach into the run it resumed. When
-// no assistant turn matches postID it starts after the last user turn, which
-// at worst over-collects within the newest run.
+// no assistant turn matches postID it returns the turns after the last user
+// turn, which at worst over-collects within the newest run.
 func runTurnWindow(turns []store.Turn, postID string) []store.Turn {
-	anchorSeq, anchorFound := 0, false
-	for i := range turns {
-		if turns[i].Role == "assistant" && turns[i].PostID != nil && *turns[i].PostID == postID {
-			anchorSeq, anchorFound = turns[i].Sequence, true
+	anchor := slices.IndexFunc(turns, func(turn store.Turn) bool {
+		return turn.Role == "assistant" && turn.PostID != nil && *turn.PostID == postID
+	})
+	if anchor < 0 {
+		for i, turn := range slices.Backward(turns) {
+			if turn.Role == "user" {
+				return turns[i+1:]
+			}
+		}
+		return turns
+	}
+
+	start := 0
+	for i := anchor - 1; i >= 0; i-- {
+		if turns[i].Role == "user" {
+			start = i + 1
 			break
 		}
 	}
-	for i, turn := range slices.Backward(turns) {
-		if turn.Role != "user" {
+	var window []store.Turn
+	beforeNextQuestion := true
+	for _, turn := range turns[start:] {
+		if turn.Role == "user" {
+			beforeNextQuestion = false
 			continue
 		}
-		if anchorFound && turn.Sequence >= anchorSeq {
+		if turn.RunPostID != nil {
+			if *turn.RunPostID == postID {
+				window = append(window, turn)
+			}
 			continue
 		}
-		return turns[i+1:]
+		// A turn with no recorded run belongs to the run whose question it
+		// follows, unless it anchors another post.
+		if beforeNextQuestion && (turn.PostID == nil || *turn.PostID == postID) {
+			window = append(window, turn)
+		}
 	}
-	return turns
+	return window
 }
 
 // createdFileIDsFromTurnWindow scans the turns of the agent run that produced

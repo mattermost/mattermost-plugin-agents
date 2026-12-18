@@ -6,6 +6,7 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 )
 
 // citedSearchResult is a WebSearch tool result as the tool words it.
@@ -29,6 +32,7 @@ const citedSearchResult = "Live web search results for \"weather in NYC\":\n" +
 
 const (
 	citedSearchURL    = "https://weather.example.com/nyc"
+	laterSearchURL    = "https://weather.example.com/nyc-tomorrow"
 	citingAnswer      = "It is sunny !!CITE1!!."
 	webSearchCallID   = "ws-1"
 	webSearchCallArgs = `{"query":"weather in NYC"}`
@@ -72,6 +76,40 @@ func savedWebSearch(status string, shared bool) ([]conversation.ContentBlock, []
 		Status:    status,
 		Shared:    new(shared),
 	}}
+}
+
+// addLaterSearchingReply gives botPost's conversation a later question whose
+// reply searched the web too. That run's result is also numbered [1], under
+// another URL.
+func (env *policyEnv) addLaterSearchingReply(t *testing.T, botPost *model.Post) {
+	t.Helper()
+	convID, _ := botPost.GetProp(streaming.ConversationIDProp).(string)
+	require.NotEmpty(t, convID)
+	laterQuestionID, laterReplyID := model.NewId(), model.NewId()
+	laterResult := strings.Replace(citedSearchResult, citedSearchURL, laterSearchURL, 1)
+	turns := []struct {
+		role   string
+		postID *string
+		blocks []conversation.ContentBlock
+	}{
+		{"user", &laterQuestionID, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: "and tomorrow?"}}},
+		{"assistant", nil, []conversation.ContentBlock{{
+			Type: conversation.BlockTypeToolUse, ID: "ws-later", Name: mmtools.WebSearchToolName,
+			Input: json.RawMessage(webSearchCallArgs), Status: conversation.StatusSuccess, Shared: new(true),
+		}}},
+		{"tool_result", nil, []conversation.ContentBlock{{
+			Type: conversation.BlockTypeToolResult, ToolUseID: "ws-later", Content: laterResult,
+			Status: conversation.StatusSuccess, Shared: new(true),
+		}}},
+		{"assistant", &laterReplyID, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: "Rain !!CITE1!!."}}},
+	}
+	for i, turn := range turns {
+		content, err := json.Marshal(turn.blocks)
+		require.NoError(t, err)
+		require.NoError(t, env.convStore.CreateTurn(&store.Turn{
+			ID: model.NewId(), ConversationID: convID, PostID: turn.postID, Role: turn.role, Content: content, Sequence: 10 + i,
+		}))
+	}
 }
 
 func citedURLs(events []llm.TextStreamEvent) []string {
@@ -147,6 +185,21 @@ func TestRepliesCiteTheWebSearchesOfTheirRun(t *testing.T) {
 			start: func(t *testing.T, env *policyEnv) (*model.Post, func() error) {
 				toolUse, toolResults := savedWebSearch(conversation.StatusSuccess, false)
 				botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), toolUse, toolResults)
+				return botPost, func() error {
+					return env.conversations.HandleToolResult(context.Background(), autoReplyUserID, botPost, env.channel, []string{webSearchCallID})
+				}
+			},
+			wantCited: true,
+		},
+		{
+			// A later reply's search is another run's: its [1] must not
+			// replace the source this run's answer cites.
+			name:      "share follow-up of an earlier reply",
+			responses: []*llm.TextStreamResult{dmMakeTextStream(citingAnswer)},
+			start: func(t *testing.T, env *policyEnv) (*model.Post, func() error) {
+				toolUse, toolResults := savedWebSearch(conversation.StatusSuccess, false)
+				botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), toolUse, toolResults)
+				env.addLaterSearchingReply(t, botPost)
 				return botPost, func() error {
 					return env.conversations.HandleToolResult(context.Background(), autoReplyUserID, botPost, env.channel, []string{webSearchCallID})
 				}

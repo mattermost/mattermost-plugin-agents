@@ -341,6 +341,21 @@ func TestCreatedFileIDsFromTurnWindow(t *testing.T) {
 			want:   nil,
 		},
 		{
+			name: "a later run's CreateFile is outside an earlier post's window",
+			turns: func(t *testing.T) []store.Turn {
+				return append(previousRun(t),
+					turnWithBlocks(t, "user", nil, 5, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: "another file"}}),
+					turnWithBlocks(t, "assistant", nil, 6, []conversation.ContentBlock{createFileUseBlock("use-1", "")}),
+					turnWithBlocks(t, "tool_result", nil, 7, []conversation.ContentBlock{
+						createFileResultBlock("use-1", conversation.StatusSuccess, createFileResultJSON(t, fileID)),
+					}),
+					turnWithBlocks(t, "assistant", &currentPostID, 8, []conversation.ContentBlock{{Type: conversation.BlockTypeText, Text: "done"}}),
+				)
+			},
+			postID: oldPostID,
+			want:   []string{oldFileID},
+		},
+		{
 			name: "no anchor for post falls back to the last user turn's window",
 			turns: func(t *testing.T) []store.Turn {
 				return append(previousRun(t),
