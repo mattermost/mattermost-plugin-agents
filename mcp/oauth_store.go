@@ -29,6 +29,15 @@ func normalizeServerOrigin(raw string) string {
 	return strings.ToLower(raw)
 }
 
+// A reset starts a private namespace without deleting registrations that
+// other servers at the same origin may still use.
+func oauthTrustKey(key, trustID string) string {
+	if trustID == "" {
+		return key
+	}
+	return key + "_" + trustID
+}
+
 func buildClientCredentialsKey(mcpServerOrigin, authServerURL, tokenEndpointOrigin string) string {
 	const oauthClientKeyPrefix = "mcp_oauth_client_v3"
 	origin := normalizeServerOrigin(mcpServerOrigin)
@@ -108,6 +117,7 @@ type storedTokenEnvelope struct {
 	// the current server's ID when first loaded) and for servers saved before
 	// server IDs existed.
 	ServerConfigID string `json:"serverConfigID,omitempty"`
+	OAuthTrustID   string `json:"oauthTrustID,omitempty"`
 }
 
 // loadTokenEnvelope retrieves the stored OAuth grant for a user and server.
@@ -237,7 +247,7 @@ func (m *OAuthManager) loadGrantForServer(userID string, server ServerConfig) (*
 		if err != nil {
 			return nil, nil, err
 		}
-		if envelope == nil || envelope.Version == 0 {
+		if envelope == nil || envelope.Version == 0 || envelope.OAuthTrustID != server.OAuthTrustID {
 			return nil, nil, nil
 		}
 
@@ -414,11 +424,11 @@ func (m *OAuthManager) loadClientCredentialsAtKey(credKey, expectedOrigin, authS
 	return &creds, nil
 }
 
-func (m *OAuthManager) loadClientCredentials(mcpServerOrigin, authServerURL, tokenEndpoint string) (*ClientCredentials, error) {
+func (m *OAuthManager) loadClientCredentials(mcpServerOrigin, authServerURL, tokenEndpoint, trustID string) (*ClientCredentials, error) {
 	normalizedOrigin := normalizeServerOrigin(mcpServerOrigin)
 	normalizedTokenOrigin := normalizeServerOrigin(tokenEndpoint)
 	return m.loadClientCredentialsAtKey(
-		buildClientCredentialsKey(normalizedOrigin, authServerURL, normalizedTokenOrigin),
+		oauthTrustKey(buildClientCredentialsKey(normalizedOrigin, authServerURL, normalizedTokenOrigin), trustID),
 		normalizedOrigin,
 		authServerURL,
 		normalizedTokenOrigin,
@@ -432,36 +442,36 @@ func (m *OAuthManager) loadLegacyClientCredentials(authServerURL string) (*Clien
 // loadClientCredentialsForGrant loads client credentials for an existing grant,
 // preferring the origin-scoped registration and falling back to the legacy
 // authorization-server-only entry only when its client ID matches the grant's.
-func (m *OAuthManager) loadClientCredentialsForGrant(mcpServerOrigin, authServerURL, tokenEndpoint, expectedClientID string) (*ClientCredentials, error) {
-	if mcpServerOrigin != "" && tokenEndpoint != "" {
-		creds, err := m.loadClientCredentials(mcpServerOrigin, authServerURL, tokenEndpoint)
+func (m *OAuthManager) loadClientCredentialsForGrant(mcpServerOrigin string, grant *storedTokenEnvelope) (*ClientCredentials, error) {
+	if mcpServerOrigin != "" && grant.TokenEndpoint != "" {
+		creds, err := m.loadClientCredentials(mcpServerOrigin, grant.AuthServerURL, grant.TokenEndpoint, grant.OAuthTrustID)
 		if err != nil {
 			return nil, err
 		}
-		if creds != nil && (expectedClientID == "" || creds.ClientID == expectedClientID) {
+		if creds != nil && (grant.ClientID == "" || creds.ClientID == grant.ClientID) {
 			return creds, nil
 		}
 	}
-	if expectedClientID == "" {
+	if grant.ClientID == "" || grant.OAuthTrustID != "" {
 		return nil, nil
 	}
-	legacy, err := m.loadLegacyClientCredentials(authServerURL)
+	legacy, err := m.loadLegacyClientCredentials(grant.AuthServerURL)
 	if err != nil {
 		return nil, err
 	}
-	if legacy != nil && legacy.ClientID == expectedClientID {
+	if legacy != nil && legacy.ClientID == grant.ClientID {
 		return legacy, nil
 	}
 	return nil, nil
 }
 
-func (m *OAuthManager) storeClientCredentials(mcpServerOrigin, tokenEndpoint string, creds *ClientCredentials) error {
+func (m *OAuthManager) storeClientCredentials(mcpServerOrigin, tokenEndpoint, trustID string, creds *ClientCredentials) error {
 	normalizedOrigin := normalizeServerOrigin(mcpServerOrigin)
 	normalizedTokenOrigin := normalizeServerOrigin(tokenEndpoint)
 	stored := *creds
 	stored.MCPServerOrigin = normalizedOrigin
 	stored.TokenEndpointOrigin = normalizedTokenOrigin
-	credKey := buildClientCredentialsKey(normalizedOrigin, stored.ServerURL, normalizedTokenOrigin)
+	credKey := oauthTrustKey(buildClientCredentialsKey(normalizedOrigin, stored.ServerURL, normalizedTokenOrigin), trustID)
 
 	credData, err := json.Marshal(&stored) //nolint:gosec // OAuth client credentials are persisted to the plugin KV store by design.
 	if err != nil {
@@ -482,6 +492,7 @@ type OAuthSession struct {
 	// ServerConfigID is the stable ID of the server configuration the
 	// sign-in was started for (ServerID holds its name).
 	ServerConfigID    string    `json:"serverConfigID,omitempty"`
+	OAuthTrustID      string    `json:"oauthTrustID,omitempty"`
 	ServerMetadataURL string    `json:"serverMetadataURL"`
 	CodeVerifier      string    `json:"codeVerifier"`
 	State             string    `json:"state"`

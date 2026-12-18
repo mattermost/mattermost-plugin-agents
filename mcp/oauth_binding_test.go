@@ -168,7 +168,7 @@ func TestDCRResponseBodyIsSizeLimited(t *testing.T) {
 	manager, mockClient := setupTestOAuthManagerFull(t, nil, server.Client())
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.ClientCredentials")).Return(nil).Once()
 
-	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, server.URL+"/token", nil, server.URL+"/register", nil)
+	_, err := manager.loadOrCreateClientCredentials(context.Background(), ServerConfig{BaseURL: server.URL}, server.URL, server.URL+"/token", server.URL+"/register", nil)
 	// The truncated body is invalid JSON, so registration fails — crucially
 	// without reading the unbounded stream into memory.
 	require.Error(t, err)
@@ -400,7 +400,7 @@ func TestDCRPublicClientCredentials(t *testing.T) {
 		Run(func(args mock.Arguments) { storedCreds = args.Get(1).([]byte) }).
 		Return(nil)
 
-	first, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL, "", nil, nil)
+	first, err := manager.resolveOAuthConfig(context.Background(), ServerConfig{Name: "test-server", BaseURL: serverURL}, "")
 	require.NoError(t, err)
 	require.Equal(t, "public-client-1", first.config.ClientID)
 	require.Empty(t, first.config.ClientSecret, "public clients have no secret")
@@ -409,7 +409,7 @@ func TestDCRPublicClientCredentials(t *testing.T) {
 	// A second resolution must reuse the stored public-client credentials
 	// instead of re-registering (which would change the client_id and break
 	// any in-flight exchange).
-	second, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL, "", nil, nil)
+	second, err := manager.resolveOAuthConfig(context.Background(), ServerConfig{Name: "test-server", BaseURL: serverURL}, "")
 	require.NoError(t, err)
 	require.Equal(t, "public-client-1", second.config.ClientID)
 	require.Equal(t, 1, registerCalls, "stored public-client credentials must be reused, not re-registered")
@@ -1540,6 +1540,86 @@ func TestDynamicClientCredentialsScopedByServerOrigin(t *testing.T) {
 	}
 }
 
+func TestDynamicOAuthTrustReset(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		migrate bool
+	}{
+		{name: "new issuer", migrate: true},
+		{name: "same issuer still requires a fresh client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const user = "alice"
+			original := newDCRTestAuthServer(t)
+			next := original
+			if tc.migrate {
+				next = newDCRTestAuthServer(t)
+				next.prefix = "new"
+			}
+			var issuer atomic.Value
+			issuer.Store(original.URL())
+			resource := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(oauthex.ProtectedResourceMetadata{
+					Resource:             "http://" + r.Host + "/mcp",
+					AuthorizationServers: []string{issuer.Load().(string)},
+				})
+			}))
+			defer resource.Close()
+			cfg := ServerConfig{ID: "docs-id", Name: "Docs", BaseURL: resource.URL + "/mcp", Enabled: true}
+			manager := NewOAuthManager(newStatefulKVClient(t).mockClient(t), "https://site.example.com/oauth/callback", resource.Client(), func(name string) (ServerConfig, bool) {
+				return cfg, name == cfg.Name
+			})
+			start := func() url.Values {
+				raw, err := manager.InitiateOAuthFlowForServer(ctx, user, cfg)
+				require.NoError(t, err)
+				u, err := url.Parse(raw)
+				require.NoError(t, err)
+				return u.Query()
+			}
+			first := start()
+			_, err := manager.ProcessCallback(ctx, user, first.Get("state"), "code", original.URL())
+			require.NoError(t, err)
+			pending := start()
+			if tc.migrate {
+				issuer.Store(next.URL())
+				_, err = manager.InitiateOAuthFlowForServer(ctx, user, cfg)
+				require.Error(t, err)
+				require.Zero(t, next.registerCalls())
+			}
+			// Simulate a peer seeing the config update before the sign-in sweep.
+			cfg.OAuthTrustID = "reset-1"
+			hasToken, err := manager.HasStoredToken(user, cfg)
+			require.NoError(t, err)
+			require.False(t, hasToken)
+			_, err = manager.ProcessCallback(ctx, user, pending.Get("state"), "old-code", original.URL())
+			require.Error(t, err)
+			fresh := start()
+			require.NotEqual(t, first.Get("client_id"), fresh.Get("client_id"))
+			_, err = manager.ProcessCallback(ctx, user, fresh.Get("state"), "new-code", next.URL())
+			require.NoError(t, err)
+			require.Equal(t, fresh.Get("client_id"), start().Get("client_id"))
+			grant, _, err := manager.loadGrantForServer(user, cfg)
+			require.NoError(t, err)
+			require.NotNil(t, grant)
+			grant.Token.Expiry = time.Now().Add(-time.Minute)
+			require.NoError(t, manager.storeTokenEnvelope(user, cfg.Name, grant))
+			source, err := newUserOAuthHandler(user, cfg, manager).TokenSource(ctx)
+			require.NoError(t, err)
+			require.NotNil(t, source)
+			token, err := source.Token()
+			require.NoError(t, err)
+			require.Equal(t, "token-for-"+fresh.Get("client_id"), token.AccessToken)
+			if tc.migrate {
+				issuer.Store(original.URL())
+				_, err = manager.InitiateOAuthFlowForServer(ctx, user, cfg)
+				require.Error(t, err, "new issuer must stay pinned")
+			}
+		})
+	}
+}
+
 // TestLegacyClientCredentialsFallbackForExistingGrants verifies that token
 // refresh and disconnect revocation fall back to legacy AS-only stored client
 // credentials only when the stored entry's client ID matches the grant's.
@@ -1646,7 +1726,7 @@ func TestLegacyClientCredentialsFallbackForExistingGrants(t *testing.T) {
 				return ServerConfig{}, false
 			})
 			if tt.seedScopedEntry {
-				require.NoError(t, manager.storeClientCredentials(serverURL, as.URL()+"/token", &ClientCredentials{
+				require.NoError(t, manager.storeClientCredentials(serverURL, as.URL()+"/token", "", &ClientCredentials{
 					ClientID:                "scoped-client",
 					ClientSecret:            "scoped-secret",
 					ServerURL:               as.URL(),

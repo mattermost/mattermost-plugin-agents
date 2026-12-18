@@ -163,7 +163,7 @@ func TestLoadOrCreateClientCredentials_ExistingCredentials(t *testing.T) {
 	}).Return(nil)
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", nil, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, ServerConfig{BaseURL: serverURL}, serverURL, serverURL+"/token", "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -176,13 +176,13 @@ func TestLoadOrCreateClientCredentials_StaticCredentials(t *testing.T) {
 	manager, _ := setupTestOAuthManager(t)
 
 	serverURL := "https://github.com/login/oauth"
-	staticCreds := &StaticOAuthCredentials{
+	staticCreds := ServerConfig{
 		ClientID:     "static-github-client-id",
 		ClientSecret: "static-github-client-secret",
 	}
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", staticCreds, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, staticCreds, serverURL, serverURL+"/token", "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -195,13 +195,13 @@ func TestLoadOrCreateClientCredentials_StaticCredentialsSkipKVStore(t *testing.T
 	manager, mockClient := setupTestOAuthManager(t)
 
 	serverURL := "https://github.com/login/oauth"
-	staticCreds := &StaticOAuthCredentials{
+	staticCreds := ServerConfig{
 		ClientID:     "static-client-id",
 		ClientSecret: "static-client-secret",
 	}
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", staticCreds, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, staticCreds, serverURL, serverURL+"/token", "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -210,7 +210,7 @@ func TestLoadOrCreateClientCredentials_StaticCredentialsSkipKVStore(t *testing.T
 	mockClient.AssertNotCalled(t, "KVGet", mock.Anything, mock.Anything)
 }
 
-func TestLoadOrCreateClientCredentials_NilStaticCredsFallsBackToKVStore(t *testing.T) {
+func TestLoadOrCreateClientCredentials_DynamicRegistrationUsesKVStore(t *testing.T) {
 	manager, mockClient := setupTestOAuthManager(t)
 
 	serverURL := "https://api.example.com"
@@ -229,35 +229,7 @@ func TestLoadOrCreateClientCredentials_NilStaticCredsFallsBackToKVStore(t *testi
 	}).Return(nil)
 
 	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", nil, "", nil)
-
-	require.NoError(t, err)
-	require.NotNil(t, creds)
-	require.Equal(t, "kv-client-id", creds.ClientID)
-	require.Equal(t, "kv-client-secret", creds.ClientSecret)
-	mockClient.AssertCalled(t, "KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.ClientCredentials"))
-}
-
-func TestLoadOrCreateClientCredentials_EmptyStaticCredsFallsBackToKVStore(t *testing.T) {
-	manager, mockClient := setupTestOAuthManager(t)
-
-	serverURL := "https://api.example.com"
-	existingCreds := &ClientCredentials{
-		ClientID:            "kv-client-id",
-		ClientSecret:        "kv-client-secret",
-		ServerURL:           serverURL,
-		MCPServerOrigin:     normalizeServerOrigin(serverURL),
-		TokenEndpointOrigin: normalizeServerOrigin(serverURL + "/token"),
-		CreatedAt:           time.Now(),
-	}
-
-	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.ClientCredentials")).Run(func(args mock.Arguments) {
-		creds := args.Get(1).(*ClientCredentials)
-		*creds = *existingCreds
-	}).Return(nil)
-
-	ctx := context.Background()
-	creds, err := manager.loadOrCreateClientCredentials(ctx, serverURL, serverURL, serverURL+"/token", &StaticOAuthCredentials{}, "", nil)
+	creds, err := manager.loadOrCreateClientCredentials(ctx, ServerConfig{BaseURL: serverURL}, serverURL, serverURL+"/token", "", nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)
@@ -295,13 +267,14 @@ func TestResolveOAuthConfig_FallbackStripsPathFromServerURL(t *testing.T) {
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
 	mockClient.On("KVCompareAndSet", mock.AnythingOfType("string"), nil, mock.AnythingOfType("*mcp.staticIssuerPin")).Return(true, nil)
 
-	staticCreds := &StaticOAuthCredentials{
+	staticCreds := ServerConfig{
+		Name: "test-server", BaseURL: server.URL + "/v1/mcp",
 		ClientID:     "test-client",
 		ClientSecret: "test-secret",
 	}
 
 	ctx := context.Background()
-	resolved, err := manager.resolveOAuthConfig(ctx, "test-server", server.URL+"/v1/mcp", "", staticCreds, nil)
+	resolved, err := manager.resolveOAuthConfig(ctx, staticCreds, "")
 
 	require.NoError(t, err)
 	config := resolved.config
@@ -493,7 +466,7 @@ func TestResolveOAuthConfig_UsesDiscoveredRegistrationEndpoint(t *testing.T) {
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.ClientCredentials")).Return(nil).Once()
 	mockClient.On("KVSet", mock.AnythingOfType("string"), mock.Anything).Return(nil).Once()
 
-	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL+"/mcp", serverURL+"/.well-known/oauth-protected-resource/mcp", nil, nil)
+	resolved, err := manager.resolveOAuthConfig(context.Background(), ServerConfig{Name: "test-server", BaseURL: serverURL + "/mcp"}, serverURL+"/.well-known/oauth-protected-resource/mcp")
 
 	require.NoError(t, err)
 	config := resolved.config
@@ -502,39 +475,6 @@ func TestResolveOAuthConfig_UsesDiscoveredRegistrationEndpoint(t *testing.T) {
 	require.Equal(t, "registered-client", config.ClientID)
 	require.Equal(t, serverURL+"/authorize", config.Endpoint.AuthURL)
 	require.Equal(t, serverURL+"/token", config.Endpoint.TokenURL)
-}
-
-func TestStaticCredsHelpers(t *testing.T) {
-	tests := []struct {
-		name         string
-		creds        *StaticOAuthCredentials
-		wantClientID string
-	}{
-		{
-			name:         "nil creds returns empty string",
-			creds:        nil,
-			wantClientID: "",
-		},
-		{
-			name: "populated creds returns value",
-			creds: &StaticOAuthCredentials{
-				ClientID:     "test-id",
-				ClientSecret: "test-secret",
-			},
-			wantClientID: "test-id",
-		},
-		{
-			name:         "empty creds returns empty string",
-			creds:        &StaticOAuthCredentials{},
-			wantClientID: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.wantClientID, staticCredsClientID(tt.creds))
-		})
-	}
 }
 
 func TestOAuthNeededStateLifecycle(t *testing.T) {

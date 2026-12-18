@@ -131,10 +131,10 @@ func TestResolveOAuthConfig_DiscoveryStrictnessAndLeniency(t *testing.T) {
 				mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return()
 			}
 
-			resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL, "", &StaticOAuthCredentials{
+			resolved, err := manager.resolveOAuthConfig(context.Background(), ServerConfig{Name: "test-server", BaseURL: serverURL,
 				ClientID:     "static-client",
 				ClientSecret: "static-secret",
-			}, nil)
+			}, "")
 
 			require.NoError(t, err)
 			config := resolved.config
@@ -351,10 +351,10 @@ func TestResolveOAuthConfig_ASMetadataFailureFallsBackToIssuer(t *testing.T) {
 	mockClient.On("KVGet", mock.AnythingOfType("string"), mock.AnythingOfType("*mcp.staticIssuerPin")).Return(mmapi.ErrKVNotFound)
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return()
 
-	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL, "", &StaticOAuthCredentials{
+	resolved, err := manager.resolveOAuthConfig(context.Background(), ServerConfig{Name: "test-server", BaseURL: serverURL,
 		ClientID:     "static-client",
 		ClientSecret: "static-secret",
-	}, nil)
+	}, "")
 	require.NoError(t, err)
 	config := resolved.config
 	require.Equal(t, serverURL+"/as/authorize", config.Endpoint.AuthURL,
@@ -440,7 +440,7 @@ func TestLoadOrCreateClientCredentials_Registration(t *testing.T) {
 			if tt.registrationEndpt {
 				registrationEndpoint = server.URL + "/register"
 			}
-			creds, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, server.URL+"/token", nil, registrationEndpoint, nil)
+			creds, err := manager.loadOrCreateClientCredentials(context.Background(), ServerConfig{BaseURL: server.URL}, server.URL, server.URL+"/token", registrationEndpoint, nil)
 
 			if tt.wantErrContains != "" {
 				require.Error(t, err)
@@ -502,10 +502,10 @@ func TestFetchAuthorizationServerMetadataFollowsDeclaredIssuer(t *testing.T) {
 	mockClient.On("LogDebug", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 	mockClient.On("LogWarn", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 
-	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", mcpHost.URL+"/v1/mcp", "", &StaticOAuthCredentials{
+	resolved, err := manager.resolveOAuthConfig(context.Background(), ServerConfig{Name: "test-server", BaseURL: mcpHost.URL + "/v1/mcp",
 		ClientID:     "static-client",
 		ClientSecret: "static-secret",
-	}, nil)
+	}, "")
 	require.NoError(t, err)
 	require.Equal(t, mcpHost.URL+"/v1/authorize", resolved.config.Endpoint.AuthURL,
 		"must use the advertised endpoint, not the conventional /authorize fallback")
@@ -642,7 +642,7 @@ func TestDCRHonorsServerAuthMethods(t *testing.T) {
 	mockClient.On("KVSet", buildClientCredentialsKey(serverURL+"/mcp", serverURL, serverURL+"/oauth/access_token"), mock.Anything).
 		Run(func(args mock.Arguments) { stored = args.Get(1).([]byte) }).Return(nil)
 
-	resolved, err := manager.resolveOAuthConfig(context.Background(), "test-server", serverURL+"/mcp", "", nil, nil)
+	resolved, err := manager.resolveOAuthConfig(context.Background(), ServerConfig{Name: "test-server", BaseURL: serverURL + "/mcp"}, "")
 	require.NoError(t, err)
 	require.Equal(t, "client_secret_post", registeredMethod,
 		"must register with a method the server advertises, not the hardcoded basic")
@@ -698,7 +698,7 @@ func TestDCRSendsApplicationType(t *testing.T) {
 	mockClient.On("KVSet", mock.AnythingOfType("string"), mock.Anything).Return(nil).Once()
 	mockClient.On("LogDebug", mock.AnythingOfType("string"), mock.Anything).Return().Maybe()
 	// callbackURL defaults to http://test.com/callback (web) in the test helper.
-	_, err := manager.loadOrCreateClientCredentials(context.Background(), server.URL, server.URL, server.URL+"/token", nil, server.URL+"/register", nil)
+	_, err := manager.loadOrCreateClientCredentials(context.Background(), ServerConfig{BaseURL: server.URL}, server.URL, server.URL+"/token", server.URL+"/register", nil)
 	require.NoError(t, err)
 	require.Equal(t, "web", gotAppType)
 }

@@ -76,7 +76,7 @@ func (m *OAuthManager) revocationCredentials(envelope *storedTokenEnvelope, serv
 		serverOrigin = canonicalOriginFromString(serverCfg.BaseURL)
 	}
 
-	creds, err := m.loadClientCredentialsForGrant(serverOrigin, envelope.AuthServerURL, envelope.TokenEndpoint, envelope.ClientID)
+	creds, err := m.loadClientCredentialsForGrant(serverOrigin, envelope)
 	if err != nil {
 		return nil, err
 	}

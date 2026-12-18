@@ -132,6 +132,34 @@ func adminConfigResponse(cfg config.Config) config.Config {
 	return cfg
 }
 
+var errOAuthTrustConflict = errors.New("OAuth trust can only be reset on an existing dynamically registered MCP server with current settings; reload the server settings")
+
+// Run under the config save lock so a retried reset or stale save cannot
+// replace a newer trust decision. Never accept a caller-chosen trust ID.
+func reconcileOAuthTrust(prev, next []config.MCPServerConfig) error {
+	byID := make(map[string]config.MCPServerConfig, len(prev))
+	for _, s := range prev {
+		if s.ID != "" {
+			byID[s.ID] = s
+		}
+	}
+	for i := range next {
+		s := &next[i]
+		old, exists := byID[s.ID]
+		if s.OAuthTrustID != old.OAuthTrustID {
+			return errOAuthTrustConflict
+		}
+		if s.ResetOAuthTrust {
+			if !exists || old.ClientID != "" || s.ClientID != "" {
+				return errOAuthTrustConflict
+			}
+			s.OAuthTrustID = model.NewId()
+			s.ResetOAuthTrust = false
+		}
+	}
+	return nil
+}
+
 // handleSaveConfig saves a new plugin configuration to the database,
 // updates the in-memory configuration, and notifies other cluster nodes.
 // It responds with the normalized saved config, credentials masked as in GET,
@@ -208,6 +236,9 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 			return config.Config{}, reconcileErr
 		}
 		next.MCP = reconciledMCP
+		if trustErr := reconcileOAuthTrust(prevServers, next.MCP.Servers); trustErr != nil {
+			return config.Config{}, trustErr
+		}
 		normalized := mintEmptyAdminIDs(normalizeAdminConfig(next))
 		// The delegation lists change only through their own route. Legacy
 		// file bots are live agents whose access, ownership and service
@@ -247,6 +278,9 @@ func (a *API) handleSaveConfig(c *gin.Context) {
 		// System Console page left open across an upgrade or another admin's change.
 		abortAgentRequestWithCode(c, http.StatusBadRequest, configErrorUnresolvedCredentials,
 			fmt.Errorf("the configuration was not saved because these credentials hold a mask with no stored value to restore: %s. Reload the System Console to load the current configuration, then re-enter them", strings.TrimPrefix(err.Error(), config.ErrUnresolvedSecret.Error()+": ")))
+		return
+	case errors.Is(err, errOAuthTrustConflict):
+		c.AbortWithError(http.StatusConflict, err)
 		return
 	case errors.Is(err, config.ErrServiceIDConflict), errors.Is(err, config.ErrMCPServerIDConflict):
 		// Duplicate payload IDs, or an embedded server ID that does not match storage.

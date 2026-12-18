@@ -125,6 +125,14 @@ func TestClientManagerReInitPreservesUnchangedOrigins(t *testing.T) {
 			reconnected: []string{"change"},
 		},
 		{
+			name: "reset OAuth trust reconnects only the affected server",
+			mutate: func(_ *testing.T, _ *runtimeHarness, manager *ClientManager) {
+				reinitRemote(manager, "change", func(server *ServerConfig) { server.OAuthTrustID = "new-trust" })
+			},
+			invalidated: []string{"change"},
+			reconnected: []string{"change"},
+		},
+		{
 			name: "remote disabled",
 			mutate: func(_ *testing.T, _ *runtimeHarness, manager *ClientManager) {
 				reinitRemote(manager, "change", func(server *ServerConfig) { server.Enabled = false })

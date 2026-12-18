@@ -47,7 +47,7 @@ func remoteOriginIdentity(server ServerConfig, conflicting bool) originIdentity 
 		name:        strings.TrimSpace(server.Name),
 		enabled:     server.Enabled,
 		usable:      !conflicting,
-		credentials: credentialDigest(server.ClientID, server.ClientSecret, server.Headers),
+		credentials: oauthTrustKey(credentialDigest(server.ClientID, server.ClientSecret, server.Headers), server.OAuthTrustID),
 	}
 }
 

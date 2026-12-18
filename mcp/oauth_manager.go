@@ -104,18 +104,17 @@ type StaticOAuthCredentials struct {
 }
 
 // loadOrCreateClientCredentials gets existing client credentials or creates new ones using dynamic client registration.
-// If staticCreds is non-nil and has a ClientID, those credentials are used directly (skipping DCR).
-func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpServerOrigin, serverURL, tokenEndpoint string, staticCreds *StaticOAuthCredentials, registrationEndpoint string, supportedAuthMethods []string) (*ClientCredentials, error) {
-	if staticCreds != nil && staticCreds.ClientID != "" {
+func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, server ServerConfig, serverURL, tokenEndpoint, registrationEndpoint string, supportedAuthMethods []string) (*ClientCredentials, error) {
+	if server.ClientID != "" {
 		return &ClientCredentials{
-			ClientID:     staticCreds.ClientID,
-			ClientSecret: staticCreds.ClientSecret,
+			ClientID:     server.ClientID,
+			ClientSecret: server.ClientSecret,
 			ServerURL:    serverURL,
 		}, nil
 	}
 
 	// Try to load existing credentials scoped to this MCP server origin, authorization server, and token endpoint origin.
-	creds, err := m.loadClientCredentials(mcpServerOrigin, serverURL, tokenEndpoint)
+	creds, err := m.loadClientCredentials(server.BaseURL, serverURL, tokenEndpoint, server.OAuthTrustID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load client credentials: %w", err)
 	}
@@ -172,7 +171,7 @@ func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpSer
 		ClientID:                response.ClientID,
 		ClientSecret:            response.ClientSecret,
 		ServerURL:               serverURL,
-		MCPServerOrigin:         normalizeServerOrigin(mcpServerOrigin),
+		MCPServerOrigin:         normalizeServerOrigin(server.BaseURL),
 		TokenEndpointOrigin:     normalizeServerOrigin(tokenEndpoint),
 		CreatedAt:               time.Now(),
 		TokenEndpointAuthMethod: grantedAuthMethod,
@@ -182,7 +181,7 @@ func (m *OAuthManager) loadOrCreateClientCredentials(ctx context.Context, mcpSer
 	}
 
 	// Store the new credentials
-	if err := m.storeClientCredentials(mcpServerOrigin, tokenEndpoint, newCreds); err != nil {
+	if err := m.storeClientCredentials(server.BaseURL, tokenEndpoint, server.OAuthTrustID, newCreds); err != nil {
 		return nil, fmt.Errorf("failed to store client credentials: %w", err)
 	}
 
@@ -221,7 +220,8 @@ type resolvedOAuthConfig struct {
 	authoritativeDiscovery bool
 }
 
-func (m *OAuthManager) resolveOAuthConfig(ctx context.Context, serverID, serverURL, metadataURL string, staticCreds *StaticOAuthCredentials, authorizationParams map[string]string) (*resolvedOAuthConfig, error) {
+func (m *OAuthManager) resolveOAuthConfig(ctx context.Context, server ServerConfig, metadataURL string) (*resolvedOAuthConfig, error) {
+	serverURL := server.BaseURL
 	parsedURL, err := url.Parse(serverURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse server URL: %w", err)
@@ -325,17 +325,17 @@ func (m *OAuthManager) resolveOAuthConfig(ctx context.Context, serverID, serverU
 	}
 
 	// Validate authorization parameters before storing an issuer pin or registering a client.
-	extraAuthOpts, err := authorizationParamOptions(authURL, authorizationParams)
+	extraAuthOpts, err := authorizationParamOptions(authURL, server.AuthorizationParams)
 	if err != nil {
 		return nil, err
 	}
 
 	// Verify the resolved authorization server endpoints against the callback origin policy
 	// and issuer pin before loading or registering client credentials.
-	if err = m.checkIssuerOriginPolicy(serverURL, staticCreds, issuer, authServerURL, authURL, tokenURL, registrationEndpoint, revocationEndpoint); err != nil {
+	if err = m.checkIssuerOriginPolicy(serverURL, staticOAuthCreds(server), issuer, authServerURL, authURL, tokenURL, registrationEndpoint, revocationEndpoint); err != nil {
 		return nil, err
 	}
-	if err = m.checkIssuerPin(serverID, serverURL, staticCredsClientID(staticCreds), issuer, authURL, tokenURL, registrationEndpoint, revocationEndpoint, authoritativeDiscovery); err != nil {
+	if err = m.checkIssuerPin(server, issuer, authURL, tokenURL, registrationEndpoint, revocationEndpoint, authoritativeDiscovery); err != nil {
 		return nil, err
 	}
 
@@ -343,7 +343,7 @@ func (m *OAuthManager) resolveOAuthConfig(ctx context.Context, serverID, serverU
 	// Per OAuth 2.0 best practices, client credentials are registered with and belong to
 	// the authorization server, not the protected resource.
 	// If static credentials are provided, they are used directly (skipping DCR).
-	clientCreds, err := m.loadOrCreateClientCredentials(ctx, serverURL, authServerURL, tokenURL, staticCreds, registrationEndpoint, authMethodsSupported)
+	clientCreds, err := m.loadOrCreateClientCredentials(ctx, server, authServerURL, tokenURL, registrationEndpoint, authMethodsSupported)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get client credentials: %w", err)
 	}
@@ -389,17 +389,7 @@ func (m *OAuthManager) InitiateOAuthFlowForServer(ctx context.Context, userID st
 // resource_metadata from the upstream 401 when present (RFC 9728) and the
 // space-separated scope from an insufficient_scope challenge when present
 // (treated as authoritative per the MCP specification).
-func (m *OAuthManager) InitiateOAuthFlowForServerWithMetadata(ctx context.Context, userID string, serverConfig ServerConfig, metadataURL, challengeScope string) (string, error) {
-	return m.initiateOAuthFlow(ctx, userID, serverConfig.ID, serverConfig.Name, serverConfig.BaseURL, metadataURL, challengeScope, staticOAuthCreds(serverConfig), serverConfig.AuthorizationParams)
-}
-
-// InitiateOAuthFlow starts a sign-in for a server known only by name and URL;
-// its grant is bound to the server's configuration ID at callback time.
-func (m *OAuthManager) InitiateOAuthFlow(ctx context.Context, userID, serverID, serverURL, metadataURL, challengeScope string, staticCreds *StaticOAuthCredentials) (string, error) {
-	return m.initiateOAuthFlow(ctx, userID, "", serverID, serverURL, metadataURL, challengeScope, staticCreds, nil)
-}
-
-func (m *OAuthManager) initiateOAuthFlow(ctx context.Context, userID, serverConfigID, serverID, serverURL, metadataURL, challengeScope string, staticCreds *StaticOAuthCredentials, authorizationParams map[string]string) (string, error) {
+func (m *OAuthManager) InitiateOAuthFlowForServerWithMetadata(ctx context.Context, userID string, server ServerConfig, metadataURL, challengeScope string) (string, error) {
 	// Generate PKCE parameters
 	codeVerifier := oauth2.GenerateVerifier()
 
@@ -410,7 +400,7 @@ func (m *OAuthManager) initiateOAuthFlow(ctx context.Context, userID, serverConf
 	}
 
 	// Get OAuth config together with the discovery outcome it is based on.
-	resolved, err := m.resolveOAuthConfig(ctx, serverID, serverURL, metadataURL, staticCreds, authorizationParams)
+	resolved, err := m.resolveOAuthConfig(ctx, server, metadataURL)
 	if err != nil {
 		return "", fmt.Errorf("failed to create OAuth config: %w", err)
 	}
@@ -438,13 +428,14 @@ func (m *OAuthManager) initiateOAuthFlow(ctx context.Context, userID, serverConf
 	// live plugin config via serverConfigLookup at callback time.
 	if err := m.storeSession(&OAuthSession{
 		UserID:             userID,
-		ServerID:           serverID,
-		ServerURL:          serverURL,
-		ServerConfigID:     serverConfigID,
+		ServerID:           server.Name,
+		ServerURL:          server.BaseURL,
+		ServerConfigID:     server.ID,
+		OAuthTrustID:       server.OAuthTrustID,
 		ServerMetadataURL:  metadataURL,
 		CodeVerifier:       codeVerifier,
 		State:              state,
-		StaticClientID:     staticCredsClientID(staticCreds),
+		StaticClientID:     server.ClientID,
 		CreatedAt:          time.Now(),
 		Issuer:             resolved.issuer,
 		RequireIss:         resolved.requireIss,
@@ -461,6 +452,15 @@ func (m *OAuthManager) initiateOAuthFlow(ctx context.Context, userID, serverConf
 	}
 
 	return authURL, nil
+}
+
+// InitiateOAuthFlow starts a sign-in for a server known only by name and URL.
+func (m *OAuthManager) InitiateOAuthFlow(ctx context.Context, userID, serverID, serverURL, metadataURL, challengeScope string, staticCreds *StaticOAuthCredentials) (string, error) {
+	server := ServerConfig{Name: serverID, BaseURL: serverURL}
+	if staticCreds != nil {
+		server.ClientID, server.ClientSecret = staticCreds.ClientID, staticCreds.ClientSecret
+	}
+	return m.InitiateOAuthFlowForServerWithMetadata(ctx, userID, server, metadataURL, challengeScope)
 }
 
 // staticIssuerPin records the authorization server issuer and endpoint origins
@@ -493,7 +493,7 @@ func (p staticIssuerPin) hasPinnedOrigin(origin string) bool {
 
 func verifyIssuerPin(pin, desired staticIssuerPin) error {
 	if pin.Issuer != desired.Issuer {
-		return fmt.Errorf("authorization server issuer %q does not match the issuer %q this server was first used with; if this change is intentional, update the MCP server configuration (name, base URL, or client ID) to re-pin", desired.Issuer, pin.Issuer)
+		return fmt.Errorf("authorization server issuer %q does not match the issuer %q this server was first used with", desired.Issuer, pin.Issuer)
 	}
 	if !pin.hasEndpointOrigins() {
 		return nil
@@ -504,12 +504,12 @@ func verifyIssuerPin(pin, desired staticIssuerPin) error {
 		}
 		if pinned != "" {
 			if pinned != current {
-				return fmt.Errorf("authorization server %s origin %q does not match the pinned origin %q this server was first used with; if this change is intentional, update the MCP server configuration (name, base URL, or client ID) to re-pin", name, current, pinned)
+				return fmt.Errorf("authorization server %s origin %q does not match the pinned origin %q this server was first used with", name, current, pinned)
 			}
 			return nil
 		}
 		if !pin.hasPinnedOrigin(current) {
-			return fmt.Errorf("authorization server %s origin %q does not match any pinned origin this server was first used with; if this change is intentional, update the MCP server configuration (name, base URL, or client ID) to re-pin", name, current)
+			return fmt.Errorf("authorization server %s origin %q does not match any pinned origin this server was first used with", name, current)
 		}
 		return nil
 	}
@@ -594,7 +594,7 @@ func (m *OAuthManager) checkIssuerOriginPolicy(serverURL string, staticCreds *St
 // dynamic registration), and base URL, so updating any of them naturally
 // re-pins. When persistPin is false, an existing pin is still verified, but no
 // new pin is created or backfilled.
-func (m *OAuthManager) checkIssuerPin(serverID, serverURL, staticClientID, issuer, authURL, tokenURL, registrationEndpoint, revocationEndpoint string, persistPin bool) error {
+func (m *OAuthManager) checkIssuerPin(server ServerConfig, issuer, authURL, tokenURL, registrationEndpoint, revocationEndpoint string, persistPin bool) error {
 	if issuer == "" {
 		return fmt.Errorf("authorization server issuer is empty")
 	}
@@ -629,8 +629,11 @@ func (m *OAuthManager) checkIssuerPin(serverID, serverURL, staticClientID, issue
 		RevocationEndpointOrigin:    revokeOrigin,
 	}
 
-	sum := sha256.Sum256([]byte(serverID + "|" + staticClientID + "|" + serverURL))
+	sum := sha256.Sum256([]byte(server.Name + "|" + server.ClientID + "|" + server.BaseURL))
 	pinKey := "mcp_oauth_issuer_pin_v1_" + hex.EncodeToString(sum[:16])
+	if server.ClientID == "" {
+		pinKey = oauthTrustKey(pinKey, server.OAuthTrustID)
+	}
 
 	var pin staticIssuerPin
 	err := m.pluginAPI.KVGet(pinKey, &pin)
@@ -659,7 +662,10 @@ func (m *OAuthManager) checkIssuerPin(serverID, serverURL, staticClientID, issue
 		pin = winner
 	}
 	if verifyErr := verifyIssuerPin(pin, desired); verifyErr != nil {
-		return verifyErr
+		if server.ClientID == "" {
+			return fmt.Errorf("%w; after verifying the provider change, select Reset OAuth trust in the MCP server settings", verifyErr)
+		}
+		return fmt.Errorf("%w; verify the provider change and configure the new OAuth client credentials", verifyErr)
 	}
 	if !pin.hasEndpointOrigins() && persistPin {
 		won, casErr := m.pluginAPI.KVCompareAndSet(pinKey, &pin, &desired)
@@ -698,7 +704,7 @@ func (m *OAuthManager) callbackOAuthConfig(session *OAuthSession, staticCreds *S
 			ClientSecret: staticCreds.ClientSecret,
 		}
 	default:
-		stored, err := m.loadClientCredentials(session.ServerURL, session.AuthServerURL, session.TokenEndpoint)
+		stored, err := m.loadClientCredentials(session.ServerURL, session.AuthServerURL, session.TokenEndpoint, session.OAuthTrustID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to load client credentials: %w", err)
 		}
@@ -711,13 +717,6 @@ func (m *OAuthManager) callbackOAuthConfig(session *OAuthSession, staticCreds *S
 	// The authorization endpoint is not used during the exchange; only the
 	// token endpoint matters here.
 	return m.oauthConfigFromCredentials(clientCreds, "", session.TokenEndpoint, session.Scopes), clientCreds, nil
-}
-
-func staticCredsClientID(creds *StaticOAuthCredentials) string {
-	if creds == nil {
-		return ""
-	}
-	return creds.ClientID
 }
 
 // ProcessCallback finishes the authorization flow: it validates state, user,
@@ -759,7 +758,7 @@ func (m *OAuthManager) ProcessCallback(ctx context.Context, loggedInUserID, stat
 	serverConfigID := session.ServerConfigID
 	if m.serverConfigLookup != nil {
 		cfg, ok := m.serverConfigLookup(session.ServerID)
-		if !ok || !sameServerOrigin(cfg.BaseURL, session.ServerURL) ||
+		if !ok || !sameServerOrigin(cfg.BaseURL, session.ServerURL) || cfg.OAuthTrustID != session.OAuthTrustID ||
 			(session.ServerConfigID != "" && cfg.ID != "" && cfg.ID != session.ServerConfigID) {
 			return nil, fmt.Errorf("the MCP server's configuration changed during sign-in; please sign in again")
 		}
@@ -806,8 +805,9 @@ func (m *OAuthManager) ProcessCallback(ctx context.Context, loggedInUserID, stat
 		return nil, fmt.Errorf("failed to create OAuth config: %w", err)
 	}
 
+	pinServer := ServerConfig{Name: session.ServerID, BaseURL: session.ServerURL, ClientID: session.StaticClientID, OAuthTrustID: session.OAuthTrustID}
 	if session.FallbackDiscovery {
-		if pinErr := m.checkIssuerPin(session.ServerID, session.ServerURL, session.StaticClientID, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", false); pinErr != nil {
+		if pinErr := m.checkIssuerPin(pinServer, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", false); pinErr != nil {
 			return nil, fmt.Errorf("failed to verify issuer pin: %w", pinErr)
 		}
 	}
@@ -829,7 +829,7 @@ func (m *OAuthManager) ProcessCallback(ctx context.Context, loggedInUserID, stat
 	}
 
 	if session.FallbackDiscovery {
-		if pinErr := m.checkIssuerPin(session.ServerID, session.ServerURL, session.StaticClientID, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", true); pinErr != nil {
+		if pinErr := m.checkIssuerPin(pinServer, session.Issuer, session.TokenEndpoint, session.TokenEndpoint, "", "", true); pinErr != nil {
 			return nil, fmt.Errorf("failed to persist issuer pin: %w", pinErr)
 		}
 	}
@@ -848,6 +848,7 @@ func (m *OAuthManager) ProcessCallback(ctx context.Context, loggedInUserID, stat
 		RevocationEndpoint: session.RevocationEndpoint,
 		ServerOrigin:       canonicalOriginFromString(session.ServerURL),
 		ServerConfigID:     serverConfigID,
+		OAuthTrustID:       session.OAuthTrustID,
 	}); err != nil {
 		return nil, fmt.Errorf("failed to save token: %w", err)
 	}
