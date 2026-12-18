@@ -173,11 +173,12 @@ func TestClientManagerReInitPreservesUnchangedOrigins(t *testing.T) {
 			invalidated: []string{pluginServerOriginKey(changePluginID)},
 		},
 		{
-			name: "embedded disabled",
+			// The runtime ignores the legacy embedded toggle, so a stored false
+			// keeps the embedded session.
+			name: "legacy embedded toggle stored false",
 			mutate: func(_ *testing.T, _ *runtimeHarness, manager *ClientManager) {
 				reinitConfig(manager, func(cfg *Config) { cfg.EmbeddedServer.Enabled = false })
 			},
-			invalidated: []string{EmbeddedClientKey},
 		},
 		{
 			name: "embedded server replaced",
@@ -585,10 +586,9 @@ func TestPluginAndEmbeddedOriginIdentity(t *testing.T) {
 	require.NotEqual(t, pluginOriginIdentity(plugin), originIdentity{},
 		"an unregistered plugin row has no live identity to match")
 
-	require.NotEqual(t, embeddedOriginIdentity(embedded, true),
-		embeddedOriginIdentity(&delayedEmbeddedServer{server: newTestMCPServer(0, "embedded_tool")}, true),
+	require.NotEqual(t, embeddedOriginIdentity(embedded),
+		embeddedOriginIdentity(&delayedEmbeddedServer{server: newTestMCPServer(0, "embedded_tool")}),
 		"a replaced embedded server is a new identity")
-	require.NotEqual(t, embeddedOriginIdentity(embedded, true), embeddedOriginIdentity(embedded, false))
 }
 
 // A cached session whose identity no longer matches must be detached before

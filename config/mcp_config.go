@@ -63,7 +63,10 @@ func IsToolPolicyAutoRunEverywhere(policy string) bool {
 // MCPEmbeddedServerConfig contains configuration for the embedded MCP server
 type MCPEmbeddedServerConfig struct {
 	// ID is the ABAC policy identity; runtime tool origin is MCPEmbeddedServerOrigin.
-	ID          string          `json:"id,omitempty"`
+	ID string `json:"id,omitempty"`
+	// Enabled is a legacy toggle the runtime ignores: the embedded server is
+	// available whenever it exists. Admin saves still write true so older
+	// plugin versions in a rolling upgrade keep it on.
 	Enabled     bool            `json:"enabled"`
 	ToolConfigs []MCPToolConfig `json:"tool_configs,omitempty"`
 }

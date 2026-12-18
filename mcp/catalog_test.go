@@ -134,7 +134,7 @@ func TestClientBagKindEnforced(t *testing.T) {
 				require.NotNil(t, errs)
 				require.NotEmpty(t, errs.Errors)
 			} else {
-				err := tt.bag.ConnectToEmbeddedServerIfAvailable(context.Background(), "sess", nil, EmbeddedServerConfig{Enabled: true})
+				err := tt.bag.ConnectToEmbeddedServerIfAvailable(context.Background(), "sess", nil)
 				require.Error(t, err)
 				err = tt.bag.ConnectToPluginServer(context.Background(), PluginServerConfig{PluginID: "com.example.mcp"}, nil)
 				require.Error(t, err)

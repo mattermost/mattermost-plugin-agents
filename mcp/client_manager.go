@@ -396,7 +396,7 @@ func (m *ClientManager) resolveEligibleServers(cfg Config, embeddedClient *Embed
 		resolved.origins[llm.NormalizeMCPServerOrigin(server.BaseURL)] = true
 	}
 
-	if embeddedClient != nil && cfg.EmbeddedServer.Enabled && !deniedOrigins[EmbeddedClientKey] && selection.Allows(EmbeddedClientKey) {
+	if embeddedClient != nil && !deniedOrigins[EmbeddedClientKey] && selection.Allows(EmbeddedClientKey) {
 		resolved.embedded = true
 		resolved.origins[EmbeddedClientKey] = true
 	}
@@ -932,7 +932,7 @@ func (m *ClientManager) liveOriginIdentities(cfg Config, embeddedClient *Embedde
 	if embeddedClient != nil {
 		embeddedServer = embeddedClient.server
 	}
-	identities[EmbeddedClientKey] = embeddedOriginIdentity(embeddedServer, cfg.EmbeddedServer.Enabled)
+	identities[EmbeddedClientKey] = embeddedOriginIdentity(embeddedServer)
 
 	if !m.remoteMCPAllowed() {
 		return identities

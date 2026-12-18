@@ -477,8 +477,6 @@ func (p *Plugin) OnActivate() error {
 	manifestID := manifest.Id
 	oauthCallbackURL := fmt.Sprintf("%s/plugins/%s/oauth/callback", *siteURL, manifestID)
 
-	// Embedded MCP is always available after PR #617, even if older configs still
-	// have the legacy toggle stored as false.
 	fileContentService := files.New(mmClient)
 	skillsStore := skills.NewStore(dbClient)
 	skillsCatalog := skills.NewCatalog(skillsStore, pluginAPI, bots, licenseChecker)
@@ -515,6 +513,9 @@ func (p *Plugin) OnActivate() error {
 		embeddedServer *EmbeddedMCPServer
 	)
 	// ensureEmbeddedMCPServer builds the embedded server once and reuses it.
+	// The embedded server is available whenever it exists: the runtime ignores
+	// the legacy embeddedServer.enabled toggle, which older configs may still
+	// store as false.
 	// The constructor reads Mattermost server config and injected services, not
 	// plugin MCP config, so a plugin-config update must not force every
 	// embedded session to reconnect; only a construction failure is retried.

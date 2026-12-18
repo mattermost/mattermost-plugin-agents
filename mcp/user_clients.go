@@ -215,11 +215,11 @@ func (c *UserClients) ConnectToRemoteServers(ctx context.Context, servers []Serv
 
 // ConnectToEmbeddedServerIfAvailable connects a local bag when the session has
 // changed. It delegates to the singleflight task path used by ClientManager.
-func (c *UserClients) ConnectToEmbeddedServerIfAvailable(ctx context.Context, sessionID string, embeddedClient *EmbeddedServerClient, embeddedConfig EmbeddedServerConfig) error {
+func (c *UserClients) ConnectToEmbeddedServerIfAvailable(ctx context.Context, sessionID string, embeddedClient *EmbeddedServerClient) error {
 	if !c.allowsLocal() {
 		return fmt.Errorf("embedded connect is only valid on local client bags")
 	}
-	if !embeddedConfig.Enabled || embeddedClient == nil || !c.needsEmbeddedReconnect(sessionID) {
+	if embeddedClient == nil || !c.needsEmbeddedReconnect(sessionID) {
 		return nil
 	}
 
@@ -501,7 +501,7 @@ func (c *UserClients) embeddedConnectTask(ctx context.Context, sessionID string,
 		retryable:  true,
 		silent:     true,
 		replaces:   true,
-		identity:   embeddedOriginIdentity(server, true),
+		identity:   embeddedOriginIdentity(server),
 		dial: func() (*Client, error) {
 			dialCtx, cancel := context.WithTimeout(ctx, embeddedConnectTimeout)
 			defer cancel()

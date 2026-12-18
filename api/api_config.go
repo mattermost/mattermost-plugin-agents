@@ -25,6 +25,9 @@ import (
 
 func normalizeAdminConfig(cfg config.Config) config.Config {
 	cfg.MCP.Enabled = true
+	// The runtime no longer reads embeddedServer.enabled, but older plugin
+	// versions do; keep saving true so they stay correct during a rolling
+	// upgrade or downgrade.
 	cfg.MCP.EmbeddedServer.Enabled = true
 
 	for i := range cfg.Services {

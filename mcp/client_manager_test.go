@@ -1368,3 +1368,50 @@ func TestClientManagerDisconnectUserOAuthRequiresOAuthManager(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrOAuthNotConfigured)
 }
+
+// A config migrated from before the embedded toggle was retired, or provisioned
+// from config.json, can still store embeddedServer.enabled=false. The embedded
+// server is always available, so the stored flag must not drop its tools, its
+// scoped-mode summary, or its live sessions on ReInit.
+func TestClientManagerEmbeddedServerIgnoresStoredEnabledFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		storedEnabled bool
+	}{
+		{name: "stored false after upgrade", storedEnabled: false},
+		{name: "stored true", storedEnabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runCtx, cancelRun := context.WithCancel(context.Background())
+			t.Cleanup(cancelRun)
+
+			pluginAPI := newTestPluginAPIForEmbeddedManager("user-a", "session-a")
+			embeddedServer := &recordingEmbeddedMCPServer{
+				ctx: runCtx, server: newTestMCPServer(0, "search_users"),
+			}
+			cfg := Config{
+				IdleTimeoutMinutes: 30,
+				EmbeddedServer: EmbeddedServerConfig{
+					Enabled:     tc.storedEnabled,
+					ToolConfigs: []ToolConfig{{Name: "search_users", Policy: ToolPolicyAsk, Enabled: true}},
+				},
+			}
+			m := NewClientManager(cfg, pluginAPI.Log, pluginAPI, nil, embeddedServer, http.DefaultClient, nil, RemoteMCPAlwaysAllowed)
+			t.Cleanup(m.Close)
+
+			tools, mcpErrors := m.GetTools(context.Background(), UserCatalogRequest("user-a"))
+			require.Nil(t, mcpErrors)
+			requireToolNames(t, tools, "mattermost__search_users")
+
+			summary, ok := m.ServerSummary(EmbeddedClientKey)
+			require.True(t, ok, "the scoped-mode summary must report the embedded server")
+			require.Equal(t, EmbeddedServerName, summary.Name)
+
+			m.ReInit(cfg, embeddedServer)
+			tools, mcpErrors = m.GetTools(context.Background(), UserCatalogRequest("user-a"))
+			require.Nil(t, mcpErrors)
+			requireToolNames(t, tools, "mattermost__search_users")
+			require.Len(t, embeddedServer.recordedSessionIDs(), 1, "ReInit must keep the live embedded session")
+		})
+	}
+}

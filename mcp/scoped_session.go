@@ -372,7 +372,7 @@ func (m *ClientManager) ServerSummary(origin string) (ServerSummary, bool) {
 	kind := ServerKind(origin)
 	switch kind {
 	case ServerKindEmbedded:
-		return ServerSummary{Name: EmbeddedServerName, Kind: kind}, embeddedClient != nil && cfg.EmbeddedServer.Enabled
+		return ServerSummary{Name: EmbeddedServerName, Kind: kind}, embeddedClient != nil
 	case ServerKindPlugin:
 		for _, server := range m.snapshotEnabledPluginServers() {
 			if pluginServerOriginKey(server.PluginID) == origin {
