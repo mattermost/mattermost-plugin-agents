@@ -18,7 +18,7 @@
         <p>{{.Help}}</p>
         <p id="message">{{.Message}}</p>
         <button type="button" id="copy" hidden>{{.Copy}}</button>
-        {{if .Contact}}<a href="{{.Contact}}" rel="noreferrer" target="_blank">{{.Report}}</a>{{end}}
+        <a href="https://docs.mattermost.com/agents/docs/mcp_integrations#{{.DocsSection}}" rel="noreferrer" target="_blank">{{.Docs}}</a>
         <p role="status" id="status"></p>
     </main>
     <script>

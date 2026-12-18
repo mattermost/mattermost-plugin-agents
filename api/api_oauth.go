@@ -8,7 +8,6 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -94,10 +93,12 @@ func (a *API) renderOAuthStartFailure(c *gin.Context, server mcp.ServerConfig, c
 	locale, _, _ := strings.Cut(c.GetHeader("Accept-Language"), ",")
 	T := i18n.LocalizerFunc(a.i18nBundle, locale)
 	status := http.StatusInternalServerError
+	docsSection := "sign-in-with-oauth"
 	title := T("agents.mcp_sign_in_failed", "Couldn’t start sign-in")
 	message := T("agents.mcp_sign_in_report", "I can’t sign in to the MCP server “%s”. Can you check its OAuth settings and the Mattermost server logs?", server.Name)
 	if errors.Is(cause, mcp.ErrOAuthProviderChanged) {
 		status = http.StatusConflict
+		docsSection = "reset-oauth-trust-after-a-provider-change"
 		title = T("agents.mcp_provider_changed", "Sign-in paused until an admin verifies the provider")
 		if server.ClientID == "" {
 			message = T("agents.mcp_provider_report", "Mattermost blocked sign-in to the MCP server “%s” because its OAuth provider settings changed. Can you verify the change with the provider? If confirmed, select Reset OAuth trust in the server’s settings.", server.Name)
@@ -111,38 +112,17 @@ func (a *API) renderOAuthStartFailure(c *gin.Context, server mcp.ServerConfig, c
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Status(status)
 	if err := oauthStartFailure.Execute(c.Writer, gin.H{
-		"Title":   title,
-		"Help":    T("agents.mcp_contact_admin", "Send this message to your System Admin:"),
-		"Message": message,
-		"Copy":    T("agents.mcp_copy_report", "Copy message"),
-		"Copied":  T("agents.mcp_report_copied", "Message copied"),
-		"Manual":  T("agents.mcp_copy_manually", "Select the message and copy it manually."),
-		"Report":  T("agents.mcp_report_problem", "Report a problem"),
-		"Contact": oauthReportLink(a.pluginAPI.Configuration.GetConfig(), title, message),
+		"Title":       title,
+		"Help":        T("agents.mcp_contact_admin", "Send this message to your System Admin:"),
+		"Message":     message,
+		"Copy":        T("agents.mcp_copy_report", "Copy message"),
+		"Copied":      T("agents.mcp_report_copied", "Message copied"),
+		"Manual":      T("agents.mcp_copy_manually", "Select the message and copy it manually."),
+		"Docs":        T("agents.mcp_oauth_docs", "MCP OAuth documentation"),
+		"DocsSection": docsSection,
 	}); err != nil {
 		a.pluginAPI.Log.Error("Failed to render MCP sign-in help", "error", err)
 	}
-}
-
-// Only offer the site's explicitly configured reporting channel. Never send
-// the server name to the default public issue tracker.
-func oauthReportLink(cfg *model.Config, title, message string) string {
-	if cfg == nil || cfg.SupportSettings.ReportAProblemType == nil {
-		return ""
-	}
-	s := cfg.SupportSettings
-	switch *s.ReportAProblemType {
-	case model.SupportSettingsReportAProblemTypeMail:
-		if s.ReportAProblemMail != nil && model.IsValidEmail(*s.ReportAProblemMail) {
-			query := url.Values{"subject": {title}, "body": {message}}
-			return "mailto:" + *s.ReportAProblemMail + "?" + strings.ReplaceAll(query.Encode(), "+", "%20")
-		}
-	case model.SupportSettingsReportAProblemTypeLink:
-		if s.ReportAProblemLink != nil && *s.ReportAProblemLink != model.SupportSettingsDefaultReportAProblemLink && model.IsValidHTTPURL(*s.ReportAProblemLink) {
-			return *s.ReportAProblemLink
-		}
-	}
-	return ""
 }
 
 // isValidOAuthScope validates a space-separated OAuth scope string against

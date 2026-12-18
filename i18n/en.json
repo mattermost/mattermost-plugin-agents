@@ -20,6 +20,10 @@
     "translation": "Copy message"
   },
   {
+    "id": "agents.mcp_oauth_docs",
+    "translation": "MCP OAuth documentation"
+  },
+  {
     "id": "agents.mcp_provider_changed",
     "translation": "Sign-in paused until an admin verifies the provider"
   },
@@ -30,10 +34,6 @@
   {
     "id": "agents.mcp_report_copied",
     "translation": "Message copied"
-  },
-  {
-    "id": "agents.mcp_report_problem",
-    "translation": "Report a problem"
   },
   {
     "id": "agents.mcp_sign_in_failed",

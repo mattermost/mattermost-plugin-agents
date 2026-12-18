@@ -1237,23 +1237,19 @@ func TestHandleOAuthStartRedirectsToProviderAuthorizeURL(t *testing.T) {
 
 func TestHandleOAuthStartReportsProviderChange(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		clientID    string
-		reportType  string
-		wantContact string
-		wantAction  string
+		name       string
+		clientID   string
+		wantAction string
 	}{
-		{"dynamic registration", "", model.SupportSettingsReportAProblemTypeMail, "mailto:help@example.com?", "Reset OAuth trust"},
-		{"pre-registered client", "private-client-id", model.SupportSettingsReportAProblemTypeLink, "https://help.example.com/report", "update the OAuth client credentials"},
-		{"reporting disabled", "", model.SupportSettingsReportAProblemTypeHidden, "", "Reset OAuth trust"},
+		{"dynamic registration", "", "Reset OAuth trust"},
+		{"pre-registered client", "private-client-id", "update the OAuth client credentials"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := SetupTestEnvironment(t)
 			defer e.Cleanup(t)
 			e.OverrideConfig(&model.Config{SupportSettings: model.SupportSettings{
-				ReportAProblemType: &tc.reportType,
+				ReportAProblemType: new(model.SupportSettingsReportAProblemTypeMail),
 				ReportAProblemMail: new("help@example.com"),
-				ReportAProblemLink: new("https://help.example.com/report"),
 			}})
 			var changed atomic.Bool
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1302,12 +1298,8 @@ func TestHandleOAuthStartReportsProviderChange(t *testing.T) {
 			if tc.clientID != "" {
 				require.NotContains(t, body, "Reset OAuth trust")
 			}
-			if tc.wantContact != "" {
-				require.Contains(t, body, tc.wantContact)
-			} else {
-				require.NotContains(t, body, "href=")
-			}
-			for _, value := range []string{server.Name, provider.URL, "new-provider.example.com", "private-client", "private-scope"} {
+			require.Contains(t, body, `href="https://docs.mattermost.com/agents/docs/mcp_integrations#reset-oauth-trust-after-a-provider-change"`)
+			for _, value := range []string{"Report a problem", "mailto:", server.Name, provider.URL, "new-provider.example.com", "private-client", "private-scope"} {
 				require.NotContains(t, body, value)
 			}
 		})
