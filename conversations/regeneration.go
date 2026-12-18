@@ -92,8 +92,9 @@ func (c *Conversations) selectRegeneratePath(conv *store.Conversation, post *mod
 	return 0, fmt.Errorf("regenerate is not supported for %q conversations", conv.Operation)
 }
 
-// HandleRegenerate handles post regeneration requests
-func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, post *model.Post, channel *model.Channel) error {
+// HandleRegenerate re-runs the turn answered by post and streams the new
+// answer onto it in the background; the stream ends the run.
+func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, post *model.Post, channel *model.Channel) (err error) {
 	// Resume into the originating run's trace so the regenerated work shows
 	// up alongside the original invocation.
 	ctx = c.rehydrateRunTrace(ctx, post)
@@ -101,7 +102,14 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		trace.WithNewRoot(),
 		trace.WithAttributes(telemetry.PostID.String(post.Id)),
 	)
-	defer span.End()
+	// Once the post's run is acquired, the run ends the span when its
+	// background stream does.
+	spanHandedOff := false
+	defer func() {
+		if !spanHandedOff {
+			span.End()
+		}
+	}()
 
 	bot := c.bots.GetBotByID(post.UserId)
 	if bot == nil {
@@ -173,9 +181,11 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 	if err != nil {
 		return fmt.Errorf("unable to regenerate post: %w", err)
 	}
+	run.Defer(func() { span.End() })
+	spanHandedOff = true
 	// Closing cancels the run; its tool runner must exit before the post goes
-	// to another run.
-	defer run.Close()
+	// to another run. The stream closes the run once it started.
+	defer closeOnError(run, &err)
 	ctx = run.Ctx
 
 	// The local stream map only covers this node. A fresh heartbeat on the
@@ -235,7 +245,7 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 	run.Defer(func() { c.awaitToolRunner(runDone, post.Id) })
 
 	post.Message = ""
-	c.streamingService.StreamToPost(ctx, result, post, c.responseLocale(user, channel), user.Id)
+	c.streamOnRun(run, result, post, user.Id, c.responseLocale(user, channel), false)
 	return nil
 }
 

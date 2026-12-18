@@ -42,14 +42,16 @@ type regenRecordingStreaming struct {
 
 func (s *regenRecordingStreaming) StreamToPost(_ context.Context, result *llm.TextStreamResult, post *model.Post, _ string, _ string) {
 	_, _ = result.ReadAll()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.streamed = append(s.streamed, post)
 }
 
-func (s *regenRecordingStreaming) GetStreamingContext(ctx context.Context, _ string) (context.Context, error) {
+func (s *regenRecordingStreaming) GetStreamingContext(ctx context.Context, postID string) (context.Context, error) {
 	if s.busy {
 		return nil, streaming.ErrAlreadyStreamingToPost
 	}
-	return ctx, nil
+	return s.loadedStateStreamingService.GetStreamingContext(ctx, postID)
 }
 
 // allowPostRunReservation backs the post run reservation with an in-memory
@@ -677,10 +679,22 @@ func TestHandleRegenerate(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			// The new answer streams in the background; its run ends with it.
+			streamSvc.waitForStreaming()
+			reservation := func() (any, bool) {
+				kvMu.Lock()
+				defer kvMu.Unlock()
+				holder, held := kv[reservationKey]
+				return holder, held
+			}
 			if tt.stolenMidRun {
-				require.Equal(t, "other-node-token", kv[reservationKey], "a run must not release a reservation it lost")
+				holder, _ := reservation()
+				require.Equal(t, "other-node-token", holder, "a run must not release a reservation it lost")
 			} else {
-				require.NotContains(t, kv, reservationKey, "a finished regenerate must release its reservation")
+				require.Eventually(t, func() bool {
+					_, held := reservation()
+					return !held
+				}, 5*time.Second, time.Millisecond, "a finished regenerate must release its reservation")
 			}
 
 			require.Len(t, streamSvc.streamed, 1)
@@ -879,30 +893,24 @@ func TestRegenerateChannelSummaryWaitsForRunningTool(t *testing.T) {
 	post.AddProp(AnalyzedChannelIDProp, analyzedChannel)
 	channel := &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: botID + "__" + userID}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- c.HandleRegenerate(auth.WithSessionID(t.Context(), "session-id"), userID, post, channel)
-	}()
-
+	// The regenerated answer streams in the background, and its run, tool
+	// loop included, holds the post.
+	require.NoError(t, c.HandleRegenerate(auth.WithSessionID(t.Context(), "session-id"), userID, post, channel))
 	select {
 	case <-toolStarted:
-	case err := <-done:
-		require.FailNow(t, "regenerate returned before the tool started", "%v", err)
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "the tool never started")
 	}
-	require.Never(t, func() bool { return len(done) > 0 }, 200*time.Millisecond, 10*time.Millisecond, "regenerate must wait for the running tool before releasing the post")
-	kvMu.Lock()
-	_, reserved := held[reservationKey]
-	kvMu.Unlock()
-	require.True(t, reserved, "the post stays reserved while a tool runs")
+	reserved := func() bool {
+		kvMu.Lock()
+		defer kvMu.Unlock()
+		_, ok := held[reservationKey]
+		return ok
+	}
+	require.Never(t, func() bool { return !reserved() }, 200*time.Millisecond, 10*time.Millisecond, "the post stays reserved while a tool runs")
 
 	close(releaseTool)
-	require.NoError(t, <-done)
-	kvMu.Lock()
-	_, reserved = held[reservationKey]
-	kvMu.Unlock()
-	require.False(t, reserved)
+	require.Eventually(t, func() bool { return !reserved() }, 5*time.Second, time.Millisecond, "the post is released once the tool returned")
 }
 
 type internalLivePostClient struct {
