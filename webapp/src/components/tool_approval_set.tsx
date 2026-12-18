@@ -40,6 +40,15 @@ const BatchButtonContainer = styled.div`
     gap: 8px;
 `;
 
+const ShareReviewNotice = styled.div`
+    padding: var(--spacing-xs) var(--spacing-m);
+    border-radius: 4px;
+    background: rgba(var(--away-indicator-rgb), 0.08);
+    border: 1px solid rgba(var(--away-indicator-rgb), 0.24);
+    font-size: 12px;
+    line-height: 16px;
+`;
+
 // Tool call interfaces
 interface ToolApprovalSetProps {
     postID: string;
@@ -113,6 +122,20 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
     const decisionToolIDSet = useMemo(() => {
         return new Set(decisionToolCalls.map((call) => call.id));
     }, [decisionToolCalls]);
+
+    const shareReview = useMemo(() => {
+        const reviewed = isResultStage ? decisionToolCalls.filter((call) => call.audience_review) : [];
+        const names = new Map<string, string>();
+        for (const call of reviewed) {
+            for (const channel of call.source_channels ?? []) {
+                const name = channel.display_name || channel.name;
+                if (name) {
+                    names.set(channel.id, name);
+                }
+            }
+        }
+        return {active: reviewed.length > 0, channelNames: [...names.values()]};
+    }, [isResultStage, decisionToolCalls]);
 
     useEffect(() => {
         setToolDecisions({});
@@ -256,10 +279,12 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
 
     // Helper to compute if a tool should be collapsed
     const isToolCollapsed = (tool: ToolCall) => {
-        // Auto-approved tools are always collapsed by default — the user
-        // did not interact with them, so the expanded card would just be
-        // visual noise. Click still toggles.
-        if (tool.status === ToolCallStatus.AutoApproved) {
+        const needsDecision = decisionToolIDSet.has(tool.id);
+
+        // Auto-approved tools are collapsed by default unless they still need
+        // a result-stage share decision, where the requester needs to inspect
+        // the output before choosing Share or Keep private. Click still toggles.
+        if (tool.status === ToolCallStatus.AutoApproved && !needsDecision) {
             return !collapsedTools.includes(tool.id);
         }
 
@@ -271,7 +296,8 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
         const defaultExpanded = !isRedactedCall(tool) && (isCallStage ?
             tool.status === ToolCallStatus.Pending :
             isResultStage && (tool.status === ToolCallStatus.Success ||
-                tool.status === ToolCallStatus.Error));
+                tool.status === ToolCallStatus.Error ||
+                (tool.status === ToolCallStatus.AutoApproved && needsDecision)));
 
         // Check if user has toggled this tool
         const isCollapsed = collapsedTools.includes(tool.id);
@@ -283,6 +309,22 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
 
     return (
         <ToolCallsContainer>
+            {shareReview.active && (
+                <ShareReviewNotice data-testid='share-review-notice'>
+                    {shareReview.channelNames.length > 0 ? (
+                        <FormattedMessage
+                            id='ai.tool_call.share_review_named'
+                            defaultMessage='These results include content from {channels}. Members of this channel may not have access. Review them before you share.'
+                            values={{channels: shareReview.channelNames.join(', ')}}
+                        />
+                    ) : (
+                        <FormattedMessage
+                            id='ai.tool_call.share_review_unnamed'
+                            defaultMessage='The agent could not confirm that members of this channel can read every source of these results. Review them before you share.'
+                        />
+                    )}
+                </ShareReviewNotice>
+            )}
             {props.toolCalls.map((tool) => {
                 const isDecisionCall = decisionToolIDSet.has(tool.id);
 
@@ -349,20 +391,34 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
                             size='x-small'
                             onClick={() => handleBatchDecision(true)}
                         >
-                            <FormattedMessage
-                                id='ai.tool_call.accept_all'
-                                defaultMessage='Accept all'
-                            />
+                            {isResultStage ? (
+                                <FormattedMessage
+                                    id='ai.tool_call.share_all'
+                                    defaultMessage='Share all'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='ai.tool_call.accept_all'
+                                    defaultMessage='Accept all'
+                                />
+                            )}
                         </Button>
                         <Button
-                            emphasis='tertiary'
+                            emphasis={isResultStage && shareReview.active ? 'primary' : 'tertiary'}
                             size='x-small'
                             onClick={() => handleBatchDecision(false)}
                         >
-                            <FormattedMessage
-                                id='ai.tool_call.reject_all'
-                                defaultMessage='Reject all'
-                            />
+                            {isResultStage ? (
+                                <FormattedMessage
+                                    id='ai.tool_call.keep_all_private'
+                                    defaultMessage='Keep all private'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='ai.tool_call.reject_all'
+                                    defaultMessage='Reject all'
+                                />
+                            )}
                         </Button>
                     </BatchButtonContainer>
                 </StatusBar>

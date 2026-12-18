@@ -451,6 +451,12 @@ func TestScopedChannelTurnAutoRunsTools(t *testing.T) {
 
 		autoEnv := setupScopedTestEnv(t, channel, scopedEnvOpts{toolPolicy: mcp.ToolPolicyAutoRunEverywhere}, dmMakeToolCallStream(remoteCall), dmMakeTextStream("JIRA-1 has it"))
 		assert.Equal(t, 1, autoEnv.runs(), "external remote tool with auto_run_everywhere auto-runs")
+		_, remoteResults := scopedToolBlocks(t, autoEnv)
+		require.Len(t, remoteResults, 1)
+		require.NotNil(t, remoteResults[0].Shared)
+		assert.False(t, *remoteResults[0].Shared, "external remote tool results still wait for a share decision")
+		assert.Nil(t, remoteResults[0].DecidedAt)
+		assert.True(t, remoteResults[0].AudienceReview)
 	})
 }
 

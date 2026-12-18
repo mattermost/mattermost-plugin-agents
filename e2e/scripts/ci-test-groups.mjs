@@ -29,6 +29,7 @@ const groups = {
         'tests/system-console/live-service-full-flow.spec.ts',
         'tests/multiplayer-tool-calling/multiplayer-tool-calling.spec.ts',
         'tests/tool-activity/activity-approval.spec.ts',
+        'tests/tool-config/real-api/channel-private-source.spec.ts',
         'tests/agents/agent-dm-channel-view.spec.ts',
         'tests/dictation/dictation.spec.ts',
     ],
