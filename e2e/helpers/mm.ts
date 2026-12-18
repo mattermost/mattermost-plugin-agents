@@ -61,6 +61,7 @@ export class MattermostPage {
         for (let attempt = 0; attempt < 3; attempt++) {
             try {
                 await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                lastError = null;
                 break;
             } catch (error) {
                 lastError = error as Error;
