@@ -5,6 +5,8 @@ package bots
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 )
 
@@ -116,6 +119,69 @@ func TestTokenUsageReachesCallerWithLoggingOnOrOff(t *testing.T) {
 			require.Len(t, logged, 1, "the usage log gets one total per completion")
 			assert.EqualValues(t, 12, logged[0]["input_tokens"])
 			assert.EqualValues(t, 8, logged[0]["output_tokens"])
+		})
+	}
+}
+
+type recordedTokenMetric struct {
+	botName                   string
+	inputTokens, outputTokens int
+}
+
+type recordingMetrics struct {
+	mu    sync.Mutex
+	calls []recordedTokenMetric
+}
+
+func (m *recordingMetrics) ObserveTokenUsage(botName, _, _ string, inputTokens, outputTokens int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, recordedTokenMetric{botName: botName, inputTokens: inputTokens, outputTokens: outputTokens})
+}
+
+func (m *recordingMetrics) snapshot() []recordedTokenMetric {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.calls)
+}
+
+// TestTokenMetricsDoNotDependOnUsageLogging pins that the token counters are
+// recorded at Professional and above whether or not the usage log is on, and
+// never below Professional.
+func TestTokenMetricsDoNotDependOnUsageLogging(t *testing.T) {
+	tests := []struct {
+		name        string
+		level       enterprise.Level
+		loggingOn   bool
+		wantMetrics []recordedTokenMetric
+	}{
+		{name: "professional, logging off", level: enterprise.LevelProfessional, wantMetrics: []recordedTokenMetric{{botName: "agent", inputTokens: 12, outputTokens: 8}}},
+		{name: "professional, logging on", level: enterprise.LevelProfessional, loggingOn: true, wantMetrics: []recordedTokenMetric{{botName: "agent", inputTokens: 12, outputTokens: 8}}},
+		{name: "unlicensed, logging on", level: enterprise.LevelUnlicensed, loggingOn: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mmBots, mockAPI := newLicensedMMBots(t, tc.level, &mockConfig{enableTokenLogging: tc.loggingOn}, nil)
+			allowLogInfo(mockAPI, nil)
+			metrics := &recordingMetrics{}
+			mmBots.metrics = metrics
+			mmBots.reconcileTokenUsageSinks()
+
+			mmBots.SetBaseLLMBuilderForTest(func(llm.ServiceConfig, []llm.ServiceConfig) (llm.LanguageModel, func(), error) {
+				return &usageReportingLLM{rounds: []llm.TokenUsage{{InputTokens: 10, OutputTokens: 5}, {InputTokens: 2, OutputTokens: 3}}}, func() {}, nil
+			})
+			model := buildTestLLM(t, mmBots, openAIService("svc", ""), &llm.BotConfig{Name: "agent"}, nil)
+
+			result, err := model.ChatCompletion(context.Background(), llm.CompletionRequest{
+				Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}},
+			})
+			require.NoError(t, err)
+			for event := range result.Stream {
+				require.NotEqual(t, llm.EventTypeError, event.Type)
+			}
+
+			assert.Equal(t, tc.wantMetrics, metrics.snapshot())
 		})
 	}
 }

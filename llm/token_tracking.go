@@ -119,9 +119,18 @@ func (w *TokenUsageLoggingWrapper) ChatCompletion(ctx context.Context, request C
 
 		var aggregateUsage TokenUsage
 		hasUsage := false
+		forward := true
 
 		for event := range result.Stream {
-			interceptedStream <- event
+			if forward {
+				select {
+				case interceptedStream <- event:
+				case <-ctx.Done():
+					// The caller stopped reading. Keep draining so the
+					// wrapped stream can finish, and still count its usage.
+					forward = false
+				}
+			}
 			if event.Type != EventTypeUsage {
 				continue
 			}
@@ -376,6 +385,12 @@ func (w *TokenUsageLoggingWrapper) ChatCompletionNoStream(ctx context.Context, r
 	return result.ReadAll()
 }
 
+// shouldTrackTokenUsage reports whether a completion's usage is added up: the
+// license allows token accounting and either the usage log is on or a metrics
+// observer records the token counters, which do not depend on the log.
 func (w *TokenUsageLoggingWrapper) shouldTrackTokenUsage() bool {
-	return w != nil && w.sinks != nil && w.sinks.AccountingEnabled() && w.sinks.LoggingEnabled()
+	if w == nil || !w.sinks.AccountingEnabled() {
+		return false
+	}
+	return w.sinks.LoggingEnabled() || w.metrics != nil
 }

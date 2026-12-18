@@ -7,6 +7,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -816,4 +817,37 @@ func TestTokenTrackingWrapper_AccountingDisabledEmitsNothing(t *testing.T) {
 	assert.Empty(t, pluginLogger.Entries())
 	assert.Empty(t, metrics.Calls())
 	mockLLM.AssertExpectations(t)
+}
+
+// TestTokenTrackingWrapper_AbandonedStreamEndsTheRelay pins that a caller that
+// stops reading a stream and cancels its context leaves neither the wrapper's
+// relay nor the wrapped model's producer blocked, and that the usage the
+// provider still reported is recorded.
+func TestTokenTrackingWrapper_AbandonedStreamEndsTheRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mockLLM := &MockLanguageModel{}
+		metrics := &observedMetrics{}
+		wrapper := NewTokenUsageLoggingWrapper(mockLLM, TokenUsageIdentity{BotUsername: "test-bot"}, makeTestTokenUsageSinks(false, nil, nil), metrics)
+
+		stream := make(chan TextStreamEvent)
+		go func() {
+			defer close(stream)
+			stream <- TextStreamEvent{Type: EventTypeText, Value: "hello"}
+			stream <- TextStreamEvent{Type: EventTypeText, Value: " world"}
+			stream <- TextStreamEvent{Type: EventTypeUsage, Value: TokenUsage{InputTokens: 2, OutputTokens: 3}}
+			stream <- TextStreamEvent{Type: EventTypeEnd}
+		}()
+		mockLLM.On("ChatCompletion", mock.Anything, mock.Anything, mock.Anything).Return(&TextStreamResult{Stream: stream}, nil).Once()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		result, err := wrapper.ChatCompletion(ctx, CompletionRequest{Context: &Context{}})
+		require.NoError(t, err)
+		first := <-result.Stream
+		assert.Equal(t, "hello", first.Value)
+		cancel()
+
+		// Nobody reads the rest of the stream; every goroutine must still end.
+		synctest.Wait()
+		assert.Equal(t, []observedTokenUsage{{botName: "test-bot", teamID: TokenUsageUnknown, userID: TokenUsageUnknown, inputTokens: 2, outputTokens: 3}}, metrics.Calls())
+	})
 }
