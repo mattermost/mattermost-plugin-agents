@@ -30,8 +30,8 @@ A service is valid only when its required provider fields are filled in (see [Pr
 For models whose limits the provider reports (including OpenAI-compatible servers that publish `max_model_len`, `context_length`, `context_window`, or `max_output_tokens`), Mattermost detects and fills in the input and output limits automatically:
 
 - In the UI, detected fields are filled in, disabled, and marked **Auto-detected from provider**. The two limits are detected separately, so one can be automatic while the other stays editable. For an unknown or custom model, the fields are editable, and Mattermost uses the values you save. If you switch back from an auto-detected model to a custom one, Mattermost restores your earlier manual values.
-- At runtime, when a service is configured with `tokenLimit` or `outputTokenLimit` left at `0` (for example through the admin API or Terraform), the server fetches the provider's model list in the background when it loads the service, and applies any reported limits for that model. An agent that overrides the service's default model with a different model fetches the list on its first request instead, and uses the limits reported for its own model. A request, including its trimming to the input token limit, waits for that first fetch at most, and stops waiting when it's canceled. If the provider does not report a limit or is unreachable, Mattermost uses the service's configured limit (`0` when unset) and tries again a minute later without holding up requests.
-- Fallback services with **Output token limit** at `0` get their own detected output limit the same way. Trimming to the input token limit uses the primary service's limit for the whole chain, so a fallback with a smaller context window needs the primary's **Input token limit** set to fit it.
+- At runtime, when a service is configured with `tokenLimit` or `outputTokenLimit` left at `0` (for example through the admin API or Terraform), the server fetches the provider's model list in the background when it loads the service, and applies any reported limits for that model. An agent that overrides the service's default model with a different model fetches the list on its first request instead, and uses the limits reported for its own model. A request, including its trimming to the input token limit, waits up to 5 seconds for that first fetch, and stops waiting when it's canceled. If the provider does not report a limit or is unreachable, Mattermost uses the service's configured limit (`0` when unset) and tries again a minute later without holding up requests.
+- A fallback service with **Output token limit** at `0` uses the output limit its provider reports for the fallback's model. Mattermost fetches it in the background and a request never waits for it, so a fallback that answers before that fetch finishes, or during the one-minute wait before a failed fetch is retried, sends no detected output limit. Trimming to the input token limit uses the primary service's limit for the whole chain, so a fallback with a smaller context window needs the primary's **Input token limit** set to fit it.
 
 ## Responses API
 
@@ -47,11 +47,25 @@ Set **Fallback Service** on a service to name a backup. A request that fails on 
 - A chain with a cycle or a missing service fails visibly when the agent starts.
 - A fallback changes only which service answers. It doesn't change user permissions, channel scope, or tool execution.
 - Local or on-premises OpenAI Compatible services work as fallbacks, including chat-only endpoints when the primary uses the Responses API.
-- Every service in a chain gets the same request format. A chain whose primary uses the Responses API sends Responses API requests to every fallback. A chain with any other primary uses the Responses API when the agent has provider-native tools enabled, or when a fallback uses it and no service in the chain is Mistral, or an OpenAI Compatible or Azure service with **Use Responses API** off. Otherwise the whole chain uses Chat Completions, including an OpenAI fallback, where OpenAI accepts at most 128 tools and a model that only supports the Responses API fails.
-- A chain on the Responses API can lose all but the first of several tool calls the model makes at once on a Mistral or chat-only OpenAI Compatible fallback. The server log names those fallback services when the agent starts. Behind a primary that uses the Responses API, an Azure fallback with **Use Responses API** off still receives Responses API requests.
-- Behind any other primary, an Azure fallback with **Use Responses API** off turns off the agent's provider-native tools. See [Native tool limits](web_search.md#native-tool-limits).
 - Cohere North can be a fallback only for a primary that uses the Responses API and has no provider-native tools enabled. Otherwise the agent fails to start with a configuration error.
 - Without an Enterprise Advanced license, a configured fallback is stored but ignored.
+
+### Request format in a chain
+
+Every service in a chain gets the same request format, the Responses API or Chat Completions. The first row that matches the agent's chain decides it.
+
+| Primary service | Condition | Request format |
+|---|---|---|
+| OpenAI, Cohere North, or OpenAI Compatible or Azure with **Use Responses API** on | Any | Responses API for every fallback, including an Azure fallback with **Use Responses API** off |
+| Mistral, or OpenAI Compatible or Azure with **Use Responses API** off | Any | Chat Completions. The agent's provider-native tools aren't sent. |
+| Any other type: Anthropic, Google Gemini, Google Vertex AI, AWS Bedrock, or Cohere | An Azure fallback has **Use Responses API** off | Chat Completions. The agent's provider-native tools aren't sent, and the server log names that fallback when the agent starts. See [Native tool limits](web_search.md#native-tool-limits). |
+| Any other type | The agent has provider-native tools enabled | Responses API |
+| Any other type | A fallback uses the Responses API, and no fallback is Mistral or has **Use Responses API** off | Responses API |
+| Any other type | None of the above | Chat Completions |
+
+In a chain on Chat Completions, an OpenAI fallback gets Chat Completions too. OpenAI accepts at most 128 tools there, and a model that only supports the Responses API fails.
+
+A chain on the Responses API can lose all but the first of several tool calls the model makes at once on a Mistral or chat-only OpenAI Compatible fallback. The server log names those fallback services when the agent starts.
 
 ## Structured output
 
