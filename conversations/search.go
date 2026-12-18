@@ -99,65 +99,60 @@ func (c *Conversations) HandleSearch(ctx context.Context, bot *bots.Bot, user *m
 
 func (c *Conversations) runSearch(ctx context.Context, policy *turnPolicy, questionPost *model.Post, req SearchRequest) (err error) {
 	bot, user, channel := policy.bot, policy.user, policy.channel
-	responsePost := &model.Post{
-		ChannelId: channel.Id,
-		RootId:    questionPost.Id,
-	}
-	if placeholderErr := c.createResponsePlaceholder(bot.GetMMBot().UserId, responsePost, questionPost.Id); placeholderErr != nil {
-		return fmt.Errorf("unable to create response placeholder: %w", placeholderErr)
-	}
-	progress := newResponseProgressReporter(ctx, c.mmClient, responsePost)
-	defer progress.Flush()
-	progress.Advance(responseProgressCheckingMCP)
-	defer func() {
-		switch {
-		case errors.Is(err, ErrSearchToolsUnavailable):
-			c.setPlaceholderMessage(responsePost, user.Locale, "agents.search_tools_unavailable",
-				"I can't search Mattermost because the Mattermost search tool isn't available to this agent. Ask your system admin to enable the embedded Mattermost MCP server and the search_posts tool for this agent.")
-		case err != nil:
-			c.failResponsePlaceholder(responsePost, user.Locale)
-		}
-	}()
-
-	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences for search", c.searchToolsContextOption(bot), c.contextBuilder.WithLLMContextSkills(false))
+	r, err := c.startReply(ctx, bot, channel.Id, questionPost.Id, questionPost.Id)
 	if err != nil {
 		return err
 	}
-	progress.Advance(responseProgressLoadingConversation)
+	defer func() {
+		explained := errors.Is(err, ErrSearchToolsUnavailable)
+		if explained {
+			c.setPlaceholderMessage(r.post, user.Locale, "agents.search_tools_unavailable",
+				"I can't search Mattermost because the Mattermost search tool isn't available to this agent. Ask your system admin to enable the embedded Mattermost MCP server and the search_posts tool for this agent.")
+		}
+		c.endReply(r, err, explained, user.Locale)
+	}()
 
-	if _, ok := llmContext.Tools.LookupTool("search_posts", mcp.EmbeddedClientKey); !ok {
-		return ErrSearchToolsUnavailable
-	}
+	return c.answer(ctx, newTurn{
+		policy:          policy,
+		trigger:         questionPost,
+		reply:           r,
+		prefsLogMessage: "Failed to load user tool preferences for search",
+		contextOpts:     []llm.ContextOption{c.searchToolsContextOption(bot), c.contextBuilder.WithLLMContextSkills(false)},
+		conversation: func(ctx context.Context, llmContext *llm.Context) (*turnConversation, error) {
+			if _, ok := llmContext.Tools.LookupTool("search_posts", mcp.EmbeddedClientKey); !ok {
+				return nil, ErrSearchToolsUnavailable
+			}
+			if req.Team != nil {
+				llmContext.Team = req.Team
+			}
+			systemPrompt, promptErr := FormatSearchSystemPrompt(c.prompts, llmContext, req.Channel)
+			if promptErr != nil {
+				return nil, fmt.Errorf("failed to format search system prompt: %w", promptErr)
+			}
 
-	if req.Team != nil {
-		llmContext.Team = req.Team
-	}
-	systemPrompt, err := FormatSearchSystemPrompt(c.prompts, llmContext, req.Channel)
-	if err != nil {
-		return fmt.Errorf("failed to format search system prompt: %w", err)
-	}
-
-	channelID := channel.Id
-	questionPostID := questionPost.Id
-	created, err := c.convService.CreateConversation(conversation.CreateConversationParams{
-		UserID:       user.Id,
-		SessionID:    auth.SessionIDFromContext(ctx),
-		BotID:        bot.GetMMBot().UserId,
-		ChannelID:    &channelID,
-		RootPostID:   &questionPostID,
-		Operation:    llm.OperationSearch,
-		SystemPrompt: systemPrompt,
-		UserMessage:  questionPost.Message,
-		UserPostID:   &questionPostID,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create search conversation: %w", err)
-	}
-
-	return c.streamDMConversation(ctx, policy, questionPost, responsePost, progress, llmContext, &DMConversationResult{
-		ConversationID: created.ConversationID,
-		IsNew:          true,
-		UserTurnID:     created.UserTurnID,
+			channelID := channel.Id
+			questionPostID := questionPost.Id
+			created, createErr := c.convService.CreateConversation(conversation.CreateConversationParams{
+				UserID:       user.Id,
+				SessionID:    auth.SessionIDFromContext(ctx),
+				BotID:        bot.GetMMBot().UserId,
+				ChannelID:    &channelID,
+				RootPostID:   &questionPostID,
+				Operation:    llm.OperationSearch,
+				SystemPrompt: systemPrompt,
+				UserMessage:  questionPost.Message,
+				UserPostID:   &questionPostID,
+			})
+			if createErr != nil {
+				return nil, fmt.Errorf("failed to create search conversation: %w", createErr)
+			}
+			conv, getErr := c.convService.GetConversationIncludingArchived(created.ConversationID)
+			if getErr != nil {
+				return nil, fmt.Errorf("failed to get conversation: %w", getErr)
+			}
+			return &turnConversation{conv: conv, userTurnID: created.UserTurnID, isNew: true}, nil
+		},
+		build: c.buildDMRequest,
 	})
 }
 

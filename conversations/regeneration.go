@@ -230,17 +230,7 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 	run.Defer(func() { c.awaitToolRunner(runDone, post.Id) })
 
 	post.Message = ""
-
-	if mmapi.IsDMWith(bot.GetMMBot().UserId, channel) {
-		if channel.Name == bot.GetMMBot().UserId+"__"+user.Id || channel.Name == user.Id+"__"+bot.GetMMBot().UserId {
-			c.streamingService.StreamToPost(ctx, result, post, user.Locale, user.Id)
-			return nil
-		}
-	}
-
-	config := c.mmClient.GetConfig()
-	c.streamingService.StreamToPost(ctx, result, post, *config.LocalizationSettings.DefaultServerLocale, user.Id)
-
+	c.streamingService.StreamToPost(ctx, result, post, c.responseLocale(user, channel), user.Id)
 	return nil
 }
 

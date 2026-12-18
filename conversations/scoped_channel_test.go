@@ -171,10 +171,11 @@ func (env *scopedTestEnv) auditRecords(event string) []*model.AuditRecord {
 	return out
 }
 
-// scopedEnvOpts adjusts setupScopedTestEnv. streamingErr fails the run after
-// its session is minted and before streaming starts.
+// scopedEnvOpts adjusts setupScopedTestEnv. threadErr fails reading the
+// mention's thread, after the run's session is minted and before streaming
+// starts.
 type scopedEnvOpts struct {
-	streamingErr error
+	threadErr error
 	// guestRequester makes the user who mentions the agent a guest.
 	guestRequester bool
 	// botRequester makes the mention a bot post that sets activate_ai.
@@ -204,7 +205,7 @@ type scopedEnvOpts struct {
 
 func setupScopedTestEnv(t *testing.T, channel *model.Channel, opts scopedEnvOpts, llmResponses ...*llm.TextStreamResult) *scopedTestEnv {
 	t.Helper()
-	env := &scopedTestEnv{minter: &scopedTestMinter{}, streaming: &fakeStreamingService{finished: make(chan string, 4), contextErr: opts.streamingErr}}
+	env := &scopedTestEnv{minter: &scopedTestMinter{}, streaming: &fakeStreamingService{finished: make(chan string, 4)}}
 
 	mockAPI := &plugintest.API{}
 	defaultLocale := "en"
@@ -348,10 +349,13 @@ func setupScopedTestEnv(t *testing.T, channel *model.Channel, opts scopedEnvOpts
 		post.AddProp(conversations.ActivateAIProp, true)
 	}
 	mmClient.postThreads = map[string]*model.PostList{post.Id: {Order: []string{post.Id}, Posts: map[string]*model.Post{post.Id: post}}}
+	if opts.threadErr != nil {
+		mmClient.postThreadErrors = map[string]error{post.Id: opts.threadErr}
+	}
 	mmClient.posts = map[string]*model.Post{post.Id: post}
 	env.channel, env.trigger = channel, post
 	env.conversations.MessageHasBeenPosted(nil, post)
-	if opts.streamingErr != nil || opts.skillErr != nil || ((opts.guestRequester || opts.noTeamRead) && !opts.expectRun && llmcontext.ScopedChannelModeAppliesTo(channel)) {
+	if opts.threadErr != nil || opts.skillErr != nil || ((opts.guestRequester || opts.noTeamRead) && !opts.expectRun && llmcontext.ScopedChannelModeAppliesTo(channel)) {
 		return env
 	}
 
@@ -738,7 +742,7 @@ func TestScopedChannelTurnSkillErrorRevokesSession(t *testing.T) {
 // A run that fails after its session was minted still revokes it.
 func TestScopedChannelTurnErrorRevokesSession(t *testing.T) {
 	channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "town-square"}
-	env := setupScopedTestEnv(t, channel, scopedEnvOpts{streamingErr: errors.New("streaming unavailable")})
+	env := setupScopedTestEnv(t, channel, scopedEnvOpts{threadErr: errors.New("thread unavailable")})
 
 	minted, revoked := env.minter.snapshot()
 	require.Len(t, minted, 1)

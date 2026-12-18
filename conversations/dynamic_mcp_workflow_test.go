@@ -153,7 +153,7 @@ func TestDynamicMCPStrictSearchLoadCallDerivesLoadedTools(t *testing.T) {
 				},
 			}
 
-			streamResult, err := c.processDMRequest(context.Background(), conv.ID, testDMTurnPolicy(c, bot), llmContext, nil)
+			streamResult, err := c.ProcessDMRequest(context.Background(), conv.ID, bot, llmContext)
 			require.NoError(t, err)
 
 			text := ""

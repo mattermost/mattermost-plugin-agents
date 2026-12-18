@@ -146,7 +146,7 @@ func TestArchiveDuringAcceptedDMTurn(t *testing.T) {
 	env := setupPolicyEnv(t, []llm.BotConfig{policyBotConfig()}, dmMakeTextStream("answer"))
 	var archivedConvID string
 	// The response placeholder is tagged with its conversation after the turn
-	// is accepted and before processDMRequest loads the conversation.
+	// is accepted and before its request is built from the conversation.
 	env.mmClient.onUpdatePost = func(post *model.Post) {
 		convID, _ := post.GetProp(streaming.ConversationIDProp).(string)
 		if convID != "" && archivedConvID == "" {

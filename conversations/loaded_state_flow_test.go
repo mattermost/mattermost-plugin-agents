@@ -696,7 +696,7 @@ func TestProcessDMRequestIssuesSingleRequest(t *testing.T) {
 	c := &Conversations{convService: convService}
 	llmContext := &llm.Context{Tools: llm.NewToolStore()}
 
-	streamResult, err := c.processDMRequest(context.Background(), "conv-id", testDMTurnPolicy(c, loadedStateBot(lm)), llmContext, nil)
+	streamResult, err := c.ProcessDMRequest(context.Background(), "conv-id", loadedStateBot(lm), llmContext)
 	require.NoError(t, err)
 	_, readErr := streamResult.Stream.ReadAll()
 	require.NoError(t, readErr)

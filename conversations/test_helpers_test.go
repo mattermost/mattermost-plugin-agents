@@ -418,6 +418,9 @@ type fakeStreamingService struct {
 	// stopAtExecuting ends a stream once a tool batch starts executing, as a
 	// Stop or a lost turn lease does, without reading the rest.
 	stopAtExecuting bool
+	// stopAfter, when set with stopAtExecuting, delays ending the stream
+	// until it closes.
+	stopAfter <-chan struct{}
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelCauseFunc
@@ -445,6 +448,9 @@ func (s *fakeStreamingService) consume(stream *llm.TextStreamResult) {
 	}
 	for event := range stream.Stream {
 		if batch, ok := event.Value.(llm.ToolCallBatch); ok && batch.Phase == llm.ToolCallPhaseExecuting {
+			if s.stopAfter != nil {
+				<-s.stopAfter
+			}
 			return
 		}
 	}

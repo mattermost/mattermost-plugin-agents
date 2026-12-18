@@ -75,9 +75,10 @@ func TestRegenerateRightAfterStopWaitsForTheStoppedRun(t *testing.T) {
 		dmMakeTextStream("It's sunny"),
 	)
 	env.checker.setPolicy(policyToolOrigin, policyToolName, mcp.ToolPolicyAutoRunInDM)
-	// The first run's stream ends once its tool starts, as a Stop ends it.
-	env.streaming.stopAtExecuting = true
+	// The first run's stream ends once its tool started, as a Stop ends it.
 	started := make(chan struct{})
+	env.streaming.stopAtExecuting = true
+	env.streaming.stopAfter = started
 	finishTool := make(chan struct{})
 	var calls atomic.Int32
 	env.mcpMgr.tools[0].Resolver = func(context.Context, *llm.Context, llm.ToolArgumentGetter) (string, error) {

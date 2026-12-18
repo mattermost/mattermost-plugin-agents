@@ -24,6 +24,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -275,161 +276,58 @@ func (c *Conversations) handleMentions(ctx context.Context, bot *bots.Bot, post 
 }
 
 // respondToMention answers post, which mentions policy's agent, in its
-// thread. The policy must have been resolved for post.
+// thread. The policy must have been resolved for post. A channel mention's
+// answer is channel-visible, so any tool_result content the requester kept
+// private is redacted before it reaches the LLM: BuildChannelMentionRequest
+// redacts by default and this path never opts in to AllowUnsharedToolContent.
 func (c *Conversations) respondToMention(ctx context.Context, policy *turnPolicy, post *model.Post) (err error) {
 	bot, postingUser, channel := policy.bot, policy.user, policy.channel
-	responseRootID := post.Id
-	if post.RootId != "" {
-		responseRootID = post.RootId
-	}
-
-	responsePost := &model.Post{
-		ChannelId: channel.Id,
-		RootId:    responseRootID,
-	}
-	if placeholderErr := c.createResponsePlaceholder(bot.GetMMBot().UserId, responsePost, post.Id); placeholderErr != nil {
-		return fmt.Errorf("unable to create response placeholder: %w", placeholderErr)
-	}
-	progress := newResponseProgressReporter(ctx, c.mmClient, responsePost)
-	defer progress.Flush()
-	progress.Advance(responseProgressCheckingMCP)
-	defer func() {
-		if err != nil {
-			c.failResponsePlaceholder(responsePost, postingUser.Locale)
-		}
-	}()
-
-	return c.handleMentionViaConversation(ctx, policy, post, responsePost, progress)
-}
-
-// handleMentionViaConversation processes a channel mention using the conversation entity model.
-// It creates/continues a conversation for (RootPostID, BotID), runs the ToolRunner for
-// auto-run tools, writes intermediate tool turns, and streams the final response.
-func (c *Conversations) handleMentionViaConversation(
-	ctx context.Context,
-	policy *turnPolicy,
-	post *model.Post,
-	responsePost *model.Post,
-	progress *responseProgressReporter,
-) error {
-	bot, postingUser, channel := policy.bot, policy.user, policy.channel
-	// Build the context once WITH tools so the system prompt can reference
-	// .Tools and .DisabledTools.
-	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences")
+	r, err := c.startReply(ctx, bot, channel.Id, threadRootID(post), post.Id)
 	if err != nil {
 		return err
 	}
-	// The run owns the scoped session once it holds the post.
-	claimed := false
-	defer func() {
-		if !claimed {
-			llmContext.ReleaseScopedSession()
-		}
-	}()
-	progress.Advance(responseProgressLoadingConversation)
+	defer func() { c.endReply(r, err, false, postingUser.Locale) }()
 
-	systemPrompt, fmtErr := llmcontext.ConversationSystemPrompt(c.prompts, llmContext, time.Now())
-	if fmtErr != nil {
-		return fmt.Errorf("failed to format system prompt: %w", fmtErr)
-	}
-
-	userPostID := post.Id
-	convResult, convErr := c.getOrCreateConversation(conversation.GetOrCreateParams{
-		UserID:       postingUser.Id,
-		SessionID:    auth.SessionIDFromContext(ctx),
-		BotID:        bot.GetMMBot().UserId,
-		ChannelID:    channel.Id,
-		RootPostID:   responsePost.RootId,
-		Operation:    "conversation",
-		SystemPrompt: systemPrompt,
-		UserMessage:  post.Message,
-		UserPostID:   &userPostID,
-		FileIDs:      post.FileIds,
-	})
-	if convErr != nil {
-		return fmt.Errorf("failed to get or create conversation: %w", convErr)
-	}
-	run, claimErr := c.claimResponsePost(ctx, responsePost, convResult.Conversation.ID)
-	if claimErr != nil {
-		return claimErr
-	}
-	claimed = true
-	// The streaming goroutine closes the run once streaming starts, so it
-	// covers the whole response.
-	streamStarted := false
-	defer func() {
-		if !streamStarted {
-			run.Close()
-		}
-	}()
-	llmContext.ResponsePostID = responsePost.Id
-	llmContext.SetScopedTurnConversation(convResult.Conversation.ID)
-
-	ctx, runSpan := c.startAgentRunSpan(run.Ctx, agentRunInfo{
-		convID:     convResult.Conversation.ID,
-		userTurnID: convResult.UserTurnID,
-		bot:        bot,
-		post:       post,
-		response:   responsePost,
-	}, progress)
-	run.Defer(func() { runSpan.End() })
-	run.Defer(llmContext.ReleaseScopedSession)
-
-	threadData, threadErr := mmapi.GetThreadData(c.mmClient, responsePost.RootId)
-	if threadErr != nil {
-		return fmt.Errorf("failed to get thread data: %w", threadErr)
-	}
-	progress.Advance(responseProgressPreparingRequest)
-
-	// Channel mention: the follow-up stream is channel-visible, so any
-	// tool_result content the requester previously kept private must be
-	// redacted before it reaches the LLM. BuildChannelMentionRequest
-	// defaults to redacting; we never opt in to AllowUnsharedToolContent
-	// here.
-	completionRequest, reqErr := c.convService.BuildChannelMentionRequest(
-		convResult.Conversation,
-		llmContext,
-		threadData,
-		conversation.BuildOptions{
-			SessionID:      auth.SessionIDFromContext(ctx),
-			ResponsePostID: responsePost.Id,
-		},
-	)
-	if reqErr != nil {
-		return fmt.Errorf("failed to build completion request: %w", reqErr)
-	}
-
-	progress.Advance(responseProgressConnectingProvider)
-	// The tool loop runs on the run's context, so however the run ends
-	// (Stop, a lost turn lease, shutdown) no tool keeps running after it.
-	result, runErr := policy.runToolLoop(ctx, llmContext, convResult.Conversation.ID, *completionRequest, "Failed to write tool turns")
-	if runErr != nil {
-		return fmt.Errorf("tool runner failed: %w", runErr)
-	}
-	run.Defer(func() { c.awaitToolRunner(result.Done, responsePost.Id) })
-
-	stream := decorateStreamWithWebSearchAnnotations(result.Stream, llmContext)
-	stream = c.decorateStreamWithCreatedFiles(ctx, bot, stream, responsePost, nil, llmContext, llmContext)
-
-	c.streamOnRun(run, stream, responsePost, postingUser, channel, false)
-	streamStarted = true
-
-	if convResult.IsNew {
-		titleCtx := telemetry.DetachContext(ctx)
-		go func() {
-			if genErr := c.convService.GenerateTitle(
-				titleCtx,
-				convResult.Conversation.ID,
-				LicensedModel(bot.LLM(), c.licenseChecker),
-				post.Message,
-				llmContext,
-			); genErr != nil {
-				c.mmClient.LogError("Failed to generate title", "error", genErr.Error())
+	return c.answer(ctx, newTurn{
+		policy:          policy,
+		trigger:         post,
+		reply:           r,
+		prefsLogMessage: "Failed to load user tool preferences",
+		conversation: func(ctx context.Context, llmContext *llm.Context) (*turnConversation, error) {
+			// The system prompt can reference .Tools and .DisabledTools.
+			systemPrompt, fmtErr := llmcontext.ConversationSystemPrompt(c.prompts, llmContext, time.Now())
+			if fmtErr != nil {
+				return nil, fmt.Errorf("failed to format system prompt: %w", fmtErr)
 			}
-		}()
-	}
-
-	return nil
+			userPostID := post.Id
+			result, convErr := c.getOrCreateConversation(conversation.GetOrCreateParams{
+				UserID:       postingUser.Id,
+				SessionID:    auth.SessionIDFromContext(ctx),
+				BotID:        bot.GetMMBot().UserId,
+				ChannelID:    channel.Id,
+				RootPostID:   r.post.RootId,
+				Operation:    "conversation",
+				SystemPrompt: systemPrompt,
+				UserMessage:  post.Message,
+				UserPostID:   &userPostID,
+				FileIDs:      post.FileIds,
+			})
+			if convErr != nil {
+				return nil, fmt.Errorf("failed to get or create conversation: %w", convErr)
+			}
+			return &turnConversation{conv: result.Conversation, userTurnID: result.UserTurnID, isNew: result.IsNew}, nil
+		},
+		build: func(ctx context.Context, conv *store.Conversation, llmContext *llm.Context) (*llm.CompletionRequest, error) {
+			threadData, threadErr := mmapi.GetThreadData(c.mmClient, r.post.RootId)
+			if threadErr != nil {
+				return nil, fmt.Errorf("failed to get thread data: %w", threadErr)
+			}
+			return c.convService.BuildChannelMentionRequest(conv, llmContext, threadData, conversation.BuildOptions{
+				SessionID:      auth.SessionIDFromContext(ctx),
+				ResponsePostID: r.post.Id,
+			})
+		},
+	})
 }
 
 // existingThreadConversationID returns the ID of the conversation the thread
@@ -458,120 +356,57 @@ func (c *Conversations) handleDMs(ctx context.Context, bot *bots.Bot, channel *m
 		return fmt.Errorf("%w: %w", policyErr, ErrNoResponse)
 	}
 
-	responseRootID := post.Id
-	if post.RootId != "" {
-		responseRootID = post.RootId
+	r, err := c.startReply(ctx, bot, channel.Id, threadRootID(post), post.Id)
+	if err != nil {
+		return err
 	}
-	responsePost := &model.Post{
-		ChannelId: channel.Id,
-		RootId:    responseRootID,
-	}
-	if placeholderErr := c.createResponsePlaceholder(bot.GetMMBot().UserId, responsePost, post.Id); placeholderErr != nil {
-		return fmt.Errorf("unable to create response placeholder: %w", placeholderErr)
-	}
-	progress := newResponseProgressReporter(ctx, c.mmClient, responsePost)
-	defer progress.Flush()
-	progress.Advance(responseProgressCheckingMCP)
+	explained := false
+	defer func() { c.endReply(r, err, explained, postingUser.Locale) }()
 	if errors.Is(policyErr, ErrAnalysisSourceUnavailable) {
-		c.setPlaceholderMessage(responsePost, postingUser.Locale, "agents.analysis_source_unavailable",
+		c.setPlaceholderMessage(r.post, postingUser.Locale, "agents.analysis_source_unavailable",
 			"I can't continue this conversation because you no longer have access to what it is about.")
+		explained = true
 		return fmt.Errorf("%w: %w", policyErr, ErrNoResponse)
 	}
-	defer func() {
-		if err != nil {
-			c.failResponsePlaceholder(responsePost, postingUser.Locale)
-		}
-	}()
 	if policyErr != nil {
 		return policyErr
 	}
 
-	return c.handleDMViaConversation(ctx, policy, post, responsePost, progress)
-}
-
-// handleDMViaConversation processes a DM message using the conversation entity model.
-func (c *Conversations) handleDMViaConversation(ctx context.Context, policy *turnPolicy, post, responsePost *model.Post, progress *responseProgressReporter) error {
-	var extraOpts []llm.ContextOption
+	var contextOpts []llm.ContextOption
 	if webSearchParams := c.extractWebSearchContext(post); len(webSearchParams) > 0 {
-		extraOpts = append(extraOpts, c.contextBuilder.WithLLMContextParameters(webSearchParams))
+		contextOpts = append(contextOpts, c.contextBuilder.WithLLMContextParameters(webSearchParams))
 	}
-	// Build the context once WITH tools so the system prompt can reference them.
-	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences", extraOpts...)
-	if err != nil {
-		return err
-	}
-	progress.Advance(responseProgressLoadingConversation)
-
-	convResult, err := c.createOrGetDMConversation(auth.SessionIDFromContext(ctx), policy.bot.GetMMBot().UserId, policy.user, policy.channel, post, llmContext)
-	if err != nil {
-		return fmt.Errorf("unable to create DM conversation: %w", err)
-	}
-
-	return c.streamDMConversation(ctx, policy, post, responsePost, progress, llmContext, convResult)
+	return c.answer(ctx, newTurn{
+		policy:          policy,
+		trigger:         post,
+		reply:           r,
+		prefsLogMessage: "Failed to load user tool preferences",
+		contextOpts:     contextOpts,
+		conversation: func(ctx context.Context, llmContext *llm.Context) (*turnConversation, error) {
+			result, convErr := c.createOrGetDMConversation(auth.SessionIDFromContext(ctx), bot.GetMMBot().UserId, postingUser, channel, post, llmContext)
+			if convErr != nil {
+				return nil, fmt.Errorf("unable to create DM conversation: %w", convErr)
+			}
+			// The turn was accepted, and its conversation activated, before
+			// this runs. If the owner archives it in the meantime the reply
+			// still completes on the archived row; it is not restored.
+			conv, getErr := c.convService.GetConversationIncludingArchived(result.ConversationID)
+			if getErr != nil {
+				return nil, fmt.Errorf("failed to get conversation: %w", getErr)
+			}
+			return &turnConversation{conv: conv, userTurnID: result.UserTurnID, isNew: result.IsNew}, nil
+		},
+		build: c.buildDMRequest,
+	})
 }
 
-// streamDMConversation runs the tool loop for the conversation's latest user
-// turn and streams the answer onto responsePost.
-func (c *Conversations) streamDMConversation(
-	ctx context.Context,
-	policy *turnPolicy,
-	post, responsePost *model.Post,
-	progress *responseProgressReporter,
-	llmContext *llm.Context,
-	convResult *DMConversationResult,
-) error {
-	bot, channel, postingUser := policy.bot, policy.channel, policy.user
-	ensureDMWebSearchTracking(llmContext)
-	run, claimErr := c.claimResponsePost(ctx, responsePost, convResult.ConversationID)
-	if claimErr != nil {
-		return claimErr
-	}
-	// The streaming goroutine closes the run once streaming starts, so it
-	// covers the whole response.
-	streamStarted := false
-	defer func() {
-		if !streamStarted {
-			run.Close()
-		}
-	}()
-	llmContext.ResponsePostID = responsePost.Id
-
-	ctx, runSpan := c.startAgentRunSpan(run.Ctx, agentRunInfo{
-		convID:     convResult.ConversationID,
-		userTurnID: convResult.UserTurnID,
-		bot:        bot,
-		post:       post,
-		response:   responsePost,
-	}, progress)
-	run.Defer(func() { runSpan.End() })
-
-	progress.Advance(responseProgressPreparingRequest)
-	dmStream, err := c.processDMRequest(ctx, convResult.ConversationID, policy, llmContext, func() {
-		progress.Advance(responseProgressConnectingProvider)
+// buildDMRequest builds a DM turn's request from its conversation, whose
+// turns hold every post of the DM.
+func (c *Conversations) buildDMRequest(ctx context.Context, conv *store.Conversation, llmContext *llm.Context) (*llm.CompletionRequest, error) {
+	return c.convService.BuildCompletionRequest(conv, llmContext, conversation.BuildOptions{
+		SessionID:      auth.SessionIDFromContext(ctx),
+		ResponsePostID: llmContext.ResponsePostID,
 	})
-	if err != nil {
-		return fmt.Errorf("unable to process DM request: %w", err)
-	}
-	run.Defer(func() {
-		dmStream.release()
-		c.awaitToolRunner(dmStream.runnerDone, responsePost.Id)
-	})
-
-	stream := c.decorateStreamWithCreatedFiles(ctx, bot, dmStream.Stream, responsePost, nil, llmContext, llmContext)
-
-	c.streamOnRun(run, stream, responsePost, postingUser, channel, false)
-	streamStarted = true
-
-	if convResult.IsNew {
-		titleCtx := telemetry.DetachContext(ctx)
-		go func() {
-			if titleErr := c.convService.GenerateTitle(titleCtx, convResult.ConversationID, LicensedModel(bot.LLM(), c.licenseChecker), post.Message, llmContext); titleErr != nil {
-				c.mmClient.LogError("Failed to generate title", "error", titleErr.Error())
-			}
-		}()
-	}
-
-	return nil
 }
 
 func ensureDMWebSearchTracking(llmContext *llm.Context) {
@@ -675,37 +510,18 @@ func (c *Conversations) createResponsePlaceholder(botID string, post *model.Post
 	return c.mmClient.CreatePost(post)
 }
 
-// claimResponsePost acquires a new response post for this run and only then
-// links it to its conversation. Regenerate and tool decisions reach a post
-// only through that link, so none can start on it while this run holds it,
-// and a Stop, which needs the link too, reaches the run from the start.
+// claimResponsePost acquires a new response post for a run and only then
+// links it to its conversation (see answer).
 func (c *Conversations) claimResponsePost(ctx context.Context, post *model.Post, conversationID string) (*postrun.Run, error) {
 	run, err := c.postRuns().Acquire(ctx, post.Id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to reserve response post: %w", err)
 	}
-	post.AddProp(streaming.ConversationIDProp, conversationID)
-	if err := c.mmClient.UpdatePost(post); err != nil {
+	if err := c.linkResponsePost(post, conversationID); err != nil {
 		run.Close()
-		return nil, fmt.Errorf("failed to attach conversation to response placeholder: %w", err)
+		return nil, err
 	}
 	return run, nil
-}
-
-// streamOnRun streams stream onto post in the background on run's context
-// and closes the run when the stream ends. With continuation=true it streams
-// a tool-approval follow-up instead (see
-// streamingService.StreamContinuationToPost).
-func (c *Conversations) streamOnRun(run *postrun.Run, stream *llm.TextStreamResult, post *model.Post, postingUser *model.User, channel *model.Channel, continuation bool) {
-	locale := c.responseLocale(postingUser, channel)
-	go func() {
-		defer run.Close()
-		if continuation {
-			c.streamingService.StreamContinuationToPost(run.Ctx, stream, post, locale, postingUser.Id)
-		} else {
-			c.streamingService.StreamToPost(run.Ctx, stream, post, locale, postingUser.Id)
-		}
-	}()
 }
 
 func (c *Conversations) failResponsePlaceholder(post *model.Post, userLocale string) {

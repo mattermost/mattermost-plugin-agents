@@ -835,26 +835,23 @@ func (c *Conversations) streamToolFollowUp(
 	completionReq.Operation = llm.OperationConversationToolFollowup
 	completionReq.OperationSubType = llm.SubTypeToolCall
 
-	runResult, err := policy.runToolLoop(ctx, llmContext, conv.ID, *completionReq, "Failed to write tool turns on follow-up")
-	if err != nil {
-		return fmt.Errorf("tool runner failed on tool follow-up: %w", err)
-	}
-	run.Defer(func() { c.awaitToolRunner(runResult.Done, post.Id) })
-
-	stream := decorateStreamWithWebSearchAnnotations(runResult.Stream, opts.ApprovalContext)
-
 	// Recover files created in earlier requests of this run (e.g. an
 	// approved CreateFile whose share decision arrives in a later request,
 	// where the in-memory registry is gone) from the persisted turns.
-	// ApprovalContext is nil on the HandleToolResult path; the decorator
-	// tolerates nil contexts.
-	extraFileIDs := c.collectCreatedFileIDsFromTurns(conv.ID, post.Id)
-	stream = c.decorateStreamWithCreatedFiles(ctx, policy.bot, stream, post, extraFileIDs, llmContext, llmContext, opts.ApprovalContext)
-
 	// Stream onto the same post; finalize demotes the prior anchor so
 	// resolved tool cards remain visible alongside the new round.
-	c.streamOnRun(run, stream, post, policy.user, policy.channel, true)
-	return nil
+	return c.streamTurn(ctx, run, turnStream{
+		policy:           policy,
+		llmContext:       llmContext,
+		convID:           conv.ID,
+		request:          completionReq,
+		post:             post,
+		continuation:     true,
+		webSearchContext: opts.ApprovalContext,
+		approvalContext:  opts.ApprovalContext,
+		extraFileIDs:     c.collectCreatedFileIDsFromTurns(conv.ID, post.Id),
+		writeFailMsg:     "Failed to write tool turns on follow-up",
+	})
 }
 
 // buildToolFollowUpRequest rebuilds the completion request for a tool follow-up.
