@@ -279,10 +279,12 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
 
     // Helper to compute if a tool should be collapsed
     const isToolCollapsed = (tool: ToolCall) => {
-        // Auto-approved tools are always collapsed by default — the user
-        // did not interact with them, so the expanded card would just be
-        // visual noise. Click still toggles.
-        if (tool.status === ToolCallStatus.AutoApproved) {
+        const needsDecision = decisionToolIDSet.has(tool.id);
+
+        // Auto-approved tools are collapsed by default unless they still need
+        // a result-stage share decision, where the requester needs to inspect
+        // the output before choosing Share or Keep private. Click still toggles.
+        if (tool.status === ToolCallStatus.AutoApproved && !needsDecision) {
             return !collapsedTools.includes(tool.id);
         }
 
@@ -294,7 +296,8 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
         const defaultExpanded = !isRedactedCall(tool) && (isCallStage ?
             tool.status === ToolCallStatus.Pending :
             isResultStage && (tool.status === ToolCallStatus.Success ||
-                tool.status === ToolCallStatus.Error));
+                tool.status === ToolCallStatus.Error ||
+                (tool.status === ToolCallStatus.AutoApproved && needsDecision)));
 
         // Check if user has toggled this tool
         const isCollapsed = collapsedTools.includes(tool.id);
@@ -388,20 +391,34 @@ const ToolApprovalSet: React.FC<ToolApprovalSetProps> = (props) => {
                             size='x-small'
                             onClick={() => handleBatchDecision(true)}
                         >
-                            <FormattedMessage
-                                id='ai.tool_call.accept_all'
-                                defaultMessage='Accept all'
-                            />
+                            {isResultStage ? (
+                                <FormattedMessage
+                                    id='ai.tool_call.share_all'
+                                    defaultMessage='Share all'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='ai.tool_call.accept_all'
+                                    defaultMessage='Accept all'
+                                />
+                            )}
                         </Button>
                         <Button
-                            emphasis='tertiary'
+                            emphasis={isResultStage && shareReview.active ? 'primary' : 'tertiary'}
                             size='x-small'
                             onClick={() => handleBatchDecision(false)}
                         >
-                            <FormattedMessage
-                                id='ai.tool_call.reject_all'
-                                defaultMessage='Reject all'
-                            />
+                            {isResultStage ? (
+                                <FormattedMessage
+                                    id='ai.tool_call.keep_all_private'
+                                    defaultMessage='Keep all private'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='ai.tool_call.reject_all'
+                                    defaultMessage='Reject all'
+                                />
+                            )}
                         </Button>
                     </BatchButtonContainer>
                 </StatusBar>

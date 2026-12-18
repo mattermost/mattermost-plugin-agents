@@ -302,4 +302,35 @@ describe('ToolApprovalSet', () => {
 
         getByText('2 tools need decisions');
     });
+
+    test('expands an auto-approved tool by default while it awaits a share review decision', () => {
+        renderComponent([
+            makeTool({id: 'tool_review', status: ToolCallStatus.AutoApproved, audience_review: true, result: 'private note'}),
+            makeTool({id: 'tool_done', status: ToolCallStatus.AutoApproved, result: 'shared note', decided: true}),
+        ], 'result', true);
+
+        expect(getToolCardProps('tool_review').isCollapsed).toBe(false);
+        expect(getToolCardProps('tool_done').isCollapsed).toBe(true);
+    });
+
+    test('keeps an auto-approved share review card collapsed for onlookers', () => {
+        renderComponent([
+            makeTool({id: 'tool_review', status: ToolCallStatus.AutoApproved}),
+        ], 'result', false);
+
+        expect(getToolCardProps('tool_review').isCollapsed).toBe(true);
+    });
+
+    test('renders Share all and Keep all private in result stage and makes Keep all private primary on share review', () => {
+        const {getByRole} = renderComponent([
+            makeTool({id: 'tool_a', status: ToolCallStatus.AutoApproved, audience_review: true, result: 'a'}),
+            makeTool({id: 'tool_b', status: ToolCallStatus.AutoApproved, audience_review: true, result: 'b'}),
+        ], 'result', true);
+
+        const shareAll = getByRole('button', {name: 'Share all'});
+        const keepAllPrivate = getByRole('button', {name: 'Keep all private'});
+        expect(shareAll).toBeTruthy();
+        expect(keepAllPrivate).toBeTruthy();
+        expect(keepAllPrivate.className).not.toEqual(shareAll.className);
+    });
 });
