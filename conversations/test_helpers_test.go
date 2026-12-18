@@ -46,6 +46,7 @@ type fakeMMClient struct {
 	kv              map[string]any
 	createdPosts    []*model.Post
 	allowCreatePost bool
+	config          *model.Config
 	updatedPosts    []*model.Post
 	kvDeletes       []string
 	posts           map[string]*model.Post
@@ -78,6 +79,9 @@ type fakeMMClient struct {
 	onKVReserve func(key string)
 	// unreadableChannels are channels HasPermissionToChannel denies.
 	unreadableChannels map[string]bool
+	// contentUnreadableChannels grant read_channel but deny
+	// read_channel_content, like a delegated admin role that is not a member.
+	contentUnreadableChannels map[string]bool
 
 	// logMu guards logErrors and logWarns: background goroutines (e.g. title generation)
 	// may log while the test goroutine reads.
@@ -295,6 +299,9 @@ func (c *fakeMMClient) publishedWebSocketEvents() []fakeWebSocketEvent {
 }
 
 func (c *fakeMMClient) GetConfig() *model.Config {
+	if c.config != nil {
+		return c.config
+	}
 	return &model.Config{LocalizationSettings: model.LocalizationSettings{DefaultServerLocale: model.NewPointer("en")}}
 }
 
@@ -341,6 +348,10 @@ func (c *fakeMMClient) GetPluginStatus(string) (*model.PluginStatus, error) {
 	return nil, errors.New("not implemented")
 }
 
+func (c *fakeMMClient) RolesGrantPermission([]string, string) bool {
+	return false
+}
+
 func (c *fakeMMClient) PluginHTTP(*http.Request) *http.Response {
 	return nil
 }
@@ -351,8 +362,20 @@ func (c *fakeMMClient) GetChannelByName(string, string, bool) (*model.Channel, e
 	return nil, errors.New("not implemented")
 }
 
-func (c *fakeMMClient) HasPermissionToChannel(_, channelID string, _ *model.Permission) bool {
-	return !c.unreadableChannels[channelID]
+func (c *fakeMMClient) HasPermissionToChannel(_, channelID string, permission *model.Permission) bool {
+	if c.unreadableChannels[channelID] {
+		return false
+	}
+	if permission.Id == model.PermissionReadChannelContent.Id && c.contentUnreadableChannels[channelID] {
+		return false
+	}
+	return true
+}
+
+// HasPermissionToTeam grants no team-level fallback: readable channels are
+// already granted read_channel_content above.
+func (c *fakeMMClient) HasPermissionToTeam(string, string, *model.Permission) bool {
+	return false
 }
 
 func (c *fakeMMClient) HasPermissionToFileAction(sessionID, _, _ string) bool {
@@ -386,6 +409,8 @@ func (c *fakeMMClient) SendEphemeralPost(userID string, post *model.Post) {
 
 type fakeStreamingService struct {
 	streamedPosts []*model.Post
+	// contextErr, when set, fails GetStreamingContext.
+	contextErr error
 	// finished, when set, receives the ID of each post whose stream ends.
 	finished chan string
 	// stopAtExecuting ends a stream once a tool batch starts executing, as a
@@ -445,6 +470,9 @@ func (s *fakeStreamingService) StopStreaming(string) {}
 // GetStreamingContext and FinishStreaming mirror the real service: finishing
 // a post's stream cancels its context.
 func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, postID string) (context.Context, error) {
+	if s.contextErr != nil {
+		return nil, s.contextErr
+	}
 	ctx, cancel := context.WithCancel(inCtx)
 	s.mu.Lock()
 	if s.cancels == nil {

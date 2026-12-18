@@ -8,6 +8,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/logger"
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin"
 )
 
 // Context keys for passing data through context
@@ -22,7 +23,24 @@ const (
 	TokenResolverContextKey ContextKey = "token_resolver"
 	// UserIDContextKey is used to store the user ID in context for HTTP callbacks
 	UserIDContextKey ContextKey = "user_id"
+	// PluginContextKey stores the incoming HTTP *plugin.Context for audit fidelity
+	PluginContextKey ContextKey = "plugin_context"
 )
+
+// WithPluginContext attaches the Mattermost plugin.Context (IP, User-Agent,
+// RequestId, SessionId) to ctx so MCP audit records carry full request metadata.
+func WithPluginContext(ctx context.Context, pc *plugin.Context) context.Context {
+	if pc == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, PluginContextKey, pc)
+}
+
+// PluginContextFromContext returns the *plugin.Context attached to ctx, or nil.
+func PluginContextFromContext(ctx context.Context) *plugin.Context {
+	pc, _ := ctx.Value(PluginContextKey).(*plugin.Context)
+	return pc
+}
 
 // WithSessionID returns a context carrying the authenticated Mattermost
 // session used for policy checks.

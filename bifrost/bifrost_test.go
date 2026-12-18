@@ -2081,7 +2081,7 @@ func TestConvertBifrostAnnotation(t *testing.T) {
 func TestAppendFirstWebSearchFallbackSource(t *testing.T) {
 	sourceTitle := "Example Source"
 	item := &schemas.ResponsesMessage{
-		Type: schemas.Ptr(schemas.ResponsesMessageTypeWebSearchCall),
+		Type: new(schemas.ResponsesMessageTypeWebSearchCall),
 		ResponsesToolMessage: &schemas.ResponsesToolMessage{
 			Action: &schemas.ResponsesToolMessageActionStruct{
 				ResponsesWebSearchToolCallAction: &schemas.ResponsesWebSearchToolCallAction{

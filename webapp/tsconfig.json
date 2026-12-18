@@ -1,16 +1,21 @@
 {
   "compilerOptions": {
     "target": "esnext",
-    "baseUrl": "./",
+    "rootDir": ".",
     "paths": {
-      "@/*": ["src/*"],
-      "@mattermost/types/*": ["node_modules/@mattermost/types/lib/*"],
-      "@mattermost/shared/*": ["node_modules/@mattermost/shared/dist/*"]
+      "@/*": ["./src/*"],
+      "src/*": ["./src/*"],
+      "@mattermost/types/*": ["./node_modules/@mattermost/types/lib/*"],
+      "@mattermost/shared/*": ["./node_modules/@mattermost/shared/dist/*"]
     },
     "lib": [
       "dom",
       "dom.iterable",
       "esnext"
+    ],
+    "types": [
+      "jest",
+      "node"
     ],
     "allowJs": true,
     "skipLibCheck": true,
@@ -19,8 +24,8 @@
     "strict": true,
     "strictNullChecks": true,
     "forceConsistentCasingInFileNames": true,
-    "module": "commonjs",
-    "moduleResolution": "node",
+    "module": "esnext",
+    "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,

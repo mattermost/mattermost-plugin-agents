@@ -254,8 +254,14 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
         }
     };
 
+    const restoresRemovedPolicy = detail?.config?.userAccessLevel === UserAccessLevel.AttributeBased &&
+        currentUserAccessLevel !== UserAccessLevel.AttributeBased;
+    const blocksAttributeBasedRestore = Boolean(detail) &&
+        currentUserAccessLevel === UserAccessLevel.AttributeBased &&
+        detail?.config?.userAccessLevel !== UserAccessLevel.AttributeBased;
+
     const handleRestoreConfirm = async () => {
-        if (selected === null || restoring) {
+        if (selected === null || restoring || blocksAttributeBasedRestore) {
             return;
         }
         const restoredVersion = selected;
@@ -535,8 +541,6 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
         );
     };
 
-    const restoresRemovedPolicy = detail?.config?.userAccessLevel === UserAccessLevel.AttributeBased &&
-        currentUserAccessLevel !== UserAccessLevel.AttributeBased;
     const restoredChanges = detail && currentDetail ? changedFieldLabels(intl, differingConfigFields(
         detail.config ?? {},
         currentDetail.config ?? {},
@@ -550,7 +554,6 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
                 show={show}
                 onBackdropClick={onClose}
                 onEscape={handleEscape}
-                zIndex={2000}
             >
                 <Sheet>
                     <HistoryModal
@@ -607,6 +610,11 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
                                 <FormattedMessage defaultMessage='This version uses attribute-based access. Its access policy was removed when access was changed, so nobody will be able to use the agent until you create a new policy on the Access tab.'/>
                             </WarningText>
                         )}
+                        {blocksAttributeBasedRestore && (
+                            <WarningText role='alert'>
+                                <FormattedMessage defaultMessage='This version uses a different user access level. Restoring it would permanently delete the current attribute-based access policy, so change user access on the Access tab before restoring.'/>
+                            </WarningText>
+                        )}
                         {isDirty && (
                             <WarningText role='alert'>
                                 <FormattedMessage defaultMessage='You have unsaved changes in the editor. Restoring will discard them.'/>
@@ -618,8 +626,8 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
                 onConfirm={handleRestoreConfirm}
                 onCancel={() => setConfirmOpen(false)}
                 confirmPending={restoring}
+                confirmDisabled={blocksAttributeBasedRestore}
                 managedAccessibility={true}
-                zIndex={2100}
             />
             <ConfirmationDialog
                 show={pendingDelete !== null}
@@ -642,7 +650,6 @@ const AgentVersionHistoryModal = ({show, onClose, agentId, agentName, services, 
                 confirmPending={deleting}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={2100}
             />
         </>
     );

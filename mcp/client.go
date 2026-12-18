@@ -25,6 +25,7 @@ import (
 
 const (
 	MMUserIDHeader     = "X-Mattermost-UserID"
+	MMSessionIDHeader  = "X-Mattermost-Session-ID"
 	EmbeddedServerName = "Mattermost"
 	EmbeddedClientKey  = config.MCPEmbeddedServerOrigin
 
@@ -59,7 +60,9 @@ func IsToolPolicyAutoRunEverywhere(policy string) bool {
 type EmbeddedMCPServer interface {
 	// sessionToken is the session's token when the caller already holds it
 	// (empty otherwise); the server can use it when a lookup by ID misses.
-	CreateClientTransport(userID, sessionID, sessionToken string, pluginAPI *pluginapi.Client) (*mcp.InMemoryTransport, error)
+	// connCtx is the context the server side of the connection runs under;
+	// its values, not its cancellation, reach every tool call.
+	CreateClientTransport(connCtx context.Context, userID, sessionID, sessionToken string, pluginAPI *pluginapi.Client) (*mcp.InMemoryTransport, error)
 }
 
 // EmbeddedServerClient handles connections to the embedded MCP server
@@ -72,18 +75,20 @@ type EmbeddedServerClient struct {
 
 // Client represents the connection to a single MCP server
 type Client struct {
-	session        *mcp.ClientSession
-	config         ServerConfig
-	toolsMu        sync.RWMutex
-	tools          map[string]*mcp.Tool
-	userID         string
-	log            pluginapi.LogService
-	oauthManager   *OAuthManager
-	httpClient     *http.Client
-	toolsCache     *ToolsCache
-	embeddedClient *EmbeddedServerClient // for reconnection (nil for remote servers)
-	sessionID      string                // session ID for embedded server reconnection
-	serviceAccount bool                  // auth via static ServiceAccountHeaders; remotes only, oauthManager nil
+	session            *mcp.ClientSession
+	config             ServerConfig
+	toolsMu            sync.RWMutex
+	tools              map[string]*mcp.Tool
+	warnedInvalidTools map[string]struct{}
+	userID             string
+	log                pluginapi.LogService
+	oauthManager       *OAuthManager
+	httpClient         *http.Client
+	toolsCache         *ToolsCache
+	embeddedClient     *EmbeddedServerClient // for reconnection (nil for remote servers)
+	sessionID          string                // session ID for embedded server reconnection
+	connCtx            context.Context       // embedded connection context, reused on reconnection
+	serviceAccount     bool                  // auth via static ServiceAccountHeaders; remotes only, oauthManager nil
 }
 
 // clientParams bundles the dependencies for a remote MCP client connection.
@@ -294,6 +299,7 @@ func (c *Client) adoptSession(ctx context.Context, session *mcp.ClientSession, s
 	c.toolsMu.Lock()
 	c.session = session
 	c.tools = discoveredTools
+	c.warnedInvalidTools = nil
 	c.toolsMu.Unlock()
 
 	for _, tool := range discoveredTools {
@@ -309,6 +315,10 @@ func (c *Client) adoptSession(ctx context.Context, session *mcp.ClientSession, s
 // CreateClient creates an embedded MCP client using session ID for authentication.
 // If sessionID is empty, creates an unauthenticated client (used for tool discovery).
 func (c *EmbeddedServerClient) CreateClient(ctx context.Context, userID, sessionID string) (*Client, error) {
+	return c.createClient(ctx, context.Background(), userID, sessionID)
+}
+
+func (c *EmbeddedServerClient) createClient(ctx, connCtx context.Context, userID, sessionID string) (*Client, error) {
 	// Validate session exists before creating transport (unless empty for tool discovery)
 	var sessionToken string
 	if sessionID != "" {
@@ -328,25 +338,29 @@ func (c *EmbeddedServerClient) CreateClient(ctx context.Context, userID, session
 		sessionToken = mmSession.Token
 	}
 
-	return c.connect(ctx, userID, sessionID, sessionToken)
+	return c.connect(ctx, connCtx, userID, sessionID, sessionToken)
 }
 
 // CreateClientForSession connects using a session the caller has already
 // created or validated. It skips re-reading the session: the plugin API reads
 // sessions by ID from a DB read replica, which can miss a just-created session.
 func (c *EmbeddedServerClient) CreateClientForSession(ctx context.Context, userID string, session *model.Session) (*Client, error) {
+	return c.createClientForSession(ctx, context.Background(), userID, session)
+}
+
+func (c *EmbeddedServerClient) createClientForSession(ctx, connCtx context.Context, userID string, session *model.Session) (*Client, error) {
 	if session == nil || session.Id == "" {
 		return nil, fmt.Errorf("session not found")
 	}
 	if session.UserId != userID {
 		return nil, fmt.Errorf("session user ID does not match: expected %s, got %s", userID, session.UserId)
 	}
-	return c.connect(ctx, userID, session.Id, session.Token)
+	return c.connect(ctx, connCtx, userID, session.Id, session.Token)
 }
 
-func (c *EmbeddedServerClient) connect(ctx context.Context, userID, sessionID, sessionToken string) (*Client, error) {
+func (c *EmbeddedServerClient) connect(ctx, connCtx context.Context, userID, sessionID, sessionToken string) (*Client, error) {
 	// Get the in-memory transport from the embedded server
-	transport, err := c.server.CreateClientTransport(userID, sessionID, sessionToken, c.pluginAPI)
+	transport, err := c.server.CreateClientTransport(connCtx, userID, sessionID, sessionToken, c.pluginAPI)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create in-memory transport: %w", err)
 	}
@@ -376,6 +390,7 @@ func (c *EmbeddedServerClient) connect(ctx context.Context, userID, sessionID, s
 		toolsCache:     c.toolsCache,
 		embeddedClient: c,         // Store client helper for reconnection
 		sessionID:      sessionID, // Store session ID for reconnection
+		connCtx:        connCtx,
 	}
 	if err := client.adoptSession(ctx, mcpSession, EmbeddedClientKey); err != nil {
 		return nil, err
@@ -698,6 +713,22 @@ func (c *Client) Tools() map[string]*mcp.Tool {
 	return maps.Clone(c.tools)
 }
 
+// recordInvalidToolSchemaWarn records that an invalid-schema warning was
+// emitted for toolName on this user's client session and reports whether this
+// is the first time it was seen, so repeated catalog builds do not flood logs.
+func (c *Client) recordInvalidToolSchemaWarn(toolName string) bool {
+	c.toolsMu.Lock()
+	defer c.toolsMu.Unlock()
+	if c.warnedInvalidTools == nil {
+		c.warnedInvalidTools = make(map[string]struct{})
+	}
+	if _, seen := c.warnedInvalidTools[toolName]; seen {
+		return false
+	}
+	c.warnedInvalidTools[toolName] = struct{}{}
+	return true
+}
+
 // CallTool calls a tool on this MCP server
 func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]any) (string, error) {
 	return c.CallToolWithMetadata(ctx, toolName, args, nil)
@@ -752,7 +783,7 @@ func (c *Client) callTool(ctx context.Context, toolName string, args map[string]
 					return "", nil, fmt.Errorf("embedded server connection lost and cannot be reconnected: missing session ID")
 				}
 
-				newClient, reconnectErr := c.embeddedClient.CreateClient(ctx, c.userID, c.sessionID)
+				newClient, reconnectErr := c.embeddedClient.createClient(ctx, c.connCtx, c.userID, c.sessionID)
 				if reconnectErr != nil {
 					return "", nil, fmt.Errorf("failed to reconnect to embedded MCP server: %w", reconnectErr)
 				}
@@ -760,6 +791,7 @@ func (c *Client) callTool(ctx context.Context, toolName string, args map[string]
 				c.toolsMu.Lock()
 				c.session = newClient.session
 				c.tools = newClient.Tools()
+				c.warnedInvalidTools = nil
 				c.toolsMu.Unlock()
 				c.log.Debug("Successfully reconnected to embedded MCP server", "userID", c.userID)
 			} else {

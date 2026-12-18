@@ -152,8 +152,9 @@ func (f *transcriptFile) register(mm *mocks.MockClient) {
 		return io.NopCloser(strings.NewReader(f.content)), nil
 	}).Maybe()
 	mm.EXPECT().GetPost(summaryFilePost).Return(&model.Post{Id: summaryFilePost, ChannelId: f.channel(), Type: f.postType}, nil).Maybe()
-	mm.EXPECT().HasPermissionToChannel(summaryUserID, f.channel(), model.PermissionReadChannel).
+	mm.EXPECT().HasPermissionToChannel(summaryUserID, f.channel(), model.PermissionReadChannelContent).
 		RunAndReturn(func(string, string, *model.Permission) bool { return !f.channelRevoked }).Maybe()
+	mm.EXPECT().GetChannel(f.channel()).Return(&model.Channel{Id: f.channel(), Type: model.ChannelTypePrivate}, nil).Maybe()
 	mm.EXPECT().LogError(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 }
 

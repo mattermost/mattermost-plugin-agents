@@ -14,7 +14,7 @@ Skills were called custom prompts before. Existing custom prompts are now skills
    |---|---|
    | **Action Title** | Required. Up to 64 characters. Appears in menus. |
    | **Brief Description** | Says when the skill applies. Up to 1024 characters. Agents use it to decide whether to load the skill, so a skill without one is only run by hand. |
-   | **Instructions** | Required. The text Mattermost sends when you run the skill, or the agent follows when it loads the skill. Write it as you would write a message to the agent. |
+   | **Instructions** | Required. Up to 65,536 characters. The text Mattermost sends when you run the skill, or the agent follows when it loads the skill. Write it as you would write a message to the agent. |
    | **Visibility** | **Private** (only you) or **Public** (everyone in the workspace). Private is the default. |
 
 4. Select **Save**.
@@ -25,7 +25,7 @@ Use the **Context Variables** button above the **Instructions** field to insert 
 
 ## Template variables
 
-Instructions use Go `text/template` syntax. These are the only variables available:
+Instructions support plain text, comments (`{{/* ... */}}`), and single-field variable placeholders (`{{.Variable}}`). These are the only variables available:
 
 | Variable | Inserts |
 |---|---|
@@ -39,7 +39,7 @@ Instructions use Go `text/template` syntax. These are the only variables availab
 | `{{.Time}}` | The current date and time in your time zone, in RFC 1123 format. UTC if your time zone isn't set |
 | `{{.BotName}}` | The selected agent's display name |
 
-A variable with no value in the current context, such as `{{.Team}}` in a direct message, renders as empty text.
+A variable with no value in the current context, such as `{{.Team}}` in a direct message, renders as empty text. Control structures, variables, pipelines, functions, nested field access, and nested template definitions or invocations (`{{if}}`, `{{range}}`, `{{with}}`, `{{define}}`, `{{template}}`, `{{block}}`) aren't supported.
 
 Variables that include `{{.Channel}}` or `{{.ChannelName}}` tell the agent which channel you're in. They don't pull in the channel's messages. To catch up on a channel, use [Summaries and AI search](summaries_and_search.md).
 
@@ -97,6 +97,6 @@ Apply our review checklist to the diff I paste next: naming, error handling, tes
 
 ## Limits
 
-- Titles are limited to 64 characters and descriptions to 1024.
-- There's no set limit on instructions length, but very long instructions leave less room for the agent's answer.
+- Titles are limited to 64 characters, descriptions to 1024 characters, and instructions templates to 65,536 characters.
+- Rendered instructions are limited to 64 KiB. Skills that expand past that limit fail to render when run or loaded by an agent.
 - The agent is chosen when you run the skill. After the skill is inserted, the @mention is already in your draft, so edit it by hand to change agents.

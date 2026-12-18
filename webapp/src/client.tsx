@@ -18,12 +18,13 @@ import {
     ServiceInfo,
     AgentVersionList,
     AgentVersionDetail,
+    ScopedAccessReport,
 } from '@/types/agents';
 import {isValidId} from '@/utils/ids';
 
 import manifest from './manifest';
 
-import {CustomPrompt} from './types';
+import {Skill} from './types';
 
 export const Client4 = new Client4Class();
 
@@ -37,7 +38,7 @@ export type UserMCPToolInfo = {
     inputSchema?: Record<string, unknown> | null;
     readOnlyHint?: boolean;
 };
-export type MCPServerKind = 'remote' | 'embedded' | 'plugin';
+export type MCPServerKind = 'remote' | 'embedded' | 'plugin' | 'builtin';
 
 export type UserMCPServerInfo = {
     name: string;
@@ -1130,6 +1131,23 @@ export async function getUserMCPTools(opts?: UserMCPToolsRequestOptions): Promis
     });
 }
 
+export async function getAgentScopedAccess(agentId: string): Promise<ScopedAccessReport> {
+    const url = `${baseRoute()}/admin/agents/${encodeURIComponent(agentId)}/scoped_access`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'GET',
+    }));
+
+    if (response.ok) {
+        return response.json();
+    }
+
+    throw new ClientError(Client4.url, {
+        message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
 export async function refreshUserMCPTools(opts?: UserMCPToolsRequestOptions): Promise<UserMCPToolsResponse> {
     const url = `${baseRoute()}/mcp/tools/refresh${userMCPToolsQuery(opts)}`;
     const response = await fetch(url, Client4.getOptions({
@@ -1428,7 +1446,7 @@ export async function updateAgent(id: string, agent: UpdateAgentRequest): Promis
     }
 
     throw new ClientError(Client4.url, {
-        message: await readAgentErrorMessage(response),
+        ...(await readAgentError(response)),
         status_code: response.status,
         url,
     });
@@ -1564,8 +1582,8 @@ export async function fetchModelsForAgentService(serviceId: string, signal?: Abo
     });
 }
 
-export async function getCustomPrompts(): Promise<CustomPrompt[]> {
-    const url = `${baseRoute()}/custom-prompts`;
+export async function getSkills(): Promise<Skill[]> {
+    const url = `${baseRoute()}/skills`;
     const response = await fetch(url, Client4.getOptions({
         method: 'GET',
     }));
@@ -1581,11 +1599,11 @@ export async function getCustomPrompts(): Promise<CustomPrompt[]> {
     });
 }
 
-export async function createCustomPrompt(prompt: {name: string; description: string; template: string; is_shared: boolean}): Promise<CustomPrompt> {
-    const url = `${baseRoute()}/custom-prompts`;
+export async function createSkill(skill: {name: string; description: string; template: string; is_shared: boolean}): Promise<Skill> {
+    const url = `${baseRoute()}/skills`;
     const response = await fetch(url, Client4.getOptions({
         method: 'POST',
-        body: JSON.stringify(prompt),
+        body: JSON.stringify(skill),
     }));
 
     if (response.ok) {
@@ -1599,12 +1617,12 @@ export async function createCustomPrompt(prompt: {name: string; description: str
     });
 }
 
-// updated_at, when set, makes the update fail with 409 if the prompt changed since it was read.
-export async function updateCustomPrompt(id: string, prompt: {name: string; description: string; template: string; is_shared: boolean; updated_at?: number}): Promise<void> {
-    const url = `${baseRoute()}/custom-prompts/${id}`;
+// updated_at, when set, makes the update fail with 409 if the skill changed since it was read.
+export async function updateSkill(id: string, skill: {name: string; description: string; template: string; is_shared: boolean; updated_at?: number}): Promise<void> {
+    const url = `${baseRoute()}/skills/${id}`;
     const response = await fetch(url, Client4.getOptions({
         method: 'PUT',
-        body: JSON.stringify(prompt),
+        body: JSON.stringify(skill),
     }));
 
     if (!response.ok) {
@@ -1616,8 +1634,8 @@ export async function updateCustomPrompt(id: string, prompt: {name: string; desc
     }
 }
 
-export async function deleteCustomPrompt(id: string): Promise<void> {
-    const url = `${baseRoute()}/custom-prompts/${id}`;
+export async function deleteSkill(id: string): Promise<void> {
+    const url = `${baseRoute()}/skills/${id}`;
     const response = await fetch(url, Client4.getOptions({
         method: 'DELETE',
     }));
@@ -1631,8 +1649,8 @@ export async function deleteCustomPrompt(id: string): Promise<void> {
     }
 }
 
-export async function getCustomPromptPins(): Promise<string[]> {
-    const url = `${baseRoute()}/custom-prompts/pins`;
+export async function getSkillPins(): Promise<string[]> {
+    const url = `${baseRoute()}/skills/pins`;
     const response = await fetch(url, Client4.getOptions({
         method: 'GET',
     }));
@@ -1648,11 +1666,11 @@ export async function getCustomPromptPins(): Promise<string[]> {
     });
 }
 
-export async function setCustomPromptPin(promptId: string, pinned: boolean): Promise<void> {
-    const url = `${baseRoute()}/custom-prompts/pins`;
+export async function setSkillPin(skillId: string, pinned: boolean): Promise<void> {
+    const url = `${baseRoute()}/skills/pins`;
     const response = await fetch(url, Client4.getOptions({
         method: 'PUT',
-        body: JSON.stringify({prompt_id: promptId, pinned}),
+        body: JSON.stringify({skill_id: skillId, pinned}),
     }));
 
     if (!response.ok) {
@@ -1664,8 +1682,8 @@ export async function setCustomPromptPin(promptId: string, pinned: boolean): Pro
     }
 }
 
-export async function renderCustomPrompt(id: string, channelId?: string, botId?: string): Promise<{rendered: string}> {
-    const url = `${baseRoute()}/custom-prompts/${id}/render`;
+export async function renderSkill(id: string, channelId?: string, botId?: string): Promise<{rendered: string}> {
+    const url = `${baseRoute()}/skills/${id}/render`;
     const response = await fetch(url, Client4.getOptions({
         method: 'POST',
         body: JSON.stringify({channel_id: channelId, bot_id: botId}),

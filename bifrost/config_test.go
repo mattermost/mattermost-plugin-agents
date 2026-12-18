@@ -4,6 +4,13 @@
 package bifrost
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/maximhq/bifrost/core/schemas"
@@ -17,8 +24,8 @@ import (
 // the caller shuts it down. Lazy provider model-list fetching is disabled here
 // because existing unit tests pass offline fake keys or POST-only test servers;
 // lazy limit resolution is tested directly through NewServiceClient.
-func NewFromServiceConfig(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig) (*LLM, error) {
-	service, err := NewServiceClient(serviceConfig, fallbackServices)
+func NewFromServiceConfig(serviceConfig llm.ServiceConfig, botConfig llm.BotConfig, fallbackServices []llm.ServiceConfig, opts ...ServiceClientOption) (*LLM, error) {
+	service, err := NewServiceClient(serviceConfig, fallbackServices, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -507,4 +514,122 @@ func TestNewFromServiceConfigNorthFallbackCompatibility(t *testing.T) {
 			assert.Equal(t, tt.fallback.ID, llmInstance.fallbacks[0].serviceID)
 		})
 	}
+}
+
+func TestShouldServiceChainUseResponsesAPI(t *testing.T) {
+	openaiSvc := llm.ServiceConfig{ID: "openai", Type: llm.ServiceTypeOpenAI, APIKey: "k", DefaultModel: "gpt-5.2"}
+	anthropicSvc := llm.ServiceConfig{ID: "anthropic", Type: llm.ServiceTypeAnthropic, APIKey: "k", DefaultModel: "claude-opus-5-5"}
+	geminiSvc := llm.ServiceConfig{ID: "gemini", Type: llm.ServiceTypeGemini, APIKey: "k", DefaultModel: "gemini-2.5-flash"}
+	compatChat := llm.ServiceConfig{ID: "compat-chat", Type: llm.ServiceTypeOpenAICompatible, APIURL: "http://localhost", DefaultModel: "llama3"}
+	compatResponses := llm.ServiceConfig{ID: "compat-resp", Type: llm.ServiceTypeOpenAICompatible, APIURL: "http://localhost", DefaultModel: "gpt-oss", UseResponsesAPI: true}
+	azureChat := llm.ServiceConfig{ID: "azure-chat", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://example.openai.azure.com", DefaultModel: "gpt-4o"}
+	azureResponses := llm.ServiceConfig{ID: "azure-resp", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: "https://example.openai.azure.com", DefaultModel: "gpt-4o", UseResponsesAPI: true}
+
+	tests := []struct {
+		name      string
+		primary   llm.ServiceConfig
+		fallbacks []llm.ServiceConfig
+		want      bool
+	}{
+		{name: "Anthropic alone uses chat", primary: anthropicSvc, want: false},
+		{name: "Anthropic with OpenAI fallback uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: true},
+		{name: "Anthropic with OpenAI and chat-only Ollama uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc, compatChat}, want: true},
+		{name: "Anthropic with chat-only OpenAI-compatible uses chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{compatChat}, want: false},
+		{name: "Anthropic with Responses OpenAI-compatible uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{compatResponses}, want: true},
+		{name: "Anthropic with Responses Azure uses Responses", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{azureResponses}, want: true},
+		{name: "Anthropic with OpenAI and chat-only Azure stays on chat", primary: anthropicSvc, fallbacks: []llm.ServiceConfig{openaiSvc, azureChat}, want: false},
+		{name: "Gemini with OpenAI fallback uses Responses", primary: geminiSvc, fallbacks: []llm.ServiceConfig{openaiSvc}, want: true},
+		{name: "explicit chat-only OpenAI-compatible primary stays on chat", primary: compatChat, fallbacks: []llm.ServiceConfig{openaiSvc}, want: false},
+		{name: "explicit chat-only Azure primary stays on chat", primary: azureChat, fallbacks: []llm.ServiceConfig{openaiSvc}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, shouldServiceChainUseResponsesAPI(tt.primary, tt.fallbacks))
+		})
+	}
+}
+
+// TestAnthropic401FallbackToOpenAIUsesResponsesAndOmitsPrimaryOutputLimit pins
+// the end-to-end failover when an Anthropic primary (high outputTokenLimit,
+// invalid key) falls back to OpenAI (outputTokenLimit=0) with >128 flat tools.
+// OpenAI must receive /v1/responses (avoiding /v1/chat/completions' 128-tool
+// cap) and must not inherit the primary's output token limit.
+func TestAnthropic401FallbackToOpenAIUsesResponsesAndOmitsPrimaryOutputLimit(t *testing.T) {
+	var anthropicHits, openaiHits atomic.Int32
+	var openaiPath atomic.Value
+	var openaiBody atomic.Value
+
+	anthropicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		anthropicHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`)
+	}))
+	defer anthropicSrv.Close()
+
+	openaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openaiHits.Add(1)
+		openaiPath.Store(r.URL.Path)
+		body, _ := io.ReadAll(r.Body)
+		openaiBody.Store(body)
+		responsesSSE(w, "answered by openai")
+	}))
+	defer openaiSrv.Close()
+
+	primary := llm.ServiceConfig{
+		ID:                "svc-anthropic",
+		Type:              llm.ServiceTypeAnthropic,
+		APIKey:            "bogus-key",
+		APIURL:            anthropicSrv.URL,
+		DefaultModel:      "claude-opus-5-5",
+		OutputTokenLimit:  819200,
+		FallbackServiceID: "svc-openai",
+	}
+	fallback := llm.ServiceConfig{
+		ID:              "svc-openai",
+		Type:            llm.ServiceTypeOpenAI,
+		APIKey:          "sk-valid",
+		APIURL:          openaiSrv.URL,
+		DefaultModel:    "gpt-6.2-sol",
+		UseResponsesAPI: true,
+	}
+	bot := llm.BotConfig{ID: "bot-1", ServiceID: primary.ID}
+
+	lm, err := NewFromServiceConfig(primary, bot, []llm.ServiceConfig{fallback})
+	require.NoError(t, err)
+	defer lm.Shutdown()
+
+	toolStore := llm.NewToolStore()
+	tools := make([]llm.Tool, 0, 140)
+	for i := range 140 {
+		tools = append(tools, llm.Tool{
+			Name:        fmt.Sprintf("tool_%03d", i),
+			Description: "test tool",
+			Schema:      map[string]any{"type": "object", "properties": map[string]any{}},
+		})
+	}
+	toolStore.AddTools(tools)
+
+	out, err := lm.ChatCompletionNoStream(context.Background(), llm.CompletionRequest{
+		Posts: []llm.Post{
+			{Role: llm.PostRoleSystem, Message: "You are helpful."},
+			{Role: llm.PostRoleUser, Message: "hello"},
+		},
+		Context: &llm.Context{Tools: toolStore},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "answered by openai", out)
+	assert.Equal(t, int32(1), anthropicHits.Load())
+	assert.Equal(t, int32(1), openaiHits.Load())
+	assert.Equal(t, "/v1/responses", openaiPath.Load(), "OpenAI fallback must hit /v1/responses")
+
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(openaiBody.Load().([]byte), &parsed))
+	_, hasMaxOutput := parsed["max_output_tokens"]
+	_, hasMaxCompletion := parsed["max_completion_tokens"]
+	assert.False(t, hasMaxOutput, "OpenAI fallback with outputTokenLimit=0 must not inherit primary max_output_tokens")
+	assert.False(t, hasMaxCompletion, "OpenAI fallback with outputTokenLimit=0 must not inherit primary max_completion_tokens")
+	sentTools, _ := parsed["tools"].([]any)
+	assert.Len(t, sentTools, 140)
 }

@@ -16,6 +16,7 @@ const SearchButtonContainer = styled.span`
 
 const StyledIconAI = styled(IconAI)`
 	width: 12px;
+	height: 12px;
 	font-size: 12px;
 `;
 

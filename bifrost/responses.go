@@ -391,7 +391,7 @@ func (b *LLM) responsesRequestForHop(request llm.CompletionRequest, cfg llm.Lang
 }
 
 // streamResponses handles the streaming Responses API completion.
-func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest, cfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
+func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest, cfg, fallbackCfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
 	span := telemetry.SpanFromContext(ctx)
 	span.SetAttributes(
 		telemetry.LLMPath.String("responses"),
@@ -401,7 +401,7 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 	defer cancel()
 	b.applyCompletionBetaHeaders(bifrostCtx)
 	request = bufferFiles(request)
-	b.withHopRequest(bifrostCtx, request, cfg)
+	b.withHopRequest(bifrostCtx, request, fallbackCfg)
 	trackAttemptErrors(bifrostCtx)
 
 	// Convert to Bifrost Responses API request
@@ -424,7 +424,7 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 	if bifrostErr != nil {
 		output <- llm.TextStreamEvent{
 			Type:  llm.EventTypeError,
-			Value: providerError(bifrostCtx, span, "bifrost error", bifrostErr, b.redactionKeys()...),
+			Value: b.providerError(bifrostCtx, span, "bifrost error", bifrostErr),
 		}
 		return
 	}
@@ -474,7 +474,7 @@ func (b *LLM) streamResponses(ctx context.Context, request llm.CompletionRequest
 		if chunk.BifrostError != nil {
 			output <- llm.TextStreamEvent{
 				Type:  llm.EventTypeError,
-				Value: providerError(bifrostCtx, span, "bifrost stream error", chunk.BifrostError, b.redactionKeys()...),
+				Value: b.providerError(bifrostCtx, span, "bifrost stream error", chunk.BifrostError),
 			}
 			return
 		}

@@ -13,7 +13,7 @@ import (
 )
 
 // streamChat handles the streaming chat completion.
-func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
+func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg, fallbackCfg llm.LanguageModelConfig, output chan<- llm.TextStreamEvent) {
 	span := telemetry.SpanFromContext(ctx)
 	span.SetAttributes(
 		telemetry.LLMPath.String("chat"),
@@ -22,7 +22,7 @@ func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg
 	bifrostCtx, cancel := schemas.NewBifrostContextWithTimeout(ctx, b.streamingTimeout*10)
 	defer cancel()
 	request = bufferFiles(request)
-	b.withHopRequest(bifrostCtx, request, cfg)
+	b.withHopRequest(bifrostCtx, request, fallbackCfg)
 	trackAttemptErrors(bifrostCtx)
 
 	// Convert to Bifrost request
@@ -38,7 +38,7 @@ func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg
 	if bifrostErr != nil {
 		output <- llm.TextStreamEvent{
 			Type:  llm.EventTypeError,
-			Value: providerError(bifrostCtx, span, "bifrost error", bifrostErr, b.redactionKeys()...),
+			Value: b.providerError(bifrostCtx, span, "bifrost error", bifrostErr),
 		}
 		return
 	}
@@ -56,7 +56,7 @@ func (b *LLM) streamChat(ctx context.Context, request llm.CompletionRequest, cfg
 		if chunk.BifrostError != nil {
 			output <- llm.TextStreamEvent{
 				Type:  llm.EventTypeError,
-				Value: providerError(bifrostCtx, span, "bifrost stream error", chunk.BifrostError, b.redactionKeys()...),
+				Value: b.providerError(bifrostCtx, span, "bifrost stream error", chunk.BifrostError),
 			}
 			return
 		}

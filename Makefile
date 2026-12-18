@@ -270,10 +270,10 @@ apply:
 # Pinned tool versions. Bump these here, not at the install site — keeping the
 # pins in one place lets contributors update a tool with a single edit and
 # makes Go-version-skew fixes obvious.
-GOLANGCI_LINT_VERSION    ?= v2.15.0
+GOLANGCI_LINT_VERSION    ?= v2.16.0
 GOTESTSUM_VERSION        ?= v1.13.0
-GOIMPORTS_VERSION        ?= v0.52.0
-MOCKERY_VERSION          ?= v3.9.0
+GOIMPORTS_VERSION        ?= v0.54.0
+MOCKERY_VERSION          ?= v3.9.2
 
 # `go install pkg@version` ignores our go.mod, so pin the toolchain explicitly;
 # golangci-lint refuses to lint code targeting a newer Go than it was built with.

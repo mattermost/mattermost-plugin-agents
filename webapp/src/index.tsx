@@ -27,8 +27,8 @@ import IconThreadSummarization from './components/assets/icon_thread_summarizati
 import IconReactForMe from './components/assets/icon_react_for_me';
 import RHS from './components/rhs/rhs';
 import RHSTitle from './components/rhs/rhs_title';
-import CustomPromptsDropdown from './components/custom_prompts/custom_prompts_dropdown';
-import CustomPromptsManagement, {PopoutCustomPromptsManagement} from './components/custom_prompts/custom_prompts_management';
+import SkillsDropdown from './components/skills/skills_dropdown';
+import SkillsManagement, {PopoutSkillsManagement} from './components/skills/skills_management';
 import SettingsAccessConfig from './components/system_console/settings_access_config';
 import {setSiteURL, doReaction, doRunSearch, doThreadAnalysis} from './client';
 
@@ -349,9 +349,9 @@ export default class Plugin {
 
         if (registry.registerRootComponent) {
             registry.registerRootComponent(AgentsTour);
-            registry.registerRootComponent(PopoutCustomPromptsManagement);
+            registry.registerRootComponent(PopoutSkillsManagement);
         }
-        registry.registerGlobalComponent(CustomPromptsManagement);
+        registry.registerGlobalComponent(SkillsManagement);
 
         // Register Agents as a product so it appears in the product switcher (grid icon).
         // registerProduct is an internal Mattermost API available on the plugin registry.
@@ -409,13 +409,13 @@ export default class Plugin {
             });
         }
 
-        // Register Custom Prompts AI action menu item
+        // Register Skills AI action menu item
         if (registry.registerAIActionMenuItemComponent) {
             registry.registerAIActionMenuItemComponent({
                 icon: <CodeTagsIcon size={18}/>,
                 text: <FormattedMessage defaultMessage='Skills'/>,
                 sortOrder: 10,
-                component: CustomPromptsDropdown,
+                component: SkillsDropdown,
             });
         }
     }

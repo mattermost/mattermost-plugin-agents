@@ -5,7 +5,7 @@ import {act} from '@testing-library/react';
 
 // jsdom has no layout, so the pinned skills (which measure their buttons and the space they have) see
 // zero everywhere and render nothing. Call this inside a describe: it gives every measured piece a
-// width of 10 per character (a prompt called "Prompt 1" is 80, a "+2" chip is 20, no gap between them)
+// width of 10 per character (a skill called "Skill 1" is 70, a "+2" chip is 20, no gap between them)
 // and the pinned skills group the width a test sets, 1000 unless it says otherwise.
 export function usePinnedSkillsLayoutMock(initialWidth = 1000) {
     const state = {width: initialWidth};

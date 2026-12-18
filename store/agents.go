@@ -21,7 +21,7 @@ const agentSelectColumns = `ID, BotUserID, CreatorID, DisplayName, Username, Ser
 	EnabledTools, AutoEnableNewMCPTools, mcp_dynamic_tool_loading,
 	Model, EnableVision, DisableTools, EnabledNativeTools,
 	ReasoningEnabled, ReasoningEffort, ThinkingBudget, StructuredOutputEnabled,
-	MaxToolTurns, UseServiceAccountAuth, Skills,
+	MaxToolTurns, UseServiceAccountAuth, ScopedChannelMode, ScopedExtraChannelIDs, Skills,
 	CreateAt, UpdateAt, DeleteAt`
 
 // marshalJSONSlice serializes a slice for a JSON TEXT column.
@@ -94,6 +94,8 @@ type agentRow struct {
 	StructuredOutputEnabled bool   `db:"structuredoutputenabled"`
 	MaxToolTurns            int    `db:"maxtoolturns"`
 	UseServiceAccountAuth   bool   `db:"useserviceaccountauth"`
+	ScopedChannelMode       bool   `db:"scopedchannelmode"`
+	ScopedExtraChannelIDs   string `db:"scopedextrachannelids"`
 	Skills                  string `db:"skills"`
 	CreateAt                int64  `db:"createat"`
 	UpdateAt                int64  `db:"updateat"`
@@ -123,6 +125,7 @@ func (r *agentRow) toBotConfig() (*llm.BotConfig, error) {
 		StructuredOutputEnabled: r.StructuredOutputEnabled, //nolint:staticcheck // deprecated field persisted verbatim for compatibility
 		MaxToolTurns:            r.MaxToolTurns,
 		UseServiceAccountAuth:   r.UseServiceAccountAuth,
+		ScopedChannelMode:       r.ScopedChannelMode,
 		CreateAt:                r.CreateAt,
 		UpdateAt:                r.UpdateAt,
 		DeleteAt:                r.DeleteAt,
@@ -145,6 +148,9 @@ func (r *agentRow) toBotConfig() (*llm.BotConfig, error) {
 	}
 	if err := unmarshalJSONSlice(r.EnabledNativeTools, &cfg.EnabledNativeTools); err != nil {
 		return nil, fmt.Errorf("failed to parse EnabledNativeTools: %w", err)
+	}
+	if err := unmarshalJSONSlice(r.ScopedExtraChannelIDs, &cfg.ScopedExtraChannelIDs); err != nil {
+		return nil, fmt.Errorf("failed to parse ScopedExtraChannelIDs: %w", err)
 	}
 	if r.Skills != "" {
 		if err := json.Unmarshal([]byte(r.Skills), &cfg.Skills); err != nil {
@@ -195,9 +201,9 @@ func (s *Store) CreateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 			EnabledTools, AutoEnableNewMCPTools, mcp_dynamic_tool_loading,
 			Model, EnableVision, DisableTools, EnabledNativeTools,
 			ReasoningEnabled, ReasoningEffort, ThinkingBudget, StructuredOutputEnabled,
-			MaxToolTurns, UseServiceAccountAuth, Skills,
+			MaxToolTurns, UseServiceAccountAuth, ScopedChannelMode, ScopedExtraChannelIDs, Skills,
 			CreateAt, UpdateAt, DeleteAt
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)`,
 		cfg.ID,
 		cfg.BotUserID,
 		cfg.CreatorID,
@@ -224,6 +230,8 @@ func (s *Store) CreateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 		cfg.StructuredOutputEnabled, //nolint:staticcheck // deprecated field persisted verbatim for compatibility
 		cfg.MaxToolTurns,
 		cfg.UseServiceAccountAuth,
+		cfg.ScopedChannelMode,
+		marshalJSONSlice(cfg.ScopedExtraChannelIDs),
 		marshalSkills(cfg.Skills),
 		cfg.CreateAt,
 		cfg.UpdateAt,
@@ -327,8 +335,12 @@ func (s *Store) ListAgentsByCreator(creatorID string) ([]*llm.BotConfig, error) 
 // result as its next version, with meta, in one transaction. An agent that
 // has no versions yet first gets its pre-update state recorded as version 1,
 // and one whose pre-update state differs from its latest version gets that
-// state recorded as a "system" version first. It sets UpdateAt automatically. The caller must supply the full agent struct
-// (read-modify-write pattern). Does NOT update ID, CreatorID, BotUserID, CreateAt, or DeleteAt.
+// state recorded as a "system" version first. The caller must supply the full
+// agent struct as read (read-modify-write pattern): meta.ExpectedUpdateAt
+// (when non-zero) or cfg.UpdateAt must equal the stored UpdateAt, otherwise
+// nothing is written and ErrAgentStaleUpdate is returned. On success
+// cfg.UpdateAt is set to the new, strictly greater value.
+// Does NOT update ID, CreatorID, BotUserID, CreateAt, or DeleteAt.
 func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err error) {
 	if err = validateAgentVersionMeta(meta); err != nil {
 		return err
@@ -358,6 +370,13 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	if current == nil {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
+	expected := meta.ExpectedUpdateAt
+	if expected == 0 {
+		expected = cfg.UpdateAt
+	}
+	if expected != current.UpdateAt {
+		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, ErrAgentStaleUpdate)
+	}
 
 	latest, latestConfig, _, err := ensureCurrentAgentVersionTx(tx, current)
 	if err != nil {
@@ -365,11 +384,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 	}
 
 	// Millisecond timestamps can collide when create and update run in the same ms; ensure UpdateAt advances.
-	now := model.GetMillis()
-	if floor := max(cfg.UpdateAt, current.UpdateAt); now <= floor {
-		now = floor + 1
-	}
-	cfg.UpdateAt = now
+	now := max(model.GetMillis(), current.UpdateAt+1)
 
 	result, err := tx.Exec(
 		`UPDATE Agents_UserAgents SET
@@ -396,9 +411,11 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 			StructuredOutputEnabled = $21,
 			MaxToolTurns = $22,
 			UseServiceAccountAuth = $23,
-			Skills = $24,
-			UpdateAt = $25
-		WHERE ID = $26 AND DeleteAt = 0`,
+			ScopedChannelMode = $24,
+			ScopedExtraChannelIDs = $25,
+			Skills = $26,
+			UpdateAt = $27
+		WHERE ID = $28 AND DeleteAt = 0`,
 		cfg.DisplayName,
 		cfg.Name,
 		cfg.ServiceID,
@@ -422,8 +439,10 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 		cfg.StructuredOutputEnabled, //nolint:staticcheck // deprecated field persisted verbatim for compatibility
 		cfg.MaxToolTurns,
 		cfg.UseServiceAccountAuth,
+		cfg.ScopedChannelMode,
+		marshalJSONSlice(cfg.ScopedExtraChannelIDs),
 		marshalSkills(cfg.Skills),
-		cfg.UpdateAt,
+		now,
 		cfg.ID,
 	)
 	if err != nil {
@@ -449,6 +468,7 @@ func (s *Store) UpdateAgent(cfg *llm.BotConfig, meta AgentVersionMeta) (err erro
 		return fmt.Errorf("failed to commit agent update: %w", err)
 	}
 
+	cfg.UpdateAt = now
 	return nil
 }
 

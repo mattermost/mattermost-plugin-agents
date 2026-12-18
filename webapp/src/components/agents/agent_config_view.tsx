@@ -68,6 +68,8 @@ export type AgentDraft = {
     autoEnableNewMCPTools: boolean;
     mcpDynamicToolLoading: boolean;
     useServiceAccountAuth: boolean;
+    scopedChannelMode: boolean;
+    scopedExtraChannelIds: string[];
     model: string;
     enableVision: boolean;
     disableTools: boolean;
@@ -94,6 +96,8 @@ const emptyDraft: AgentDraft = {
     autoEnableNewMCPTools: true,
     mcpDynamicToolLoading: true,
     useServiceAccountAuth: false,
+    scopedChannelMode: false,
+    scopedExtraChannelIds: [],
     model: '',
     enableVision: true,
     disableTools: false,
@@ -114,6 +118,7 @@ function cloneDraft(draft: AgentDraft): AgentDraft {
         adminUserIds: [...draft.adminUserIds],
         enabledTools: [...draft.enabledTools],
         enabledNativeTools: [...draft.enabledNativeTools],
+        scopedExtraChannelIds: [...draft.scopedExtraChannelIds],
         skills: normalizeSkillsConfig(draft.skills),
     };
 }
@@ -142,6 +147,8 @@ function draftToCreateAgentPayload(draft: AgentDraft): CreateAgentRequest {
         autoEnableNewMCPTools: draft.autoEnableNewMCPTools,
         mcpDynamicToolLoading: draft.mcpDynamicToolLoading,
         useServiceAccountAuth: draft.useServiceAccountAuth,
+        scopedChannelMode: draft.scopedChannelMode,
+        scopedExtraChannelIDs: draft.scopedExtraChannelIds,
         model: draft.model,
         enableVision: draft.enableVision,
         disableTools: draft.disableTools,
@@ -158,7 +165,7 @@ function draftToCreateAgentPayload(draft: AgentDraft): CreateAgentRequest {
  * Full-document update payload from the form draft. PUT /agents/:id is a full-object
  * replacement, so every mutable field is sent on every save.
  */
-function draftToUpdateAgentPayload(draft: AgentDraft): UpdateAgentRequest {
+function draftToUpdateAgentPayload(draft: AgentDraft, updateAt: number | null): UpdateAgentRequest {
     return {
         displayName: draft.displayName,
         username: draft.username,
@@ -174,6 +181,8 @@ function draftToUpdateAgentPayload(draft: AgentDraft): UpdateAgentRequest {
         autoEnableNewMCPTools: draft.autoEnableNewMCPTools,
         mcpDynamicToolLoading: draft.mcpDynamicToolLoading,
         useServiceAccountAuth: draft.useServiceAccountAuth,
+        scopedChannelMode: draft.scopedChannelMode,
+        scopedExtraChannelIDs: draft.scopedExtraChannelIds,
         model: draft.model,
         enableVision: draft.enableVision,
         disableTools: draft.disableTools,
@@ -183,6 +192,7 @@ function draftToUpdateAgentPayload(draft: AgentDraft): UpdateAgentRequest {
         thinkingBudget: draft.thinkingBudget,
         maxToolTurns: draft.maxToolTurns,
         skills: draft.skills,
+        ...(updateAt ? {updateAt} : {}),
     };
 }
 
@@ -203,6 +213,8 @@ function agentToDraft(agent: UserAgent, services: ServiceInfo[]): AgentDraft {
         autoEnableNewMCPTools: agent.autoEnableNewMCPTools ?? false,
         mcpDynamicToolLoading: agent.mcpDynamicToolLoading ?? true,
         useServiceAccountAuth: agent.useServiceAccountAuth ?? false,
+        scopedChannelMode: agent.scopedChannelMode ?? false,
+        scopedExtraChannelIds: agent.scopedExtraChannelIDs ?? [],
         model: agent.model ?? '',
         enableVision: agent.enableVision ?? true,
         disableTools: agent.disableTools ?? false,
@@ -276,7 +288,7 @@ const AgentConfigView = (props: Props) => {
     const canEditServiceAccountAuth = isSystemAdmin || settingsAccess.level === 'write';
     const {supported: abacSupported} = useABACSupport();
     const providerWebSearchLicensed = useIsLicensedFor('provider_web_search');
-    const sharedSkillsLicensed = useIsLicensedFor('shared_prompts');
+    const sharedSkillsLicensed = useIsLicensedFor('shared_skills');
     const currentUserId = useSelector<GlobalState, string>((state) => state.entities.users.currentUserId);
 
     const [activeTab, setActiveTab] = useState<Tab>('config');
@@ -298,6 +310,7 @@ const AgentConfigView = (props: Props) => {
     }, [agent, services, providerWebSearchLicensed]);
     const [draft, setDraft] = useState<AgentDraft>(initialDraft);
     const [baselineDraft, setBaselineDraft] = useState<AgentDraft>(initialDraft);
+    const [expectedUpdateAt, setExpectedUpdateAt] = useState<number | null>(agent?.updateAt ?? null);
     const [avatarFile, setAvatarFile] = useState<File | null>(null);
     const [saving, setSaving] = useState(false);
     const [exporting, setExporting] = useState(false);
@@ -437,6 +450,7 @@ const AgentConfigView = (props: Props) => {
             baselineDraft.userAccessLevel !== UserAccessLevel.AttributeBased;
         setDraft(restoredDraft);
         setBaselineDraft(cloneDraft(restoredDraft));
+        setExpectedUpdateAt(restored.updateAt ?? null);
         setAvatarFile(null);
         setErrors({});
         setImportMissingServers(null);
@@ -557,7 +571,7 @@ const AgentConfigView = (props: Props) => {
             if (mode === 'create') {
                 savedAgent = await createAgent(draftToCreateAgentPayload(draft));
             } else {
-                savedAgent = await updateAgent(agent!.id, draftToUpdateAgentPayload(draft));
+                savedAgent = await updateAgent(agent!.id, draftToUpdateAgentPayload(draft, expectedUpdateAt));
             }
 
             // Upload avatar if one was selected (two-step: create/update first, then avatar)
@@ -571,6 +585,7 @@ const AgentConfigView = (props: Props) => {
 
             // Clear dirty state so onSaved -> onBack flow doesn't trigger discard prompt
             setBaselineDraft(cloneDraft(draft));
+            setExpectedUpdateAt(savedAgent.updateAt ?? null);
             setAvatarFile(null);
             if (mode === 'edit') {
                 refreshHistory();
@@ -579,7 +594,9 @@ const AgentConfigView = (props: Props) => {
             onSaved(savedAgent);
         } catch (e: any) {
             const message = (typeof e?.message === 'string' ? e.message : '').trim();
-            if (e?.status_code === 409 || (message.includes('username') && (message.includes('taken') || message.includes('conflict')))) {
+            if (e?.server_error_id === 'agent_modified') {
+                setErrors({general: intl.formatMessage({defaultMessage: 'This agent was changed by someone else while you were editing. Reload it and try again.'})});
+            } else if (e?.status_code === 409 || (message.includes('username') && (message.includes('taken') || message.includes('conflict')))) {
                 if (e?.server_error_id === 'username_held_by_deactivated_bot') {
                     setErrors({username: intl.formatMessage({defaultMessage: 'This username belongs to a deactivated bot account. Permanently delete that bot account to make the username available.'})});
                 } else {
@@ -599,7 +616,7 @@ const AgentConfigView = (props: Props) => {
         } finally {
             setSaving(false);
         }
-    }, [mode, agent, draft, avatarFile, intl, onSaved, refreshHistory]);
+    }, [mode, agent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory]);
 
     const handleSave = useCallback(() => {
         const validationErrors = validate();
@@ -843,6 +860,9 @@ const AgentConfigView = (props: Props) => {
                         enabledTools={draft.enabledTools}
                         autoEnableNewMCPTools={draft.autoEnableNewMCPTools}
                         useServiceAccountAuth={draft.useServiceAccountAuth}
+                        scopedChannelMode={draft.scopedChannelMode}
+                        scopedExtraChannelIds={draft.scopedExtraChannelIds}
+                        hasUnsavedChanges={isDirty}
                         serviceAccountFieldsLocked={serviceAccountFieldsLocked}
                         canEditServiceAccountAuth={canEditServiceAccountAuth}
                         onChange={(updates) => updateDraft(updates)}
@@ -945,7 +965,6 @@ const AgentConfigView = (props: Props) => {
                 onCancel={handleDiscardCancel}
                 isDestructive={true}
                 managedAccessibility={true}
-                zIndex={2100}
             />
             <ConfirmationDialog
                 show={showRenameDialog}
@@ -989,7 +1008,6 @@ const AgentConfigView = (props: Props) => {
                 onCancel={handleRenameCancel}
                 confirmPending={saving}
                 managedAccessibility={true}
-                zIndex={2100}
             />
         </>
     );

@@ -162,7 +162,7 @@ func (p *MattermostToolProvider) applySearchModifiers(ctx context.Context, clien
 // several teams have a channel with that name, the returned guidance lists them
 // for the model to pick one.
 func resolveInChannelName(ctx context.Context, client *model.Client4, name string) (*model.Channel, string, error) {
-	channels, _, err := client.GetChannelsForUserWithLastDeleteAt(ctx, "me", 0)
+	channels, err := channelsByName(ctx, client, name)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to resolve channel %q: %w", name, err)
 	}
@@ -187,6 +187,25 @@ func resolveInChannelName(ctx context.Context, client *model.Client4, name strin
 		format.WriteChannel(&sb, format.ChannelEntry{Channel: channel, TeamID: channel.TeamId, MemberCount: -1})
 	}
 	return nil, sb.String(), nil
+}
+
+// channelsByName returns the caller's channels that may be named name: all of
+// its own channels, or for a scoped run, which has none, the in-scope channels
+// matching name.
+func channelsByName(ctx context.Context, client *model.Client4, name string) ([]*model.Channel, error) {
+	if runsScoped(ctx) {
+		found, _, err := client.SearchAllChannelsForUser(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		channels := make([]*model.Channel, 0, len(found))
+		for i := range found {
+			channels = append(channels, &found[i].Channel)
+		}
+		return channels, nil
+	}
+	channels, _, err := client.GetChannelsForUserWithLastDeleteAt(ctx, "me", 0)
+	return channels, err
 }
 
 // searchPostResult holds a post result with metadata for deduplication and formatting.
@@ -488,10 +507,33 @@ func (p *MattermostToolProvider) executeKeywordSearch(ctx context.Context, clien
 
 // formatCombinedResults formats the combined search results into a readable string.
 func (p *MattermostToolProvider) formatCombinedResults(query string, semanticResults, keywordResults []searchPostResult, semanticEnabled bool, channelIDFilter string) (string, error) {
-	// Deduplicate: if a post appears in both, keep it in semantic only.
-	seenPostIDs := make(map[string]bool)
-	for _, r := range semanticResults {
+	// Deduplicate: if a post appears in both, keep it in semantic only, carrying
+	// over metadata/FileIds from the keyword post since semantic results come
+	// from the vector index without hydrated post metadata.
+	keywordByID := make(map[string]*model.Post, len(keywordResults))
+	for _, r := range keywordResults {
+		if r.Post != nil {
+			keywordByID[r.Post.Id] = r.Post
+		}
+	}
+
+	seenPostIDs := make(map[string]bool, len(semanticResults))
+	mergedSemantic := make([]searchPostResult, len(semanticResults))
+	for i, r := range semanticResults {
 		seenPostIDs[r.Post.Id] = true
+		if kw, ok := keywordByID[r.Post.Id]; ok && r.Post != nil {
+			if (r.Post.Metadata == nil && kw.Metadata != nil) || (len(r.Post.FileIds) == 0 && len(kw.FileIds) > 0) {
+				cloned := r.Post.Clone()
+				if cloned.Metadata == nil {
+					cloned.Metadata = kw.Metadata
+				}
+				if len(cloned.FileIds) == 0 {
+					cloned.FileIds = kw.FileIds
+				}
+				r.Post = cloned
+			}
+		}
+		mergedSemantic[i] = r
 	}
 
 	dedupedKeywordResults := make([]searchPostResult, 0, len(keywordResults))
@@ -501,7 +543,7 @@ func (p *MattermostToolProvider) formatCombinedResults(query string, semanticRes
 		}
 	}
 
-	totalSemantic := len(semanticResults)
+	totalSemantic := len(mergedSemantic)
 	totalKeyword := len(dedupedKeywordResults)
 	total := totalSemantic + totalKeyword
 
@@ -531,7 +573,7 @@ func (p *MattermostToolProvider) formatCombinedResults(query string, semanticRes
 
 	if semanticEnabled && totalSemantic > 0 {
 		result.WriteString("\n## Semantic Search Results\n\n")
-		for i, r := range semanticResults {
+		for i, r := range mergedSemantic {
 			p.formatSingleResult(&result, i+1, r, true, channelIDFilter)
 		}
 	}

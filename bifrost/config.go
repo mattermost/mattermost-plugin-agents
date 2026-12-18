@@ -48,7 +48,7 @@ var TranscriptionServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeO
 
 // RealtimeSessionServiceTypes are the service types whose realtime calls
 // (WebRTC SDP exchange, sideband and hangup) are supported for dictation.
-var RealtimeSessionServiceTypes = []string{llm.ServiceTypeOpenAI}
+var RealtimeSessionServiceTypes = []string{llm.ServiceTypeOpenAI, llm.ServiceTypeAzure}
 
 // ProviderForServiceType maps serviceType to its Bifrost provider, returning
 // an error when serviceType is not one of allowed.
@@ -158,9 +158,55 @@ type ServiceClient struct {
 	fallbackServices []llm.ServiceConfig
 }
 
+// ServiceClientOption configures optional settings on a ServiceClient.
+type ServiceClientOption func(*Config)
+
+// WithErrorLogger configures a structured server-side logger for provider
+// diagnostics (such as resolving a provider-rejected tool index back to its
+// tool name).
+func WithErrorLogger(log func(msg string, keyValuePairs ...any)) ServiceClientOption {
+	return func(cfg *Config) {
+		cfg.ErrorLogger = log
+	}
+}
+
+// shouldServiceChainUseResponsesAPI reports whether a service and its fallback
+// chain should route through Bifrost's Responses API path.
+//
+// Services that already use Responses (OpenAI, North, and OpenAI-compatible or
+// Azure with UseResponsesAPI on) always use it. When a non-OpenAI/non-Azure
+// primary (Anthropic, Gemini, Vertex, Bedrock, Cohere, Mistral) — where
+// Bifrost translates Responses onto the provider's native API anyway — has a
+// Responses-API fallback (such as direct OpenAI), using Responses lets that
+// fallback hit /v1/responses instead of /v1/chat/completions (which enforces
+// the legacy 128-tool cap and rejects Responses-only models). Chat-only
+// OpenAI-compatible fallbacks still downgrade via their ChatOnly slot.
+//
+// An explicit UseResponsesAPI=false on an OpenAI-compatible or Azure primary,
+// or on an Azure fallback (which cannot use a ChatOnly custom-provider slot),
+// keeps the chain on Chat Completions so operator chat-only choices hold.
+func shouldServiceChainUseResponsesAPI(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig) bool {
+	if llm.ServiceUsesResponsesAPI(primary) {
+		return true
+	}
+	if primary.Type == llm.ServiceTypeOpenAICompatible || primary.Type == llm.ServiceTypeAzure {
+		return false
+	}
+	wantsResponses := false
+	for _, fb := range fallbacks {
+		if fb.Type == llm.ServiceTypeAzure && !llm.ServiceUsesResponsesAPI(fb) {
+			return false
+		}
+		if llm.ServiceUsesResponsesAPI(fb) {
+			wantsResponses = true
+		}
+	}
+	return wantsResponses
+}
+
 // NewServiceClient builds the Bifrost client for a service and its fallback
 // chain.
-func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.ServiceConfig) (*ServiceClient, error) {
+func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.ServiceConfig, opts ...ServiceClientOption) (*ServiceClient, error) {
 	provider, err := MapServiceTypeToProvider(serviceConfig.Type)
 	if err != nil {
 		return nil, err
@@ -175,7 +221,12 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 		ProviderSettings: settings,
 		InputTokenLimit:  serviceConfig.InputTokenLimit,
 		OutputTokenLimit: serviceConfig.OutputTokenLimit,
-		UseResponsesAPI:  llm.ServiceUsesResponsesAPI(serviceConfig),
+		UseResponsesAPI:  shouldServiceChainUseResponsesAPI(serviceConfig, fallbackServices),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	for _, fbSvc := range fallbackServices {

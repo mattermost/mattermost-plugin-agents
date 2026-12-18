@@ -95,7 +95,7 @@ func TestToolApprovalClickOnFirstVisiblePendingCard(t *testing.T) {
 				Name: testBotUserID + "__" + testUserID,
 				Type: model.ChannelTypeDirect,
 			}, nil).Maybe()
-			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true).Maybe()
+			e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 			e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 			e.mockAPI.On("UpdatePost", mock.Anything).Return(func(p *model.Post) (*model.Post, *model.AppError) { return p.Clone(), nil }).Maybe()
@@ -203,7 +203,7 @@ func TestStopCancelsTheToolFollowUpLoop(t *testing.T) {
 		Name: testBotUserID + "__" + testUserID,
 		Type: model.ChannelTypeDirect,
 	}, nil).Maybe()
-	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true).Maybe()
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 	e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 	e.mockAPI.On("UpdatePost", mock.Anything).Return(func(p *model.Post) (*model.Post, *model.AppError) { return p.Clone(), nil }).Maybe()
@@ -292,7 +292,7 @@ func TestToolApprovalClickDuringEarlierStreamIsRetryable(t *testing.T) {
 		Name: testBotUserID + "__" + testUserID,
 		Type: model.ChannelTypeDirect,
 	}, nil).Maybe()
-	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true).Maybe()
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 	e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 	e.mockAPI.On("UpdatePost", mock.Anything).Return(func(p *model.Post) (*model.Post, *model.AppError) { return p.Clone(), nil }).Maybe()
@@ -400,7 +400,7 @@ func TestToolApprovalClickWhileEarlierRunReleasesThePost(t *testing.T) {
 		Name: testBotUserID + "__" + testUserID,
 		Type: model.ChannelTypeDirect,
 	}, nil).Maybe()
-	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannel).Return(true).Maybe()
+	e.mockAPI.On("HasPermissionToChannel", testUserID, channelID, model.PermissionReadChannelContent).Return(true).Maybe()
 	e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Locale: "en"}, nil).Maybe()
 	e.mockAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 	e.mockAPI.On("UpdatePost", mock.Anything).Return(func(p *model.Post) (*model.Post, *model.AppError) { return p.Clone(), nil }).Maybe()

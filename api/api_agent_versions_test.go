@@ -8,11 +8,16 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
+	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -341,6 +346,241 @@ func TestRestoreAgentVersion(t *testing.T) {
 	}
 }
 
+func TestRestoreAgentVersionUserAccessLevel(t *testing.T) {
+	tests := []struct {
+		name                  string
+		actor                 string
+		snapshotAccessLevel   llm.UserAccessLevel
+		rawSnapshotLevel      *llm.UserAccessLevel
+		liveAccessLevel       llm.UserAccessLevel
+		useServiceAccountAuth bool
+		restoreLicense        *enterprise.Level
+		expectedStatus        int
+	}{
+		{
+			name:                "delegated admin restoring all-users version onto attribute-based agent is rejected",
+			actor:               "delegated_admin",
+			snapshotAccessLevel: llm.UserAccessLevelAll,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                "non-admin creator restoring all-users version onto attribute-based agent is rejected",
+			actor:               "creator",
+			snapshotAccessLevel: llm.UserAccessLevelAll,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                "manage_others_agent user restoring all-users version onto attribute-based agent is rejected",
+			actor:               "manage_others",
+			snapshotAccessLevel: llm.UserAccessLevelAll,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                "restoring allow-list version onto attribute-based agent is rejected",
+			actor:               "sysadmin",
+			snapshotAccessLevel: llm.UserAccessLevelAllow,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                "restoring block-list version onto attribute-based agent is rejected",
+			actor:               "sysadmin",
+			snapshotAccessLevel: llm.UserAccessLevelBlock,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                "restoring none-access version onto attribute-based agent is rejected",
+			actor:               "sysadmin",
+			snapshotAccessLevel: llm.UserAccessLevelNone,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                "restoring version with out-of-range user access level onto attribute-based agent is rejected",
+			actor:               "sysadmin",
+			snapshotAccessLevel: llm.UserAccessLevelAll,
+			rawSnapshotLevel:    new(llm.UserAccessLevel(99)),
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                  "restoring non-attribute-based version onto service-account attribute-based agent is rejected",
+			actor:                 "sysadmin",
+			snapshotAccessLevel:   llm.UserAccessLevelAll,
+			liveAccessLevel:       llm.UserAccessLevelAttributeBased,
+			useServiceAccountAuth: true,
+			expectedStatus:        http.StatusBadRequest,
+		},
+		{
+			name:                "restoring non-attribute-based version onto attribute-based agent after license downgrade is rejected",
+			actor:               "sysadmin",
+			snapshotAccessLevel: llm.UserAccessLevelAll,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			restoreLicense:      new(enterprise.LevelEnterprise),
+			expectedStatus:      http.StatusBadRequest,
+		},
+		{
+			name:                "delegated admin restoring attribute-based version onto attribute-based agent succeeds",
+			actor:               "delegated_admin",
+			snapshotAccessLevel: llm.UserAccessLevelAttributeBased,
+			liveAccessLevel:     llm.UserAccessLevelAttributeBased,
+			expectedStatus:      http.StatusOK,
+		},
+		{
+			name:                "restoring attribute-based version onto non-attribute-based agent succeeds",
+			actor:               "sysadmin",
+			snapshotAccessLevel: llm.UserAccessLevelAttributeBased,
+			liveAccessLevel:     llm.UserAccessLevelAll,
+			expectedStatus:      http.StatusOK,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := setupAgentTestEnvironment(t)
+			defer e.Cleanup(t)
+
+			e.OverrideLicense(enterprisetest.LicenseFor(enterprise.LevelEnterpriseAdvanced))
+			e.api.accessChecker = accesscontrol.New(accesscontrol.PassthroughClient{}, e.mockAPI, accesscontrol.NoMCPServerIDs, nil)
+			e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Return(&model.Bot{}, nil).Maybe()
+			e.mockAPI.On("GetAccessControlVisualAST", mock.Anything, accesscontrol.ResourceTypeAgent, mock.Anything).
+				Return(&model.VisualExpression{Conditions: []model.Condition{}}, nil).Maybe()
+
+			policyDeleted := false
+			e.mockAPI.On("DeleteAccessControlPolicy", mock.Anything, accesscontrol.ResourceTypeAgent, versionTestAgentID).
+				Run(func(mock.Arguments) { policyDeleted = true }).Return(nil).Maybe()
+
+			original := versionTestAgent()
+			original.UserAccessLevel = tt.snapshotAccessLevel
+			original.UseServiceAccountAuth = tt.useServiceAccountAuth
+			seedActor := testUserID
+			switch tt.actor {
+			case "delegated_admin":
+				seedActor = "creator-1"
+				original.CreatorID = seedActor
+				original.AdminUserIDs = []string{testUserID}
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Maybe()
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOthersAgent).Return(false).Maybe()
+				e.mockAPI.On("HasPermissionTo", seedActor, model.PermissionManageSystem).Return(true).Maybe()
+			case "creator":
+				original.CreatorID = testUserID
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Maybe()
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOthersAgent).Return(false).Maybe()
+			case "manage_others":
+				seedActor = "creator-1"
+				original.CreatorID = seedActor
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Maybe()
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageOthersAgent).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionTo", seedActor, model.PermissionManageSystem).Return(true).Maybe()
+			default:
+				e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Maybe()
+			}
+
+			e.agentStore.agents[original.ID] = original
+			seedRec := doRequest(e.api, http.MethodPut, "/agents/"+original.ID, updateAgentBodyFromStored(original, map[string]any{
+				"customInstructions": "edited instructions",
+				"userAccessLevel":    int(tt.liveAccessLevel),
+			}), seedActor)
+			require.Equal(t, http.StatusOK, seedRec.Result().StatusCode, seedRec.Body.String())
+
+			if tt.rawSnapshotLevel != nil {
+				e.agentStore.versions[versionTestAgentID][0].Config.UserAccessLevel = *tt.rawSnapshotLevel
+			}
+			if tt.restoreLicense != nil {
+				e.OverrideLicense(enterprisetest.LicenseFor(*tt.restoreLicense))
+			}
+
+			// Only observe policy deletion and audit records caused by the restore request itself.
+			policyDeleted = false
+			records := e.CaptureAuditRecords()
+
+			recorder := doRequest(e.api, http.MethodPost, "/agents/agent-1/versions/1/restore", nil, testUserID)
+			assert.False(t, policyDeleted, "restoring a version must not delete the access policy")
+			require.Equal(t, tt.expectedStatus, recorder.Result().StatusCode, recorder.Body.String())
+
+			require.Len(t, *records, 1)
+			rec := (*records)[0]
+			assert.Equal(t, AuditEventRestoreAgentVersion, rec.EventName)
+
+			stored := e.agentStore.agents[versionTestAgentID]
+			if tt.expectedStatus == http.StatusBadRequest {
+				var errResp agentErrorResponse
+				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &errResp))
+				assert.NotEmpty(t, errResp.Error)
+				assert.Equal(t, tt.liveAccessLevel, stored.UserAccessLevel)
+				assert.Equal(t, "edited instructions", stored.CustomInstructions)
+				assert.Equal(t, 2, mockLatestVersion(e.agentStore.versions[versionTestAgentID]))
+				assert.Equal(t, model.AuditStatusFail, rec.Status)
+				assert.Equal(t, http.StatusBadRequest, rec.Error.Code)
+				assert.NotContains(t, rec.EventData.Parameters, "changed_fields")
+				assert.NotContains(t, rec.EventData.Parameters, audit.KeyABACResourceID)
+			} else {
+				assert.Equal(t, tt.snapshotAccessLevel, stored.UserAccessLevel)
+				assert.Equal(t, "original instructions", stored.CustomInstructions)
+				assert.Equal(t, 3, mockLatestVersion(e.agentStore.versions[versionTestAgentID]))
+				assert.Equal(t, model.AuditStatusSuccess, rec.Status)
+			}
+		})
+	}
+}
+
+func TestRestoreAgentVersionConcurrentAccessLevelChange(t *testing.T) {
+	e := setupAgentTestEnvironment(t)
+	defer e.Cleanup(t)
+
+	e.OverrideLicense(enterprisetest.LicenseFor(enterprise.LevelEnterpriseAdvanced))
+	e.api.accessChecker = accesscontrol.New(accesscontrol.PassthroughClient{}, e.mockAPI, accesscontrol.NoMCPServerIDs, nil)
+	e.mockAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Maybe()
+	e.mockAPI.On("PatchBot", "bot-1", mock.AnythingOfType("*model.BotPatch")).Return(&model.Bot{}, nil).Maybe()
+	e.mockAPI.On("GetAccessControlVisualAST", mock.Anything, accesscontrol.ResourceTypeAgent, mock.Anything).
+		Return(&model.VisualExpression{Conditions: []model.Condition{}}, nil).Maybe()
+
+	policyDeleted := false
+	e.mockAPI.On("DeleteAccessControlPolicy", mock.Anything, accesscontrol.ResourceTypeAgent, versionTestAgentID).
+		Run(func(mock.Arguments) { policyDeleted = true }).Return(nil).Maybe()
+
+	original := versionTestAgent()
+	original.UserAccessLevel = llm.UserAccessLevelAll
+	seedVersionedAgent(t, e, original, map[string]any{"customInstructions": "edited instructions"})
+
+	gated := &gatedGetAgentStore{
+		mockAgentStore: e.agentStore,
+		agentID:        versionTestAgentID,
+		loaded:         make(chan struct{}),
+		release:        make(chan struct{}),
+	}
+	e.api.agentStore = gated
+
+	req := httptest.NewRequest(http.MethodPost, "/agents/"+versionTestAgentID+"/versions/1/restore", nil)
+	req.Header.Set("Mattermost-User-Id", testUserID)
+	done := serveAsync(e, req)
+
+	waitForSignal(t, gated.loaded, done, "agent load")
+
+	// Switch the live agent to attribute-based access while the restore request is in flight.
+	current, err := e.agentStore.GetAgent(versionTestAgentID)
+	require.NoError(t, err)
+	switchRec := doRequest(e.api, http.MethodPut, "/agents/"+versionTestAgentID, updateAgentBodyFromStored(current, map[string]any{
+		"userAccessLevel": int(llm.UserAccessLevelAttributeBased),
+	}), testUserID)
+	require.Equal(t, http.StatusOK, switchRec.Result().StatusCode, switchRec.Body.String())
+
+	close(gated.release)
+
+	recorder := waitForResponse(t, done)
+	assert.Equal(t, http.StatusConflict, recorder.Result().StatusCode, recorder.Body.String())
+	assert.False(t, policyDeleted, "stale restore must not delete the access policy")
+
+	stored, err := e.agentStore.GetAgent(versionTestAgentID)
+	require.NoError(t, err)
+	assert.Equal(t, llm.UserAccessLevelAttributeBased, stored.UserAccessLevel)
+	assert.Equal(t, "edited instructions", stored.CustomInstructions)
+}
+
 func TestAuditRestoreAgentVersion(t *testing.T) {
 	const plantedInstructions = "planted-restored-instructions-that-must-never-leak"
 
@@ -458,8 +698,8 @@ func TestRequestFieldsFromConfigRoundTrip(t *testing.T) {
 	}
 
 	var cfg llm.BotConfig
-	want.applyTo(&cfg)
-	assert.Equal(t, want, requestFieldsFromConfig(&cfg), "every request-controlled field must survive a restore")
+	want.ApplyTo(&cfg)
+	assert.Equal(t, want, agents.FieldsFromConfig(&cfg), "every request-controlled field must survive a restore")
 }
 
 // seedAgentWithVersions stores an agent owned by testUserID and saves edits

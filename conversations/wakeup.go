@@ -16,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -515,7 +516,7 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 
 	// The wake runs unattended with plugin authority, so re-check that the
 	// requester could still start this turn themselves.
-	if user.DeleteAt != 0 || !c.mmClient.HasPermissionToChannel(user.Id, channel.Id, model.PermissionReadChannel) {
+	if user.DeleteAt != 0 || !mmapi.CanReadChannelContent(c.mmClient, user.Id, channel) {
 		return c.dropWake("user no longer authorized", nil, "user_id", user.Id, "channel_id", channel.Id)
 	}
 
@@ -524,7 +525,7 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	switch {
 	case errors.Is(err, conversation.ErrRootPostDeleted):
 		return c.dropWake("root post deleted", nil, "conversation_id", conv.ID)
-	case errors.Is(err, bots.ErrUsageRestriction), errors.Is(err, ErrAnalysisSourceUnavailable), isLicenseErr:
+	case errors.Is(err, bots.ErrUsageRestriction), errors.Is(err, ErrAnalysisSourceUnavailable), errors.Is(err, llmcontext.ErrScopedRequesterCannotReadTeamChannels), isLicenseErr:
 		return c.dropWake("turn not allowed", err, "user_id", user.Id, "bot_id", bot.GetMMBot().UserId, "channel_id", channel.Id)
 	case err != nil:
 		return fmt.Errorf("failed to resolve turn policy: %w", err)

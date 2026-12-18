@@ -8,6 +8,7 @@ import (
 	"runtime"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 )
 
 // Audit event names for every state-changing operation in the plugin: 38
@@ -32,26 +33,26 @@ const (
 	AuditEventUpdateMCPPluginServer = "updateMCPPluginServer"
 
 	// Agent CRUD.
-	AuditEventCreateAgent       = "createAgent"
-	AuditEventUpdateAgent       = "updateAgent"
-	AuditEventDeleteAgent       = "deleteAgent"
+	AuditEventCreateAgent       = audit.EventCreateAgent
+	AuditEventUpdateAgent       = audit.EventUpdateAgent
+	AuditEventDeleteAgent       = audit.EventDeleteAgent
 	AuditEventUpdateAgentAvatar = "updateAgentAvatar"
 
 	// Agent versioning. Listing and viewing versions are read-only and are not audited.
-	AuditEventRestoreAgentVersion = "restoreAgentVersion"
-	AuditEventDeleteAgentVersions = "deleteAgentVersions"
+	AuditEventRestoreAgentVersion = audit.EventRestoreAgentVersion
+	AuditEventDeleteAgentVersions = audit.EventDeleteAgentVersions
 
-	// Custom prompts.
-	AuditEventCreateCustomPrompt = "createCustomPrompt"
-	AuditEventUpdateCustomPrompt = "updateCustomPrompt"
-	AuditEventDeleteCustomPrompt = "deleteCustomPrompt"
+	// Skills.
+	AuditEventCreateSkill = audit.EventCreateSkill
+	AuditEventUpdateSkill = audit.EventUpdateSkill
+	AuditEventDeleteSkill = audit.EventDeleteSkill
 
 	// Channel configuration.
-	AuditEventUpdateChannelAutoReply = "updateChannelAutoReply"
+	AuditEventUpdateChannelAutoReply = audit.EventUpdateChannelAutoReply
 
 	// Conversation management by its owner.
-	AuditEventRenameConversation  = "renameConversation"
-	AuditEventArchiveConversation = "archiveConversation"
+	AuditEventRenameConversation  = audit.EventRenameConversation
+	AuditEventArchiveConversation = audit.EventArchiveConversation
 
 	// Credentials: third-party MCP OAuth grant/revocation and per-user tool
 	// provider preferences.
@@ -131,10 +132,10 @@ func buildAuditEventRegistry(a *API) map[string]string {
 		handlerFuncName(a.handleRestoreAgentVersion): AuditEventRestoreAgentVersion,
 		handlerFuncName(a.handleDeleteAgentVersions): AuditEventDeleteAgentVersions,
 
-		// Custom prompts.
-		handlerFuncName(a.handleCreateCustomPrompt): AuditEventCreateCustomPrompt,
-		handlerFuncName(a.handleUpdateCustomPrompt): AuditEventUpdateCustomPrompt,
-		handlerFuncName(a.handleDeleteCustomPrompt): AuditEventDeleteCustomPrompt,
+		// Skills.
+		handlerFuncName(a.handleCreateSkill): AuditEventCreateSkill,
+		handlerFuncName(a.handleUpdateSkill): AuditEventUpdateSkill,
+		handlerFuncName(a.handleDeleteSkill): AuditEventDeleteSkill,
 
 		// Channel configuration.
 		handlerFuncName(a.handlePutChannelAutoReply): AuditEventUpdateChannelAutoReply,

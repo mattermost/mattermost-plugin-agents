@@ -22,8 +22,11 @@ interface ConfirmationDialogProps {
     /** Disables buttons (e.g. while a request is in flight). */
     confirmPending?: boolean;
 
-    /** Higher z-index for stacking over other modals (e.g. 1100 over agent config). */
-    zIndex?: number;
+    /** Disables the confirm button while leaving Cancel enabled. */
+    confirmDisabled?: boolean;
+
+    /** Defaults to compass `--z-confirm-modal`, so it stacks over a modal opened from the same view. */
+    zIndex?: number | string;
 
     /**
      * When true, focuses the primary action on open. (Escape, Tab trap, focus restore and
@@ -48,7 +51,8 @@ const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
     onCancel,
     isDestructive = false,
     confirmPending = false,
-    zIndex = 1000,
+    confirmDisabled = false,
+    zIndex = 'var(--z-confirm-modal)',
     managedAccessibility = false,
     show = true,
 }) => {
@@ -76,7 +80,7 @@ const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
                 title={<span id={titleId}>{title}</span>}
                 onClose={cancelUnlessPending}
                 closeOnEscape={false}
-                {...(managedAccessibility && {initialFocusRef: confirmButtonRef})}
+                {...(managedAccessibility && !confirmDisabled && {initialFocusRef: confirmButtonRef})}
                 closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
                 headerDivider={false}
                 footerDivider={false}
@@ -94,7 +98,7 @@ const ConfirmationDialog: React.FC<ConfirmationDialogProps> = ({
                             ref={confirmButtonRef}
                             emphasis='primary'
                             destructive={isDestructive}
-                            disabled={confirmPending}
+                            disabled={confirmPending || confirmDisabled}
                             onClick={onConfirm}
                         >
                             {confirmButtonText}

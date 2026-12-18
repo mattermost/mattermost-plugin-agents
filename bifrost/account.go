@@ -77,6 +77,13 @@ func (a *providerAccount) GetKeysForProvider(ctx context.Context, provider schem
 			SecretKey: schemas.SecretVar{Val: a.AWSSecretAccessKey},
 			Region:    &region,
 		}
+		// Bifrost's Bedrock provider ignores NetworkConfig.BaseURL and only
+		// honors per-service endpoint overrides on the key.
+		if a.APIURL != "" {
+			key.BedrockKeyConfig.Endpoints = &schemas.BedrockEndpoints{
+				Runtime: &schemas.SecretVar{Val: a.APIURL},
+			}
+		}
 	}
 
 	// Handle Vertex config. Empty AuthCredentials signals ADC / attached IAM role.

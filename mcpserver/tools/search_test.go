@@ -421,6 +421,56 @@ func TestFormatCombinedResults_KeywordOnlyMode(t *testing.T) {
 	assert.Contains(t, result, "keyword result", "should contain the message")
 }
 
+func TestFormatCombinedResults_DeduplicationPreservesAttachments(t *testing.T) {
+	provider := &MattermostToolProvider{
+		logger: &testLogger{t: t},
+	}
+
+	postID := "post123"
+	fileID := "file12345678901234567890ab"
+	semanticPost := &model.Post{Id: postID, ChannelId: "ch1", Message: "Quarterly report"}
+
+	semanticResults := []searchPostResult{{
+		Post:        semanticPost,
+		ChannelName: "General",
+		TeamName:    "Engineering",
+		Username:    "alice",
+		Score:       0.92,
+		Source:      "semantic",
+	}}
+	keywordResults := []searchPostResult{{
+		Post: &model.Post{
+			Id:        postID,
+			ChannelId: "ch1",
+			Message:   "Quarterly report",
+			FileIds:   model.StringArray{fileID},
+			Metadata: &model.PostMetadata{
+				Files: []*model.FileInfo{{
+					Id:       fileID,
+					Name:     "q4-report.pdf",
+					MimeType: "application/pdf",
+					Size:     8192,
+				}},
+			},
+		},
+		ChannelName: "General",
+		TeamName:    "Engineering",
+		Username:    "alice",
+		Source:      "keyword",
+	}}
+
+	result, err := provider.formatCombinedResults("quarterly report", semanticResults, keywordResults, true, "")
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, strings.Count(result, "Post ID: "+postID))
+	assert.Contains(t, result, "Name: q4-report.pdf")
+	assert.Contains(t, result, "File ID: "+fileID)
+	assert.Contains(t, result, "Type: application/pdf")
+	assert.Contains(t, result, "Size: 8192 bytes")
+	assert.Nil(t, semanticPost.Metadata, "deduplication must not mutate the input semantic post")
+	assert.Empty(t, semanticPost.FileIds, "deduplication must not mutate the input semantic post")
+}
+
 func TestBuildSearchTermWithChannel(t *testing.T) {
 	tests := []struct {
 		name        string

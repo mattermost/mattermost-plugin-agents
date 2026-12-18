@@ -6,6 +6,7 @@ package tools
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/format"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -61,6 +62,18 @@ type SetThreadFollowArgs struct {
 	Follow   bool   `json:"follow" jsonschema:"true to follow the thread, false to unfollow"`
 }
 
+// MarkThreadReadArgs represents arguments for the mark_thread_read tool.
+type MarkThreadReadArgs struct {
+	TeamID    string `json:"team_id" jsonschema:"Team ID the thread belongs to,minLength=26,maxLength=26"`
+	ThreadID  string `json:"thread_id" jsonschema:"Root post ID of the thread,minLength=26,maxLength=26"`
+	Timestamp string `json:"timestamp,omitempty" jsonschema:"Optional RFC3339 read-up-to timestamp (defaults to now),format=date-time"`
+}
+
+// MarkAllThreadsReadArgs represents arguments for the mark_all_threads_read tool.
+type MarkAllThreadsReadArgs struct {
+	TeamID string `json:"team_id" jsonschema:"Team ID whose threads to mark read,minLength=26,maxLength=26"`
+}
+
 const (
 	getThreadsDescription           = "Get your collated threads inbox (followed and unread threads, CRT / collapsed reply threads) for a team. Parameters: team_id (required), unread_only (optional), limit. Returns each thread's root post, reply count, and unread counts."
 	getMentionsDescription          = "Get recent posts containing unread at-mentions of you (Recent Mentions). Parameters: team_id (optional). Returns posts that mention your username or notification keywords."
@@ -71,6 +84,8 @@ const (
 	markChannelsViewedDescription   = "Mark one or more channels viewed/read (bulk). Parameters: channel_ids (required list)."
 	markPostUnreadDescription       = "Mark a channel unread starting at a specific post. Parameters: post_id (required)."
 	setThreadFollowDescription      = "Follow or unfollow a thread. Parameters: team_id (required), thread_id (root post ID, required), follow (true/false)."
+	markThreadReadDescription       = "Mark a specific thread as read up to an optional timestamp (defaults to now)."
+	markAllThreadsReadDescription   = "Mark all threads in a team as read."
 )
 
 // getThreadTools returns the threads, mentions, and unread-state tools.
@@ -85,6 +100,8 @@ func (p *MattermostToolProvider) getThreadTools() []MCPTool {
 		mcpTool(p, "mark_channels_viewed", markChannelsViewedDescription, p.toolMarkChannelsViewed),
 		mcpTool(p, "mark_post_unread", markPostUnreadDescription, p.toolMarkPostUnread),
 		mcpTool(p, "set_thread_follow", setThreadFollowDescription, p.toolSetThreadFollow),
+		mcpTool(p, "mark_thread_read", markThreadReadDescription, p.toolMarkThreadRead),
+		mcpTool(p, "mark_all_threads_read", markAllThreadsReadDescription, p.toolMarkAllThreadsRead),
 	}
 }
 
@@ -349,4 +366,50 @@ func (p *MattermostToolProvider) toolSetThreadFollow(mcpContext *MCPToolContext,
 		verb = "followed"
 	}
 	return fmt.Sprintf("Successfully %s thread %s", verb, args.ThreadID), nil
+}
+
+// toolMarkThreadRead implements the mark_thread_read tool.
+func (p *MattermostToolProvider) toolMarkThreadRead(mcpContext *MCPToolContext, args MarkThreadReadArgs) (string, error) {
+	if err := requireID("team_id", args.TeamID); err != nil {
+		return "", err
+	}
+	if err := requireID("thread_id", args.ThreadID); err != nil {
+		return "", err
+	}
+
+	ts := time.Now().UnixMilli()
+	if args.Timestamp != "" {
+		parsed, err := parseTimeMillis(args.Timestamp)
+		if err != nil {
+			return "", err
+		}
+		ts = parsed
+	}
+
+	userID, err := p.resolveUserID(mcpContext)
+	if err != nil {
+		return "", err
+	}
+
+	if _, _, err := mcpContext.Client.UpdateThreadReadForUser(mcpContext.Ctx, userID, args.TeamID, args.ThreadID, ts); err != nil {
+		return "", fmt.Errorf("error marking thread read: %w", err)
+	}
+	return fmt.Sprintf("Successfully marked thread %s as read", args.ThreadID), nil
+}
+
+// toolMarkAllThreadsRead implements the mark_all_threads_read tool.
+func (p *MattermostToolProvider) toolMarkAllThreadsRead(mcpContext *MCPToolContext, args MarkAllThreadsReadArgs) (string, error) {
+	if err := requireID("team_id", args.TeamID); err != nil {
+		return "", err
+	}
+
+	userID, err := p.resolveUserID(mcpContext)
+	if err != nil {
+		return "", err
+	}
+
+	if _, err := mcpContext.Client.UpdateThreadsReadForUser(mcpContext.Ctx, userID, args.TeamID); err != nil {
+		return "", fmt.Errorf("error marking all threads read: %w", err)
+	}
+	return fmt.Sprintf("Successfully marked all threads in team %s as read", args.TeamID), nil
 }

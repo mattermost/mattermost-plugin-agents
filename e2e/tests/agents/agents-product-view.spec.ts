@@ -685,6 +685,37 @@ test.describe('Agents product view', () => {
 
         // The editor opens as a modal over the chat, with its tabs.
         await expect(page.getByRole('tab', {name: 'Configuration'})).toBeVisible({timeout: 15000});
+
+        // The modal sits below the host menu layer (--z-index-menu, 1100) so host and portaled
+        // menus opened from the Access tab stack above the modal and stay reachable.
+        await page.getByRole('tab', {name: 'Access'}).click();
+        const stacking = await page.evaluate(() => {
+            const overlay = document.querySelector<HTMLElement>('[data-mm-ai-modal-shell]');
+            const modalZ = overlay ? Number(getComputedStyle(overlay).zIndex) : NaN;
+            const hostMenuZ = Number(getComputedStyle(document.documentElement).getPropertyValue('--z-index-menu').trim());
+            return {modalZ, hostMenuZ};
+        });
+        expect(stacking.modalZ).toBeLessThan(stacking.hostMenuZ);
+
+        // Open the portaled user picker (Agent admins) and verify an option is hit-testable and selectable over the modal.
+        const picker = page.getByRole('combobox', {name: 'Search for people or teams'});
+        await picker.click();
+        const listbox = page.getByRole('listbox', {name: 'Search for people or teams'});
+        const firstOption = listbox.getByRole('option').first();
+        await expect(firstOption).toBeVisible({timeout: 10000});
+
+        await expect.poll(async () => {
+            const box = await firstOption.boundingBox();
+            if (!box) {
+                return false;
+            }
+            return page.evaluate(({x, y}) => {
+                const hit = document.elementFromPoint(x, y);
+                return Boolean(hit?.closest('[role="listbox"]'));
+            }, {x: box.x + (box.width / 2), y: box.y + (box.height / 2)});
+        }, {message: 'portaled menu option is hit-testable above the settings modal', timeout: 10000}).toBe(true);
+
+        await firstOption.click();
     });
 
     test('Skills page: create, edit, pin and delete a skill', async ({page}) => {
@@ -695,41 +726,41 @@ test.describe('Agents product view', () => {
         await expect(page.getByRole('heading', {name: 'Skills', level: 1}).and(page.locator(':not(#global-header *)'))).toBeVisible({timeout: 30000});
 
         await page.getByRole('button', {name: 'Create new'}).click();
-        await page.getByPlaceholder('Enter a title for your skill').fill('Product Page Prompt');
+        await page.getByPlaceholder('Enter a title for your skill').fill('Product Page Skill');
         await page.getByPlaceholder('Enter a brief description').fill('Created on the product page');
         await page.getByPlaceholder('Enter the skill instructions').fill('Summarize {{.Username}} notes');
         await page.getByRole('button', {name: 'Save', exact: true}).click();
 
-        const open = page.getByRole('button', {name: 'Open skill Product Page Prompt'});
+        const open = page.getByRole('button', {name: 'Open skill Product Page Skill'});
         await expect(open).toBeVisible({timeout: 10000});
-        await shot(page, '04_custom_prompts');
+        await shot(page, '04_skills');
 
         // Edit.
         await open.click();
         const title = page.getByPlaceholder('Enter a title for your skill');
-        await expect(title).toHaveValue('Product Page Prompt');
-        await title.fill('Product Page Prompt Edited');
+        await expect(title).toHaveValue('Product Page Skill');
+        await title.fill('Product Page Skill Edited');
         await page.getByRole('button', {name: 'Save', exact: true}).click();
-        await expect(page.getByRole('button', {name: 'Open skill Product Page Prompt Edited'})).toBeVisible({timeout: 10000});
+        await expect(page.getByRole('button', {name: 'Open skill Product Page Skill Edited'})).toBeVisible({timeout: 10000});
 
         // Pin (persisted server side).
         await page.getByRole('button', {name: 'Pin skill'}).click();
         await expect(page.getByRole('button', {name: 'Unpin skill'})).toHaveAttribute('aria-pressed', 'true');
         const client = await mattermost.getClient(username, password);
-        const prompts = await (await fetch(`${mattermost.url()}/plugins/mattermost-ai/custom-prompts`, {
+        const skills = await (await fetch(`${mattermost.url()}/plugins/mattermost-ai/skills`, {
             headers: {Authorization: `Bearer ${client.getToken()}`},
         })).json();
-        const created = prompts.find((p: {name: string}) => p.name === 'Product Page Prompt Edited');
+        const created = skills.find((s: {name: string}) => s.name === 'Product Page Skill Edited');
         expect(created).toBeTruthy();
         await expect.poll(async () => {
-            const pins = await (await fetch(`${mattermost.url()}/plugins/mattermost-ai/custom-prompts/pins`, {
+            const pins = await (await fetch(`${mattermost.url()}/plugins/mattermost-ai/skills/pins`, {
                 headers: {Authorization: `Bearer ${client.getToken()}`},
             })).json();
             return pins;
         }).toContain(created.id);
 
         // Delete with confirmation: cancel keeps it, confirm removes it.
-        await page.getByRole('button', {name: 'Open skill Product Page Prompt Edited'}).click();
+        await page.getByRole('button', {name: 'Open skill Product Page Skill Edited'}).click();
         await page.getByRole('button', {name: 'Delete', exact: true}).click();
         const dialog = page.getByRole('dialog', {name: 'Delete skill'});
         await expect(dialog).toBeVisible();
@@ -737,7 +768,7 @@ test.describe('Agents product view', () => {
         await expect(dialog).toBeHidden();
         await page.getByRole('button', {name: 'Delete', exact: true}).click();
         await page.getByRole('dialog', {name: 'Delete skill'}).getByRole('button', {name: 'Delete'}).click();
-        await expect(page.getByRole('button', {name: 'Open skill Product Page Prompt Edited'})).toHaveCount(0, {timeout: 10000});
+        await expect(page.getByRole('button', {name: 'Open skill Product Page Skill Edited'})).toHaveCount(0, {timeout: 10000});
     });
 
     test('the same thread is visible in the Channels DM and the stock DM view still works', async ({page}) => {
@@ -844,18 +875,22 @@ test.describe('Agents product view', () => {
         await expect(textbox).toBeEnabled({timeout: 30000});
         await expect(composer.locator('input[type="file"]')).toBeAttached({timeout: 30000});
 
-        // A drop anywhere on the chat (the plugin's drop zone hands it to the host composer's file input).
+        // Host FileDropZone shipped in Mattermost 12.3; older servers use LegacyAgentChatDropZone.
+        // Drop the legacy branch once min_server_version moves past 12.3.
+        const hasHostDropZone = await page.evaluate(() => Boolean((window as unknown as {WebappUtils?: {components?: {FileDropZone?: unknown}}}).WebappUtils?.components?.FileDropZone));
+
         const dataTransfer = await page.evaluateHandle(({name, body}) => {
             const dt = new DataTransfer();
             dt.items.add(new File([body], name, {type: 'text/plain'}));
             return dt;
         }, {name: ATTACH_FILE, body: 'attached from the product view'});
-        const zone = '[data-testid="agent-chat-file-drop-zone"]';
+        const zone = hasHostDropZone ? '.agent-chat-file-drop-zone' : '[data-testid="agent-chat-file-drop-zone"]';
+        const overlay = hasHostDropZone ? page.locator(`${zone} .file-overlay`) : page.getByTestId('agent-chat-drop-overlay');
         await page.dispatchEvent(zone, 'dragenter', {dataTransfer});
-        await expect(page.getByTestId('agent-chat-drop-overlay')).toBeVisible();
+        await expect(overlay).toBeVisible();
         await page.dispatchEvent(zone, 'dragover', {dataTransfer});
         await page.dispatchEvent(zone, 'drop', {dataTransfer});
-        await expect(page.getByTestId('agent-chat-drop-overlay')).toHaveCount(0);
+        await expect(overlay).not.toBeVisible();
 
         // The host shows the file in its composer and finishes the upload before the message can go out.
         await expect(composer.locator('.file-preview__container')).toContainText(ATTACH_FILE, {timeout: 30000});

@@ -4,8 +4,10 @@
 package format
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -180,12 +182,49 @@ func WritePost(w *strings.Builder, entry PostEntry) {
 		fmt.Fprintf(w, "Root ID: %s\n", entry.Post.RootId)
 	}
 
+	// Optional Priority
+	if entry.Post.Metadata != nil && entry.Post.Metadata.Priority != nil {
+		writePostPriority(w, entry.Post.Metadata.Priority)
+	}
+
 	// Timestamp (only when available)
 	if entry.Post.CreateAt > 0 {
 		fmt.Fprintf(w, "Time: %s\n", TimeFromMillis(entry.Post.CreateAt))
 	}
 
-	fmt.Fprintf(w, "Message: %s\n\n", PostBody(entry.Post))
+	fmt.Fprintf(w, "Message: %s\n", PostBody(entry.Post))
+	if !writePostAttachments(w, entry.Post.Metadata, entry.Post.FileIds) {
+		w.WriteString("\n")
+	}
+}
+
+// writePostPriority writes a single Priority line when priority metadata has any active settings.
+func writePostPriority(w *strings.Builder, p *model.PostPriority) {
+	if p == nil {
+		return
+	}
+	label := ""
+	if p.Priority != nil {
+		label = strings.TrimSpace(*p.Priority)
+	}
+	var flags []string
+	if p.RequestedAck != nil && *p.RequestedAck {
+		flags = append(flags, "acknowledgement requested")
+	}
+	if p.PersistentNotifications != nil && *p.PersistentNotifications {
+		flags = append(flags, "persistent notifications")
+	}
+	if label == "" && len(flags) == 0 {
+		return
+	}
+	switch {
+	case label != "" && len(flags) > 0:
+		fmt.Fprintf(w, "Priority: %s (%s)\n", label, strings.Join(flags, ", "))
+	case label != "":
+		fmt.Fprintf(w, "Priority: %s\n", label)
+	default:
+		fmt.Fprintf(w, "Priority: standard (%s)\n", strings.Join(flags, ", "))
+	}
 }
 
 // PostInfoEntry holds data for formatting a single post's metadata/context.
@@ -215,6 +254,32 @@ func WritePostInfo(w *strings.Builder, entry PostInfoEntry) {
 	w.WriteString("\n")
 }
 
+// WritePostAcknowledgements writes a post's priority settings and user acknowledgements.
+// usernames maps user IDs to usernames; missing IDs fall back to the raw user ID.
+func WritePostAcknowledgements(w *strings.Builder, postID string, priority *model.PostPriority, acks []*model.PostAcknowledgement, usernames map[string]string) {
+	fmt.Fprintf(w, "Acknowledgements for post %s:\n", postID)
+	writePostPriority(w, priority)
+	if len(acks) == 0 {
+		w.WriteString("Acknowledged by (0): (none)\n")
+		return
+	}
+	fmt.Fprintf(w, "Acknowledged by (%d):\n", len(acks))
+	for _, ack := range acks {
+		if ack == nil {
+			continue
+		}
+		name := usernames[ack.UserId]
+		if name == "" {
+			name = ack.UserId
+		}
+		if ts := TimeFromMillis(ack.AcknowledgedAt); ts != "" {
+			fmt.Fprintf(w, "- %s (%s)\n", name, ts)
+		} else {
+			fmt.Fprintf(w, "- %s\n", name)
+		}
+	}
+}
+
 // ScheduledPostEntry holds data for formatting a single scheduled post.
 type ScheduledPostEntry struct {
 	HeaderLabel   string // e.g. "Scheduled Post 1"; empty to omit
@@ -240,7 +305,10 @@ func WriteScheduledPost(w *strings.Builder, entry ScheduledPostEntry) {
 	if sp.ErrorCode != "" {
 		fmt.Fprintf(w, "Error: %s\n", sp.ErrorCode)
 	}
-	fmt.Fprintf(w, "Message: %s\n\n", sp.Message)
+	fmt.Fprintf(w, "Message: %s\n", sp.Message)
+	if !writePostAttachments(w, sp.Metadata, sp.FileIds) {
+		w.WriteString("\n")
+	}
 }
 
 // DraftEntry holds data for formatting a single message draft.
@@ -260,7 +328,10 @@ func WriteDraft(w *strings.Builder, entry DraftEntry) {
 	if d.UpdateAt > 0 {
 		fmt.Fprintf(w, "Last updated: %s\n", TimeFromMillis(d.UpdateAt))
 	}
-	fmt.Fprintf(w, "Message: %s\n\n", d.Message)
+	fmt.Fprintf(w, "Message: %s\n", d.Message)
+	if !writePostAttachments(w, d.Metadata, d.FileIds) {
+		w.WriteString("\n")
+	}
 }
 
 // WriteReactions writes a post's emoji reactions grouped by emoji, with the
@@ -343,14 +414,18 @@ func WriteThreadSummary(w *strings.Builder, entry ThreadSummaryEntry) {
 	if tr.LastReplyAt > 0 {
 		fmt.Fprintf(w, "Last reply: %s\n", TimeFromMillis(tr.LastReplyAt))
 	}
+	wroteAttachments := false
 	if tr.Post != nil {
 		username := entry.Username
 		if username == "" {
 			username = "Unknown User"
 		}
 		fmt.Fprintf(w, "By %s: %s\n", username, PostBody(tr.Post))
+		wroteAttachments = writePostAttachments(w, tr.Post.Metadata, tr.Post.FileIds)
 	}
-	w.WriteString("\n")
+	if !wroteAttachments {
+		w.WriteString("\n")
+	}
 }
 
 // WriteChannelStats writes a channel's statistics to the builder.
@@ -428,6 +503,15 @@ func WriteSidebarCategory(w *strings.Builder, entry SidebarCategoryEntry) {
 	fmt.Fprintf(w, "ID: %s\n", c.Id)
 	fmt.Fprintf(w, "Name: %s\n", c.DisplayName)
 	fmt.Fprintf(w, "Type: %s\n", c.Type)
+	if c.Sorting != "" {
+		fmt.Fprintf(w, "Sorting: %s\n", c.Sorting)
+	}
+	if c.Collapsed {
+		w.WriteString("Collapsed: true\n")
+	}
+	if c.Muted {
+		w.WriteString("Muted: true\n")
+	}
 	fmt.Fprintf(w, "Channels (%d): %s\n", len(c.Channels), strings.Join(c.Channels, ", "))
 	w.WriteString("\n")
 }
@@ -486,6 +570,51 @@ func WriteCPAField(w *strings.Builder, entry CPAFieldEntry) {
 	fmt.Fprintf(w, "Name: %s\n", entry.Field.Name)
 	fmt.Fprintf(w, "Type: %s\n", entry.Field.Type)
 	w.WriteString("\n")
+}
+
+// CPAFieldSummary returns a deterministic comma-separated summary of CPA fields
+// ("Name (id)") for error messages and disambiguation.
+func CPAFieldSummary(fields []*model.PropertyField) string {
+	if len(fields) == 0 {
+		return "(none defined)"
+	}
+	sorted := make([]*model.PropertyField, 0, len(fields))
+	for _, f := range fields {
+		if f != nil {
+			sorted = append(sorted, f)
+		}
+	}
+	slices.SortFunc(sorted, func(a, b *model.PropertyField) int {
+		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	parts := make([]string, 0, len(sorted))
+	for _, f := range sorted {
+		parts = append(parts, fmt.Sprintf("%s (%s)", f.Name, f.ID))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// WritePreferences writes a user's Mattermost preferences sorted by category and name.
+func WritePreferences(w *strings.Builder, prefs model.Preferences) {
+	if len(prefs) == 0 {
+		w.WriteString("Preferences (0): (none)\n")
+		return
+	}
+	sorted := make(model.Preferences, len(prefs))
+	copy(sorted, prefs)
+	slices.SortFunc(sorted, func(a, b model.Preference) int {
+		if c := cmp.Compare(a.Category, b.Category); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	fmt.Fprintf(w, "Preferences (%d):\n", len(sorted))
+	for _, pref := range sorted {
+		fmt.Fprintf(w, "- [%s] %s = %s\n", pref.Category, pref.Name, pref.Value)
+	}
 }
 
 // TeamMemberEntry holds data for formatting a single team membership record.
@@ -565,6 +694,32 @@ func WriteGroup(w *strings.Builder, entry GroupEntry) {
 	if g.MemberCount != nil {
 		fmt.Fprintf(w, "Member Count: %d\n", *g.MemberCount)
 	}
+	w.WriteString("\n")
+}
+
+// GroupSyncableEntry holds data for formatting a single group syncable.
+type GroupSyncableEntry struct {
+	HeaderLabel string
+	Syncable    *model.GroupSyncable
+}
+
+// WriteGroupSyncable writes a group syncable (synced team or channel) to the builder.
+func WriteGroupSyncable(w *strings.Builder, entry GroupSyncableEntry) {
+	writeHeader(w, entry.HeaderLabel)
+	s := entry.Syncable
+	fmt.Fprintf(w, "Type: %s\n", s.Type)
+	fmt.Fprintf(w, "Syncable ID: %s\n", s.SyncableId)
+	if s.ChannelDisplayName != "" {
+		fmt.Fprintf(w, "Channel: %s\n", s.ChannelDisplayName)
+	}
+	if s.TeamDisplayName != "" {
+		fmt.Fprintf(w, "Team: %s\n", s.TeamDisplayName)
+	}
+	if s.TeamID != "" && s.Type == model.GroupSyncableTypeChannel {
+		fmt.Fprintf(w, "Team ID: %s\n", s.TeamID)
+	}
+	fmt.Fprintf(w, "Auto Add: %t\n", s.AutoAdd)
+	fmt.Fprintf(w, "Scheme Admin: %t\n", s.SchemeAdmin)
 	w.WriteString("\n")
 }
 
@@ -810,22 +965,127 @@ type FileDescriptorEntry struct {
 	FileInfo *model.FileInfo // the source file
 }
 
+const attachedFilesHeader = "Attached files (call the read_file tool with the File ID to read their contents):\n"
+
 // WriteFileDescriptor writes a compact file metadata descriptor to the builder.
 func WriteFileDescriptor(w *strings.Builder, entry FileDescriptorEntry) {
+	if entry.FileInfo == nil {
+		return
+	}
 	if entry.Number > 0 {
 		fmt.Fprintf(w, "**Attached File %d**:\n", entry.Number)
 	}
 
-	fmt.Fprintf(w, "Name: %s\n", entry.FileInfo.Name)
-	fmt.Fprintf(w, "File ID: %s\n", entry.FileInfo.Id)
+	fmt.Fprintf(w, "Name: %s\n", sanitizeAttachmentName(entry.FileInfo.Name))
+	fmt.Fprintf(w, "File ID: %s\n", sanitizeAttachmentName(entry.FileInfo.Id))
 
-	if entry.FileInfo.MimeType != "" {
-		fmt.Fprintf(w, "Type: %s\n", entry.FileInfo.MimeType)
+	if mime := sanitizeAttachmentName(entry.FileInfo.MimeType); mime != "" {
+		fmt.Fprintf(w, "Type: %s\n", mime)
 	}
 
 	fmt.Fprintf(w, "Size: %d bytes\n", entry.FileInfo.Size)
 
 	w.WriteString("\n")
+}
+
+// WriteFileDescriptors writes the attached-files lead-in and numbered file
+// descriptors for all non-nil entries in files. Returns true if at least one
+// descriptor was written.
+func WriteFileDescriptors(w *strings.Builder, files []*model.FileInfo) bool {
+	written := 0
+	for _, fi := range files {
+		if fi == nil {
+			continue
+		}
+		if written == 0 {
+			w.WriteString(attachedFilesHeader)
+		}
+		written++
+		WriteFileDescriptor(w, FileDescriptorEntry{
+			Number:   written,
+			FileInfo: fi,
+		})
+	}
+	return written > 0
+}
+
+// writePostAttachments writes file attachment metadata (or redaction notices)
+// for a post-like record. Returns true if anything was written (always ending
+// with a trailing blank line).
+func writePostAttachments(w *strings.Builder, metadata *model.PostMetadata, fileIDs model.StringArray) bool {
+	var files []*model.FileInfo
+	redactedCount := 0
+	if metadata != nil {
+		files = metadata.Files
+		redactedCount = metadata.RedactedFileCount
+	}
+
+	wrote := WriteFileDescriptors(w, files)
+	if redactedCount > 0 {
+		for range redactedCount {
+			w.WriteString(UnavailableAttachment("", AttachmentForbidden))
+			w.WriteString("\n")
+		}
+		w.WriteString("\n")
+		return true
+	}
+	if wrote {
+		return true
+	}
+
+	// Fall back to raw FileIds only when metadata did not hydrate Files and no
+	// files were redacted by policy.
+	idCount := 0
+	for _, rawID := range fileIDs {
+		id := sanitizeAttachmentName(rawID)
+		if id == "" {
+			continue
+		}
+		if idCount == 0 {
+			w.WriteString(attachedFilesHeader)
+		}
+		idCount++
+		fmt.Fprintf(w, "**Attached File %d**:\nFile ID: %s\n\n", idCount, id)
+	}
+	return idCount > 0
+}
+
+// InlineFileContent formats an inlined text file attachment with its File ID
+// so the model can reference it in tools that accept Mattermost file IDs.
+func InlineFileContent(fileInfo *model.FileInfo, content string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "File Name: %s\n", sanitizeAttachmentName(fileInfo.Name))
+	if id := sanitizeAttachmentName(fileInfo.Id); id != "" {
+		fmt.Fprintf(&b, "File ID: %s\n", id)
+	}
+	fmt.Fprintf(&b, "Content: %s", content)
+	return b.String()
+}
+
+// AttachedImage formats a one-line metadata note for an image attachment so
+// the model knows its name and File ID for tools that operate on Mattermost
+// files. When visionEnabled is false it also explains that the model cannot
+// inspect the image contents.
+func AttachedImage(fileInfo *model.FileInfo, visionEnabled bool) string {
+	name := sanitizeAttachmentName(fileInfo.Name)
+	id := sanitizeAttachmentName(fileInfo.Id)
+
+	var subject string
+	switch {
+	case name != "" && id != "":
+		subject = fmt.Sprintf("Image attached: %s (File ID: %s)", name, id)
+	case name != "":
+		subject = fmt.Sprintf("Image attached: %s", name)
+	case id != "":
+		subject = fmt.Sprintf("An image is attached (File ID: %s)", id)
+	default:
+		subject = "An image is attached"
+	}
+
+	if !visionEnabled {
+		return fmt.Sprintf("[%s. Image input is disabled for this agent, so you cannot see it.]", subject)
+	}
+	return fmt.Sprintf("[%s]", subject)
 }
 
 // UnavailableAttachmentReason says why an attachment's content is not in the

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -111,29 +112,150 @@ func TestProviderErrorDetailReachesCaller(t *testing.T) {
 }
 
 // TestExhaustedPrimaryKeepsItsOwnErrorAfterFallbackFails checks that when
-// every hop fails, the caller sees the primary's provider error, which Bifrost
-// returns, and not the error of the fallback that ran last.
+// every hop fails, the caller sees the primary's own provider error first plus
+// only sanitized error classes/codes for failed fallbacks (keeping raw upstream
+// fallback messages out of returned errors and spans), while detailed
+// key-redacted fallback messages are written to the server-side error logger.
 func TestExhaustedPrimaryKeepsItsOwnErrorAfterFallbackFails(t *testing.T) {
 	const quotaMessage = "You exceeded your current quota, please check your plan and billing details."
+	const fallbackSecret = "sk-fallback-secret-9876543210"
 
-	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprintf(w, `{"error":{"message":%q,"type":"insufficient_quota","param":null,"code":"insufficient_quota"}}`, quotaMessage)
-	}))
-	defer primary.Close()
-	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	tests := []struct {
+		name              string
+		primaryStatus     int
+		primaryBody       string
+		fallbackStatus    int
+		fallbackBody      string
+		wantErrSubstrings []string
+		wantErrAbsent     []string
+		wantLogSubstrings []string
+		wantLogAbsent     []string
+	}{
+		{
+			name:           "rate-limited primary keeps its error, sanitizes fallback error in return, logs detail server-side",
+			primaryStatus:  http.StatusTooManyRequests,
+			primaryBody:    fmt.Sprintf(`{"error":{"message":%q,"type":"insufficient_quota","param":null,"code":"insufficient_quota"}}`, quotaMessage),
+			fallbackStatus: http.StatusUnauthorized,
+			fallbackBody:   fmt.Sprintf(`{"error":{"message":"The fallback credential %s was revoked.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}`, fallbackSecret),
+			wantErrSubstrings: []string{
+				"bifrost error: " + quotaMessage,
+				"fallback 1 (",
+				"/gpt-fallback): status=401 type=invalid_request_error code=invalid_api_key",
+			},
+			wantErrAbsent: []string{fallbackSecret, "fallback credential", "upstream_credentials_exhausted"},
+			wantLogSubstrings: []string{
+				"The fallback credential",
+				"status=401",
+				"code=invalid_api_key",
+			},
+			wantLogAbsent: []string{fallbackSecret, "upstream_credentials_exhausted"},
+		},
+		{
+			name:           "rejected primary unwraps its 401, sanitizes fallback 400 in return, logs detail server-side",
+			primaryStatus:  http.StatusUnauthorized,
+			primaryBody:    `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`,
+			fallbackStatus: http.StatusBadRequest,
+			fallbackBody:   `{"error":{"message":"Invalid 'tools': array too long.","type":"invalid_request_error"}}`,
+			wantErrSubstrings: []string{
+				"bifrost error: invalid x-api-key (status=401 type=authentication_error provider=anthropic)",
+				"fallback 1 (openai/gpt-fallback): status=400 type=invalid_request_error provider=openai",
+			},
+			wantErrAbsent: []string{"Invalid 'tools': array too long.", "upstream_credentials_exhausted"},
+			wantLogSubstrings: []string{
+				"Invalid 'tools': array too long.",
+				"status=400",
+				"provider=openai",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.primaryStatus)
+				fmt.Fprint(w, tt.primaryBody)
+			}))
+			defer primary.Close()
+			fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.fallbackStatus)
+				fmt.Fprint(w, tt.fallbackBody)
+			}))
+			defer fallback.Close()
+
+			primaryType := llm.ServiceTypeOpenAICompatible
+			fallbackType := llm.ServiceTypeOpenAICompatible
+			if tt.primaryStatus == http.StatusUnauthorized {
+				primaryType = llm.ServiceTypeAnthropic
+				fallbackType = llm.ServiceTypeOpenAI
+			}
+
+			service := llm.ServiceConfig{ID: "svc", Type: primaryType, APIKey: "key", APIURL: primary.URL, DefaultModel: "primary-model", FallbackServiceID: "svc2"}
+			fallbackService := llm.ServiceConfig{ID: "svc2", Type: fallbackType, APIKey: fallbackSecret, APIURL: fallback.URL, DefaultModel: "gpt-fallback"}
+			bot := llm.BotConfig{ID: "bot-1", ServiceID: service.ID, DisableTools: true}
+
+			var logged []string
+			llmInstance, err := NewFromServiceConfig(service, bot, []llm.ServiceConfig{fallbackService}, WithErrorLogger(func(msg string, kv ...any) {
+				logged = append(logged, fmt.Sprintf("%s %v", msg, kv))
+			}))
+			require.NoError(t, err)
+			defer llmInstance.Shutdown()
+
+			_, err = llmInstance.ChatCompletionNoStream(
+				context.Background(),
+				llm.CompletionRequest{Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}}},
+				llm.WithToolsDisabled(),
+			)
+			require.Error(t, err)
+			for _, want := range tt.wantErrSubstrings {
+				require.Contains(t, err.Error(), want)
+			}
+			for _, absent := range tt.wantErrAbsent {
+				require.NotContains(t, err.Error(), absent)
+			}
+
+			joinedLogs := strings.Join(logged, "\n")
+			require.Contains(t, joinedLogs, "Fallback LLM attempt failed")
+			for _, want := range tt.wantLogSubstrings {
+				require.Contains(t, joinedLogs, want)
+			}
+			for _, absent := range tt.wantLogAbsent {
+				require.NotContains(t, joinedLogs, absent)
+			}
+		})
+	}
+}
+
+func TestExhaustedMultiHopFallbackSurfacesAllHopErrorsInOrder(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprint(w, `{"error":{"message":"The fallback credential was revoked.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}`)
+		fmt.Fprint(w, `{"type":"error","error":{"type":"authentication_error","message":"primary bad key"}}`)
 	}))
-	defer fallback.Close()
+	defer primary.Close()
+	fb1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"message":"first fallback rejected payload","type":"invalid_request_error"}}`)
+	}))
+	defer fb1.Close()
+	fb2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"error":{"message":"second fallback model missing","type":"not_found_error"}}`)
+	}))
+	defer fb2.Close()
 
-	service := llm.ServiceConfig{ID: "svc", Type: llm.ServiceTypeOpenAICompatible, APIKey: "key", APIURL: primary.URL, DefaultModel: "gpt-test", FallbackServiceID: "svc2"}
-	fallbackService := llm.ServiceConfig{ID: "svc2", Type: llm.ServiceTypeOpenAICompatible, APIKey: "key2", APIURL: fallback.URL, DefaultModel: "gpt-fallback"}
-	bot := llm.BotConfig{ID: "bot-1", ServiceID: service.ID, DisableTools: true}
+	primarySvc := llm.ServiceConfig{ID: "svc-p", Type: llm.ServiceTypeAnthropic, APIKey: "k-p", APIURL: primary.URL, DefaultModel: "claude-opus-5-5", FallbackServiceID: "svc-1"}
+	fb1Svc := llm.ServiceConfig{ID: "svc-1", Type: llm.ServiceTypeOpenAI, APIKey: "k-1", APIURL: fb1.URL, DefaultModel: "gpt-first", FallbackServiceID: "svc-2"}
+	fb2Svc := llm.ServiceConfig{ID: "svc-2", Type: llm.ServiceTypeOpenAICompatible, APIKey: "k-2", APIURL: fb2.URL, DefaultModel: "local-second"}
+	bot := llm.BotConfig{ID: "bot-1", ServiceID: primarySvc.ID, DisableTools: true}
 
-	llmInstance, err := NewFromServiceConfig(service, bot, []llm.ServiceConfig{fallbackService})
+	var logged []string
+	llmInstance, err := NewFromServiceConfig(primarySvc, bot, []llm.ServiceConfig{fb1Svc, fb2Svc}, WithErrorLogger(func(msg string, kv ...any) {
+		logged = append(logged, fmt.Sprintf("%s %v", msg, kv))
+	}))
 	require.NoError(t, err)
 	defer llmInstance.Shutdown()
 
@@ -143,6 +265,17 @@ func TestExhaustedPrimaryKeepsItsOwnErrorAfterFallbackFails(t *testing.T) {
 		llm.WithToolsDisabled(),
 	)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), quotaMessage)
-	require.NotContains(t, err.Error(), "fallback credential")
+	msg := err.Error()
+	require.Contains(t, msg, "bifrost error: primary bad key")
+	idx1 := strings.Index(msg, "fallback 1 (openai/gpt-first): status=400 type=invalid_request_error provider=openai")
+	idx2 := strings.Index(msg, "fallback 2 (openai::svc-2/local-second): status=404 type=not_found_error provider=openai::svc-2")
+	require.NotEqual(t, -1, idx1, "msg=%s", msg)
+	require.NotEqual(t, -1, idx2, "msg=%s", msg)
+	require.Less(t, idx1, idx2, "fallback errors must be ordered by hop index: %s", msg)
+	require.NotContains(t, msg, "first fallback rejected payload")
+	require.NotContains(t, msg, "second fallback model missing")
+
+	require.Len(t, logged, 2)
+	require.Contains(t, logged[0], "first fallback rejected payload")
+	require.Contains(t, logged[1], "second fallback model missing")
 }

@@ -35,10 +35,21 @@ import (
 // attaches a sideband WebSocket to the call, and hangs it up when needed.
 // Bifrost's own SDP exchange drops the call ID (the Location header) that
 // the sideband and hangup need, so these requests are made here directly.
+//
+// Azure OpenAI serves the same API under {endpoint}/openai with an api-key
+// header, except that creating a call needs an ephemeral token: the server
+// mints one with the key and uses it for that request only.
 const (
 	defaultOpenAIBaseURL = "https://api.openai.com"
+	azurePathPrefix      = "/openai"
 	realtimeCallsPath    = "/v1/realtime/calls"
 	realtimeSidebandPath = "/v1/realtime"
+	realtimeSecretsPath  = "/v1/realtime/client_secrets" //nolint:gosec // an API path, not a credential
+	// azureCallTokenTTL is the shortest lifetime Azure accepts; the token
+	// only has to last until the call is created.
+	azureCallTokenTTL = 10
+	// azureCallTokenMaxBytes caps the token mint response.
+	azureCallTokenMaxBytes = 64 * 1024
 
 	realtimeRequestTimeout = 15 * time.Second
 	// MaxSDPBytes caps an SDP offer or answer. Browser offers are a few KiB.
@@ -120,6 +131,16 @@ var ErrSessionChanged = errors.New("the realtime session was changed away from i
 // call or the connection drops.
 var ErrSidebandClosed = errors.New("the realtime sideband connection closed")
 
+// ErrTranscriptionFailed is returned by Sideband.Run when a segment fails to
+// transcribe before any has succeeded, as with an Azure deployment name that
+// doesn't exist: every segment would fail.
+var ErrTranscriptionFailed = errors.New("the realtime session failed to transcribe")
+
+// TranscriptionFailedEvent is the provider event behind ErrTranscriptionFailed.
+const TranscriptionFailedEvent = "conversation.item.input_audio_transcription.failed"
+
+const transcriptionCompletedEvent = "conversation.item.input_audio_transcription.completed"
+
 // CreatedCallError is returned when the provider created a call but the
 // response was unusable. The call is still running: hang up CallID.
 type CreatedCallError struct {
@@ -154,12 +175,20 @@ func NewRealtimeCallClient(service llm.ServiceConfig) (*RealtimeCallClient, erro
 		return nil, errors.New("the service has no API key")
 	}
 	base := providerSettingsFromService(provider, service).APIURL
-	if strings.TrimSpace(base) == "" {
+	if service.Type == llm.ServiceTypeAzure {
+		// Bifrost's Azure client needs the endpoint too; there is no default.
+		if strings.TrimSpace(base) == "" {
+			return nil, errors.New("the Azure service has no endpoint URL")
+		}
+	} else if strings.TrimSpace(base) == "" {
 		base = defaultOpenAIBaseURL
 	}
 	baseURL, err := ParseRealtimeBaseURL(base)
 	if err != nil {
 		return nil, err
+	}
+	if service.Type == llm.ServiceTypeAzure {
+		baseURL.Path = strings.TrimSuffix(strings.TrimRight(baseURL.Path, "/"), azurePathPrefix) + azurePathPrefix
 	}
 
 	return &RealtimeCallClient{
@@ -285,7 +314,15 @@ func (c *RealtimeCallClient) endpoint(path string) string {
 	return u.String()
 }
 
+func (c *RealtimeCallClient) azure() bool {
+	return c.serviceType == llm.ServiceTypeAzure
+}
+
 func (c *RealtimeCallClient) setAuth(h http.Header) {
+	if c.azure() {
+		h.Set("api-key", c.apiKey)
+		return
+	}
 	h.Set("Authorization", "Bearer "+c.apiKey)
 	if c.orgID != "" {
 		h.Set("OpenAI-Organization", c.orgID)
@@ -376,7 +413,7 @@ func (e *providerCallError) Error() string {
 	return msg
 }
 
-func (c *RealtimeCallClient) readProviderError(op string, resp *http.Response) error {
+func (c *RealtimeCallClient) readProviderError(op string, resp *http.Response, secrets ...string) error {
 	var body struct {
 		Error struct {
 			Message string `json:"message"`
@@ -389,7 +426,7 @@ func (c *RealtimeCallClient) readProviderError(op string, resp *http.Response) e
 	if json.Unmarshal(raw, &body) == nil {
 		callErr.errType = body.Error.Type
 		callErr.code = body.Error.Code
-		callErr.message = llm.SanitizeProviderErrorMessage(body.Error.Message, c.apiKey)
+		callErr.message = llm.SanitizeProviderErrorMessage(body.Error.Message, append([]string{c.apiKey}, secrets...)...)
 	}
 	return callErr
 }
@@ -456,15 +493,23 @@ func (c *RealtimeCallClient) CreateTranscriptionCall(ctx context.Context, offerS
 		return nil, fmt.Errorf("failed to build the call request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", form.FormDataContentType())
-	c.setAuth(httpReq.Header)
+	token := ""
+	if c.azure() {
+		if token, err = c.mintCallToken(ctx, session); err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		c.setAuth(httpReq.Header)
+	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("realtime call request failed: %w", llm.SanitizeProviderError(err, c.apiKey))
+		return nil, fmt.Errorf("realtime call request failed: %w", llm.SanitizeProviderError(err, c.apiKey, token))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return nil, c.readProviderError("realtime call creation", resp)
+		return nil, c.readProviderError("realtime call creation", resp, token)
 	}
 
 	callID := callIDFromLocation(resp.Header.Get("Location"))
@@ -480,6 +525,40 @@ func (c *RealtimeCallClient) CreateTranscriptionCall(ctx context.Context, offerS
 		return nil, &CreatedCallError{CallID: callID, Err: fmt.Errorf("failed to read the SDP answer: %w", err)}
 	}
 	return &RealtimeCall{CallID: callID, AnswerSDP: string(answer), TurnDetection: TurnDetectionForModel(req.Model)}, nil
+}
+
+// mintCallToken mints the ephemeral token Azure requires to create a call,
+// for the same session. It is used for that one request and never leaves
+// the server.
+func (c *RealtimeCallClient) mintCallToken(ctx context.Context, session json.RawMessage) (string, error) {
+	body, err := json.Marshal(map[string]any{
+		"expires_after": map[string]any{"anchor": "created_at", "seconds": azureCallTokenTTL},
+		"session":       session,
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to encode the call token request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(realtimeSecretsPath), bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("failed to build the call token request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	c.setAuth(httpReq.Header)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("realtime call token request failed: %w", llm.SanitizeProviderError(err, c.apiKey))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return "", c.readProviderError("realtime call token", resp)
+	}
+	var minted struct {
+		Value string `json:"value"`
+	}
+	if err = json.NewDecoder(io.LimitReader(resp.Body, azureCallTokenMaxBytes)).Decode(&minted); err != nil || minted.Value == "" {
+		return "", errors.New("the realtime call token response has no token")
+	}
+	return minted.Value, nil
 }
 
 func callIDFromLocation(location string) string {
@@ -602,8 +681,9 @@ func (c *RealtimeCallClient) Attach(ctx context.Context, callID string, req Tran
 }
 
 // Run reads the call's events until ctx ends, the call ends
-// (ErrSidebandClosed), or the session is changed away from its
-// configuration (ErrSessionChanged). It closes the connection on return.
+// (ErrSidebandClosed), the session is changed away from its configuration
+// (ErrSessionChanged), or the session can't transcribe
+// (ErrTranscriptionFailed). It closes the connection on return.
 func (s *Sideband) Run(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, func() { _ = s.conn.Close() })
 	defer stop()
@@ -620,6 +700,7 @@ func (s *Sideband) Run(ctx context.Context) error {
 	defer stopPings()
 	go s.ping(pingCtx)
 
+	transcribed := false
 	for {
 		_, data, err := s.conn.ReadMessage()
 		if err != nil {
@@ -637,7 +718,25 @@ func (s *Sideband) Run(ctx context.Context) error {
 		if !sessionEventMatches(data, s.expected) {
 			return ErrSessionChanged
 		}
+		switch eventType(data) {
+		case transcriptionCompletedEvent:
+			transcribed = true
+		case TranscriptionFailedEvent:
+			// Once a segment has transcribed, a failed one is transient;
+			// the browser keeps what streamed.
+			if !transcribed {
+				return ErrTranscriptionFailed
+			}
+		}
 	}
+}
+
+func eventType(data []byte) string {
+	var ev struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(data, &ev)
+	return ev.Type
 }
 
 // ping sends a WebSocket ping every pingInterval until ctx ends. A failed

@@ -62,10 +62,11 @@ type PluginMCPHandlers struct {
 	registry        PluginServerRegistry
 	sourcePluginAPI mmapi.Client
 
-	// The plugin's own search and file-content services, called in-process
-	// rather than over an HTTP callback through the public site URL.
+	// The plugin's own search, file-content, and domain backends, called
+	// in-process rather than over an HTTP callback through the public site URL.
 	searchService      tools.SemanticSearchService
 	fileContentService tools.FileContentService
+	pluginBackends     tools.PluginBackends
 
 	accessChecker           mcppkg.ServerAccessChecker
 	embeddedServerID        func() string
@@ -91,16 +92,31 @@ type PluginMCPHandlers struct {
 	currentServer *mcp.Server
 }
 
+// PluginHandlerOption configures optional runtime dependencies on PluginMCPHandlers.
+type PluginHandlerOption func(*PluginMCPHandlers)
+
+// WithAccessControl wires ABAC policy enforcement for the external MCP endpoint.
+func WithAccessControl(checker mcppkg.ServerAccessChecker, embeddedServerID func() string) PluginHandlerOption {
+	return func(h *PluginMCPHandlers) {
+		h.accessChecker = checker
+		h.embeddedServerID = embeddedServerID
+	}
+}
+
+// WithPluginBackends wires in-process domain backends (skills, agents,
+// auto-reply, conversations) for plugin-owned MCP tools.
+func WithPluginBackends(backends tools.PluginBackends) PluginHandlerOption {
+	return func(h *PluginMCPHandlers) {
+		h.pluginBackends = backends
+	}
+}
+
 // NewPluginMCPHandlers creates MCP handlers for the Mattermost plugin.
 // registry may be nil to disable plugin-server aggregation. searchService and
 // fileContentService are the plugin's in-process services; either may be nil
-// when the capability is unavailable. Callers must
-// inject auth (bearer token or user-ID) via plugin middleware.
-// allowStateChangingTools is a runtime predicate evaluated per request; a nil
-// predicate means state-changing tools are not available.
-// Runtime services, when supplied, are the access checker followed by the
-// embedded-server ID lookup. Omitting both preserves compatibility for
-// standalone servers without ABAC.
+// when the capability is unavailable. Callers must inject auth (bearer token
+// or user-ID) via plugin middleware. allowStateChangingTools is evaluated per
+// request; a nil predicate means state-changing tools are not available.
 func NewPluginMCPHandlers(
 	siteURL, internalURL string,
 	logger loggerlib.Logger,
@@ -109,32 +125,10 @@ func NewPluginMCPHandlers(
 	searchService tools.SemanticSearchService,
 	fileContentService tools.FileContentService,
 	allowStateChangingTools func() bool,
-	runtimeServices ...any,
+	opts ...PluginHandlerOption,
 ) (*PluginMCPHandlers, error) {
 	if siteURL == "" {
 		return nil, fmt.Errorf("site URL cannot be empty")
-	}
-	if len(runtimeServices) != 0 && len(runtimeServices) != 2 {
-		return nil, fmt.Errorf("access checker and embedded server ID lookup must be provided together")
-	}
-
-	var accessChecker mcppkg.ServerAccessChecker
-	var embeddedServerID func() string
-	if len(runtimeServices) == 2 {
-		if runtimeServices[0] != nil {
-			var ok bool
-			accessChecker, ok = runtimeServices[0].(mcppkg.ServerAccessChecker)
-			if !ok {
-				return nil, fmt.Errorf("invalid access checker")
-			}
-		}
-		if runtimeServices[1] != nil {
-			var ok bool
-			embeddedServerID, ok = runtimeServices[1].(func() string)
-			if !ok {
-				return nil, fmt.Errorf("invalid embedded server ID lookup")
-			}
-		}
 	}
 
 	if logger == nil {
@@ -153,14 +147,17 @@ func NewPluginMCPHandlers(
 		sourcePluginAPI:         sourcePluginAPI,
 		searchService:           searchService,
 		fileContentService:      fileContentService,
-		accessChecker:           accessChecker,
-		embeddedServerID:        embeddedServerID,
 		allowStateChangingTools: allowStateChangingTools,
 		proxyDiscoveryTimeout:   externalProxyDiscoveryTimeout,
 		rebuildNow:              make(chan struct{}, 1),
 		rebuildDone:             make(chan struct{}),
 		retryBaseDelay:          rebuildRetryBaseDelay,
 		retryMaxDelay:           rebuildRetryMaxDelay,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
 	}
 	h.rebuildCtx, h.rebuildCancel = context.WithCancel(context.Background())
 
@@ -225,6 +222,7 @@ func (h *PluginMCPHandlers) buildServer() (*mcp.Server, map[string]error) {
 		h.searchService,
 		h.fileContentService,
 		h.allowStateChangingTools,
+		h.pluginBackends,
 	)
 	toolProvider.ProvideTools(mcpServer)
 

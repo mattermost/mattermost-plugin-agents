@@ -168,7 +168,7 @@ if (fs.existsSync(snapshotPath) && !updateSnapshot) {
     // src/manifest.ts absent on CI. Any diagnostic is therefore a real failure.
     const snapshot = runProbe({
         extends: path.join(webappDir, 'tsconfig.json'),
-        compilerOptions: {noEmit: true, skipLibCheck: true},
+        compilerOptions: {noEmit: true, skipLibCheck: true, types: []},
         include: [
             path.join(probeDir, 'probe_snapshot.ts').split(path.sep).join('/'),
         ],

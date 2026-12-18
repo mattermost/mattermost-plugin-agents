@@ -630,6 +630,13 @@ func (m *mockConversationStore) UpdateTurnContent(id string, content json.RawMes
 	return nil
 }
 
+func (m *mockConversationStore) GetConversationSummariesForUser(_ string, _, _ int) ([]store.ConversationSummary, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return []store.ConversationSummary{}, nil
+}
+
 func (m *mockConversationStore) GetBotDMConversationSummariesForUser(_ string, _, _ int) ([]store.ConversationSummary, error) {
 	if m.err != nil {
 		return nil, m.err
@@ -877,7 +884,14 @@ func (m *mockAgentStore) UpdateAgent(cfg *llm.BotConfig, meta store.AgentVersion
 	if !ok || existing.DeleteAt != 0 {
 		return fmt.Errorf("agent %q not found or already deleted", cfg.ID)
 	}
-	cfg.UpdateAt = time.Now().UnixMilli()
+	expected := meta.ExpectedUpdateAt
+	if expected == 0 {
+		expected = cfg.UpdateAt
+	}
+	if expected != existing.UpdateAt {
+		return fmt.Errorf("failed to update agent %q: %w", cfg.ID, store.ErrAgentStaleUpdate)
+	}
+	cfg.UpdateAt = max(time.Now().UnixMilli(), existing.UpdateAt+1)
 	m.agents[cfg.ID] = cloneBotConfig(cfg)
 	m.recordVersion(cfg, existing, meta)
 	return nil
@@ -911,7 +925,7 @@ func (m *mockAgentStore) RemapAgentMCPServerOrigins(remaps map[string]string) ([
 		}
 		prev := cloneBotConfig(agent)
 		agent.EnabledMCPTools = remapped
-		agent.UpdateAt = time.Now().UnixMilli()
+		agent.UpdateAt = max(time.Now().UnixMilli(), agent.UpdateAt+1)
 		m.recordVersion(agent, prev, store.SystemAgentVersionMeta())
 		updatedIDs = append(updatedIDs, id)
 	}
@@ -1284,7 +1298,7 @@ func TestBotRequiredRoutesAcceptBotID(t *testing.T) {
 				e.setupTestBot(llm.BotConfig{Name: "permtest"})
 				e.mockAPI.On("GetPost", "postid").Return(&model.Post{ChannelId: "channelid"}, nil).Maybe()
 				e.mockAPI.On("GetChannel", "channelid").Return(&model.Channel{Id: "channelid", Type: model.ChannelTypeOpen, TeamId: "teamid"}, nil).Maybe()
-				e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true).Maybe()
+				e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true).Maybe()
 
 				request := httptest.NewRequest(http.MethodPost, url+tc.query, nil)
 				request.Header.Add("Mattermost-User-ID", testUserID)
@@ -1458,7 +1472,8 @@ func TestPostRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(false)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(false)
+					e.mockAPI.On("HasPermissionToTeam", testUserID, "teamid", model.PermissionReadPublicChannel).Return(false)
 				},
 			},
 			"user not allowed": {
@@ -1474,7 +1489,7 @@ func TestPostRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true)
 				},
 			},
 		} {
@@ -1520,6 +1535,7 @@ func TestAdminRouter(t *testing.T) {
 	for urlName, url := range map[string]string{
 		"reindex_status":            "/admin/reindex/status",
 		"mcp_tools":                 "/admin/mcp/tools",
+		"agent_scoped_access":       "/admin/agents/agent-1/scoped_access",
 		"mcp_vetted_seed":           "/admin/mcp/vetted-tool-seed",
 		"mcp_suggested_description": "/admin/mcp/server-id/suggested-description",
 		"mcp_server_tools":          "/admin/mcp/server-id/tools",
@@ -1645,8 +1661,8 @@ func TestEmptyBodyCheckerInApi(t *testing.T) {
 
 			e.mockAPI.On("LogDebug", "Request rejected", "method", http.MethodPost, "path", mock.Anything, "status", http.StatusBadRequest, "error", "request body must be empty")
 			e.mockAPI.On("GetPost", mock.Anything).Return(&model.Post{UserId: testBotUserID}, nil).Maybe()
-			e.mockAPI.On("GetChannel", mock.Anything).Return(&model.Channel{}, nil).Maybe()
-			e.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannel).Return(true).Maybe()
+			e.mockAPI.On("GetChannel", mock.Anything).Return(&model.Channel{Id: "channelid"}, nil).Maybe()
+			e.mockAPI.On("HasPermissionToChannel", mock.Anything, mock.Anything, model.PermissionReadChannelContent).Return(true).Maybe()
 			e.mockAPI.On("HasPermissionTo", mock.Anything, model.PermissionManageSystem).Return(true).Maybe()
 
 			e.setBots(bots.NewBot(llm.BotConfig{Name: "thebot"}, llm.ServiceConfig{}, &model.Bot{UserId: testBotUserID, Username: "thebot"}, nil))
@@ -1685,7 +1701,8 @@ func TestChannelRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(false)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(false)
+					e.mockAPI.On("HasPermissionToTeam", testUserID, "teamid", model.PermissionReadPublicChannel).Return(false)
 				},
 			},
 			"test user not allowed": {
@@ -1701,7 +1718,7 @@ func TestChannelRouter(t *testing.T) {
 						Type:   model.ChannelTypeOpen,
 						TeamId: "teamid",
 					}, nil)
-					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannel).Return(true)
+					e.mockAPI.On("HasPermissionToChannel", testUserID, "channelid", model.PermissionReadChannelContent).Return(true)
 				},
 			},
 		} {
@@ -2140,7 +2157,7 @@ func TestToolCallDMAllowedWhenChannelToolCallingDisabled(t *testing.T) {
 				Name: dmChannelName,
 				Type: model.ChannelTypeDirect,
 			}, nil)
-			e.mockAPI.On("HasPermissionToChannel", userID, "channelid", model.PermissionReadChannel).Return(true)
+			e.mockAPI.On("HasPermissionToChannel", userID, "channelid", model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
 			e.mockAPI.On("LogError", mock.Anything).Maybe()
 

@@ -14,9 +14,6 @@ import {archiveAIThread, renameAIThread} from '@/hooks/use_agent_threads';
 import AgentChatRenameDialog from './agent_chat_rename_dialog';
 import {chatTitle} from './chat_title';
 
-// Above the plugin's other modals (2000), like every confirmation sheet in the Agents views.
-const ARCHIVE_DIALOG_Z_INDEX = 2000;
-
 export interface ChatActionTarget {
     conversationId: string;
 
@@ -154,7 +151,6 @@ export const ChatActionsDialogs = ({actions}: {actions: ChatActions}) => {
                 isDestructive={true}
                 confirmPending={actions.archiving}
                 managedAccessibility={true}
-                zIndex={ARCHIVE_DIALOG_Z_INDEX}
             />
         </>
     );

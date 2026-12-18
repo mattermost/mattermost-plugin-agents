@@ -6,6 +6,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -177,6 +178,10 @@ type MCPTool struct {
 	// ReadOnly is true when the tool only retrieves data. State-changing tools
 	// are available at Enterprise and above.
 	ReadOnly bool
+
+	// ScopedUnsupported is true for a read-only tool that cannot work under a
+	// scoped session; see scopedUnsupportedTools.
+	ScopedUnsupported bool
 }
 
 type ToolProvider interface {
@@ -210,14 +215,18 @@ type MattermostToolProvider struct {
 	trackAIGenerated        bool                  // Whether to add ai_generated_by props to posts
 	searchService           SemanticSearchService // Optional semantic search service, can be nil
 	fileContentService      FileContentService    // Optional file content service for read_file, can be nil
+	pluginBackends          PluginBackends        // Optional in-process plugin domain backends (agents, auto-reply, conversations, skills)
 	allowStateChangingTools func() bool           // Evaluated per request; nil fails closed
 }
 
 // NewMattermostToolProvider creates a new tool provider.
-// searchService is optional and can be nil if semantic search is not available.
+// searchService and fileContentService are optional and can be nil when the
+// corresponding capability is unavailable. Pass a zero PluginBackends value
+// when plugin-backed tools should be omitted from the catalog (except legacy
+// list_agents).
 // allowStateChangingTools is a runtime predicate evaluated on each tools/list
 // and tools/call; a nil predicate means state-changing tools are not available.
-func NewMattermostToolProvider(authProvider auth.AuthenticationProvider, logger logger.Logger, config ServerConfig, accessMode AccessMode, searchService SemanticSearchService, fileContentService FileContentService, allowStateChangingTools func() bool) *MattermostToolProvider {
+func NewMattermostToolProvider(authProvider auth.AuthenticationProvider, logger logger.Logger, config ServerConfig, accessMode AccessMode, searchService SemanticSearchService, fileContentService FileContentService, allowStateChangingTools func() bool, pluginBackends PluginBackends) *MattermostToolProvider {
 	// Use internal URL for API communication if provided, otherwise fallback to external URL
 	serverURL := config.GetMMInternalServerURL()
 	if serverURL == "" {
@@ -233,6 +242,7 @@ func NewMattermostToolProvider(authProvider auth.AuthenticationProvider, logger 
 		trackAIGenerated:        config.GetTrackAIGenerated(),
 		searchService:           searchService,
 		fileContentService:      fileContentService,
+		pluginBackends:          pluginBackends,
 		allowStateChangingTools: allowStateChangingTools,
 	}
 }
@@ -247,6 +257,7 @@ func (p *MattermostToolProvider) mcpTools() []MCPTool {
 		p.getThreadTools,
 		p.getChannelTools,
 		p.getChannelMemberTools,
+		p.getSidebarTools,
 		p.getBookmarkTools,
 		p.getUserTools,
 		p.getStatusTools,
@@ -257,16 +268,22 @@ func (p *MattermostToolProvider) mcpTools() []MCPTool {
 		p.getGroupTools,
 		p.getRoleTools,
 		p.getAgentTools,
+		p.getAutoReplyTools,
+		p.getConversationTools,
+		p.getSkillTools,
 	}
 
 	// Dev tools are only exposed when dev mode is enabled.
 	if p.devMode {
-		groups = append(groups, p.getDevUserTools, p.getDevPostTools, p.getDevTeamTools)
+		groups = append(groups, p.getDevUserTools, p.getDevPostTools)
 	}
 
 	var mcpTools []MCPTool
 	for _, group := range groups {
 		mcpTools = append(mcpTools, group()...)
+	}
+	for i := range mcpTools {
+		_, mcpTools[i].ScopedUnsupported = scopedUnsupportedTools[mcpTools[i].Name]
 	}
 	return mcpTools
 }
@@ -376,6 +393,9 @@ func (p *MattermostToolProvider) registerDynamicTool(server *mcp.Server, mcpTool
 			ReadOnlyHint: mcpTool.ReadOnly,
 		},
 	}
+	if mcpTool.ScopedUnsupported {
+		tool.Meta = mcp.Meta{llm.ScopedUnsupportedMetaKey: true}
+	}
 
 	// Set the InputSchema from the MCPTool schema
 	if mcpTool.Schema != nil {
@@ -395,6 +415,17 @@ func (p *MattermostToolProvider) registerDynamicTool(server *mcp.Server, mcpTool
 	handler := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// Log tool invocation
 		p.logger.Debug("MCP tool called", "tool", mcpTool.Name)
+
+		// Defense in depth: scoped sessions only permit scoped-compatible read tools,
+		// even if a caller invokes tools/call directly without going through tools/list filtering.
+		if runsScoped(ctx) && (!mcpTool.ReadOnly || mcpTool.ScopedUnsupported) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: scopedOutOfScopeMessage},
+				},
+				IsError: true,
+			}, nil
+		}
 
 		// Create MCP context from the authenticated client, passing along any metadata
 		mcpContext, err := p.createMCPToolContext(ctx, req.Params.Meta)
@@ -430,7 +461,7 @@ func (p *MattermostToolProvider) registerDynamicTool(server *mcp.Server, mcpTool
 			p.logger.Debug("MCP tool failed", "tool", mcpTool.Name, "error", err.Error())
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{
-					&mcp.TextContent{Text: "Error: " + err.Error()},
+					&mcp.TextContent{Text: toolErrorText(err)},
 				},
 				IsError: true,
 			}, nil
@@ -454,6 +485,31 @@ func (p *MattermostToolProvider) registerDynamicTool(server *mcp.Server, mcpTool
 
 	// Register the tool using the Server.AddTool method
 	server.AddTool(tool, handler)
+}
+
+// scopedOutOfScopeErrorID is the Mattermost error ID of a request a scoped
+// session may not make. The server answers the same way for something that
+// does not exist and for something outside the scope, so the model is told
+// both.
+const scopedOutOfScopeErrorID = "api.context.scoped_session_out_of_scope"
+
+// scopedOutOfScopeMessage is what a scoped agent's model sees for such a
+// failure, in place of the server's internal error.
+const scopedOutOfScopeMessage = "Error: not found, or not accessible in this agent's scope"
+
+func toolErrorText(err error) string {
+	if isOutOfScopeError(err) {
+		return scopedOutOfScopeMessage
+	}
+	return "Error: " + err.Error()
+}
+
+// isOutOfScopeError reports whether err is the server's answer to a request a
+// scoped session may not make, which is also its answer to one for something
+// that does not exist.
+func isOutOfScopeError(err error) bool {
+	var appErr *model.AppError
+	return (errors.As(err, &appErr) && strings.HasPrefix(appErr.Id, scopedOutOfScopeErrorID)) || strings.Contains(err.Error(), scopedOutOfScopeErrorID)
 }
 
 // authenticatedClientAndUserID returns the authenticated client and, when the

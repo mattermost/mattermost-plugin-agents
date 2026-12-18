@@ -5,6 +5,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -289,6 +290,7 @@ func TestAgentVersionSnapshotKeys(t *testing.T) {
 		"enabledMCPTools", "autoEnableNewMCPTools", "mcpDynamicToolLoading",
 		"useServiceAccountAuth", "reasoningEnabled", "reasoningEffort",
 		"thinkingBudget", "structuredOutputEnabled", "maxToolTurns", "adminUserIDs",
+		"scopedChannelMode", "scopedExtraChannelIDs",
 		"skills",
 	}
 	// Cleared by agentVersionSnapshot: secrets, lifecycle metadata and IDs
@@ -391,6 +393,7 @@ func TestAgentVersionChangedFields(t *testing.T) {
 			mutate: func(cfg *llm.BotConfig) {
 				cfg.UserIDs = []string{}
 				cfg.EnabledNativeTools = []string{}
+				cfg.ScopedExtraChannelIDs = []string{}
 			},
 			expected: []string{},
 		},
@@ -426,6 +429,7 @@ func TestAgentVersionChangedFields(t *testing.T) {
 			agent := testAgent("creator-1", "diff-agent", "Diff Agent")
 			agent.UserIDs = nil
 			agent.EnabledNativeTools = nil
+			agent.ScopedExtraChannelIDs = nil
 			require.NoError(t, s.CreateAgent(agent, SystemAgentVersionMeta()))
 
 			fetched, err := s.GetAgent(agent.ID)
@@ -582,10 +586,22 @@ func TestAgentVersionConcurrentUpdates(t *testing.T) {
 	var wg sync.WaitGroup
 	errCh := make(chan error, writers)
 	for i := range writers {
+		// Each writer re-reads and retries when another save lands first, the
+		// way a person reloads after a conflict.
 		wg.Go(func() {
-			cfg := *agent
-			cfg.CustomInstructions = fmt.Sprintf("writer %d", i)
-			errCh <- s.UpdateAgent(&cfg, AgentVersionMeta{Source: AgentVersionSourceUpdate})
+			for {
+				cfg, err := s.GetAgent(agent.ID)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				cfg.CustomInstructions = fmt.Sprintf("writer %d", i)
+				err = s.UpdateAgent(cfg, AgentVersionMeta{Source: AgentVersionSourceUpdate})
+				if !errors.Is(err, ErrAgentStaleUpdate) {
+					errCh <- err
+					return
+				}
+			}
 		})
 	}
 	wg.Wait()

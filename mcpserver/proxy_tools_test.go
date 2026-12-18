@@ -98,6 +98,43 @@ func TestBuildProxyTools_HandlerPropagatesUserID(t *testing.T) {
 	require.Equal(t, "alice", sawUserID, "handler should set X-Mattermost-UserID from auth.UserIDContextKey")
 }
 
+func TestBuildProxyTools_HandlerPropagatesSessionID(t *testing.T) {
+	var sawSessionID string
+	srv := gosdkmcp.NewServer(&gosdkmcp.Implementation{Name: "fake", Version: "1.0"}, nil)
+	type echoIn struct {
+		Message string `json:"message"`
+	}
+	type echoOut struct {
+		Echo string `json:"echo"`
+	}
+	gosdkmcp.AddTool(srv, &gosdkmcp.Tool{Name: "test_tool_0", Description: "test"}, func(_ context.Context, _ *gosdkmcp.CallToolRequest, in echoIn) (*gosdkmcp.CallToolResult, echoOut, error) {
+		return nil, echoOut{Echo: in.Message}, nil
+	})
+	streamable := gosdkmcp.NewStreamableHTTPHandler(
+		func(*http.Request) *gosdkmcp.Server { return srv },
+		&gosdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true},
+	)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v := r.Header.Get(mcppkg.MMSessionIDHeader); v != "" {
+			sawSessionID = v
+		}
+		streamable.ServeHTTP(w, r)
+	}))
+	t.Cleanup(target.Close)
+	mockAPI := newPluginHTTPForwarder(t, target)
+
+	cfg := mcppkg.PluginServerConfig{PluginID: "com.example.demo", Name: "Demo", Path: "/mcp", Enabled: true, ExposeExternal: true}
+	_, handlers, err := BuildProxyTools(context.Background(), cfg, mockAPI)
+	require.NoError(t, err)
+	require.Len(t, handlers, 1)
+
+	ctx := context.WithValue(context.Background(), auth.UserIDContextKey, "alice")
+	ctx = auth.WithSessionID(ctx, "sess-proxy-1")
+	_, callErr := handlers[0](ctx, &gosdkmcp.CallToolRequest{Params: &gosdkmcp.CallToolParamsRaw{Name: "test_tool_0", Arguments: []byte(`{"message":"hi"}`)}})
+	require.NoError(t, callErr)
+	require.Equal(t, "sess-proxy-1", sawSessionID, "handler should preserve X-Mattermost-Session-ID across detached request context")
+}
+
 func TestBuildProxyTools_HandlerMissingUserID(t *testing.T) {
 	target := newFakePluginMCPServer(t, 1, nil)
 	t.Cleanup(target.Close)

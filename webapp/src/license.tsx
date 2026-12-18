@@ -40,7 +40,7 @@ export type Capability =
     | 'semantic_search'
     | 'meetings'
     | 'mcp_service_account'
-    | 'shared_prompts'
+    | 'shared_skills'
     | 'channel_auto_reply'
     | 'attribute_based_access'
     | 'dictation';
@@ -62,7 +62,7 @@ const capabilityMinLevel: Record<Capability, LicenseLevel> = {
     semantic_search: LicenseLevel.Enterprise,
     meetings: LicenseLevel.Enterprise,
     mcp_service_account: LicenseLevel.Enterprise,
-    shared_prompts: LicenseLevel.Enterprise,
+    shared_skills: LicenseLevel.Enterprise,
     dictation: LicenseLevel.Enterprise,
 
     channel_auto_reply: LicenseLevel.EnterpriseAdvanced,

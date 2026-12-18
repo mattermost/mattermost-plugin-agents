@@ -62,7 +62,7 @@ For developers and integrators, see the [Mattermost MCP server](mcp_server.md) f
 
 System admins can always view and change the Agents settings. To let other people in, go to **System Console > Plugins > Agents**, add them under **Settings access**, and select **Save**:
 
-- **Read and write access**: can view and change every Agents setting, including API keys, run reindexing, and author service and MCP server access policies. They can also turn on [service account authentication](tool_approval.md) for agents they manage. Because they choose which AI services and MCP servers agents use, they can send what users say to agents, including private messages, to a service they control. Grant this only to people you would trust as an Agents system admin. They can't change who has access or the legacy agents defined in the plugin configuration.
+- **Read and write access**: can view and change every Agents setting, including API keys, run reindexing, and author service and MCP server access policies. They can also turn on [service account authentication](tool_approval.md) and [scoped channel mode](mcp_integrations.md#scoped-channel-mode) for agents they manage, and add additional channels they can read. Because they choose which AI services and MCP servers agents use, they can send what users say to agents, including private messages, to a service they control. Grant this only to people you would trust as an Agents system admin. They can't change who has access or the legacy agents defined in the plugin configuration.
 - **Agent managers**: can edit and delete every agent, as the `manage_others_agent` permission allows, without any access to the settings.
 
 People with read and write access see **Settings** in the Agents sidebar. Access is per user; Mattermost's delegated admin roles don't grant it. Only a system admin can change the lists.
@@ -85,7 +85,7 @@ Everything is under **Agents > Settings**, in the **General**, **AI services**, 
 | Debug | Trace Output, OpenTelemetry Endpoint, Use TLS for OTLP Export, OTLP Export Headers | `telemetryOutput`, `openTelemetryEndpoint`, `openTelemetryTLS`, `openTelemetryHeaders` | Off | [Monitor Agents](observability.md#opentelemetry-tracing) |
 | Debug | Enable Token Usage Logging | `enableTokenUsageLogging` | Off | [Monitor Agents](observability.md#token-usage-log) |
 | Embedding search | Embedding settings and reindex controls | `embeddingSearchConfig` | Off | [Set up semantic search](embedding_search.md) |
-| Dictation | Enable dictation (experimental), Transcription service, Transcription model, Language, Use channel context to improve accuracy | `dictation` | Off, model `gpt-live-transcribe`, channel context on (sends channel and people's names to OpenAI) | [Set up dictation](dictation.md) |
+| Dictation | Enable dictation (experimental), Transcription service, Transcription model, Language, Use channel context to improve accuracy | `dictation` | Off, model `gpt-live-transcribe`, channel context on (sends channel and people's names to the transcription provider) | [Set up dictation](dictation.md) |
 | Web search | Built-in web search | `webSearch` | Off | [Web search](web_search.md) |
 | MCP servers | Servers, tools, HTTP endpoint, idle timeout | `mcp` | HTTP endpoint off, idle timeout 30 minutes | [Connect agents to MCP servers](mcp_integrations.md) |
 

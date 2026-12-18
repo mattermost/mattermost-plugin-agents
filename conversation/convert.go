@@ -99,7 +99,7 @@ func BlocksToPost(
 
 	var textParts []string
 	var fileContents []string
-	var descriptors []string
+	var descriptorFiles []*model.FileInfo
 	var notices []string
 	resultIDs := make(map[string]bool)
 	autoRunIDs := make(map[string]bool)
@@ -200,7 +200,7 @@ func BlocksToPost(
 				continue
 			}
 			if !opts.EnableVision {
-				notices = append(notices, format.UnavailableAttachment(fileInfo.Name, format.AttachmentImageInputDisabled))
+				notices = append(notices, format.AttachedImage(fileInfo, false))
 				continue
 			}
 			if !llm.IsSupportedImageMimeType(fileInfo.MimeType) {
@@ -208,6 +208,7 @@ func BlocksToPost(
 					MimeType: fileInfo.MimeType,
 					Size:     fileInfo.Size,
 				})
+				notices = append(notices, format.AttachedImage(fileInfo, true))
 				continue
 			}
 			reader, err := opts.MMClient.GetFile(block.FileID)
@@ -229,6 +230,7 @@ func BlocksToPost(
 				Data:     data,
 				Reader:   bytes.NewReader(data),
 			})
+			notices = append(notices, format.AttachedImage(fileInfo, true))
 
 		case BlockTypeFile:
 			if opts.MMClient == nil {
@@ -259,12 +261,7 @@ func BlocksToPost(
 			}
 
 			if inlineSize < 0 || inlineSize > InlineFileMaxBytes {
-				var b strings.Builder
-				format.WriteFileDescriptor(&b, format.FileDescriptorEntry{
-					Number:   len(descriptors) + 1,
-					FileInfo: fileInfo,
-				})
-				descriptors = append(descriptors, strings.TrimRight(b.String(), "\n"))
+				descriptorFiles = append(descriptorFiles, fileInfo)
 				continue
 			}
 
@@ -286,7 +283,7 @@ func BlocksToPost(
 				content = string(body)
 			}
 
-			fileContents = append(fileContents, "File Name: "+fileInfo.Name+"\nContent: "+content)
+			fileContents = append(fileContents, format.InlineFileContent(fileInfo, content))
 
 		case BlockTypeAnnotations:
 			// Not mapped to llm.Post
@@ -328,8 +325,11 @@ func BlocksToPost(
 	if len(fileContents) > 0 {
 		post.Message += "\nAttached File Contents:\n" + strings.Join(fileContents, "\n\n")
 	}
-	if len(descriptors) > 0 {
-		post.Message += "\nAttached files (call the read_file tool with the File ID to read their contents):\n" + strings.Join(descriptors, "\n\n")
+	if len(descriptorFiles) > 0 {
+		var b strings.Builder
+		if format.WriteFileDescriptors(&b, descriptorFiles) {
+			post.Message += "\n" + strings.TrimRight(b.String(), "\n")
+		}
 	}
 	if len(notices) > 0 {
 		if post.Message != "" {

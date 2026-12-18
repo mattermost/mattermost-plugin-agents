@@ -37,7 +37,7 @@ export type DictationSession = {
 };
 
 // Why the server ended a session (custom_mattermost-ai_dictation_session_ended).
-export type DictationSessionEndReason = 'duration_limit' | 'policy' | 'shutdown';
+export type DictationSessionEndReason = 'duration_limit' | 'policy' | 'shutdown' | 'transcription_failed';
 
 export type DictationErrorReason =
     | 'mic_blocked'
@@ -52,7 +52,8 @@ export type DictationErrorReason =
     | 'offer_too_large'
     | 'session_time_limit'
     | 'session_policy'
-    | 'session_shutdown';
+    | 'session_shutdown'
+    | 'session_transcription_failed';
 
 // errorReasonForStatus maps a POST /dictation/session failure to an error
 // state. No status means the request never got an answer.
@@ -78,6 +79,8 @@ export function errorReasonForSessionEnd(reason: DictationSessionEndReason): Dic
         return 'session_time_limit';
     case 'policy':
         return 'session_policy';
+    case 'transcription_failed':
+        return 'session_transcription_failed';
     default:
         return 'session_shutdown';
     }

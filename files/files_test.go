@@ -13,6 +13,8 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/scopedsession"
+	"github.com/mattermost/mattermost-plugin-agents/v2/scopedsession/scopedtest"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
@@ -53,7 +55,8 @@ func TestGetContent(t *testing.T) {
 			fileID: fileID,
 			setup: func(m *mocks.MockClient) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: channelID}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(false)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(false)
+				m.EXPECT().GetChannel(channelID).Return(&model.Channel{Id: channelID, Type: model.ChannelTypePrivate}, nil)
 			},
 			expectErr: ErrForbidden,
 		},
@@ -65,7 +68,7 @@ func TestGetContent(t *testing.T) {
 					Id: fileID, ChannelId: channelID, Name: "report.pdf",
 					MimeType: "application/pdf", Content: "  hello world  ",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.True(t, c.HasText)
@@ -85,7 +88,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "abcd", c.Text)
@@ -104,7 +107,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "ij", c.Text)
@@ -122,7 +125,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: longText,
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, MaxReadRunes, c.Returned)
@@ -137,7 +140,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "text/plain", Content: "",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 				m.EXPECT().GetFile(fileID).Return(io.NopCloser(strings.NewReader("raw file bytes")), nil)
 			},
 			assert: func(t *testing.T, c Content) {
@@ -152,7 +155,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/zip", Content: "",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.False(t, c.HasText)
@@ -168,7 +171,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "héllo wörld 日本語",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "héllo", c.Text)
@@ -185,7 +188,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "héllo wörld 日本語",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				// Runes [7,11) of "héllo wörld 日本語" are "örld". A byte-based
@@ -205,7 +208,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, "abcdefghij", c.Text)
@@ -222,7 +225,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/pdf", Content: "abcdefghij",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 			},
 			assert: func(t *testing.T, c Content) {
 				assert.Equal(t, 0, c.Offset)
@@ -237,7 +240,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "text/plain", Content: "   \n",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 				m.EXPECT().GetFile(fileID).Return(io.NopCloser(strings.NewReader("real bytes")), nil)
 			},
 			assert: func(t *testing.T, c Content) {
@@ -252,7 +255,7 @@ func TestGetContent(t *testing.T) {
 				m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 					Id: fileID, ChannelId: channelID, MimeType: "application/zip", Content: "   ",
 				}, nil)
-				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+				m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 				// No GetFile expectation: a binary with whitespace-only extracted
 				// content must not trigger a download.
 			},
@@ -359,7 +362,7 @@ func TestGetContentDeniedOnContentRead(t *testing.T) {
 	m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{
 		Id: fileID, ChannelId: channelID, MimeType: "text/plain", Name: "notes.txt",
 	}, nil)
-	m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannel).Return(true)
+	m.EXPECT().HasPermissionToChannel(userID, channelID, model.PermissionReadChannelContent).Return(true)
 
 	adminContentRead := false
 	m.EXPECT().GetFile(fileID).
@@ -372,4 +375,87 @@ func TestGetContentDeniedOnContentRead(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrForbidden)
 	require.False(t, adminContentRead, "admin GetFile must not run after the content-read policy check denies access")
+}
+
+// TestGetContentUnderScopedSession proves a scoped session reads exactly its
+// scope: channel membership is never consulted, so the bot's DMs and other
+// channels it was added to stay unreachable while listed and open-team
+// public channels are readable without membership.
+func TestGetContentUnderScopedSession(t *testing.T) {
+	botID := model.NewId()
+	fileID := model.NewId()
+	openTeam := &model.Team{Id: model.NewId(), AllowOpenInvite: true}
+	closedTeam := &model.Team{Id: model.NewId()}
+	policyTeam := &model.Team{Id: model.NewId(), PolicyEnforced: true}
+	deletedTeam := &model.Team{Id: model.NewId(), DeleteAt: 1}
+	trigger := &model.Channel{Id: model.NewId(), TeamId: closedTeam.Id, Type: model.ChannelTypePrivate}
+	listedOnPolicyTeam := &model.Channel{Id: model.NewId(), TeamId: policyTeam.Id, Type: model.ChannelTypePrivate}
+	listedOnDeletedTeam := &model.Channel{Id: model.NewId(), TeamId: deletedTeam.Id, Type: model.ChannelTypePrivate}
+	openPublic := &model.Channel{Id: model.NewId(), TeamId: openTeam.Id, Type: model.ChannelTypeOpen}
+	closedPublic := &model.Channel{Id: model.NewId(), TeamId: closedTeam.Id, Type: model.ChannelTypeOpen}
+	memberPrivate := &model.Channel{Id: model.NewId(), TeamId: openTeam.Id, Type: model.ChannelTypePrivate}
+	botDM := &model.Channel{Id: model.NewId(), Type: model.ChannelTypeDirect}
+
+	scope := &model.SessionScope{
+		Permissions: model.ScopeReadPermissions,
+		Resources:   model.SessionScopeResources{ChannelIDs: []string{trigger.Id, listedOnPolicyTeam.Id, listedOnDeletedTeam.Id}, OpenTeamPublicChannels: true, PublicChannelTeamIDs: []string{closedTeam.Id}},
+	}
+
+	tests := []struct {
+		name       string
+		channel    *model.Channel
+		team       *model.Team
+		compliance bool
+		noJoin     bool
+		allowed    bool
+	}{
+		{name: "triggering private channel the bot is not in", channel: trigger, team: closedTeam, allowed: true},
+		{name: "listed channel on a policy-enforced team", channel: listedOnPolicyTeam, team: policyTeam},
+		{name: "listed channel on a deleted team", channel: listedOnDeletedTeam, team: deletedTeam},
+		{name: "public channel on an open team", channel: openPublic, team: openTeam, allowed: true},
+		{name: "public channel on the triggering team, which is invite-only", channel: closedPublic, team: closedTeam, allowed: true},
+		{name: "public channel on the triggering team with compliance mode on", channel: closedPublic, team: closedTeam, compliance: true},
+		{name: "public channel on the triggering team when system_user cannot join public teams", channel: closedPublic, team: closedTeam, noJoin: true, allowed: true},
+		{name: "private channel the bot was added to", channel: memberPrivate, team: openTeam},
+		{name: "the bot's DM with a user", channel: botDM},
+		{name: "open-team public channel with compliance mode on", channel: openPublic, team: openTeam, compliance: true},
+		{name: "open-team public channel when system_user cannot join public teams", channel: openPublic, team: openTeam, noJoin: true},
+		{name: "listed channel when system_user cannot join public teams", channel: trigger, team: closedTeam, noJoin: true, allowed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sessionID := model.NewId()
+			ctx := scopedsession.WithBinding(auth.WithSessionID(t.Context(), sessionID), scopedsession.NewBinding(scope))
+
+			m := mocks.NewMockClient(t)
+			m.EXPECT().HasPermissionToFileAction(sessionID, fileID, model.AccessControlPolicyActionDownloadFileAttachment).Return(true).Maybe()
+			m.EXPECT().GetFileInfo(fileID).Return(&model.FileInfo{Id: fileID, ChannelId: tt.channel.Id, Name: "notes.pdf", Content: "evidence"}, nil)
+			m.EXPECT().GetChannel(tt.channel.Id).Return(tt.channel, nil)
+			if tt.team != nil {
+				m.EXPECT().GetTeam(tt.team.Id).Return(tt.team, nil)
+			}
+			m.EXPECT().GetConfig().Return(scopedtest.RPCConfig(t, &model.Config{ComplianceSettings: model.ComplianceSettings{Enable: new(tt.compliance)}}))
+			if !tt.compliance {
+				m.EXPECT().RolesGrantPermission([]string{model.SystemUserRoleId}, model.PermissionJoinPublicTeams.Id).Return(!tt.noJoin)
+			}
+
+			svc := New(m)
+			content, err := svc.GetContent(ctx, botID, fileID, 0, DefaultReadRunes)
+			if !tt.allowed {
+				require.ErrorIs(t, err, ErrForbidden)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "evidence", content.Text)
+		})
+	}
+
+	t.Run("a read after the run ended is denied before any read", func(t *testing.T) {
+		binding := scopedsession.NewBinding(scope)
+		binding.End()
+
+		svc := New(mocks.NewMockClient(t))
+		_, err := svc.GetContent(scopedsession.WithBinding(t.Context(), binding), botID, fileID, 0, DefaultReadRunes)
+		require.ErrorIs(t, err, scopedsession.ErrRunEnded)
+	})
 }

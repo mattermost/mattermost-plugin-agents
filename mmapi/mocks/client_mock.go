@@ -1353,6 +1353,69 @@ func (_c *MockClient_HasPermissionToFileAction_Call) RunAndReturn(run func(sessi
 	return _c
 }
 
+// HasPermissionToTeam provides a mock function for the type MockClient
+func (_mock *MockClient) HasPermissionToTeam(userID string, teamID string, permission *model.Permission) bool {
+	ret := _mock.Called(userID, teamID, permission)
+
+	if len(ret) == 0 {
+		panic("no return value specified for HasPermissionToTeam")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func(string, string, *model.Permission) bool); ok {
+		r0 = returnFunc(userID, teamID, permission)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
+}
+
+// MockClient_HasPermissionToTeam_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'HasPermissionToTeam'
+type MockClient_HasPermissionToTeam_Call struct {
+	*mock.Call
+}
+
+// HasPermissionToTeam is a helper method to define mock.On call
+//   - userID string
+//   - teamID string
+//   - permission *model.Permission
+func (_e *MockClient_Expecter) HasPermissionToTeam(userID any, teamID any, permission any) *MockClient_HasPermissionToTeam_Call {
+	return &MockClient_HasPermissionToTeam_Call{Call: _e.mock.On("HasPermissionToTeam", userID, teamID, permission)}
+}
+
+func (_c *MockClient_HasPermissionToTeam_Call) Run(run func(userID string, teamID string, permission *model.Permission)) *MockClient_HasPermissionToTeam_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 *model.Permission
+		if args[2] != nil {
+			arg2 = args[2].(*model.Permission)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockClient_HasPermissionToTeam_Call) Return(b bool) *MockClient_HasPermissionToTeam_Call {
+	_c.Call.Return(b)
+	return _c
+}
+
+func (_c *MockClient_HasPermissionToTeam_Call) RunAndReturn(run func(userID string, teamID string, permission *model.Permission) bool) *MockClient_HasPermissionToTeam_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // KVCompareAndSet provides a mock function for the type MockClient
 func (_mock *MockClient) KVCompareAndSet(key string, oldValue any, newValue any) (bool, error) {
 	ret := _mock.Called(key, oldValue, newValue)
@@ -1995,6 +2058,63 @@ func (_c *MockClient_PublishWebSocketEvent_Call) Return() *MockClient_PublishWeb
 
 func (_c *MockClient_PublishWebSocketEvent_Call) RunAndReturn(run func(event string, payload map[string]any, broadcast *model.WebsocketBroadcast)) *MockClient_PublishWebSocketEvent_Call {
 	_c.Run(run)
+	return _c
+}
+
+// RolesGrantPermission provides a mock function for the type MockClient
+func (_mock *MockClient) RolesGrantPermission(roleNames []string, permissionID string) bool {
+	ret := _mock.Called(roleNames, permissionID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RolesGrantPermission")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func([]string, string) bool); ok {
+		r0 = returnFunc(roleNames, permissionID)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
+}
+
+// MockClient_RolesGrantPermission_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RolesGrantPermission'
+type MockClient_RolesGrantPermission_Call struct {
+	*mock.Call
+}
+
+// RolesGrantPermission is a helper method to define mock.On call
+//   - roleNames []string
+//   - permissionID string
+func (_e *MockClient_Expecter) RolesGrantPermission(roleNames any, permissionID any) *MockClient_RolesGrantPermission_Call {
+	return &MockClient_RolesGrantPermission_Call{Call: _e.mock.On("RolesGrantPermission", roleNames, permissionID)}
+}
+
+func (_c *MockClient_RolesGrantPermission_Call) Run(run func(roleNames []string, permissionID string)) *MockClient_RolesGrantPermission_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 []string
+		if args[0] != nil {
+			arg0 = args[0].([]string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockClient_RolesGrantPermission_Call) Return(b bool) *MockClient_RolesGrantPermission_Call {
+	_c.Call.Return(b)
+	return _c
+}
+
+func (_c *MockClient_RolesGrantPermission_Call) RunAndReturn(run func(roleNames []string, permissionID string) bool) *MockClient_RolesGrantPermission_Call {
+	_c.Call.Return(run)
 	return _c
 }
 

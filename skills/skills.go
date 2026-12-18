@@ -12,7 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mattermost/mattermost-plugin-agents/v2/customprompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
@@ -47,24 +46,24 @@ var builtinSkills = []builtinSkill{
 	},
 }
 
-// PromptStore lists the user-created skills visible to a user.
-type PromptStore interface {
-	ListForUser(userID string, includeShared bool) ([]customprompts.CustomPrompt, error)
+// SkillStore lists the user-created skills visible to a user.
+type SkillStore interface {
+	ListForUser(userID string, includeShared bool) ([]Skill, error)
 }
 
 type Provider struct {
-	store         PromptStore
+	store         SkillStore
 	prompts       *llm.Prompts
 	sharedAllowed func() bool
 }
 
 // NewProvider returns a skill provider. sharedAllowed reports whether the
 // license allows shared skills; it is read on every request.
-func NewProvider(store PromptStore, prompts *llm.Prompts, sharedAllowed func() bool) *Provider {
+func NewProvider(store SkillStore, prompts *llm.Prompts, sharedAllowed func() bool) *Provider {
 	return &Provider{store: store, prompts: prompts, sharedAllowed: sharedAllowed}
 }
 
-type skill struct {
+type resolvedSkill struct {
 	info llm.SkillInfo
 	// publicDescription is the skill's own description. info may carry an
 	// agent manager's override, which only the system prompt may show.
@@ -85,17 +84,17 @@ func (p *Provider) Tools(bot llm.BotConfig, c *llm.Context) ([]llm.Tool, []llm.S
 // available lists the skills bot may load for c's requester, from current
 // settings and access. Personal skills are listed only in the requester's DM
 // with the agent, where the requester is the only human reader.
-func (p *Provider) available(bot llm.BotConfig, c *llm.Context) ([]skill, error) {
+func (p *Provider) available(bot llm.BotConfig, c *llm.Context) ([]resolvedSkill, error) {
 	if bot.Skills.Disabled || c == nil || c.RequestingUser == nil {
 		return nil, nil
 	}
 
-	var out []skill
+	var out []resolvedSkill
 	for _, b := range builtinSkills {
 		if !hasEmbeddedTool(c.Tools, b.requiresTool) {
 			continue
 		}
-		out = append(out, skill{
+		out = append(out, resolvedSkill{
 			info:              llm.SkillInfo{ID: b.id, Name: b.name, Description: b.description},
 			publicDescription: b.description,
 			render: func(c *llm.Context) (string, error) {
@@ -111,34 +110,34 @@ func (p *Provider) available(bot llm.BotConfig, c *llm.Context) ([]skill, error)
 		return out, nil
 	}
 
-	userPrompts, err := p.store.ListForUser(userID, shared)
+	userSkills, err := p.store.ListForUser(userID, shared)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list skills: %w", err)
 	}
-	for _, prompt := range userPrompts {
-		isPersonal := personal && prompt.CreatorID == userID
-		isShared := shared && prompt.IsShared && slices.Contains(bot.Skills.EnabledSharedIDs, prompt.ID)
+	for _, userSkill := range userSkills {
+		isPersonal := personal && userSkill.CreatorID == userID
+		isShared := shared && userSkill.IsShared && slices.Contains(bot.Skills.EnabledSharedIDs, userSkill.ID)
 		if !isPersonal && !isShared {
 			continue
 		}
-		publicDescription := promptSafeText(prompt.Description, llm.MaxSkillDescriptionRunes)
+		publicDescription := promptSafeText(userSkill.Description, llm.MaxSkillDescriptionRunes)
 		description := publicDescription
-		if override := strings.TrimSpace(bot.Skills.DescriptionOverrides[prompt.ID]); override != "" {
+		if override := strings.TrimSpace(bot.Skills.DescriptionOverrides[userSkill.ID]); override != "" {
 			description = promptSafeText(override, llm.MaxSkillDescriptionRunes)
 		}
 		if description == "" {
 			continue
 		}
-		template := prompt.Template
-		out = append(out, skill{
+		template := userSkill.Template
+		out = append(out, resolvedSkill{
 			info: llm.SkillInfo{
-				ID:          prompt.ID,
-				Name:        promptSafeText(prompt.Name, customprompts.MaxPromptNameLength),
+				ID:          userSkill.ID,
+				Name:        promptSafeText(userSkill.Name, MaxSkillNameLength),
 				Description: description,
 			},
 			publicDescription: publicDescription,
 			render: func(c *llm.Context) (string, error) {
-				return p.prompts.FormatString(template, c.CustomPromptVars())
+				return renderSafeTemplate(template, c.SkillVars())
 			},
 		})
 	}
@@ -165,7 +164,7 @@ func (p *Provider) loadSkillTool(bot llm.BotConfig) llm.Tool {
 				return "", err
 			}
 			id := strings.TrimSpace(args.ID)
-			idx := slices.IndexFunc(available, func(s skill) bool { return s.info.ID == id })
+			idx := slices.IndexFunc(available, func(s resolvedSkill) bool { return s.info.ID == id })
 			if idx < 0 {
 				return "No skill with that id is available. " + describeCatalog(available), nil
 			}
@@ -196,7 +195,7 @@ func (p *Provider) refreshSkillsTool(bot llm.BotConfig) llm.Tool {
 	}
 }
 
-func describeCatalog(available []skill) string {
+func describeCatalog(available []resolvedSkill) string {
 	if len(available) == 0 {
 		return "No skills are currently available."
 	}
@@ -207,7 +206,7 @@ func describeCatalog(available []skill) string {
 	return "The skills currently available are:\n" + llm.FormatSkillCatalog(infos)
 }
 
-func catalog(available []skill) []llm.SkillInfo {
+func catalog(available []resolvedSkill) []llm.SkillInfo {
 	infos := make([]llm.SkillInfo, len(available))
 	for i, s := range available {
 		infos[i] = s.info

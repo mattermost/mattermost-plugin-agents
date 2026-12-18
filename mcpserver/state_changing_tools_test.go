@@ -15,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/testhelpers"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/tools"
 )
 
 func newTestInMemoryServer(t *testing.T, allowStateChangingTools func() bool) *mcpserver.MattermostInMemoryMCPServer {
@@ -23,7 +24,7 @@ func newTestInMemoryServer(t *testing.T, allowStateChangingTools func() bool) *m
 		MMServerURL: "http://localhost:8065",
 		DevMode:     false,
 	}
-	server, err := mcpserver.NewInMemoryServer(config, &testLogger{t: t}, nil, nil, allowStateChangingTools)
+	server, err := mcpserver.NewInMemoryServer(config, &testLogger{t: t}, nil, nil, allowStateChangingTools, tools.PluginBackends{})
 	require.NoError(t, err)
 	return server
 }
