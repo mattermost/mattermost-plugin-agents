@@ -76,9 +76,12 @@ const pruneStale = (now: number) => {
     return changed;
 };
 
+// Approved tool runs send only heartbeats until their follow-up streams, and
+// Stop ends them too.
 const LIVE_CONTROLS = new Set([
     'start',
     'continue',
+    'heartbeat',
     'progress',
     'reasoning_summary',
     'reasoning_summary_done',
@@ -104,12 +107,6 @@ export const recordPostUpdate = (state: GlobalState, msg: PluginWebSocketMessage
             const clearedStopping = stopping.delete(postId);
             const clearedFailed = clearFailure(postId);
             changed = removed || clearedStopping || clearedFailed || changed;
-        }
-    } else if (control === 'heartbeat') {
-        // Refresh the stale timer only for already-tracked streams so approval-run heartbeats
-        // (which cannot be canceled via /stop) do not add a post to `generating`.
-        if (generating.has(postId)) {
-            generating.set(postId, now);
         }
     } else if ((LIVE_CONTROLS.has(control) || typeof msg.data.next === 'string') && isCurrentUsersAgentPost(state, postId)) {
         if (RESTART_CONTROLS.has(control)) {

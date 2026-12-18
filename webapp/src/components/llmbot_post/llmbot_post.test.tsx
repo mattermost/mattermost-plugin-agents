@@ -2549,9 +2549,9 @@ describe('LLMBotPost interrupted and stale generation notices', () => {
             expect(screen.getByTestId('llm-bot-activity-spinner')).toBeTruthy();
             expect(invalidateConversation).not.toHaveBeenCalled();
 
-            // The server refuses to regenerate over a live run, and it has no Stop.
+            // The server refuses to regenerate over a live run; the requester can stop it.
             expect(screen.queryByTestId('regenerate-button')).toBeNull();
-            expect(screen.queryByText('Stop Generating')).toBeNull();
+            expect(screen.getByText('Stop Generating')).toBeTruthy();
 
             // A run whose node died stops heartbeating: refetch once, then
             // offer Regenerate until the recovery sweep marks the post.
