@@ -10,7 +10,7 @@
 
 // Default models for each provider. Update these when bumping model versions.
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
-export const DEFAULT_OPENAI_MODEL = 'gpt-5.2';
+export const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
 
 /**
  * LLM Service Configuration
