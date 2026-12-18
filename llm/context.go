@@ -113,7 +113,8 @@ type ToolCatalogContext struct {
 	DisabledMCPServerOrigins []string
 
 	// KeepMCPTool, when non-nil, is applied to MCP tools before strict registry
-	// construction and before flag-off visible MCP insertion.
+	// construction and before flag-off visible MCP insertion. Set it through
+	// KeepMCPToolsIf, which keeps every earlier restriction.
 	KeepMCPTool func(Tool) bool
 
 	// PreloadedMCPTools contains exact-or-bare MCP tool selectors for internal
@@ -154,11 +155,47 @@ type ToolCatalogContext struct {
 	ScopedTurn *ScopedTurn
 
 	// ScopedPreview marks a catalog built only to show what a scoped turn
-	// would carry: no session is minted and no tool runs.
+	// would carry: no session is minted and no tool runs. Like ScopedTurn, it
+	// only takes effect when the agent's scoped channel mode is active in the
+	// Context's channel.
 	ScopedPreview bool
 	// SkillsEnabled catalogs the skill tools. Only conversation turns set
 	// it; analysis, search, and bridge flows run without skills.
 	SkillsEnabled bool
+
+	// build builds Tools from the finished catalog inputs above. A catalog
+	// option sets it through RequestToolCatalog; NewContext runs it once,
+	// after every option, so no option has to come before another.
+	build func(*Context)
+}
+
+// KeepMCPToolsIf narrows the MCP tools the catalog keeps to those keep
+// allows, on top of any restriction already in place.
+func (c *ToolCatalogContext) KeepMCPToolsIf(keep func(Tool) bool) {
+	if keep == nil {
+		return
+	}
+	previous := c.KeepMCPTool
+	if previous == nil {
+		c.KeepMCPTool = keep
+		return
+	}
+	c.KeepMCPTool = func(tool Tool) bool {
+		return previous(tool) && keep(tool)
+	}
+}
+
+// RequestToolCatalog asks NewContext to build the tool store with build once
+// every option has been applied. A later request replaces an earlier one, and
+// SetTools cancels it.
+func (c *Context) RequestToolCatalog(build func(*Context)) {
+	c.ToolCatalog.build = build
+}
+
+// SetTools sets the tool store as is and cancels any requested catalog build.
+func (c *Context) SetTools(store *ToolStore) {
+	c.ToolCatalog.build = nil
+	c.Tools = store
 }
 
 // ScopedTurn identifies the channel-triggered run a scoped session is minted
@@ -285,6 +322,10 @@ func NewContext(opts ...ContextOption) *Context {
 
 	for _, opt := range opts {
 		opt(c)
+	}
+	if build := c.ToolCatalog.build; build != nil {
+		c.ToolCatalog.build = nil
+		build(c)
 	}
 
 	return c

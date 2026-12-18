@@ -744,7 +744,7 @@ func TestScopedCatalogPreviewMirrorsWebSearchOptIn(t *testing.T) {
 			channel := &model.Channel{Id: model.NewId(), TeamId: scopedTestTeamID, Type: model.ChannelTypeOpen}
 
 			llmContext := builder.BuildLLMContextUserRequest(bot, &model.User{Id: model.NewId()}, channel,
-				builder.WithLLMContextScopedCatalogPreview(bot),
+				builder.WithLLMContextScopedCatalogPreview(),
 				builder.WithLLMContextTools(stdcontext.Background(), bot),
 			)
 
@@ -849,6 +849,55 @@ func TestScopedSessionGrantAuditMatchesTheEffectiveGrant(t *testing.T) {
 			params := records[0].EventData.Parameters
 			assert.Equal(t, tt.wantOpenTeam, params[audit.KeyScopeOpenTeamPublicChannels])
 			assert.Equal(t, tt.wantTrigger, params[audit.KeyScopeTriggeringTeamPublicChannels])
+		})
+	}
+}
+
+// TestCatalogOptionsApplyInAnyOrder pins that the catalog is built once from
+// every option, so the scoped preview and an MCP tool filter hold together
+// whatever order a caller passes them in.
+func TestCatalogOptionsApplyInAnyOrder(t *testing.T) {
+	withoutSearch := func(tool llm.Tool) bool { return tool.Name != "mattermost__search_posts" }
+
+	tests := []struct {
+		name  string
+		order func(b *Builder, bot *bots.Bot) []llm.ContextOption
+	}{
+		{
+			name: "tools last",
+			order: func(b *Builder, bot *bots.Bot) []llm.ContextOption {
+				return []llm.ContextOption{b.WithLLMContextScopedCatalogPreview(), b.WithLLMContextMCPToolFilter(withoutSearch), b.WithLLMContextTools(stdcontext.Background(), bot)}
+			},
+		},
+		{
+			name: "tools first",
+			order: func(b *Builder, bot *bots.Bot) []llm.ContextOption {
+				return []llm.ContextOption{b.WithLLMContextTools(stdcontext.Background(), bot), b.WithLLMContextScopedCatalogPreview(), b.WithLLMContextMCPToolFilter(withoutSearch)}
+			},
+		},
+		{
+			name: "filter before preview",
+			order: func(b *Builder, bot *bots.Bot) []llm.ContextOption {
+				return []llm.ContextOption{b.WithLLMContextMCPToolFilter(withoutSearch), b.WithLLMContextTools(stdcontext.Background(), bot), b.WithLLMContextScopedCatalogPreview()}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			searchTool := testMCPTool("mattermost__search_posts", mcp.EmbeddedClientKey, "search")
+			searchTool.ReadOnly = true
+			provider := newScopedCatalogProvider(t, &recordingScopedMinter{}, append(scopedTestMCPCatalog(), searchTool))
+			builder, _ := newScopedTestBuilder(t, defaultScopedTestEnv(), &emptyToolProvider{}, provider)
+			cfg := scopedTestBotConfig()
+			cfg.EnabledMCPTools = append(cfg.EnabledMCPTools, llm.EnabledMCPTool{ServerOrigin: mcp.EmbeddedClientKey, ToolName: "search_posts"})
+			bot := newScopedTestBot(cfg)
+			channel := &model.Channel{Id: model.NewId(), TeamId: scopedTestTeamID, Type: model.ChannelTypeOpen}
+
+			llmContext := builder.BuildLLMContextUserRequest(bot, &model.User{Id: model.NewId()}, channel, tt.order(builder, bot)...)
+
+			// The preview drops the embedded write tool and the plugin tool;
+			// the filter drops search_posts.
+			assert.ElementsMatch(t, []string{"mattermost__read_channel", "jira__get_issue"}, toolNames(llmContext.Tools))
 		})
 	}
 }

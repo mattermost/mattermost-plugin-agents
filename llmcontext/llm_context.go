@@ -238,18 +238,17 @@ func (b *Builder) WithLLMContextDisabledMCPServers(origins []string) llm.Context
 	}
 }
 
+// WithLLMContextMCPToolFilter keeps only the MCP tools keep allows, on top of
+// every other restriction on the catalog.
 func (b *Builder) WithLLMContextMCPToolFilter(keep func(llm.Tool) bool) llm.ContextOption {
 	return func(c *llm.Context) {
-		if keep == nil {
-			return
-		}
-		c.ToolCatalog.KeepMCPTool = keep
+		c.ToolCatalog.KeepMCPToolsIf(keep)
 	}
 }
 
 // WithLLMContextPreloadedMCPTools requests exact-or-bare MCP tools for internal
 // predefined flows. The selected tools are still constrained by the normal
-// authorized MCP catalog and must be configured before default tools are built.
+// authorized MCP catalog.
 func (b *Builder) WithLLMContextPreloadedMCPTools(tools []llm.EnabledMCPTool) llm.ContextOption {
 	return func(c *llm.Context) {
 		c.ToolCatalog.PreloadedMCPTools = slices.Clone(tools)
@@ -258,9 +257,8 @@ func (b *Builder) WithLLMContextPreloadedMCPTools(tools []llm.EnabledMCPTool) ll
 
 // WithLLMContextInteractive marks the requesting user as interactively present
 // and able to answer pending tool approvals. User-interaction tools
-// (llm.Tool.UserInteraction) are only cataloged when this is applied, so it
-// must be configured before default tools are built. Automated invokers
-// (bots, webhooks, bridge API, evals) must never set this.
+// (llm.Tool.UserInteraction) are only cataloged when this is applied.
+// Automated invokers (bots, webhooks, bridge API, evals) must never set this.
 func (b *Builder) WithLLMContextInteractive() llm.ContextOption {
 	return func(c *llm.Context) {
 		c.ToolCatalog.InteractiveUserPresent = true
@@ -277,8 +275,7 @@ func isRequesterDMWithBot(c *llm.Context, botUserID string) bool {
 
 // WithLLMContextDirectMessage marks the request as the requester's direct
 // message with the agent, so DM-only MCP servers are cataloged. It has no
-// effect unless the context's channel is exactly that DM, and must be configured
-// before default tools are built.
+// effect unless the context's channel is exactly that DM.
 func (b *Builder) WithLLMContextDirectMessage() llm.ContextOption {
 	return func(c *llm.Context) {
 		c.ToolCatalog.DirectMessage = true
@@ -287,8 +284,7 @@ func (b *Builder) WithLLMContextDirectMessage() llm.ContextOption {
 
 // WithLLMContextResponseFiles marks the context as supporting response-post
 // file attachments (ToolRuntime.CreatedFiles are attached to the streamed
-// response post at end of turn). Must be configured before default tools
-// are built so CreateFile is cataloged.
+// response post at end of turn), so CreateFile is cataloged.
 func (b *Builder) WithLLMContextResponseFiles() llm.ContextOption {
 	return func(c *llm.Context) {
 		c.ToolCatalog.ResponseFilesSupported = true
@@ -339,28 +335,20 @@ func (b *Builder) UsesServiceAccountCatalog(bot *bots.Bot) bool {
 // WithLLMContextScopedChannelTurn asks for this channel-triggered turn's tools
 // to run on a scoped session for the agent's bot. It only takes effect when
 // ScopedChannelModeActive holds for the turn's channel; the caller must then
-// call ReleaseScopedSession on the context when the run ends. Must be
-// configured before tools are built.
+// call ReleaseScopedSession on the context when the run ends.
 func (b *Builder) WithLLMContextScopedChannelTurn(turn llm.ScopedTurn) llm.ContextOption {
 	return func(c *llm.Context) {
 		c.ToolCatalog.ScopedTurn = &turn
 	}
 }
 
-// WithLLMContextScopedCatalogPreview limits MCP tools to those a scoped turn
-// of bot in the context's channel would carry, without minting a session. It
-// is for catalog previews only; turns that run tools use
-// WithLLMContextScopedChannelTurn. Must be configured before tools are built.
-func (b *Builder) WithLLMContextScopedCatalogPreview(bot *bots.Bot) llm.ContextOption {
+// WithLLMContextScopedCatalogPreview limits the catalog to the tools a scoped
+// turn of the agent in the context's channel would carry, without minting a
+// session, when its scoped channel mode is active there. It is for catalog
+// previews only; turns that run tools use WithLLMContextScopedChannelTurn.
+func (b *Builder) WithLLMContextScopedCatalogPreview() llm.ContextOption {
 	return func(c *llm.Context) {
-		if !b.ScopedChannelModeActive(bot, c.Channel) {
-			return
-		}
 		c.ToolCatalog.ScopedPreview = true
-		keep := c.ToolCatalog.KeepMCPTool
-		c.ToolCatalog.KeepMCPTool = func(tool llm.Tool) bool {
-			return mcp.ScopedCatalogAllows(tool) && (keep == nil || keep(tool))
-		}
 	}
 }
 
@@ -641,8 +629,13 @@ func (b *Builder) getToolsStoreForUser(ctx stdcontext.Context, c *llm.Context, b
 
 	// Add built-in tools (always add for LLM awareness; execution controlled via WithToolsDisabled)
 	builtInTools := b.toolProvider.GetTools(bot, c)
-	scopedTurn := c.ToolCatalog.ScopedTurn != nil && b.ScopedChannelModeActive(bot, c.Channel)
-	if scopedTurn || c.ToolCatalog.ScopedPreview {
+	scopedActive := (c.ToolCatalog.ScopedTurn != nil || c.ToolCatalog.ScopedPreview) && b.ScopedChannelModeActive(bot, c.Channel)
+	scopedTurn := scopedActive && c.ToolCatalog.ScopedTurn != nil
+	scopedPreview := scopedActive && c.ToolCatalog.ScopedPreview
+	if scopedPreview {
+		c.ToolCatalog.KeepMCPToolsIf(mcp.ScopedCatalogAllows)
+	}
+	if scopedActive {
 		// A scoped turn runs every tool unasked, so the built-in tools that
 		// reach outside Mattermost need the admin to have named them.
 		builtInTools = llm.FilterScopedOptInTools(builtInTools, botCfg.EnabledMCPTools)
@@ -944,16 +937,25 @@ func filterMCPToolsByPredicate(tools []llm.Tool, keep func(llm.Tool) bool) []llm
 
 // WithLLMContextTools adds tools to the LLM context the requester can access.
 // Tools are always added for LLM awareness; execution is controlled via WithToolsDisabled()
-// based on the context (e.g., DM vs channel).
+// based on the context (e.g., DM vs channel). The catalog is built once, after
+// every other option, so options may come in any order.
 func (b *Builder) WithLLMContextTools(ctx stdcontext.Context, bot *bots.Bot) llm.ContextOption {
-	return func(c *llm.Context) {
-		if c.RequestingUser == nil {
-			b.pluginAPI.Log.Error("Cannot add tools to context: RequestingUser is nil")
-			return
-		}
+	return b.toolCatalogOption(ctx, bot, false)
+}
 
-		markSandboxFileAttachment(c, bot)
-		c.Tools = b.getToolsStoreForUser(ctx, c, bot, c.RequestingUser.Id, false)
+// toolCatalogOption requests the requester's catalog, built once every option
+// has been applied. forceConcrete lists MCP tools instead of dynamic-loading
+// meta-tools.
+func (b *Builder) toolCatalogOption(ctx stdcontext.Context, bot *bots.Bot, forceConcrete bool) llm.ContextOption {
+	return func(c *llm.Context) {
+		c.RequestToolCatalog(func(c *llm.Context) {
+			if c.RequestingUser == nil {
+				b.pluginAPI.Log.Error("Cannot add tools to context: RequestingUser is nil")
+				return
+			}
+			markSandboxFileAttachment(c, bot)
+			c.Tools = b.getToolsStoreForUser(ctx, c, bot, c.RequestingUser.Id, forceConcrete)
+		})
 	}
 }
 
@@ -981,14 +983,7 @@ func markSandboxFileAttachment(c *llm.Context, bot *bots.Bot) {
 // tools instead of dynamic-loading meta-tools. Bridge catalog APIs need the full
 // concrete MCP tool list regardless of the bot's dynamic-loading setting.
 func (b *Builder) WithLLMContextConcreteTools(ctx stdcontext.Context, bot *bots.Bot) llm.ContextOption {
-	return func(c *llm.Context) {
-		if c.RequestingUser == nil {
-			b.pluginAPI.Log.Error("Cannot add tools to context: RequestingUser is nil")
-			return
-		}
-		markSandboxFileAttachment(c, bot)
-		c.Tools = b.getToolsStoreForUser(ctx, c, bot, c.RequestingUser.Id, true)
-	}
+	return b.toolCatalogOption(ctx, bot, true)
 }
 
 // WithLLMContextNoTools explicitly disables tools for this context session only,
@@ -996,7 +991,7 @@ func (b *Builder) WithLLMContextConcreteTools(ctx stdcontext.Context, bot *bots.
 // to work with tool-enabled bots by bypassing tools for non-streaming calls.
 func (b *Builder) WithLLMContextNoTools() llm.ContextOption {
 	return func(c *llm.Context) {
-		c.Tools = llm.NewToolStore()
+		c.SetTools(llm.NewToolStore())
 	}
 }
 
