@@ -522,7 +522,6 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 	channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "town-square"}
 	env := setupScopedTestEnv(t, channel, scopedEnvOpts{},
 		dmMakeToolCallStream(toolCall), dmMakeTextStream("first"),
-		dmMakeToolCallStream(toolCall), dmMakeTextStream("regenerated"),
 		dmMakeTextStream("resumed"),
 	)
 	require.Equal(t, 1, env.runs())
@@ -537,7 +536,7 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 	}
 	requireAllRevoked(t, 1)
 
-	t.Run("regenerate", func(t *testing.T) {
+	t.Run("regenerate is refused in a channel", func(t *testing.T) {
 		regenPost := &model.Post{Id: model.NewId(), UserId: scopedBotUserID, ChannelId: channel.Id, RootId: env.trigger.Id}
 		regenPost.AddProp(streaming.ConversationIDProp, conv.ID)
 		regenPost.AddProp(streaming.RespondingToProp, env.trigger.Id)
@@ -549,11 +548,11 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 			Content:        json.RawMessage(`[{"type":"text","text":"first"}]`),
 		}))
 
-		require.NoError(t, env.conversations.HandleRegenerate(context.Background(), scopedUserID, regenPost, channel))
-		<-env.streaming.finished
+		err := env.conversations.HandleRegenerate(context.Background(), scopedUserID, regenPost, channel)
+		require.ErrorIs(t, err, conversations.ErrNotRegenerable)
 
-		assert.Equal(t, 2, env.runs(), "the regenerated run auto-runs the tool too")
-		requireAllRevoked(t, 2)
+		assert.Equal(t, 1, env.runs(), "nothing runs")
+		requireAllRevoked(t, 1)
 	})
 
 	t.Run("tool approval resume", func(t *testing.T) {
@@ -581,10 +580,10 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 		require.NoError(t, env.conversations.HandleToolCall(context.Background(), scopedUserID, approvalPost, channel, nil, nil))
 		<-env.streaming.finished
 
-		assert.Equal(t, 3, env.runs(), "the resumed call runs on the re-derived scoped catalog")
+		assert.Equal(t, 2, env.runs(), "the resumed call runs on the re-derived scoped catalog")
 		// The decision and its follow-up share one session.
-		requireAllRevoked(t, 3)
-		assert.Len(t, env.auditRecords(audit.EventAgentScopedToolCall), 3)
+		requireAllRevoked(t, 2)
+		assert.Len(t, env.auditRecords(audit.EventAgentScopedToolCall), 2)
 		assert.Equal(t, 0, env.catalog.unscoped)
 	})
 }

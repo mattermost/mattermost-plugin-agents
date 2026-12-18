@@ -1001,7 +1001,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
         return () => clearTimeout(timer);
     }, [believesGenerating, awaitingUserDecision, streamEventCount, turnStillStreaming, isGenerationInProgress, conversationId, conversation]);
 
-    const canRegenerateFromNotice = requesterIsCurrentUser && !isNoShowRegen;
+    // Like the Regenerate button, the notice offers it only in DMs: the server
+    // refuses to regenerate a channel reply.
+    const canRegenerateFromNotice = isDM && requesterIsCurrentUser && !isNoShowRegen;
     let interruptedNotice: React.ReactNode = null;
     if (interrupted) {
         interruptedNotice = (

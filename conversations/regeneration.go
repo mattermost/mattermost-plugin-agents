@@ -157,6 +157,12 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		return err
 	}
 	if path == regenerateConversation {
+		// Replies are regenerated only in the requester's DM with the agent,
+		// the only place the webapp offers it; a channel reply is answered
+		// again by mentioning the agent.
+		if !mmapi.IsDMWith(bot.GetMMBot().UserId, channel) {
+			return ErrNotRegenerable
+		}
 		if err = c.convService.CheckInitiatingPostLive(conv, post.Id); err != nil {
 			return err
 		}
@@ -224,9 +230,6 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 	}
 	if err != nil {
 		return fmt.Errorf("could not regenerate %s post: %w", conv.Operation, err)
-	}
-	if prepared.release != nil {
-		run.Defer(prepared.release)
 	}
 
 	// The request is built, so nothing below refuses the regenerate. Restore
@@ -326,12 +329,9 @@ func (c *Conversations) checkRegenerateLicense(operation string) error {
 }
 
 // preparedRegenerate is a regenerate whose request is built but whose run has
-// not started: run starts it once the old response was scrubbed. release,
-// when set, frees what preparing it acquired; the caller calls it once the
-// run has ended, or when it never starts.
+// not started: run starts it once the old response was scrubbed.
 type preparedRegenerate struct {
-	run     func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error)
-	release func()
+	run func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error)
 }
 
 // prepareThreadAnalysisRegenerate builds the re-run of a tool-less thread
@@ -432,29 +432,21 @@ func (c *Conversations) prepareChannelAnalysisRegenerate(
 	}}, nil
 }
 
-// prepareConversationRegenerate builds the regenerated request from the
-// conversation entity; its run goes through the turn's tool loop.
-func (c *Conversations) prepareConversationRegenerate(ctx stdcontext.Context, policy *turnPolicy, post *model.Post) (_ *preparedRegenerate, err error) {
+// prepareConversationRegenerate builds the regenerated request of a reply in
+// the requester's DM from the conversation entity; its run goes through the
+// turn's tool loop. A DM turn mints no scoped session, so there is nothing to
+// release.
+func (c *Conversations) prepareConversationRegenerate(ctx stdcontext.Context, policy *turnPolicy, post *model.Post) (*preparedRegenerate, error) {
 	conv := policy.conv
-	if conv == nil {
-		return nil, errors.New("post missing conversation_id for regeneration")
-	}
-
 	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences on regen, proceeding without filtering")
 	if err != nil {
 		return nil, err
 	}
 	llmContext.ResponsePostID = post.Id
-	defer func() {
-		if err != nil {
-			llmContext.ReleaseScopedSession()
-		}
-	}()
 
-	// AllowUnsharedToolContent on DMs is a no-op (DM tool_results are shared)
-	// but documents intent.
+	// A DM's tool results are the requester's own.
 	completionReq, err := c.convService.BuildRegenerateRequest(conv, llmContext, post.Id, conversation.BuildOptions{
-		AllowUnsharedToolContent: policy.isDM,
+		AllowUnsharedToolContent: true,
 		SessionID:                auth.SessionIDFromContext(ctx),
 	})
 	if err != nil {
@@ -485,8 +477,8 @@ func (c *Conversations) prepareConversationRegenerate(ctx stdcontext.Context, po
 			contexts: []*llm.Context{llmContext},
 			sandbox:  llmContext,
 			convID:   conv.ID,
-			unshared: policy.isDM,
+			unshared: true,
 		}), runResult.Done, nil
 	}
-	return &preparedRegenerate{run: run, release: llmContext.ReleaseScopedSession}, nil
+	return &preparedRegenerate{run: run}, nil
 }

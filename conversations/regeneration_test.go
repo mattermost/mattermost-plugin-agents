@@ -121,23 +121,17 @@ func (f *fakeMeetingRegenerator) BuildRegenerateRequest(ctx context.Context, _ *
 }
 
 // regenerateConversation prepares, scrubs and runs a conversation regenerate
-// of post as HandleRegenerate does, returning its stream and the release of
-// what the run holds.
-func (c *Conversations) regenerateConversation(ctx context.Context, policy *turnPolicy, post *model.Post) (*llm.TextStreamResult, func(), error) {
+// of post as HandleRegenerate does, returning its stream.
+func (c *Conversations) regenerateConversation(ctx context.Context, policy *turnPolicy, post *model.Post) (*llm.TextStreamResult, error) {
 	prepared, err := c.prepareConversationRegenerate(ctx, policy, post)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err = c.convService.DeleteResponseTurns(policy.conv.ID, post.Id); err != nil {
-		prepared.release()
-		return nil, nil, err
+		return nil, err
 	}
 	stream, _, err := prepared.run(ctx)
-	if err != nil {
-		prepared.release()
-		return nil, nil, err
-	}
-	return stream, prepared.release, nil
+	return stream, err
 }
 
 // regenChannelTool is an embedded channel tool that records the channel_id it

@@ -2151,6 +2151,21 @@ describe('LLMBotPost interrupted and stale generation notices', () => {
         expect(screen.queryByText('Regenerate')).toBeNull();
     });
 
+    test('hides Regenerate in a channel, where replies are not regenerated', () => {
+        mockUseSelector.mockImplementation((selector) => selector(withAgentBots({
+            entities: {
+                channels: {channels: {channel_1: {type: 'O'}}},
+                posts: {posts: {}},
+                users: {currentUserId: 'user_1'},
+            },
+            ['plugins-' + manifest.id]: {bots: [{id: BOT_ID}]},
+        })));
+        renderPost(interruptedPost('lost'));
+
+        expect(screen.getByText(LOST_TEXT)).toBeTruthy();
+        expect(screen.queryByText('Regenerate')).toBeNull();
+    });
+
     test('shows the stale notice after 60s without events and hides it when events resume', () => {
         jest.useFakeTimers();
         let listener: PostUpdateHandler | undefined;

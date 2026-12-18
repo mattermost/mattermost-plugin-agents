@@ -44,7 +44,6 @@ func TestTurnRoutesRefuseScopedRequesterWithForbidden(t *testing.T) {
 		path string
 		body string
 	}{
-		{name: "regenerate", path: "/post/" + botPostID + "/regenerate"},
 		{name: "tool approval", path: "/post/" + botPostID + "/tool_call", body: `{"accepted_tool_ids":["tool-use-1"]}`},
 		{name: "tool result sharing", path: "/post/" + botPostID + "/tool_result", body: `{"accepted_tool_ids":["tool-use-1"]}`},
 		{name: "loop-in", path: "/post/" + replyPostID + "/loop_in_agent?botUsername=scoped"},

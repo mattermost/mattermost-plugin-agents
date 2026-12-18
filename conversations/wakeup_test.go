@@ -905,9 +905,8 @@ func TestRegenerationCancelsThreadWakeWithoutNote(t *testing.T) {
 		post:    post,
 	})
 	require.NoError(t, err)
-	streamResult, release, err := c.regenerateConversation(context.Background(), policy, post)
+	streamResult, err := c.regenerateConversation(context.Background(), policy, post)
 	require.NoError(t, err)
-	defer release()
 	_, err = streamResult.ReadAll()
 	require.NoError(t, err)
 

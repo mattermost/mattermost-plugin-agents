@@ -214,6 +214,20 @@ func requireNothingRan(t *testing.T, env *policyEnv, before policyEnvState) {
 	assert.Equal(t, before, env.state(), "a denied turn must not change any conversation")
 }
 
+// Replies are regenerated only in the requester's DM with the agent: a
+// channel reply is refused before anything runs or changes.
+func TestRegenerateRefusesChannelReplies(t *testing.T) {
+	env := setupInvariantEnv(t, policyBotConfig(), dmMakeTextStream("answer"))
+	botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), earlierAnswer(), nil)
+	before := env.state()
+
+	err := env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.channel)
+
+	require.ErrorIs(t, err, conversations.ErrNotRegenerable)
+	requireNothingRan(t, env, before)
+	assert.Empty(t, env.mmClient.updatedPosts, "the reply keeps its answer")
+}
+
 // TestDMMentionOfTheDMAgentIsADMTurn pins that @-mentioning an agent inside
 // its own DM runs a DM turn with DM tool rules, while mentioning a different
 // agent in that DM still runs a channel-style mention turn.
@@ -775,16 +789,6 @@ var turnEntryPoints = []turnEntryPoint{
 			botPost := env.seedRun(t, env.dm, nil, humanPost("what is the weather"), earlierAnswer(), nil)
 			return func() error {
 				return env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.dm)
-			}
-		},
-	},
-	{
-		name:       "regenerate in a channel",
-		returnsErr: true,
-		seed: func(t *testing.T, env *policyEnv) func() error {
-			botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), earlierAnswer(), nil)
-			return func() error {
-				return env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.channel)
 			}
 		},
 	},
