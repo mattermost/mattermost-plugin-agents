@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -36,9 +35,6 @@ const auditRecordGinKey = "auditRecord"
 // the server log (ginlogger logs every gin error verbatim) and correlates
 // with the record via timestamp, actor, and the trace_id meta.
 func (a *API) auditMiddleware(pluginCtx *plugin.Context) gin.HandlerFunc {
-	if pluginCtx == nil {
-		pluginCtx = &plugin.Context{}
-	}
 	return func(c *gin.Context) {
 		event, audited := a.auditEvents[c.HandlerName()]
 		if !audited {
@@ -46,15 +42,9 @@ func (a *API) auditMiddleware(pluginCtx *plugin.Context) gin.HandlerFunc {
 			return
 		}
 
-		userID := c.GetHeader("Mattermost-User-Id")
-		rec := plugin.MakeAuditRecordWithContext(event, model.AuditStatusFail, pluginCtx, userID, c.Request.URL.Path)
-
-		// Carry the request's trace ID so an auditor can pivot from the
-		// record to the full trace. The otelgin middleware runs first, so
-		// the server span is already in the request context.
-		if sc := trace.SpanFromContext(c.Request.Context()).SpanContext(); sc.HasTraceID() {
-			rec.AddMeta(audit.MetaTraceID, sc.TraceID().String())
-		}
+		// The otelgin middleware runs first, so the server span is already
+		// in the request context and the record carries its trace ID.
+		rec := NewAuditRecord(c.Request.Context(), event, c.GetHeader("Mattermost-User-Id"), c.Request.URL.Path, pluginCtx)
 
 		// Expose the record to handlers (gin context) and to services below
 		// them (request context), mirroring ambient-span enrichment.

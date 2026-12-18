@@ -5,7 +5,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -61,14 +60,7 @@ func (a *API) handleGetConversation(c *gin.Context) {
 
 	view, err := a.domain().History.GetForUser(c.Request.Context(), userID, conversationID)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrConversationNotFound):
-			c.AbortWithError(http.StatusNotFound, errors.New("conversation not found"))
-		case errors.Is(err, conversation.ErrForbidden):
-			c.AbortWithError(http.StatusForbidden, err)
-		default:
-			c.AbortWithError(http.StatusInternalServerError, err)
-		}
+		abortDomainError(c, err)
 		return
 	}
 

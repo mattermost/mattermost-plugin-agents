@@ -12,12 +12,10 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
 	"github.com/mattermost/mattermost-plugin-agents/v2/agents"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
-	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // WebsocketEventBotsInvalidate is the event name for PublishWebSocketEvent (webapp: custom_mattermost-ai_<name>).
@@ -64,7 +62,8 @@ func abortAgentRequestWithCode(c *gin.Context, status int, code agentErrorCode, 
 	c.AbortWithStatusJSON(status, agentErrorResponse{Error: err.Error(), Code: code})
 }
 
-// abortAgentDomainError maps domain errors from package agents to HTTP responses.
+// abortAgentDomainError answers a domain error from package agents with
+// DomainErrorStatus and, where the webapp acts on it, an error code.
 func abortAgentDomainError(c *gin.Context, err error) {
 	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
 		abortNotLicensed(c, err)
@@ -77,22 +76,10 @@ func abortAgentDomainError(c *gin.Context, err error) {
 		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorUsernameTaken, err)
 	case errors.Is(err, agents.ErrAgentModified):
 		abortAgentRequestWithCode(c, http.StatusConflict, agentErrorAgentModified, err)
-	case errors.Is(err, agents.ErrConflict):
-		abortAgentRequest(c, http.StatusConflict, err)
 	case errors.Is(err, agents.ErrNotFound):
 		c.AbortWithStatus(http.StatusNotFound)
-	case errors.Is(err, agents.ErrVersionNotFound), errors.Is(err, accesscontrol.ErrPolicyNotFound):
-		abortAgentRequest(c, http.StatusNotFound, err)
-	case errors.Is(err, agents.ErrForbidden), errors.Is(err, accesscontrol.ErrAccessDenied):
-		abortAgentRequest(c, http.StatusForbidden, err)
-	case errors.Is(err, agents.ErrValidation), errors.Is(err, accesscontrol.ErrABACUnavailable):
-		abortAgentRequest(c, http.StatusBadRequest, err)
 	default:
-		if appErr, ok := errors.AsType[*model.AppError](err); ok && appErr.StatusCode >= http.StatusBadRequest && appErr.StatusCode < http.StatusInternalServerError {
-			abortAgentRequest(c, appErr.StatusCode, err)
-			return
-		}
-		abortAgentRequest(c, http.StatusInternalServerError, err)
+		abortAgentRequest(c, DomainErrorStatus(err), err)
 	}
 }
 

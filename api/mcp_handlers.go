@@ -16,7 +16,6 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
-	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -105,11 +104,7 @@ func mcpSessionGrantRecord(c *gin.Context, userID string) *model.AuditRecord {
 		}
 	}
 
-	rec := plugin.MakeAuditRecordWithContext(AuditEventMCPSessionGrant, model.AuditStatusFail, pluginCtx, userID, c.Request.URL.Path)
-	if sc := trace.SpanFromContext(c.Request.Context()).SpanContext(); sc.HasTraceID() {
-		rec.AddMeta(audit.MetaTraceID, sc.TraceID().String())
-	}
-	return rec
+	return NewAuditRecord(c.Request.Context(), AuditEventMCPSessionGrant, userID, c.Request.URL.Path, pluginCtx)
 }
 
 // mcpSessionGrantLogged reports whether a grant record was already emitted

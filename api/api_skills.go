@@ -11,31 +11,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
-	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 )
 
 // skillMaxRequestBodyBytes caps skill create and update JSON request bodies.
 const skillMaxRequestBodyBytes = 512 << 10 // 512 KiB
-
-func abortSkillError(c *gin.Context, err error) {
-	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
-		abortNotLicensed(c, err)
-		return
-	}
-	switch {
-	case errors.Is(err, skills.ErrValidation):
-		c.AbortWithError(http.StatusBadRequest, err)
-	case errors.Is(err, skills.ErrForbidden):
-		c.AbortWithError(http.StatusForbidden, err)
-	case errors.Is(err, skills.ErrNotFound):
-		c.AbortWithError(http.StatusNotFound, err)
-	case errors.Is(err, skills.ErrStaleUpdate):
-		c.AbortWithError(http.StatusConflict, err)
-	default:
-		c.AbortWithError(http.StatusInternalServerError, err)
-	}
-}
 
 // handleCreateSkill creates a new skill for the authenticated user.
 func (a *API) handleCreateSkill(c *gin.Context) {
@@ -59,7 +39,7 @@ func (a *API) handleCreateSkill(c *gin.Context) {
 		IsShared:    sk.IsShared,
 	})
 	if err != nil {
-		abortSkillError(c, err)
+		abortDomainError(c, err)
 		return
 	}
 
@@ -72,7 +52,7 @@ func (a *API) handleListSkills(c *gin.Context) {
 
 	list, err := a.domain().Skills.ListVisible(c.Request.Context(), userID)
 	if err != nil {
-		abortSkillError(c, err)
+		abortDomainError(c, err)
 		return
 	}
 
@@ -93,7 +73,7 @@ func (a *API) handleUpdateSkill(c *gin.Context) {
 			return
 		}
 		if _, ownErr := a.domain().Skills.RequireOwnership(skillID, userID); ownErr != nil {
-			abortSkillError(c, ownErr)
+			abortDomainError(c, ownErr)
 			return
 		}
 		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
@@ -101,7 +81,7 @@ func (a *API) handleUpdateSkill(c *gin.Context) {
 	}
 
 	if _, err := a.domain().Skills.Update(c.Request.Context(), userID, skillID, sk); err != nil {
-		abortSkillError(c, err)
+		abortDomainError(c, err)
 		return
 	}
 
@@ -114,7 +94,7 @@ func (a *API) handleDeleteSkill(c *gin.Context) {
 	skillID := c.Param("id")
 
 	if err := a.domain().Skills.Delete(c.Request.Context(), userID, skillID); err != nil {
-		abortSkillError(c, err)
+		abortDomainError(c, err)
 		return
 	}
 
@@ -127,7 +107,7 @@ func (a *API) handleGetSkillPins(c *gin.Context) {
 
 	ids, err := a.domain().Skills.Pins(c.Request.Context(), userID)
 	if err != nil {
-		abortSkillError(c, err)
+		abortDomainError(c, err)
 		return
 	}
 
@@ -158,7 +138,7 @@ func (a *API) handleSetSkillPin(c *gin.Context) {
 	}
 
 	if err := a.domain().Skills.SetPin(c.Request.Context(), userID, skillID, req.Pinned); err != nil {
-		abortSkillError(c, err)
+		abortDomainError(c, err)
 		return
 	}
 
@@ -194,7 +174,7 @@ func (a *API) handleRenderSkill(c *gin.Context) {
 
 	rendered, err := a.domain().Skills.Render(c.Request.Context(), userID, skillID, req.ChannelID, req.BotID, req.BotUsername)
 	if err != nil {
-		abortSkillError(c, err)
+		abortDomainError(c, err)
 		return
 	}
 
