@@ -93,7 +93,10 @@ func CreateTokenLogger() (*mlog.Logger, error) {
 	return logger, nil
 }
 
-// ChatCompletion intercepts the streaming response to extract and log token usage
+// ChatCompletion forwards every event of the wrapped stream and, on the side,
+// adds up its usage events to log one total per completion. Usage events must
+// reach the caller: the tool runner and the stream accumulator record them on
+// the turn, and LLM Bridge callers receive them.
 func (w *TokenUsageLoggingWrapper) ChatCompletion(ctx context.Context, request CompletionRequest, opts ...LanguageModelOption) (*TextStreamResult, error) {
 	if !w.shouldTrackTokenUsage() {
 		return w.LanguageModel.ChatCompletion(ctx, request, opts...)
@@ -118,23 +121,21 @@ func (w *TokenUsageLoggingWrapper) ChatCompletion(ctx context.Context, request C
 		hasUsage := false
 
 		for event := range result.Stream {
-			switch event.Type {
-			case EventTypeUsage:
-				usage, ok := event.Value.(TokenUsage)
-				if !ok {
-					continue
-				}
-				hasUsage = true
-				aggregateUsage.InputTokens += usage.InputTokens
-				aggregateUsage.OutputTokens += usage.OutputTokens
-				aggregateUsage.CachedReadTokens += usage.CachedReadTokens
-				aggregateUsage.CachedWriteTokens += usage.CachedWriteTokens
-				aggregateUsage.ReasoningTokens += usage.ReasoningTokens
-				aggregateUsage.Cost += usage.Cost
+			interceptedStream <- event
+			if event.Type != EventTypeUsage {
 				continue
-			default:
-				interceptedStream <- event
 			}
+			usage, ok := event.Value.(TokenUsage)
+			if !ok {
+				continue
+			}
+			hasUsage = true
+			aggregateUsage.InputTokens += usage.InputTokens
+			aggregateUsage.OutputTokens += usage.OutputTokens
+			aggregateUsage.CachedReadTokens += usage.CachedReadTokens
+			aggregateUsage.CachedWriteTokens += usage.CachedWriteTokens
+			aggregateUsage.ReasoningTokens += usage.ReasoningTokens
+			aggregateUsage.Cost += usage.Cost
 		}
 
 		if hasUsage {
