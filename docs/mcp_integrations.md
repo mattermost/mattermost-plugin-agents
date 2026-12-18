@@ -67,11 +67,12 @@ Servers that use OAuth authorize each Mattermost user separately. Connecting in 
 
 ### Reset OAuth trust after a provider change
 
-Agents remembers the OAuth issuer and endpoint origins for each remote server. If the issuer changes or an endpoint moves to a different scheme, host, or port, new sign-ins can fail. Disconnecting and reconnecting doesn't reset trust.
+Agents remembers the OAuth issuer and endpoint origins for each remote server. If the issuer changes or an endpoint moves to a different scheme, host, or port, Agents pauses new sign-ins. Users can copy a message identifying the affected server or use your site's custom **Report a problem** email or link. Disconnecting and reconnecting doesn't reset trust.
 
 1. Verify the change with the provider. If you use a pre-registered **OAuth client ID**, register the app with the new provider and update the client credentials instead.
 2. For dynamic registration, open **Agents > Settings > MCP servers**, edit the remote server, and select **Reset OAuth trust**.
 3. Select **Save**, then **Save and sign in again**. This ends all users' saved sign-ins for that server. The next sign-in trusts the newly discovered OAuth server and registers a new client. The server name, URL, and tool policies don't need to change.
+4. Sign in and review the tools returned by the server. Select **Accept and save** to confirm the tool policies. Let users know they can sign in again.
 
 For automation, keep the `id` and any `oauthTrustID` returned by `GET /plugins/mattermost-ai/admin/config`. Set `resetOAuthTrust` to `true` on the affected server for one `PUT`. Use the returned configuration for subsequent saves. A stale trust ID returns HTTP 409.
 

@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -491,9 +492,12 @@ func (p staticIssuerPin) hasPinnedOrigin(origin string) bool {
 		origin == p.RevocationEndpointOrigin
 }
 
+// ErrOAuthProviderChanged means discovery no longer matches a saved issuer or endpoint origin.
+var ErrOAuthProviderChanged = errors.New("OAuth provider changed")
+
 func verifyIssuerPin(pin, desired staticIssuerPin) error {
 	if pin.Issuer != desired.Issuer {
-		return fmt.Errorf("authorization server issuer %q does not match the issuer %q this server was first used with", desired.Issuer, pin.Issuer)
+		return fmt.Errorf("%w: authorization server issuer %q does not match the issuer %q this server was first used with", ErrOAuthProviderChanged, desired.Issuer, pin.Issuer)
 	}
 	if !pin.hasEndpointOrigins() {
 		return nil
@@ -504,12 +508,12 @@ func verifyIssuerPin(pin, desired staticIssuerPin) error {
 		}
 		if pinned != "" {
 			if pinned != current {
-				return fmt.Errorf("authorization server %s origin %q does not match the pinned origin %q this server was first used with", name, current, pinned)
+				return fmt.Errorf("%w: authorization server %s origin %q does not match the pinned origin %q this server was first used with", ErrOAuthProviderChanged, name, current, pinned)
 			}
 			return nil
 		}
 		if !pin.hasPinnedOrigin(current) {
-			return fmt.Errorf("authorization server %s origin %q does not match any pinned origin this server was first used with", name, current)
+			return fmt.Errorf("%w: authorization server %s origin %q does not match any pinned origin this server was first used with", ErrOAuthProviderChanged, name, current)
 		}
 		return nil
 	}

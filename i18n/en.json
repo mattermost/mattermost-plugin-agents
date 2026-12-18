@@ -4,6 +4,46 @@
     "translation": "To respond to an agent you must @mention them."
   },
   {
+    "id": "agents.mcp_client_report",
+    "translation": "Mattermost blocked sign-in to the MCP server “%s” because its OAuth provider settings changed. Can you verify the change with the provider? If confirmed, update the OAuth client credentials for this server."
+  },
+  {
+    "id": "agents.mcp_contact_admin",
+    "translation": "Send this message to your System Admin:"
+  },
+  {
+    "id": "agents.mcp_copy_manually",
+    "translation": "Select the message and copy it manually."
+  },
+  {
+    "id": "agents.mcp_copy_report",
+    "translation": "Copy message"
+  },
+  {
+    "id": "agents.mcp_provider_changed",
+    "translation": "Sign-in paused until an admin verifies the provider"
+  },
+  {
+    "id": "agents.mcp_provider_report",
+    "translation": "Mattermost blocked sign-in to the MCP server “%s” because its OAuth provider settings changed. Can you verify the change with the provider? If confirmed, select Reset OAuth trust in the server’s settings."
+  },
+  {
+    "id": "agents.mcp_report_copied",
+    "translation": "Message copied"
+  },
+  {
+    "id": "agents.mcp_report_problem",
+    "translation": "Report a problem"
+  },
+  {
+    "id": "agents.mcp_sign_in_failed",
+    "translation": "Couldn’t start sign-in"
+  },
+  {
+    "id": "agents.mcp_sign_in_report",
+    "translation": "I can’t sign in to the MCP server “%s”. Can you check its OAuth settings and the Mattermost server logs?"
+  },
+  {
     "id": "agents.multiplayer_channels_requires_professional",
     "translation": "Agents can reply in channels and group messages on Mattermost Professional and above. You can still chat with me in a direct message."
   },

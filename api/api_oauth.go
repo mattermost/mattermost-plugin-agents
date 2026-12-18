@@ -4,12 +4,17 @@
 package api
 
 import (
+	_ "embed"
+	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost/server/public/model"
 )
@@ -73,11 +78,71 @@ func (a *API) handleOAuthStart(c *gin.Context) {
 	authURL, err := oauthManager.InitiateOAuthFlowForServerWithMetadata(c.Request.Context(), userID, serverConfig, metadataURL, scope)
 	if err != nil {
 		a.pluginAPI.Log.Error("Failed to start OAuth flow", "serverName", serverConfig.Name, "error", err)
-		a.renderOAuthErrorPage(c, http.StatusInternalServerError, "Authorization Failed", "Unable to start the MCP authorization flow.")
+		a.renderOAuthStartFailure(c, serverConfig, err)
 		return
 	}
 
 	c.Redirect(http.StatusFound, authURL)
+}
+
+//go:embed oauth_start_failure.html
+var oauthStartFailureHTML string
+
+var oauthStartFailure = template.Must(template.New("oauthStartFailure").Parse(oauthStartFailureHTML))
+
+func (a *API) renderOAuthStartFailure(c *gin.Context, server mcp.ServerConfig, cause error) {
+	locale, _, _ := strings.Cut(c.GetHeader("Accept-Language"), ",")
+	T := i18n.LocalizerFunc(a.i18nBundle, locale)
+	status := http.StatusInternalServerError
+	title := T("agents.mcp_sign_in_failed", "Couldn’t start sign-in")
+	message := T("agents.mcp_sign_in_report", "I can’t sign in to the MCP server “%s”. Can you check its OAuth settings and the Mattermost server logs?", server.Name)
+	if errors.Is(cause, mcp.ErrOAuthProviderChanged) {
+		status = http.StatusConflict
+		title = T("agents.mcp_provider_changed", "Sign-in paused until an admin verifies the provider")
+		if server.ClientID == "" {
+			message = T("agents.mcp_provider_report", "Mattermost blocked sign-in to the MCP server “%s” because its OAuth provider settings changed. Can you verify the change with the provider? If confirmed, select Reset OAuth trust in the server’s settings.", server.Name)
+		} else {
+			message = T("agents.mcp_client_report", "Mattermost blocked sign-in to the MCP server “%s” because its OAuth provider settings changed. Can you verify the change with the provider? If confirmed, update the OAuth client credentials for this server.", server.Name)
+		}
+	}
+
+	c.Header("Content-Type", "text/html; charset=utf-8")
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Status(status)
+	if err := oauthStartFailure.Execute(c.Writer, gin.H{
+		"Title":   title,
+		"Help":    T("agents.mcp_contact_admin", "Send this message to your System Admin:"),
+		"Message": message,
+		"Copy":    T("agents.mcp_copy_report", "Copy message"),
+		"Copied":  T("agents.mcp_report_copied", "Message copied"),
+		"Manual":  T("agents.mcp_copy_manually", "Select the message and copy it manually."),
+		"Report":  T("agents.mcp_report_problem", "Report a problem"),
+		"Contact": oauthReportLink(a.pluginAPI.Configuration.GetConfig(), title, message),
+	}); err != nil {
+		a.pluginAPI.Log.Error("Failed to render MCP sign-in help", "error", err)
+	}
+}
+
+// Only offer the site's explicitly configured reporting channel. Never send
+// the server name to the default public issue tracker.
+func oauthReportLink(cfg *model.Config, title, message string) string {
+	if cfg == nil || cfg.SupportSettings.ReportAProblemType == nil {
+		return ""
+	}
+	s := cfg.SupportSettings
+	switch *s.ReportAProblemType {
+	case model.SupportSettingsReportAProblemTypeMail:
+		if s.ReportAProblemMail != nil && model.IsValidEmail(*s.ReportAProblemMail) {
+			query := url.Values{"subject": {title}, "body": {message}}
+			return "mailto:" + *s.ReportAProblemMail + "?" + strings.ReplaceAll(query.Encode(), "+", "%20")
+		}
+	case model.SupportSettingsReportAProblemTypeLink:
+		if s.ReportAProblemLink != nil && *s.ReportAProblemLink != model.SupportSettingsDefaultReportAProblemLink && model.IsValidHTTPURL(*s.ReportAProblemLink) {
+			return *s.ReportAProblemLink
+		}
+	}
+	return ""
 }
 
 // isValidOAuthScope validates a space-separated OAuth scope string against
