@@ -70,10 +70,8 @@ func (r PolicyResolver) Suggested(origin, toolName string, readOnlyHint bool, pl
 	if plugin != nil || !r.PoliciesLicensed || !readOnlyHint || origin == EmbeddedClientKey || isPlugin {
 		return r.Default(origin, toolName, plugin)
 	}
-	for _, seed := range SeedVettedToolConfigs(origin) {
-		if seed.Name == toolName {
-			return seed.Policy
-		}
+	if policy, ok := vettedSeedPolicy(origin, toolName); ok {
+		return policy
 	}
 	return ToolPolicyAutoRunInDM
 }
@@ -150,10 +148,8 @@ func ToolPolicyLookupName(sc *ServerConfig, toolName string) string {
 // the server's vetted seed policy when it has one, and ask otherwise.
 // Plugin-declared defaults are resolved by PolicyResolver.Default.
 func DefaultToolPolicy(serverBaseURL, toolName string) string {
-	for _, seed := range SeedVettedToolConfigs(serverBaseURL) {
-		if seed.Name == toolName {
-			return seed.Policy
-		}
+	if policy, ok := vettedSeedPolicy(serverBaseURL, toolName); ok {
+		return policy
 	}
 	return ToolPolicyAsk
 }
@@ -185,7 +181,7 @@ func lookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool)
 		// Backfill the vetted seed for embedded tools the admin hasn't stored a
 		// config for, so tools added after an install first saved its configs
 		// still get their default policy. Stored entries win.
-		toolConfigs := mergeSeedConfigs(cfg.EmbeddedServer.ToolConfigs, SeedVettedToolConfigs(EmbeddedClientKey))
+		toolConfigs := mergeSeedConfigs(cfg.EmbeddedServer.ToolConfigs, vettedSeedToolConfigs(EmbeddedClientKey))
 		embeddedCfg := &ServerConfig{
 			Name:        EmbeddedServerName,
 			Enabled:     true,
@@ -232,20 +228,14 @@ func lookupToolPolicy(cfg Config, serverBaseURL, toolName string) (string, bool)
 // unlicensedDefaultToolPolicy is the product-default policy that applies when
 // tool-approval policies are not licensed.
 func unlicensedDefaultToolPolicy(serverBaseURL, toolName string) string {
-	defaultPolicy := ToolPolicyAsk
-	if serverBaseURL == EmbeddedClientKey {
-		lookupName := ToolPolicyLookupName(&ServerConfig{
-			Name:        EmbeddedServerName,
-			Enabled:     true,
-			BaseURL:     EmbeddedClientKey,
-			ToolConfigs: SeedVettedToolConfigs(EmbeddedClientKey),
-		}, toolName)
-		for _, seed := range SeedVettedToolConfigs(EmbeddedClientKey) {
-			if seed.Name == lookupName || seed.Name == toolName {
-				defaultPolicy = seed.Policy
-				break
-			}
-		}
+	if serverBaseURL != EmbeddedClientKey {
+		return ToolPolicyAsk
 	}
-	return defaultPolicy
+	if policy, ok := vettedSeedPolicy(EmbeddedClientKey, toolName); ok {
+		return policy
+	}
+	if policy, ok := vettedSeedPolicy(EmbeddedClientKey, llm.BareMCPToolName(toolName)); ok {
+		return policy
+	}
+	return ToolPolicyAsk
 }

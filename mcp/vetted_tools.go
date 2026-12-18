@@ -29,8 +29,14 @@ func IsRemoteServerOrigin(origin string) bool {
 // that annotate their read tools with readOnlyHint, such as GitHub's, need no
 // seed.
 func SeedVettedToolConfigs(baseURL string) []ToolConfig {
+	return cloneToolConfigs(vettedSeedToolConfigs(baseURL))
+}
+
+// vettedSeedToolConfigs returns the shared seed for baseURL, which callers
+// must not modify; SeedVettedToolConfigs returns a copy.
+func vettedSeedToolConfigs(baseURL string) []ToolConfig {
 	if baseURL == EmbeddedClientKey {
-		return cloneToolConfigs(mattermostVettedToolConfigs)
+		return mattermostVettedToolConfigs
 	}
 
 	host, ok := vettedHostFromBaseURL(baseURL)
@@ -40,12 +46,24 @@ func SeedVettedToolConfigs(baseURL string) []ToolConfig {
 
 	switch {
 	case host == "mcp.atlassian.com" || strings.HasSuffix(host, ".mcp.atlassian.com"):
-		return cloneToolConfigs(atlassianVettedToolConfigs)
+		return atlassianVettedToolConfigs
 	case host == "mcp.figma.com" || strings.HasSuffix(host, ".mcp.figma.com"):
-		return cloneToolConfigs(figmaVettedToolConfigs)
+		return figmaVettedToolConfigs
 	default:
 		return nil
 	}
+}
+
+// vettedSeedPolicy returns the seed policy of toolName on baseURL, if the
+// seed has one, without copying the seed. Policy resolution runs it for
+// every tool of every request.
+func vettedSeedPolicy(baseURL, toolName string) (string, bool) {
+	for _, seed := range vettedSeedToolConfigs(baseURL) {
+		if seed.Name == toolName {
+			return seed.Policy, true
+		}
+	}
+	return "", false
 }
 
 func vettedHostFromBaseURL(baseURL string) (string, bool) {
