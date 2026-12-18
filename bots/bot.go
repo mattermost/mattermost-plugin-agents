@@ -29,6 +29,10 @@ type Bot struct {
 	mmBot            *model.Bot
 	llm              llm.LanguageModel
 	providerServices *llm.ProviderServices
+	// nativeToolsBlockedBy is the fallback service whose chain position keeps
+	// the agent's requests on Chat Completions, where provider-native tools are
+	// not sent (see bifrost.NativeToolsBlockedBy); empty when none does.
+	nativeToolsBlockedBy string
 }
 
 func (b *Bot) GetConfig() llm.BotConfig {
@@ -78,6 +82,9 @@ func (b *Bot) hasNativeToolEnabled(name string) bool {
 	// SupportedNativeToolsForServiceType is the single source of truth for
 	// which providers deliver native tools; it is empty for the rest.
 	if !slices.Contains(bifrost.SupportedNativeToolsForServiceType(b.service.Type), name) {
+		return false
+	}
+	if b.nativeToolsBlockedBy != "" {
 		return false
 	}
 	switch b.service.Type {

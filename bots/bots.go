@@ -677,6 +677,14 @@ func (b *MMBots) syncBot(bot *Bot, existing *model.Bot, configuredService llm.Se
 		}
 	}
 
+	bot.nativeToolsBlockedBy = bifrost.NativeToolsBlockedBy(configuredService, fallbackServices)
+	if bot.nativeToolsBlockedBy != "" && len(bot.cfg.EnabledNativeTools) > 0 {
+		b.pluginAPI.Log.Warn("Agent's provider-native tools are not sent because a fallback service uses Chat Completions; turn on Use Responses API for that service to use them",
+			"bot_name", bot.cfg.Name,
+			"fallback_service_id", bot.nativeToolsBlockedBy,
+		)
+	}
+
 	if downgraded := bifrost.DowngradedFallbacks(configuredService, fallbackServices, bot.cfg.EnabledNativeTools); len(downgraded) > 0 {
 		b.pluginAPI.Log.Warn("Agent's requests use the Responses API, so these fallback services keep only the first of several parallel tool calls",
 			"bot_name", bot.cfg.Name,

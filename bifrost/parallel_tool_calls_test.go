@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -239,6 +241,61 @@ func TestParallelToolCallsReachTheCaller(t *testing.T) {
 			assert.ElementsMatch(t, []string{"lookup", "search"}, names)
 			require.NotNil(t, usage, "a tool-call round must report usage")
 			assert.Equal(t, int64(7), usage.InputTokens)
+		})
+	}
+}
+
+// TestAzureChatFallbackReceivesChatCompletions pins that an Azure fallback set
+// to Chat Completions is sent chat requests behind a primary that does not use
+// the Responses API, for agents with and without provider-native tools.
+func TestAzureChatFallbackReceivesChatCompletions(t *testing.T) {
+	tests := []struct {
+		name        string
+		nativeTools []string
+	}{
+		{name: "agent without native tools"},
+		{name: "agent with native web search", nativeTools: []string{llm.NativeToolWebSearch}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var azurePaths []string
+			var mu sync.Mutex
+			azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				azurePaths = append(azurePaths, r.URL.Path)
+				mu.Unlock()
+				if strings.HasSuffix(r.URL.Path, "/responses") {
+					responsesSSE(w, "ok")
+					return
+				}
+				chatCompletionSSE(w, "ok")
+			}))
+			t.Cleanup(azure.Close)
+			anthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				unauthorized(w)
+			}))
+			t.Cleanup(anthropic.Close)
+
+			primary := ptcAnthropic
+			primary.APIURL = anthropic.URL
+			primary.FallbackServiceID = "azure-chat"
+			azureChat := llm.ServiceConfig{ID: "azure-chat", Type: llm.ServiceTypeAzure, APIKey: "k", APIURL: azure.URL, DefaultModel: "my-deployment"}
+
+			agent, err := NewFromServiceConfig(primary, llm.BotConfig{ID: "bot", ServiceID: primary.ID, EnabledNativeTools: tt.nativeTools}, []llm.ServiceConfig{azureChat})
+			require.NoError(t, err)
+			t.Cleanup(agent.Shutdown)
+
+			out, err := agent.ChatCompletionNoStream(context.Background(), llm.CompletionRequest{
+				Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "ok", out)
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, azurePaths, 1)
+			assert.True(t, strings.HasSuffix(azurePaths[0], "/chat/completions"), "Azure chat fallback got %s", azurePaths[0])
 		})
 	}
 }

@@ -231,6 +231,26 @@ func needsChatCompletions(svc llm.ServiceConfig) bool {
 	}
 }
 
+// NativeToolsBlockedBy returns the ID of the fallback service that keeps the
+// chain of primary on Chat Completions, where provider-native tools cannot be
+// sent, or "" when nothing does. Native tools need the Responses API on a
+// primary that does not already use it, and an Azure fallback set to chat must
+// never receive a Responses request: Azure cannot take a chat-only
+// custom-provider slot, and Bifrost sends a Responses request for an unknown
+// deployment to /responses. Such a chain drops the agent's native tools, so
+// Mattermost's own tools stand in for them.
+func NativeToolsBlockedBy(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig) string {
+	if llm.ServiceUsesResponsesAPI(primary) {
+		return ""
+	}
+	for _, fb := range fallbacks {
+		if fb.Type == llm.ServiceTypeAzure && !llm.ServiceUsesResponsesAPI(fb) {
+			return fb.ID
+		}
+	}
+	return ""
+}
+
 // DowngradedFallbacks returns the IDs of the fallback services that keep only
 // the first of several parallel tool calls for an agent that enables
 // nativeTools: Mistral and chat-only OpenAI-compatible fallbacks of a chain
@@ -241,7 +261,8 @@ func needsChatCompletions(svc llm.ServiceConfig) bool {
 // Chat Completions.
 func DowngradedFallbacks(primary llm.ServiceConfig, fallbacks []llm.ServiceConfig, nativeTools []string) []string {
 	onResponses := llm.ServiceUsesResponsesAPI(primary) ||
-		(!needsChatCompletions(primary) && len(filterNativeToolsForServiceType(primary.Type, nativeTools)) > 0)
+		(!needsChatCompletions(primary) && NativeToolsBlockedBy(primary, fallbacks) == "" &&
+			len(filterNativeToolsForServiceType(primary.Type, nativeTools)) > 0)
 	if !onResponses {
 		return nil
 	}
@@ -297,6 +318,7 @@ func NewServiceClient(serviceConfig llm.ServiceConfig, fallbackServices []llm.Se
 		return nil, err
 	}
 	model.limitResolver = newModelLimitResolver(serviceConfig)
+	model.chatPinned = NativeToolsBlockedBy(serviceConfig, fallbackServices) != ""
 	return &ServiceClient{
 		model:            model,
 		serviceConfig:    serviceConfig,
@@ -326,6 +348,9 @@ type ModelTokenLimits struct {
 // is per request, so no worker pool is started. Shut down c, never the result.
 func (c *ServiceClient) ForAgent(botConfig llm.BotConfig) (*LLM, error) {
 	nativeTools := filterNativeToolsForServiceType(c.serviceConfig.Type, botConfig.EnabledNativeTools)
+	if c.model.chatPinned {
+		nativeTools = nil
+	}
 	if len(nativeTools) > 0 {
 		for _, fbSvc := range c.fallbackServices {
 			if fbSvc.Type == llm.ServiceTypeNorth {

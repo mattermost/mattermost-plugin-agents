@@ -76,6 +76,10 @@ type LLM struct {
 
 	// UseResponsesAPI enables OpenAI Responses API for native tools support
 	useResponsesAPI bool
+	// chatPinned keeps every request on Chat Completions because a service in
+	// the chain must never receive a Responses API request (see
+	// NativeToolsBlockedBy), so native tools cannot move a request onto it.
+	chatPinned bool
 
 	// fallbacks is attached to every outgoing request so Bifrost retries with
 	// alternative providers when the primary fails.
@@ -728,6 +732,9 @@ func (b *LLM) providerSupportsNativeTools() bool {
 func (b *LLM) shouldUseResponsesAPI(cfg llm.LanguageModelConfig) bool {
 	if b.useResponsesAPI {
 		return true
+	}
+	if b.chatPinned {
+		return false
 	}
 
 	// Direct OpenAI always sets useResponsesAPI during service construction.
