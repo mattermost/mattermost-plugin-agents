@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
@@ -16,11 +19,13 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
+	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -650,4 +655,67 @@ func mustMarshal(t *testing.T, v any) []byte {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return b
+}
+
+// TestMCPToolsCacheClearClusterRoundTrip delivers the Clear cache broadcast
+// to a peer whose live session still holds the old tool list. The peer must
+// drop the session so its next request lists the server's tools again.
+func TestMCPToolsCacheClearClusterRoundTrip(t *testing.T) {
+	var initializes atomic.Int32
+	server := gomcp.NewServer(&gomcp.Implementation{Name: "counting", Version: "1.0"}, nil)
+	server.AddTool(&gomcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *gomcp.CallToolRequest) (*gomcp.CallToolResult, error) {
+		return &gomcp.CallToolResult{}, nil
+	})
+	server.AddReceivingMiddleware(func(next gomcp.MethodHandler) gomcp.MethodHandler {
+		return func(ctx context.Context, method string, req gomcp.Request) (gomcp.Result, error) {
+			if method == "initialize" {
+				initializes.Add(1)
+			}
+			return next(ctx, method, req)
+		}
+	})
+	remote := httptest.NewServer(gomcp.NewStreamableHTTPHandler(func(*http.Request) *gomcp.Server { return server }, nil))
+	t.Cleanup(remote.Close)
+
+	receiverAPI := &plugintest.API{}
+	receiverAPI.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
+	receiverAPI.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+	for _, level := range []string{"LogDebug", "LogInfo", "LogWarn", "LogError"} {
+		for arity := 1; arity <= 15; arity += 2 {
+			receiverAPI.On(level, slices.Repeat([]any{mock.Anything}, arity)...).Maybe()
+		}
+	}
+	receiverClient := pluginapi.NewClient(receiverAPI, nil)
+	manager := mcp.NewClientManager(mcp.Config{
+		IdleTimeoutMinutes: 30,
+		Servers:            []mcp.ServerConfig{{Name: "Remote", BaseURL: remote.URL, Enabled: true}},
+	}, receiverClient.Log, receiverClient, nil, nil, http.DefaultClient, nil, mcp.RemoteMCPAlwaysAllowed)
+	t.Cleanup(manager.Close)
+	receiver := &Plugin{pluginAPI: receiverClient, mcpClientManager: manager}
+	receiver.SetAPI(receiverAPI)
+
+	const userID = "user1234567890123456789012"
+	access := manager.GetCatalogAccess(context.Background(), mcp.UserCatalogRequest(userID))
+	require.Nil(t, access.Errors)
+	require.EqualValues(t, 1, initializes.Load())
+
+	publisherAPI := &plugintest.API{}
+	defer publisherAPI.AssertExpectations(t)
+	publisher := &Plugin{pluginAPI: pluginapi.NewClient(publisherAPI, nil)}
+	publisher.SetAPI(publisherAPI)
+	publisherAPI.On("PublishPluginClusterEvent",
+		mock.AnythingOfType("model.PluginClusterEvent"),
+		mock.MatchedBy(func(opts model.PluginClusterEventSendOptions) bool {
+			return opts.SendType == model.PluginClusterEventSendTypeReliable
+		}),
+	).Return(nil).Run(func(args mock.Arguments) {
+		receiver.OnPluginClusterEvent(&plugin.Context{}, args.Get(0).(model.PluginClusterEvent))
+	}).Once()
+
+	require.NoError(t, publisher.PublishMCPToolsCacheClear())
+
+	access = manager.GetCatalogAccess(context.Background(), mcp.UserCatalogRequest(userID))
+	require.Nil(t, access.Errors)
+	require.Len(t, access.Tools, 1)
+	require.EqualValues(t, 2, initializes.Load(), "the peer must reconnect after Clear cache")
 }

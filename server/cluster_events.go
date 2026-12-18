@@ -15,6 +15,7 @@ import (
 const clusterEventConfigUpdate = "config_update"
 const clusterEventAgentUpdate = "agent_update"
 const clusterEventMCPOAuthUserInvalidate = "mcp_oauth_user_invalidate"
+const clusterEventMCPToolsCacheClear = "mcp_tools_cache_clear"
 const clusterEventStreamStop = "stream_stop"
 const clusterEventChannelAutoReplyInvalidate = "channel_autoreply_invalidate"
 
@@ -84,6 +85,13 @@ func (p *Plugin) PublishMCPOAuthUpdate(userID string) error {
 		return nil
 	}
 	return p.publishClusterEventWithPayload(clusterEventMCPOAuthUserInvalidate, mcpOAuthUserInvalidateClusterPayload{UserID: userID})
+}
+
+// PublishMCPToolsCacheClear tells peers that an admin cleared the shared MCP
+// tools cache, so they drop their live sessions and rebuild the external
+// server. The shared tool lists are already gone from the KV store.
+func (p *Plugin) PublishMCPToolsCacheClear() error {
+	return p.publishClusterEvent(clusterEventMCPToolsCacheClear, nil)
 }
 
 // PublishStreamStop broadcasts a stop-streaming request to all other nodes so
@@ -156,6 +164,14 @@ func (p *Plugin) OnPluginClusterEvent(_ *plugin.Context, ev model.PluginClusterE
 		}
 		if p.mcpClientManager != nil {
 			p.mcpClientManager.InvalidateUserClients(payload.UserID)
+		}
+
+	case clusterEventMCPToolsCacheClear:
+		if p.mcpClientManager != nil {
+			p.mcpClientManager.DetachAllSessions()
+		}
+		if p.mcpHandlers != nil {
+			p.mcpHandlers.RequestRebuild()
 		}
 
 	case clusterEventStreamStop:

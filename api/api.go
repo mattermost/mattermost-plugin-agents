@@ -85,6 +85,9 @@ type Config interface {
 type MCPClientManager interface {
 	GetOAuthManager() *mcp.OAuthManager
 	GetToolsCache() *mcp.ToolsCache
+	// ClearToolsCache drops every shared tool list and this node's live
+	// sessions; peers drop theirs on the cluster event.
+	ClearToolsCache() (int, error)
 	GetHTTPClient() *http.Client
 	ProcessOAuthCallback(ctx context.Context, loggedInUserID, state, code, iss string) (*mcp.OAuthSession, error)
 	DisconnectUserOAuth(ctx context.Context, userID, serverName string) error
@@ -181,9 +184,12 @@ type ClusterAgentNotifier interface {
 	PublishAgentUpdate(agentID string) error
 }
 
-// MCPOAuthClusterNotifier broadcasts MCP OAuth updates to other cluster nodes.
-type MCPOAuthClusterNotifier interface {
+// MCPClusterNotifier broadcasts MCP session invalidations to other cluster nodes.
+type MCPClusterNotifier interface {
+	// PublishMCPOAuthUpdate drops one user's cached MCP clients on peers.
 	PublishMCPOAuthUpdate(userID string) error
+	// PublishMCPToolsCacheClear drops every live MCP session on peers.
+	PublishMCPToolsCacheClear() error
 }
 
 // StreamStopClusterNotifier broadcasts a stop-streaming request to peer nodes
@@ -220,7 +226,7 @@ type API struct {
 	configUpdater         ConfigUpdater
 	clusterNotifier       ClusterNotifier
 	clusterAgentNotifier  ClusterAgentNotifier
-	mcpOAuthNotifier      MCPOAuthClusterNotifier
+	mcpClusterNotifier    MCPClusterNotifier
 	streamStopNotifier    StreamStopClusterNotifier
 	conversationStore     ConversationStore
 	convService           *conversation.Service
@@ -275,7 +281,7 @@ func New(
 	configUpdater ConfigUpdater,
 	clusterNotifier ClusterNotifier,
 	clusterAgentNotifier ClusterAgentNotifier,
-	mcpOAuthNotifier MCPOAuthClusterNotifier,
+	mcpClusterNotifier MCPClusterNotifier,
 	streamStopNotifier StreamStopClusterNotifier,
 	conversationStore ConversationStore,
 	getSearchInitError func() string,
@@ -314,7 +320,7 @@ func New(
 		configUpdater:         configUpdater,
 		clusterNotifier:       clusterNotifier,
 		clusterAgentNotifier:  clusterAgentNotifier,
-		mcpOAuthNotifier:      mcpOAuthNotifier,
+		mcpClusterNotifier:    mcpClusterNotifier,
 		streamStopNotifier:    streamStopNotifier,
 		conversationStore:     conversationStore,
 		getSearchInitError:    getSearchInitError,

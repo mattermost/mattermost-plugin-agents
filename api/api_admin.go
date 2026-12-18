@@ -649,27 +649,32 @@ type ClearMCPToolsCacheResponse struct {
 	Message        string `json:"message"`
 }
 
-// handleClearMCPToolsCache clears the tools cache for all MCP servers
+// handleClearMCPToolsCache clears the shared tools cache for every MCP server
+// and drops live sessions on every node, so each server's tools are listed
+// again on the next request.
 func (a *API) handleClearMCPToolsCache(c *gin.Context) {
 	if err := a.enforceEmptyBody(c); err != nil {
 		c.AbortWithError(http.StatusBadRequest, err)
 		return
 	}
 
-	toolsCache := a.mcpClientManager.GetToolsCache()
-	if toolsCache == nil {
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("tools cache not available"))
-		return
-	}
-
-	// Clear all cache entries
-	clearedCount, err := toolsCache.ClearAll()
+	clearedCount, err := a.mcpClientManager.ClearToolsCache()
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to clear cache: %w", err))
 		return
 	}
 
 	audit.AddParam(auditRec(c), "cleared_servers", clearedCount)
+
+	if rebuilder := a.resolveExternalServerRebuilder(); rebuilder != nil {
+		rebuilder.RequestRebuild()
+	}
+	if a.mcpClusterNotifier != nil {
+		if notifyErr := a.mcpClusterNotifier.PublishMCPToolsCacheClear(); notifyErr != nil {
+			c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to notify cluster of MCP cache clear: %w", notifyErr))
+			return
+		}
+	}
 
 	c.JSON(http.StatusOK, ClearMCPToolsCacheResponse{
 		ClearedServers: clearedCount,

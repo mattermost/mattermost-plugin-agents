@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -601,6 +602,25 @@ func (c *UserClients) detachOrigins(origins ...string) []*Client {
 	return c.detachOriginsLocked(origins...)
 }
 
+// detachEveryOrigin removes every attempt and client but keeps the bag open,
+// so the next request dials each server again. Callers close the returned
+// clients after releasing manager locks.
+func (c *UserClients) detachEveryOrigin() []*Client {
+	c.clientsMu.Lock()
+	defer c.clientsMu.Unlock()
+	if c.closed {
+		return nil
+	}
+	return c.detachEveryOriginLocked()
+}
+
+func (c *UserClients) detachEveryOriginLocked() []*Client {
+	discarded := slices.Collect(maps.Values(c.clients))
+	clear(c.clients)
+	clear(c.attempts)
+	return discarded
+}
+
 func (c *UserClients) detachOriginsLocked(origins ...string) []*Client {
 	var discarded []*Client
 	for _, origin := range origins {
@@ -618,15 +638,8 @@ func (c *UserClients) detachOriginsLocked(origins ...string) []*Client {
 func (c *UserClients) detachAll() []*Client {
 	c.clientsMu.Lock()
 	defer c.clientsMu.Unlock()
-
-	discarded := make([]*Client, 0, len(c.clients))
-	for _, client := range c.clients {
-		discarded = append(discarded, client)
-	}
-	c.clients = make(map[string]*Client)
-	c.attempts = make(map[string]*originAttempt)
 	c.closed = true
-	return discarded
+	return c.detachEveryOriginLocked()
 }
 
 // closeDetachedClients closes sessions that have already been removed from

@@ -236,6 +236,10 @@ func (m *mockMCPClientManager) GetToolsCache() *mcp.ToolsCache {
 	return nil
 }
 
+func (m *mockMCPClientManager) ClearToolsCache() (int, error) {
+	return 0, mcp.ErrToolsCacheUnavailable
+}
+
 func (m *mockMCPClientManager) ProcessOAuthCallback(ctx context.Context, loggedInUserID, state, code, iss string) (*mcp.OAuthSession, error) {
 	return m.processOAuthSession, m.processOAuthErr
 }
@@ -452,13 +456,19 @@ func (f *fakeChannelAutoReplyStore) Delete(channelID string) error {
 	return nil
 }
 
-type fakeMCPOAuthClusterNotifier struct {
-	calls []string
-	err   error
+type fakeMCPClusterNotifier struct {
+	calls       []string
+	cacheClears int
+	err         error
 }
 
-func (f *fakeMCPOAuthClusterNotifier) PublishMCPOAuthUpdate(userID string) error {
+func (f *fakeMCPClusterNotifier) PublishMCPOAuthUpdate(userID string) error {
 	f.calls = append(f.calls, userID)
+	return f.err
+}
+
+func (f *fakeMCPClusterNotifier) PublishMCPToolsCacheClear() error {
+	f.cacheClears++
 	return f.err
 }
 
