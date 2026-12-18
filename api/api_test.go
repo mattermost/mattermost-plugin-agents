@@ -187,7 +187,6 @@ type mockMCPClientManager struct {
 	processOAuthErr               error
 	disconnectCalls               []mcpDisconnectCall
 	disconnectErr                 error
-	oauthNeededCalls              []mcpDisconnectCall
 	refreshErr                    error
 	refreshCalls                  []string
 	lastCatalogRequest            mcp.CatalogRequest
@@ -256,14 +255,6 @@ func (m *mockMCPClientManager) DisconnectUserOAuth(_ context.Context, userID, se
 		serverName: serverName,
 	})
 	return m.disconnectErr
-}
-
-func (m *mockMCPClientManager) MarkOAuthNeeded(userID, serverName, authURL string) error {
-	m.oauthNeededCalls = append(m.oauthNeededCalls, mcpDisconnectCall{
-		userID:     userID,
-		serverName: serverName,
-	})
-	return nil
 }
 
 func (m *mockMCPClientManager) GetEmbeddedServer() mcp.EmbeddedMCPServer {

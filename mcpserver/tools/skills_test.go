@@ -226,14 +226,10 @@ func TestSkillTools(t *testing.T) {
 		assert.Equal(t, "Rendered output for #eng", renderOut)
 	})
 
-	t.Run("nil Skills service returns error", func(t *testing.T) {
+	t.Run("skill tools are not registered without the Skills service", func(t *testing.T) {
 		p := &MattermostToolProvider{logger: &testLogger{t: t}, accessMode: AccessModeRemote}
-		_, err := p.toolListSkills(newCtx(), ListSkillsArgs{})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not available")
-		_, err = p.toolDeleteSkill(newCtx(), DeleteSkillArgs{SkillID: skillID})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not available")
+		assert.NotContains(t, p.ToolNames(), "list_skills")
+		assert.NotContains(t, p.ToolNames(), "delete_skill")
 	})
 
 	t.Run("service error is propagated", func(t *testing.T) {

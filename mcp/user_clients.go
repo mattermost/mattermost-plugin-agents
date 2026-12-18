@@ -193,53 +193,6 @@ func (c *UserClients) allowsLocal() bool {
 	return c.kind == clientKindLocal
 }
 
-// ConnectToRemoteServers connects an explicitly constructed remote bag. The
-// manager normally narrows this list by request eligibility before calling the
-// same task machinery.
-func (c *UserClients) ConnectToRemoteServers(ctx context.Context, servers []ServerConfig, forceRefresh bool) *Errors {
-	if !c.allowsRemote() {
-		return &Errors{Errors: []error{fmt.Errorf("remote connect is only valid on remote client bags")}}
-	}
-
-	tasks := make([]connectTask, 0, len(servers))
-	for _, server := range servers {
-		if !server.Enabled || server.BaseURL == "" {
-			continue
-		}
-		if c.serviceAccount() && !server.HasServiceAccountAuth() {
-			continue
-		}
-		tasks = append(tasks, c.remoteConnectTask(ctx, server, RemoteConnectTimeout, forceRefresh))
-	}
-	return c.ensureConnections(ctx, tasks)
-}
-
-// ConnectToEmbeddedServerIfAvailable connects a local bag when the session has
-// changed. It delegates to the singleflight task path used by ClientManager.
-func (c *UserClients) ConnectToEmbeddedServerIfAvailable(ctx context.Context, sessionID string, embeddedClient *EmbeddedServerClient) error {
-	if !c.allowsLocal() {
-		return fmt.Errorf("embedded connect is only valid on local client bags")
-	}
-	if embeddedClient == nil || !c.needsEmbeddedReconnect(sessionID) {
-		return nil
-	}
-
-	task := c.embeddedConnectTask(ctx, sessionID, nil, embeddedClient)
-	task.silent = false
-	return firstConnectError(c.ensureConnections(ctx, []connectTask{task}))
-}
-
-// ConnectToPluginServer connects a local bag through PluginHTTP using the
-// invoking user's identity.
-func (c *UserClients) ConnectToPluginServer(ctx context.Context, cfg PluginServerConfig, sourcePluginAPI mmapi.Client) error {
-	if !c.allowsLocal() {
-		return fmt.Errorf("plugin connect is only valid on local client bags")
-	}
-	return firstConnectError(c.ensureConnections(ctx, []connectTask{
-		c.pluginConnectTask(ctx, cfg, pluginConnectTimeout, sourcePluginAPI),
-	}))
-}
-
 func firstConnectError(mcpErrors *Errors) error {
 	if mcpErrors == nil {
 		return nil

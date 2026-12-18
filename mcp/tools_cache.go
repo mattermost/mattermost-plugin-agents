@@ -58,11 +58,6 @@ func NewToolsCache(kvAPI KVStore, log Logger) *ToolsCache {
 	}
 }
 
-// GetTools retrieves cached tools for a server, returns nil if missing
-func (tc *ToolsCache) GetTools(serverID string) map[string]*mcp.Tool {
-	return tc.GetToolsForURL(serverID, "")
-}
-
 // GetToolsForURL retrieves cached tools for a server when the cached entry was
 // fetched from serverURL (or any URL when serverURL is empty). A URL mismatch
 // is treated as a cache miss so query or path edits discover fresh tools across

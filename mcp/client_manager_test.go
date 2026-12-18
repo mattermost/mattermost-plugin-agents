@@ -51,21 +51,6 @@ func (f *fakePluginHTTPClient) PluginHTTP(req *http.Request) *http.Response {
 	return f.pluginHTTP(req)
 }
 
-type recordKVSetWithExpiryClient struct {
-	mmapi.Client
-	key    string
-	value  any
-	ttl    time.Duration
-	setErr error
-}
-
-func (c *recordKVSetWithExpiryClient) KVSetWithExpiry(key string, value any, ttl time.Duration) error {
-	c.key = key
-	c.value = value
-	c.ttl = ttl
-	return c.setErr
-}
-
 type pluginRegistrationKVFixture struct {
 	mu     sync.Mutex
 	data   []byte
@@ -1255,101 +1240,6 @@ func TestClientManagerGetOrCreateClientExistingClientConcurrent(t *testing.T) {
 	lastActivity, ok := manager.activity[clientKey{userID: "user-1"}]
 	require.True(t, ok)
 	require.False(t, lastActivity.Before(before))
-}
-
-func TestClientManagerMarkOAuthNeededInvalidatesUserClient(t *testing.T) {
-	testCases := []struct {
-		name                     string
-		manager                  *ClientManager
-		expectedErr              string
-		expectedStoredKey        string
-		expectedStoredAuthURL    string
-		expectedStoredTTL        time.Duration
-		expectPersistenceAttempt bool
-	}{
-		{
-			name: "persists state when oauth manager exists",
-			manager: func() *ClientManager {
-				storeClient := &recordKVSetWithExpiryClient{}
-				manager := &ClientManager{
-					clients: map[clientKey]*UserClients{
-						{userID: "user-1"}: {clients: map[string]*Client{}},
-					},
-					activity: map[clientKey]time.Time{
-						{userID: "user-1"}: time.Now(),
-					},
-				}
-				manager.oauthManager = NewOAuthManager(storeClient, "https://mattermost.example.com/plugins/mattermost-ai/oauth/callback", nil, nil)
-				return manager
-			}(),
-			expectedStoredKey:        "mcp_oauth_needed_v1_user-1_GitHub",
-			expectedStoredAuthURL:    "https://mattermost.example.com/plugins/mattermost-ai/mcp/oauth/GitHub/start",
-			expectedStoredTTL:        oauthNeededStateTTL,
-			expectPersistenceAttempt: true,
-		},
-		{
-			name: "returns persistence error but still invalidates",
-			manager: func() *ClientManager {
-				storeClient := &recordKVSetWithExpiryClient{
-					setErr: model.NewAppError("test", "oauth_needed_store_failed", nil, "persist failed", http.StatusInternalServerError),
-				}
-				manager := &ClientManager{
-					clients: map[clientKey]*UserClients{
-						{userID: "user-1"}: {clients: map[string]*Client{}},
-					},
-					activity: map[clientKey]time.Time{
-						{userID: "user-1"}: time.Now(),
-					},
-				}
-				manager.oauthManager = NewOAuthManager(storeClient, "https://mattermost.example.com/plugins/mattermost-ai/oauth/callback", nil, nil)
-				return manager
-			}(),
-			expectedErr:              "failed to store OAuth-needed state",
-			expectedStoredKey:        "mcp_oauth_needed_v1_user-1_GitHub",
-			expectedStoredAuthURL:    "https://mattermost.example.com/plugins/mattermost-ai/mcp/oauth/GitHub/start",
-			expectedStoredTTL:        oauthNeededStateTTL,
-			expectPersistenceAttempt: true,
-		},
-		{
-			name: "still invalidates without oauth manager",
-			manager: &ClientManager{
-				clients: map[clientKey]*UserClients{
-					{userID: "user-1"}: {clients: map[string]*Client{}},
-				},
-				activity: map[clientKey]time.Time{
-					{userID: "user-1"}: time.Now(),
-				},
-			},
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tc.manager.MarkOAuthNeeded("user-1", "GitHub", "https://mattermost.example.com/plugins/mattermost-ai/mcp/oauth/GitHub/start")
-
-			if tc.expectedErr == "" {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tc.expectedErr)
-			}
-			require.Empty(t, tc.manager.clients)
-			require.Empty(t, tc.manager.activity)
-
-			if !tc.expectPersistenceAttempt {
-				return
-			}
-
-			storeClient, ok := tc.manager.oauthManager.pluginAPI.(*recordKVSetWithExpiryClient)
-			require.True(t, ok)
-			require.Equal(t, tc.expectedStoredKey, storeClient.key)
-			require.Equal(t, tc.expectedStoredTTL, storeClient.ttl)
-
-			state, ok := storeClient.value.(*OAuthNeededState)
-			require.True(t, ok)
-			require.Equal(t, tc.expectedStoredAuthURL, state.AuthURL)
-		})
-	}
 }
 
 func TestClientManagerProcessOAuthCallbackRequiresOAuthManager(t *testing.T) {

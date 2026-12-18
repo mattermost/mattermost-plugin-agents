@@ -88,7 +88,6 @@ type MCPClientManager interface {
 	GetHTTPClient() *http.Client
 	ProcessOAuthCallback(ctx context.Context, loggedInUserID, state, code, iss string) (*mcp.OAuthSession, error)
 	DisconnectUserOAuth(ctx context.Context, userID, serverName string) error
-	MarkOAuthNeeded(userID, serverName, authURL string) error
 	GetEmbeddedServer() mcp.EmbeddedMCPServer
 	EnsureMCPSessionID(userID string) (sessionID string, created bool, err error)
 	GetCatalogAccess(ctx context.Context, req mcp.CatalogRequest) mcp.CatalogAccess

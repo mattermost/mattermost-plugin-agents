@@ -75,9 +75,6 @@ func (p *MattermostToolProvider) toolListAIConversations(mcpContext *MCPToolCont
 	} else if limit > maxConversationsLimit {
 		limit = maxConversationsLimit
 	}
-	if p.pluginBackends.Conversations == nil {
-		return "", fmt.Errorf("conversation history service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -104,9 +101,6 @@ func (p *MattermostToolProvider) toolListAIConversations(mcpContext *MCPToolCont
 func (p *MattermostToolProvider) toolGetAIConversation(mcpContext *MCPToolContext, args GetAIConversationArgs) (string, error) {
 	if err := requireID("conversation_id", args.ConversationID); err != nil {
 		return "", err
-	}
-	if p.pluginBackends.Conversations == nil {
-		return "", fmt.Errorf("conversation history service is not available")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
@@ -226,9 +220,6 @@ func (p *MattermostToolProvider) toolRenameAIConversation(mcpContext *MCPToolCon
 	if !utf8.ValidString(title) || utf8.RuneCountInString(title) > maxConversationTitleRunes {
 		return "", fmt.Errorf("title must be valid text of at most %d characters", maxConversationTitleRunes)
 	}
-	if p.pluginBackends.Conversations == nil {
-		return "", fmt.Errorf("conversation history service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -242,9 +233,6 @@ func (p *MattermostToolProvider) toolRenameAIConversation(mcpContext *MCPToolCon
 func (p *MattermostToolProvider) toolArchiveAIConversation(mcpContext *MCPToolContext, args ArchiveAIConversationArgs) (string, error) {
 	if err := requireID("conversation_id", args.ConversationID); err != nil {
 		return "", err
-	}
-	if p.pluginBackends.Conversations == nil {
-		return "", fmt.Errorf("conversation history service is not available")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {

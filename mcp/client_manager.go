@@ -200,7 +200,7 @@ func (m *ClientManager) ReInit(config Config, embeddedServer EmbeddedMCPServer) 
 
 	var newEmbedded *EmbeddedServerClient
 	if embeddedServer != nil {
-		newEmbedded = NewEmbeddedServerClientWithCache(embeddedServer, m.log, m.pluginAPI, m.toolsCache)
+		newEmbedded = NewEmbeddedServerClient(embeddedServer, m.log, m.pluginAPI)
 	}
 
 	m.lifecycleMu.Lock()
@@ -445,22 +445,14 @@ func (m *ClientManager) buildConnectTasks(ctx context.Context, userClients *User
 	return tasks
 }
 
-// GetTools returns the MCP tools available to a user or service-account agent,
-// narrowed by the request's selection before any server is contacted.
+// GetToolsWithSelection returns the MCP tools available to a user or
+// service-account agent, narrowed by the request's selection before any server
+// is contacted. Callers that enforce licensing or agent-specific origin
+// selection must use this entry point so excluded servers are never contacted.
 //
 // Eligible servers this user has not connected yet are dialed now, in one
 // concurrent batch, so a cold request costs roughly the slowest server rather
-// than the sum of all of them. Servers outside the selection are never
-// contacted and never contribute tools, even if an earlier request cached a
-// session for one.
-func (m *ClientManager) GetTools(ctx context.Context, req CatalogRequest) ([]llm.Tool, *Errors) {
-	access := m.GetCatalogAccess(ctx, req)
-	return access.Tools, access.Errors
-}
-
-// GetToolsWithSelection is GetTools with request-scoped server eligibility.
-// Callers that enforce licensing or agent-specific origin selection must use
-// this entry point so excluded servers are never contacted.
+// than the sum of all of them.
 func (m *ClientManager) GetToolsWithSelection(ctx context.Context, req CatalogRequest, selection ToolSelection) ([]llm.Tool, *Errors) {
 	access := m.GetCatalogAccessWithSelection(ctx, req, selection)
 	return access.Tools, access.Errors
@@ -664,16 +656,6 @@ func retainToolsFromOrigins(tools []llm.Tool, origins map[string]bool) []llm.Too
 		}
 	}
 	return retained
-}
-
-// RefreshToolsForUser drops the cached user client and shared server tool
-// lists, then rediscovers every eligible server from scratch.
-func (m *ClientManager) RefreshToolsForUser(ctx context.Context, userID string) ([]llm.Tool, *Errors, error) {
-	access, err := m.RefreshCatalogAccess(ctx, UserCatalogRequest(userID))
-	if err != nil {
-		return nil, nil, err
-	}
-	return access.Tools, access.Errors, nil
 }
 
 // RefreshCatalogAccess drops the request's cached client bags and shared
@@ -910,19 +892,6 @@ func (m *ClientManager) DisconnectUserOAuth(ctx context.Context, userID, serverN
 	return nil
 }
 
-// MarkOAuthNeeded stores the latest upstream OAuth-needed state for a user/server
-// and drops any cached client so subsequent tool discovery reflects the reconnectable state.
-func (m *ClientManager) MarkOAuthNeeded(userID, serverName, authURL string) error {
-	var storeErr error
-	if m.oauthManager != nil {
-		storeErr = m.oauthManager.StoreAuthNeededState(userID, serverName, authURL)
-	}
-
-	m.InvalidateUserClients(userID)
-
-	return storeErr
-}
-
 // GetOAuthManager returns the OAuth manager instance
 func (m *ClientManager) GetOAuthManager() *OAuthManager {
 	return m.oauthManager
@@ -1048,15 +1017,6 @@ func (m *ClientManager) UpdatePluginServerAdminFields(pluginID string, enabled b
 		m.pluginServers[pluginID] = updated
 	})
 	return clonePluginServerConfig(updated), found
-}
-
-// UpdatePluginServer replaces a live registration and preserves the
-// identity-change invalidation used by existing registry callers.
-func (m *ClientManager) UpdatePluginServer(cfg PluginServerConfig) {
-	cloned := clonePluginServerConfig(cfg)
-	m.updatePluginRegistry(cloned.PluginID, func() {
-		m.pluginServers[cloned.PluginID] = cloned
-	})
 }
 
 // UnregisterPluginServer takes a plugin server out of service. The entry is
@@ -1361,15 +1321,6 @@ func (m *ClientManager) syncPluginServersFromConfig(cfg Config) {
 
 func (m *ClientManager) DiscoverPluginServerTools(ctx context.Context, userID string, cfg PluginServerConfig) ([]ToolInfo, error) {
 	return DiscoverPluginServerTools(ctx, userID, cfg, m.sourcePluginAPI, m.log)
-}
-
-// filterToolsByConfig filters raw discovered tools against admin-configured
-// policies. Result is ordered by configured server order, then by tool name.
-// The embedded server falls back to the vetted seed when ToolConfigs is empty.
-// Plugin-registered servers flow through via synthetic ServerConfig entries
-// keyed by "plugin://<pluginID>".
-func filterToolsByConfig(rawTools []llm.Tool, cfg Config, embeddedClient *EmbeddedServerClient, pluginServers []PluginServerConfig) []llm.Tool {
-	return filterToolsByConfigWithOptions(rawTools, cfg, embeddedClient, pluginServers, false)
 }
 
 func filterToolsByConfigWithOptions(rawTools []llm.Tool, cfg Config, embeddedClient *EmbeddedServerClient, pluginServers []PluginServerConfig, includeDisabled bool) []llm.Tool {

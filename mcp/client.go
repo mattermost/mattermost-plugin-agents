@@ -67,10 +67,9 @@ type EmbeddedMCPServer interface {
 
 // EmbeddedServerClient handles connections to the embedded MCP server
 type EmbeddedServerClient struct {
-	server     EmbeddedMCPServer
-	log        pluginapi.LogService
-	pluginAPI  *pluginapi.Client
-	toolsCache *ToolsCache
+	server    EmbeddedMCPServer
+	log       pluginapi.LogService
+	pluginAPI *pluginapi.Client
 }
 
 // Client represents the connection to a single MCP server
@@ -192,15 +191,6 @@ func NewEmbeddedServerClient(server EmbeddedMCPServer, log pluginapi.LogService,
 		log:       log,
 		pluginAPI: pluginAPI,
 	}
-}
-
-// NewEmbeddedServerClientWithCache is the same as NewEmbeddedServerClient but
-// also wires up a shared tools cache. Pass a non-nil cache when callers want
-// per-user tool listings to be cached across requests.
-func NewEmbeddedServerClientWithCache(server EmbeddedMCPServer, log pluginapi.LogService, pluginAPI *pluginapi.Client, toolsCache *ToolsCache) *EmbeddedServerClient {
-	client := NewEmbeddedServerClient(server, log, pluginAPI)
-	client.toolsCache = toolsCache
-	return client
 }
 
 // NewSDKClient builds a go-sdk MCP client hardened against hostile tools/list
@@ -385,8 +375,7 @@ func (c *EmbeddedServerClient) connect(ctx, connCtx context.Context, userID, ses
 		tools:          make(map[string]*mcp.Tool),
 		userID:         userID,
 		log:            c.log,
-		oauthManager:   nil, // Embedded servers don't use OAuth
-		toolsCache:     c.toolsCache,
+		oauthManager:   nil,       // Embedded servers don't use OAuth
 		embeddedClient: c,         // Store client helper for reconnection
 		sessionID:      sessionID, // Store session ID for reconnection
 		connCtx:        connCtx,

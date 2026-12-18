@@ -146,8 +146,9 @@ func TestScopedRunReadsThroughEmbeddedServer(t *testing.T) {
 
 	run, err := manager.MintScopedSession(t.Context(), mcp.ScopedSessionRequest{BotUserID: botID, RequesterID: requesterID, ChannelID: trigger.Id, TeamID: trigger.TeamId})
 	require.NoError(t, err)
-	tools, mcpErrors := manager.GetTools(t.Context(), mcp.ScopedCatalogRequest(run, requesterID))
-	require.Nil(t, mcpErrors)
+	access := manager.GetCatalogAccess(t.Context(), mcp.ScopedCatalogRequest(run, requesterID))
+	require.Nil(t, access.Errors)
+	tools := access.Tools
 	var readFile llm.Tool
 	for _, tool := range tools {
 		if tool.Name == "mattermost__read_file" {

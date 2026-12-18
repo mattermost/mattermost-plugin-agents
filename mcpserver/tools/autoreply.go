@@ -44,9 +44,6 @@ func (p *MattermostToolProvider) toolGetChannelAutoReply(mcpContext *MCPToolCont
 	if err := requireID("channel_id", args.ChannelID); err != nil {
 		return "", err
 	}
-	if p.pluginBackends.AutoReply == nil {
-		return "", fmt.Errorf("channel auto-reply service is not available")
-	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
 		return "", err
@@ -85,9 +82,6 @@ func (p *MattermostToolProvider) toolSetChannelAutoReply(mcpContext *MCPToolCont
 		}
 	} else if err := optionalID("bot_id", args.BotID); err != nil {
 		return "", err
-	}
-	if p.pluginBackends.AutoReply == nil {
-		return "", fmt.Errorf("channel auto-reply service is not available")
 	}
 	userID, err := p.resolveUserID(mcpContext)
 	if err != nil {
