@@ -5,7 +5,6 @@ package conversations_test
 
 import (
 	"encoding/json"
-	"net/http"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
@@ -141,7 +140,7 @@ func setupAutoReplyTestEnvWithTools(
 	pluginClient := pluginapi.NewClient(mockAPI, nil)
 	licenseChecker := enterprise.NewLicenseChecker(pluginClient)
 
-	botService := bots.New(mockAPI, pluginClient, licenseChecker, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	botService := bots.New(mockAPI, pluginClient, licenseChecker, nil, nil, newPassthroughAccessChecker(), nil)
 	fLLM := newDMTestLLM(llmResponses...)
 	registered := make([]*bots.Bot, 0, len(botConfigs))
 	for _, cfg := range botConfigs {

@@ -6,7 +6,6 @@ package conversations_test
 import (
 	"context"
 	"maps"
-	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,7 +188,7 @@ func respondAsAgentWithTrace(t *evals.EvalT, scenario evalScenario, post *model.
 	pluginClient := pluginapi.NewClient(mockAPI, nil)
 	licenseChecker := enterprise.NewLicenseChecker(pluginClient)
 
-	botService := bots.New(mockAPI, pluginClient, licenseChecker, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	botService := bots.New(mockAPI, pluginClient, licenseChecker, nil, nil, newPassthroughAccessChecker(), nil)
 	agentLLM := &evalAgentLLM{LanguageModel: llmtest.NewLanguageModelTestLogWrapper(t.T, t.LLM)}
 	botService.SetBotsForTesting([]*bots.Bot{bots.NewBot(
 		scenario.bot,

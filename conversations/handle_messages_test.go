@@ -6,7 +6,6 @@ package conversations
 import (
 	stdcontext "context"
 	"errors"
-	"net/http"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/accesscontrol"
@@ -55,7 +54,7 @@ func SetupTestEnvironment(t *testing.T) *TestEnvironment {
 	mmClient := mocks.NewMockClient(t)
 
 	licenseChecker := enterprise.NewLicenseChecker(client)
-	botsService := bots.New(mockAPI, client, licenseChecker, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	botsService := bots.New(mockAPI, client, licenseChecker, nil, nil, newPassthroughAccessChecker(), nil)
 
 	conversations := &Conversations{
 		mmClient: mmClient,

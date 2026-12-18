@@ -291,7 +291,7 @@ func setupScopedTestEnv(t *testing.T, channel *model.Channel, opts scopedEnvOpts
 		toolProvider = mmtools.NewMMToolProvider(mocks.NewMockClient(t), webSearch, nil)
 	}
 
-	botService := bots.New(mockAPI, client, licenseChecker, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	botService := bots.New(mockAPI, client, licenseChecker, nil, nil, newPassthroughAccessChecker(), nil)
 	env.botConfig = llm.BotConfig{
 		ID:                    "scoped-agent",
 		Name:                  scopedBotUsername,

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -62,7 +61,6 @@ type MMBots struct {
 	config                 Config
 	agentStore             AgentStore
 	accessChecker          *accesscontrol.Checker
-	llmUpstreamHTTPClient  *http.Client
 	tokenUsageSinks        *llm.TokenUsageSinks
 	metrics                llm.MetricsObserver
 
@@ -118,7 +116,7 @@ func (b *MMBots) SetBaseLLMBuilderForTest(builder func(svc llm.ServiceConfig, fa
 
 // New builds the bot registry. accessChecker must be non-nil; tests that want
 // no-policies-anywhere pass accesscontrol.New with PassthroughClient.
-func New(mutexPluginAPI cluster.MutexPluginAPI, pluginAPI *pluginapi.Client, licenseChecker *enterprise.LicenseChecker, config Config, agentStore AgentStore, accessChecker *accesscontrol.Checker, llmUpstreamHTTPClient *http.Client, metrics llm.MetricsObserver) *MMBots {
+func New(mutexPluginAPI cluster.MutexPluginAPI, pluginAPI *pluginapi.Client, licenseChecker *enterprise.LicenseChecker, config Config, agentStore AgentStore, accessChecker *accesscontrol.Checker, metrics llm.MetricsObserver) *MMBots {
 	// A nil checker would panic later inside a live permission check.
 	if accessChecker == nil {
 		panic("bots: New requires a non-nil access checker")
@@ -140,7 +138,6 @@ func New(mutexPluginAPI cluster.MutexPluginAPI, pluginAPI *pluginapi.Client, lic
 		config:                 config,
 		agentStore:             agentStore,
 		accessChecker:          accessChecker,
-		llmUpstreamHTTPClient:  llmUpstreamHTTPClient,
 		tokenUsageSinks:        tokenUsageSinks,
 		metrics:                metrics,
 	}

@@ -94,7 +94,7 @@ func newTestMMBots(t *testing.T, cfg *mockConfig) *MMBots {
 	client := pluginapi.NewClient(mockAPI, nil)
 	allowBotsLogging(mockAPI)
 	licenseChecker := enterprise.NewLicenseChecker(client)
-	return New(mockAPI, client, licenseChecker, cfg, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	return New(mockAPI, client, licenseChecker, cfg, nil, newPassthroughAccessChecker(), nil)
 }
 
 func allowBotsLogging(mockAPI *plugintest.API) {
@@ -982,7 +982,7 @@ func TestEnsureBots(t *testing.T) {
 				bots:     tc.cfgBots,
 				services: tc.cfgServices,
 			}
-			mmBots := New(mockAPI, client, licenseChecker, cfg, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+			mmBots := New(mockAPI, client, licenseChecker, cfg, nil, newPassthroughAccessChecker(), nil)
 
 			defer mockAPI.AssertExpectations(t)
 
@@ -1089,7 +1089,7 @@ func TestEnsureBotsReusesExistingBotAccounts(t *testing.T) {
 			}, nil).Maybe()
 
 			cfg := &mockConfig{bots: tc.cfgBots, services: services}
-			mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, &stubAgentStore{agents: tc.dbAgents}, newPassthroughAccessChecker(), &http.Client{}, nil)
+			mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, &stubAgentStore{agents: tc.dbAgents}, newPassthroughAccessChecker(), nil)
 
 			require.NoError(t, mmBots.EnsureBots())
 
@@ -1135,7 +1135,7 @@ func TestEnsureBotsReactivatesOnlyDeactivatedAccounts(t *testing.T) {
 				bots:     []llm.BotConfig{validBot("file-1", "bot1", "svc1")},
 				services: []llm.ServiceConfig{validOpenAIService("svc1")},
 			}
-			mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, &stubAgentStore{}, newPassthroughAccessChecker(), &http.Client{}, nil)
+			mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, &stubAgentStore{}, newPassthroughAccessChecker(), nil)
 
 			require.NoError(t, mmBots.EnsureBots())
 			if tc.expectReactivate {
@@ -1174,7 +1174,7 @@ func TestEnsureBotsRetriesBotWhoseAccountSyncFailed(t *testing.T) {
 		{ID: "a1", BotUserID: "bot-1", Name: "new-name", DisplayName: "Renamed", ServiceID: "svc1"},
 		{ID: "a2", BotUserID: "bot-2", Name: "steady", DisplayName: "Steady", ServiceID: "svc1"},
 	}}
-	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), &mockConfig{services: services}, store, newPassthroughAccessChecker(), &http.Client{}, nil)
+	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), &mockConfig{services: services}, store, newPassthroughAccessChecker(), nil)
 	t.Cleanup(mmBots.ShutdownServiceLLMs)
 
 	require.NoError(t, mmBots.EnsureBots())
@@ -1335,7 +1335,7 @@ func newEnsureBotsHarness(t *testing.T, cfg *mockConfig, store AgentStore, licen
 	mockAPI.On("LogInfo", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
 	allowBotsLogging(mockAPI)
 
-	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, store, newPassthroughAccessChecker(), &http.Client{}, nil)
+	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, store, newPassthroughAccessChecker(), nil)
 	t.Cleanup(mmBots.ShutdownServiceLLMs)
 	return mmBots
 }
@@ -1384,7 +1384,7 @@ func TestSnapshotBotsAndServicesDoesNotMutateConfigBots(t *testing.T) {
 			{ID: "db-agent-1", Name: "dbagent1", DisplayName: "DB Agent 1", ServiceID: "svc1"},
 		},
 	}
-	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, agentStore, newPassthroughAccessChecker(), &http.Client{}, nil)
+	mmBots := New(mockAPI, client, enterprise.NewLicenseChecker(client), cfg, agentStore, newPassthroughAccessChecker(), nil)
 
 	_, _, _, err := mmBots.snapshotBotsAndServices()
 	require.NoError(t, err)
@@ -1536,7 +1536,7 @@ func TestEnsureBotsFailsWhenListAgentsFails(t *testing.T) {
 			{ID: "service1", Type: llm.ServiceTypeOpenAI, APIKey: "key"},
 		},
 	}
-	mmBots := New(mockAPI, client, licenseChecker, cfg, failingAgentStore{}, newPassthroughAccessChecker(), &http.Client{}, nil)
+	mmBots := New(mockAPI, client, licenseChecker, cfg, failingAgentStore{}, newPassthroughAccessChecker(), nil)
 
 	defer mockAPI.AssertExpectations(t)
 
