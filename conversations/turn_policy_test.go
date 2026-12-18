@@ -668,6 +668,11 @@ type turnEntryPoint struct {
 	// preStreamTool is set when the entry point itself runs the weather tool
 	// before its response stream starts (an auto-resumed marked call).
 	preStreamTool bool
+	// stopGap names a known gap: a Stop that arrives while the run's first
+	// model call is pending is dropped, because the run registers its stream
+	// only once that call returned. The invariant test expects the gap until
+	// it is fixed.
+	stopGap string
 	// seed prepares what the entry point acts on and returns the call that
 	// starts the turn.
 	seed func(t *testing.T, env *policyEnv) func() error
@@ -720,27 +725,31 @@ func earlierAnswer() []conversation.ContentBlock {
 
 var turnEntryPoints = []turnEntryPoint{
 	{
-		name: "DM message",
-		dm:   true,
+		name:    "DM message",
+		stopGap: "stream registered after the first model call",
+		dm:      true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			return postMessage(env, dmMessage(env, "what is the weather"))
 		},
 	},
 	{
-		name: "@agent in its own DM",
-		dm:   true,
+		name:    "@agent in its own DM",
+		stopGap: "stream registered after the first model call",
+		dm:      true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			return postMessage(env, dmMessage(env, "@"+autoReplyBotUsername+" what is the weather"))
 		},
 	},
 	{
-		name: "channel mention",
+		name:    "channel mention",
+		stopGap: "stream registered after the first model call",
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			return postMessage(env, env.rootPost(autoReplyUserID, "@"+autoReplyBotUsername+" what is the weather"))
 		},
 	},
 	{
 		name:      "channel auto-reply",
+		stopGap:   "stream registered after the first model call",
 		autoReply: true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: autoreply.ModeRootPosts})
@@ -749,6 +758,7 @@ var turnEntryPoints = []turnEntryPoint{
 	},
 	{
 		name:       "loop-in from the mention reminder",
+		stopGap:    "stream registered after the first model call",
 		returnsErr: true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
 			reply := env.threadReply(autoReplyUserID, "what is the weather", true)
@@ -759,6 +769,7 @@ var turnEntryPoints = []turnEntryPoint{
 	},
 	{
 		name:       "bot activate_ai mention",
+		stopGap:    "stream registered after the first model call",
 		unattended: true,
 		requester:  autoReplyForeignBotID,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
@@ -877,7 +888,26 @@ var turnEntryPoints = []turnEntryPoint{
 		},
 	},
 	{
+		// The requester ends a pending wait early, resuming at once.
+		name:              "wake check-now",
+		dropsWhenArchived: true,
+		seed: func(t *testing.T, env *policyEnv) func() error {
+			botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), earlierAnswer(), nil)
+			env.conversations.SetWakeScheduler(&capturingWakeScheduler{}, nil)
+			require.NoError(t, env.conversations.ScheduleWake(botPost.Id, autoReplyUserID, time.Minute))
+			var resumeErr error
+			env.conversations.ResumeWakesInline(&resumeErr)
+			return func() error {
+				if err := env.conversations.HandleWaitCheckNow(autoReplyUserID, botPost); err != nil {
+					return err
+				}
+				return resumeErr
+			}
+		},
+	},
+	{
 		name:       "search",
+		stopGap:    "stream registered after the first model call",
 		dm:         true,
 		returnsErr: true,
 		seed: func(_ *testing.T, env *policyEnv) func() error {
@@ -1206,6 +1236,84 @@ func TestTurnEntryPointStreamEndStopsTools(t *testing.T) {
 			case <-canceled:
 			case <-time.After(3 * time.Second):
 				assert.Fail(t, "the running tool must be canceled when its stream ends")
+			}
+		})
+	}
+}
+
+// assertUnlessKnownGap asserts ok, unless gap names a known gap of the entry
+// point, in which case it asserts the gap is still there, so that fixing it
+// also removes it from the table.
+func assertUnlessKnownGap(t *testing.T, gap string, ok bool, msg string) {
+	t.Helper()
+	if gap != "" {
+		assert.False(t, ok, "known gap %q is fixed: remove it from the entry point", gap)
+		return
+	}
+	assert.True(t, ok, msg)
+}
+
+// stopEveryPost stops every post a run of env could be writing to, as the
+// requester's Stop does for the post they see streaming.
+func stopEveryPost(env *policyEnv) {
+	ids := map[string]bool{}
+	for id := range env.mmClient.posts {
+		ids[id] = true
+	}
+	for _, post := range env.mmClient.createdPosts {
+		ids[post.Id] = true
+	}
+	for id := range ids {
+		env.streaming.StopStreaming(id)
+	}
+}
+
+// TestTurnEntryPointStopEndsTheRun pins that Stop reaches a run as soon as
+// the run holds its post: a Stop that arrives while the first model call is
+// still pending cancels that call rather than being dropped.
+func TestTurnEntryPointStopEndsTheRun(t *testing.T) {
+	for _, entry := range turnEntryPoints {
+		t.Run(entry.name, func(t *testing.T) {
+			if entry.noAnswer {
+				t.Skip("this entry point sends no model request")
+			}
+			env := setupInvariantEnv(t, policyBotConfig(), dmMakeTextStream("answer"))
+			calls := make(chan context.Context, 1)
+			release := make(chan struct{})
+			env.fakeLLM.blockCalls = calls
+			env.fakeLLM.releaseBlocked = release
+			start := entry.seed(t, env)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = start()
+			}()
+
+			// Some entry points answer in the background after they return.
+			var callCtx context.Context
+			select {
+			case callCtx = <-calls:
+			case <-time.After(2 * time.Second):
+				close(release)
+				<-done
+				t.Skip("this entry point sends no model request")
+			}
+
+			stopEveryPost(env)
+
+			stopped := false
+			select {
+			case <-callCtx.Done():
+				stopped = true
+			case <-time.After(time.Second):
+			}
+			assertUnlessKnownGap(t, entry.stopGap, stopped, "Stop must cancel the run's pending model call")
+			close(release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				assert.Fail(t, "the run never returned")
 			}
 		})
 	}

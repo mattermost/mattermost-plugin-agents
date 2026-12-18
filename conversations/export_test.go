@@ -27,3 +27,11 @@ func (c *Conversations) ProcessDMRequest(ctx context.Context, convID string, bot
 // AmbientChannelBurst is the number of posts an ambient channel may classify
 // before its rate limit applies.
 const AmbientChannelBurst = ambientChannelBurst
+
+// ResumeWakesInline makes a check-now resume run on the caller's goroutine,
+// as the scheduled wake would on its own, storing the resume's error in errp.
+func (c *Conversations) ResumeWakesInline(errp *error) {
+	c.resumeWake = func(job WakeJob) {
+		*errp = c.ResumeConversation(context.Background(), job)
+	}
+}

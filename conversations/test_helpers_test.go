@@ -415,8 +415,11 @@ type fakeStreamingService struct {
 	stopAtExecuting bool
 
 	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
+	cancels map[string]context.CancelCauseFunc
 }
+
+// errFakeStopped is the cancellation cause of a stream the requester stopped.
+var errFakeStopped = errors.New("generation stopped by user")
 
 func (s *fakeStreamingService) StreamToNewPost(_ context.Context, _ string, _ string, _ *llm.TextStreamResult, post *model.Post, _ string) error {
 	s.streamedPosts = append(s.streamedPosts, post.Clone())
@@ -450,18 +453,26 @@ func (s *fakeStreamingService) StreamContinuationToPost(_ context.Context, strea
 	s.consume(stream)
 }
 
-func (s *fakeStreamingService) StopStreaming(string) {}
+// StopStreaming, GetStreamingContext and FinishStreaming mirror the real
+// service: Stop cancels the post's registered stream context, and is dropped
+// when the post has none; finishing a post's stream cancels its context.
+func (s *fakeStreamingService) StopStreaming(postID string) {
+	s.mu.Lock()
+	cancel, ok := s.cancels[postID]
+	s.mu.Unlock()
+	if ok {
+		cancel(errFakeStopped)
+	}
+}
 
-// GetStreamingContext and FinishStreaming mirror the real service: finishing
-// a post's stream cancels its context.
 func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, postID string) (context.Context, error) {
 	if s.contextErr != nil {
 		return nil, s.contextErr
 	}
-	ctx, cancel := context.WithCancel(inCtx)
+	ctx, cancel := context.WithCancelCause(inCtx)
 	s.mu.Lock()
 	if s.cancels == nil {
-		s.cancels = map[string]context.CancelFunc{}
+		s.cancels = map[string]context.CancelCauseFunc{}
 	}
 	s.cancels[postID] = cancel
 	s.mu.Unlock()
@@ -471,7 +482,7 @@ func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, postID
 func (s *fakeStreamingService) FinishStreaming(postID string) {
 	s.mu.Lock()
 	if cancel, ok := s.cancels[postID]; ok {
-		cancel()
+		cancel(context.Canceled)
 		delete(s.cancels, postID)
 	}
 	s.mu.Unlock()

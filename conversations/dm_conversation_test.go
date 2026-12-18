@@ -448,6 +448,11 @@ type dmTestLLM struct {
 	callIdx   int
 	requests  []llm.CompletionRequest
 	onChat    func()
+	// blockCalls, when set, receives the context of every streaming call,
+	// which then blocks, as a provider waiting for its first response does,
+	// until that context ends or releaseBlocked closes.
+	blockCalls     chan context.Context
+	releaseBlocked chan struct{}
 	// callTraces records the trace each call ran under, in call order.
 	callTraces []trace.TraceID
 	// titleDone, when set, is signaled after each title ChatCompletionNoStream.
@@ -469,6 +474,17 @@ func newDMTestLLM(responses ...*llm.TextStreamResult) *dmTestLLM {
 }
 
 func (f *dmTestLLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+	f.mu.Lock()
+	block, release := f.blockCalls, f.releaseBlocked
+	f.mu.Unlock()
+	if block != nil {
+		block <- ctx
+		select {
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		case <-release:
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, request)
