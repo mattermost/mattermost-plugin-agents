@@ -3929,15 +3929,15 @@ func TestCountTokensOmitsNativeServerTools(t *testing.T) {
 	// the production "Server tools are not supported in the count_tokens
 	// endpoint" error.
 	llmClient, err := New(Config{
-		Provider:           schemas.Anthropic,
-		APIKey:             "test-key",
-		APIURL:             backend.URL,
-		DefaultModel:       "claude-sonnet-4-6",
-		StreamingTimeout:   10 * time.Second,
-		EnabledNativeTools: []string{llm.NativeToolWebSearch},
+		Provider:         schemas.Anthropic,
+		APIKey:           "test-key",
+		APIURL:           backend.URL,
+		DefaultModel:     "claude-sonnet-4-6",
+		StreamingTimeout: 10 * time.Second,
 	})
 	require.NoError(t, err)
 	defer llmClient.client.Shutdown()
+	llmClient.setNativeTools([]string{llm.NativeToolWebSearch})
 
 	count, err := llmClient.CountTokens(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{{Role: llm.PostRoleUser, Message: "hello world"}},

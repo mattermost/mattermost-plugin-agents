@@ -15,8 +15,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-
-	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner/limits"
 )
 
 // LatencyProfile describes one named latency mix for mock streaming.
@@ -373,9 +371,6 @@ func (p MockProfile) Validate() error {
 	}
 	if p.MaxToolRounds < 0 {
 		return fmt.Errorf("max_tool_rounds must be non-negative, got %d", p.MaxToolRounds)
-	}
-	if p.MaxToolRounds > limits.MaxToolRounds {
-		return fmt.Errorf("max_tool_rounds must be <= %d (toolrunner limit), got %d", limits.MaxToolRounds, p.MaxToolRounds)
 	}
 	if len(p.FinalResponseTemplates) == 0 {
 		return fmt.Errorf("final_response_templates must be non-empty")

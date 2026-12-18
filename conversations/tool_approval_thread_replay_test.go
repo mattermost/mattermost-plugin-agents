@@ -19,7 +19,6 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
-	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -191,16 +190,21 @@ func TestChannelApprovalsOutOfOrderKeepThreadReplayable(t *testing.T) {
 	defer server.Close()
 
 	// Native tools route Anthropic requests through the Responses path.
-	lm, err := bifrost.New(bifrost.Config{
-		Provider:           schemas.Anthropic,
-		APIKey:             "test-key",
-		APIURL:             server.URL,
-		DefaultModel:       "claude-sonnet-4-6",
-		StreamingTimeout:   10 * time.Second,
-		EnabledNativeTools: []string{llm.NativeToolWebSearch, llm.NativeToolWebFetch},
-	})
+	// Configured token limits keep model-limit detection off the fake.
+	service, err := bifrost.NewServiceClient(llm.ServiceConfig{
+		ID:                      "anthropic",
+		Type:                    llm.ServiceTypeAnthropic,
+		APIKey:                  "test-key",
+		APIURL:                  server.URL,
+		DefaultModel:            "claude-sonnet-4-6",
+		StreamingTimeoutSeconds: 10,
+		InputTokenLimit:         200000,
+		OutputTokenLimit:        8192,
+	}, nil)
 	require.NoError(t, err)
-	defer lm.Shutdown()
+	defer service.Shutdown()
+	lm, err := service.ForAgent(llm.BotConfig{EnabledNativeTools: []string{llm.NativeToolWebSearch, llm.NativeToolWebFetch}})
+	require.NoError(t, err)
 
 	tools := []llm.Tool{
 		channelFollowUpTestMCPTool("jira__get_issue", "https://jira.example.com", "fetch a Jira issue"),

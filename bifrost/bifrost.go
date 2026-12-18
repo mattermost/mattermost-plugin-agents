@@ -37,7 +37,6 @@ import (
 )
 
 const (
-	MaxToolResolutionDepth  = 10
 	DefaultStreamingTimeout = 5 * time.Minute
 	// CountTokensTimeout caps the count-tokens preflight so a wedged provider
 	// can't block the request handler.
@@ -135,12 +134,6 @@ type Config struct {
 
 	InputTokenLimit  int
 	OutputTokenLimit int
-
-	// Native tools and reasoning configuration
-	EnabledNativeTools []string
-	ReasoningEnabled   bool
-	ReasoningEffort    string
-	ThinkingBudget     int
 
 	// Fallbacks is the ordered list of providers Bifrost tries sequentially
 	// when the primary provider fails.
@@ -298,22 +291,17 @@ func New(cfg Config) (*LLM, error) {
 	}
 
 	return &LLM{
-		client:             client,
-		provider:           cfg.Provider,
-		apiKey:             cfg.APIKey,
-		fallbackAPIKeys:    redactKeys[1:],
-		defaultModel:       cfg.DefaultModel,
-		inputTokenLimit:    cfg.InputTokenLimit,
-		outputTokenLimit:   cfg.OutputTokenLimit,
-		streamingTimeout:   streamingTimeout,
-		enabledNativeTools: cfg.EnabledNativeTools,
-		reasoningEnabled:   cfg.ReasoningEnabled,
-		reasoningEffort:    cfg.ReasoningEffort,
-		thinkingBudget:     cfg.ThinkingBudget,
-		apiMode:            apiChat.withNativeTools(cfg.EnabledNativeTools),
-		fallbacks:          fallbacks,
-		account:            account,
-		errorLogger:        cfg.ErrorLogger,
+		client:           client,
+		provider:         cfg.Provider,
+		apiKey:           cfg.APIKey,
+		fallbackAPIKeys:  redactKeys[1:],
+		defaultModel:     cfg.DefaultModel,
+		inputTokenLimit:  cfg.InputTokenLimit,
+		outputTokenLimit: cfg.OutputTokenLimit,
+		streamingTimeout: streamingTimeout,
+		fallbacks:        fallbacks,
+		account:          account,
+		errorLogger:      cfg.ErrorLogger,
 	}, nil
 }
 

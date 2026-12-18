@@ -266,7 +266,7 @@ func TestToolResolveSpan(t *testing.T) {
 		},
 	})
 
-	result, err := store.ResolveTool(context.Background(), "test_tool", func(args any) error {
+	result, err := store.ResolveToolCall(context.Background(), "test_tool", llm.ToolCallInfo{}, func(args any) error {
 		return nil
 	}, &llm.Context{})
 	if err != nil {
@@ -296,7 +296,7 @@ func TestToolResolveUnknownSpan(t *testing.T) {
 
 	store := llm.NewToolStore()
 
-	_, err := store.ResolveTool(context.Background(), "nonexistent", func(args any) error {
+	_, err := store.ResolveToolCall(context.Background(), "nonexistent", llm.ToolCallInfo{}, func(args any) error {
 		return nil
 	}, &llm.Context{})
 	require.Error(t, err, "expected error for unknown tool")
@@ -399,7 +399,7 @@ func TestFullRequestTrace(t *testing.T) {
 		},
 	})
 
-	result, err := store.ResolveTool(ctx, "web_search", func(args any) error {
+	result, err := store.ResolveToolCall(ctx, "web_search", llm.ToolCallInfo{}, func(args any) error {
 		return json.Unmarshal([]byte(`{"query":"test"}`), args)
 	}, &llm.Context{})
 	if err != nil {

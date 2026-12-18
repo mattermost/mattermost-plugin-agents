@@ -173,14 +173,6 @@ func RenderSimpleTemplate(templateCode string, data any, maxBytes int) (string, 
 	return buf.buf.String(), nil
 }
 
-func (p *Prompts) FormatString(templateCode string, data any) (string, error) {
-	rendered, err := RenderSimpleTemplate(templateCode, data, MaxRenderedPromptBytes)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(rendered), nil
-}
-
 func (p *Prompts) Format(templateName string, context *Context) (string, error) {
 	tmpl := p.templates.Lookup(withPromptExtension(templateName))
 	if tmpl == nil {

@@ -60,7 +60,6 @@ func RequestInputTokenLimit(ctx context.Context, lm LanguageModel) int {
 type LanguageModelConfig struct {
 	Model                  string
 	MaxGeneratedTokens     int
-	EnableVision           bool
 	JSONOutputFormat       *jsonschema.Schema
 	ToolsDisabled          bool
 	NativeWebSearchAllowed bool // Allows native web search even when ToolsDisabled is true

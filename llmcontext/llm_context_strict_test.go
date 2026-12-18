@@ -429,9 +429,6 @@ func TestStrictMarksOnlyUnloadedMCPTools(t *testing.T) {
 	assert.False(t, context.Tools.IsUnloadedMCPTool(mcp.SearchToolsName))
 	assert.False(t, context.Tools.IsUnloadedMCPTool(mcp.LoadToolName))
 	assert.True(t, context.Tools.IsUnloadedMCPTool("github__search"))
-	info, ok := context.Tools.GetUnloadedMCPToolInfo("github__search")
-	require.True(t, ok)
-	assert.Equal(t, "search GitHub code", info.Description)
 }
 
 func TestFlagOffDoesNotMarkUnloadedMCPTools(t *testing.T) {
