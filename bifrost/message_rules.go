@@ -12,9 +12,8 @@ import (
 // messageRules are the message rules of one hop: one Bifrost registration
 // name serving one model. Each hop's request is built against its own rules.
 type messageRules struct {
-	// imageDimensionLimit is the per-side pixel limit above which the hop
-	// rejects an image, or zero when it rejects none on dimensions.
-	imageDimensionLimit int
+	// imageLimits holds the per-image and request-wide vision limits for the hop.
+	imageLimits imageLimits
 	// strictMessages is set when the hop rejects replayed reasoning without a
 	// provider signature and requires alternating roles (Anthropic, Bedrock,
 	// and Claude on Vertex or Azure).
@@ -34,12 +33,12 @@ type messageRules struct {
 }
 
 // messageRulesFor returns the rules for model on the provider registered as
-// name, for a request carrying imageCount images.
-func (b *LLM) messageRulesFor(name schemas.ModelProvider, model string, imageCount int) messageRules {
+// name.
+func (b *LLM) messageRulesFor(name schemas.ModelProvider, model string) messageRules {
 	base := b.baseProvider(name)
 	messagesAPI := messagesAPIProvider(base, model)
 	rules := messageRules{
-		imageDimensionLimit:   maxImageDimension(messagesAPI, imageCount),
+		imageLimits:           imageLimitsFor(base, messagesAPI),
 		promptCaching:         base == schemas.Anthropic || (base == schemas.Bedrock && schemas.BedrockModelSupportsCachePoints(model)),
 		midConversationSystem: supportsMidConversationSystem(base, b.serviceTypeFor(name)),
 	}

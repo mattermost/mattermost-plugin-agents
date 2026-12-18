@@ -211,7 +211,7 @@ func (b *LLM) convertToBifrostRequest(request llm.CompletionRequest, cfg llm.Lan
 // chatRequestForHop returns the messages and parameters for model on the
 // provider registered as name, shaped for that hop's own rules.
 func (b *LLM) chatRequestForHop(request llm.CompletionRequest, cfg llm.LanguageModelConfig, name schemas.ModelProvider, model string) ([]schemas.ChatMessage, *schemas.ChatParameters) {
-	rules := b.messageRulesFor(name, model, countRequestImages(request.Posts))
+	rules := b.messageRulesFor(name, model)
 	messages := convertMessages(normalizePosts(request.Posts, rules), rules)
 	tools := convertTools(request, cfg)
 
@@ -236,8 +236,9 @@ func (b *LLM) chatRequestForHop(request llm.CompletionRequest, cfg llm.LanguageM
 // convertMessages converts posts normalized for rules to Bifrost ChatMessage format.
 func convertMessages(posts []llm.Post, rules messageRules) []schemas.ChatMessage {
 	messages := make([]schemas.ChatMessage, 0, len(posts))
+	preparedImages := prepareRequestImages(posts, rules.imageLimits)
 
-	for _, post := range posts {
+	for i, post := range posts {
 		var msg schemas.ChatMessage
 
 		switch post.Role {
@@ -255,7 +256,7 @@ func convertMessages(posts []llm.Post, rules messageRules) []schemas.ChatMessage
 		case llm.PostRoleUser:
 			if len(post.Files) > 0 {
 				// Multimodal message with images
-				parts := createMultimodalContent(post, rules.imageDimensionLimit)
+				parts := createMultimodalContentFromPrepared(post, preparedImages[i])
 				if len(parts) == 0 {
 					continue
 				}
@@ -416,8 +417,12 @@ func messageToContentBlocks(msg *schemas.ChatMessage) []schemas.ChatContentBlock
 }
 
 // createMultimodalContent creates content blocks for messages with images.
-func createMultimodalContent(post llm.Post, maxDim int) []schemas.ChatContentBlock {
-	return multimodalContent(post, maxDim,
+func createMultimodalContent(post llm.Post, limits imageLimits) []schemas.ChatContentBlock {
+	return createMultimodalContentFromPrepared(post, prepareRequestImages([]llm.Post{post}, limits)[0])
+}
+
+func createMultimodalContentFromPrepared(post llm.Post, prepared []preparedImage) []schemas.ChatContentBlock {
+	return renderMultimodalContent(post, prepared,
 		func(text string) schemas.ChatContentBlock {
 			return schemas.ChatContentBlock{
 				Type: schemas.ChatContentBlockTypeText,

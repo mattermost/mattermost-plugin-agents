@@ -19,8 +19,9 @@ import (
 // convertToResponsesMessages converts posts normalized for rules to Bifrost ResponsesMessage format.
 func convertToResponsesMessages(posts []llm.Post, rules messageRules) []schemas.ResponsesMessage {
 	messages := make([]schemas.ResponsesMessage, 0, len(posts))
+	preparedImages := prepareRequestImages(posts, rules.imageLimits)
 
-	for _, post := range posts {
+	for i, post := range posts {
 		switch post.Role {
 		case llm.PostRoleSystem:
 			if isBlank(post.Message) {
@@ -37,7 +38,7 @@ func convertToResponsesMessages(posts []llm.Post, rules messageRules) []schemas.
 		case llm.PostRoleUser:
 			if len(post.Files) > 0 {
 				// Multimodal message with images
-				parts := createResponsesMultimodalContent(post, rules.imageDimensionLimit)
+				parts := createResponsesMultimodalContentFromPrepared(post, preparedImages[i])
 				if len(parts) == 0 {
 					continue
 				}
@@ -150,9 +151,9 @@ func assistantReplayMessages(post llm.Post) []schemas.ResponsesMessage {
 	return messages
 }
 
-// createResponsesMultimodalContent creates content blocks for Responses API messages with images.
-func createResponsesMultimodalContent(post llm.Post, maxDim int) []schemas.ResponsesMessageContentBlock {
-	return multimodalContent(post, maxDim,
+// createResponsesMultimodalContentFromPrepared creates content blocks for Responses API messages with images.
+func createResponsesMultimodalContentFromPrepared(post llm.Post, prepared []preparedImage) []schemas.ResponsesMessageContentBlock {
+	return renderMultimodalContent(post, prepared,
 		func(text string) schemas.ResponsesMessageContentBlock {
 			return schemas.ResponsesMessageContentBlock{
 				Type: schemas.ResponsesInputMessageContentBlockTypeText,
@@ -359,7 +360,7 @@ func (b *LLM) convertToBifrostResponsesRequest(request llm.CompletionRequest, cf
 // responsesRequestForHop returns the messages and parameters for model on the
 // provider registered as name, shaped for that hop's own rules.
 func (b *LLM) responsesRequestForHop(request llm.CompletionRequest, cfg llm.LanguageModelConfig, name schemas.ModelProvider, model string) ([]schemas.ResponsesMessage, *schemas.ResponsesParameters, error) {
-	rules := b.messageRulesFor(name, model, countRequestImages(request.Posts))
+	rules := b.messageRulesFor(name, model)
 	messages := convertToResponsesMessages(normalizePosts(request.Posts, rules), rules)
 	tools := convertToResponsesTools(request, cfg, b.enabledNativeTools)
 
