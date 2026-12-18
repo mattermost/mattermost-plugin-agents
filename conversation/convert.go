@@ -5,6 +5,7 @@ package conversation
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -203,15 +204,24 @@ func BlocksToPost(
 				notices = append(notices, format.AttachedImage(fileInfo, false))
 				continue
 			}
+			fileID := cmp.Or(fileInfo.Id, block.FileID)
+			fileName := cmp.Or(fileInfo.Name, block.Filename)
 			if !llm.IsSupportedImageMimeType(fileInfo.MimeType) {
 				post.Files = append(post.Files, llm.File{
+					FileID:   fileID,
+					Name:     fileName,
 					MimeType: fileInfo.MimeType,
 					Size:     fileInfo.Size,
+					Width:    fileInfo.Width,
+					Height:   fileInfo.Height,
 				})
 				notices = append(notices, format.AttachedImage(fileInfo, true))
 				continue
 			}
-			reader, err := opts.MMClient.GetFile(block.FileID)
+			reader, err := opts.MMClient.GetFilePreview(block.FileID)
+			if errors.Is(err, mmapi.ErrFilePreviewNotFound) {
+				reader, err = opts.MMClient.GetFile(block.FileID)
+			}
 			if err != nil {
 				notices = append(notices, attachmentLoadNotice(opts.MMClient, block, err, "failed to get file for image attachment"))
 				continue
@@ -225,8 +235,12 @@ func BlocksToPost(
 				continue
 			}
 			post.Files = append(post.Files, llm.File{
+				FileID:   fileID,
+				Name:     fileName,
 				MimeType: fileInfo.MimeType,
 				Size:     fileInfo.Size,
+				Width:    fileInfo.Width,
+				Height:   fileInfo.Height,
 				Data:     data,
 				Reader:   bytes.NewReader(data),
 			})

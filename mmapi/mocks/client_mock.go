@@ -588,6 +588,68 @@ func (_c *MockClient_GetFileInfo_Call) RunAndReturn(run func(fileID string) (*mo
 	return _c
 }
 
+// GetFilePreview provides a mock function for the type MockClient
+func (_mock *MockClient) GetFilePreview(fileID string) (io.ReadCloser, error) {
+	ret := _mock.Called(fileID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetFilePreview")
+	}
+
+	var r0 io.ReadCloser
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string) (io.ReadCloser, error)); ok {
+		return returnFunc(fileID)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string) io.ReadCloser); ok {
+		r0 = returnFunc(fileID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(io.ReadCloser)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
+		r1 = returnFunc(fileID)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockClient_GetFilePreview_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetFilePreview'
+type MockClient_GetFilePreview_Call struct {
+	*mock.Call
+}
+
+// GetFilePreview is a helper method to define mock.On call
+//   - fileID string
+func (_e *MockClient_Expecter) GetFilePreview(fileID any) *MockClient_GetFilePreview_Call {
+	return &MockClient_GetFilePreview_Call{Call: _e.mock.On("GetFilePreview", fileID)}
+}
+
+func (_c *MockClient_GetFilePreview_Call) Run(run func(fileID string)) *MockClient_GetFilePreview_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockClient_GetFilePreview_Call) Return(readCloser io.ReadCloser, err error) *MockClient_GetFilePreview_Call {
+	_c.Call.Return(readCloser, err)
+	return _c
+}
+
+func (_c *MockClient_GetFilePreview_Call) RunAndReturn(run func(fileID string) (io.ReadCloser, error)) *MockClient_GetFilePreview_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetPluginStatus provides a mock function for the type MockClient
 func (_mock *MockClient) GetPluginStatus(pluginID string) (*model.PluginStatus, error) {
 	ret := _mock.Called(pluginID)

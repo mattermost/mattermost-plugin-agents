@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"testing"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -203,6 +205,102 @@ func TestIsNotFoundForGetPost(t *testing.T) {
 			require.Error(t, err)
 			require.Equal(t, tc.want, IsNotFound(err))
 			require.Equal(t, tc.want, IsNotFound(fmt.Errorf("wrapped: %w", err)))
+		})
+	}
+}
+
+func TestGetFilePreview(t *testing.T) {
+	tests := []struct {
+		name           string
+		setup          func(api *plugintest.API)
+		wantData       string
+		wantErr        error
+		wantNotPreview bool
+	}{
+		{
+			name: "reads preview bytes via PreviewPath",
+			setup: func(api *plugintest.API) {
+				api.On("GetFileInfo", "file1").Return(&model.FileInfo{
+					Id:          "file1",
+					PreviewPath: "2026/01/01/file1_preview.jpg",
+				}, nil).Once()
+				api.On("ReadFile", "2026/01/01/file1_preview.jpg").Return([]byte("PREVIEW-BYTES"), nil).Once()
+			},
+			wantData: "PREVIEW-BYTES",
+		},
+		{
+			name: "empty PreviewPath returns ErrFilePreviewNotFound without reading storage",
+			setup: func(api *plugintest.API) {
+				api.On("GetFileInfo", "file1").Return(&model.FileInfo{
+					Id:          "file1",
+					PreviewPath: "",
+				}, nil).Once()
+			},
+			wantErr: ErrFilePreviewNotFound,
+		},
+		{
+			name: "missing preview object in storage returns ErrFilePreviewNotFound",
+			setup: func(api *plugintest.API) {
+				api.On("GetFileInfo", "file1").Return(&model.FileInfo{
+					Id:          "file1",
+					PreviewPath: "2026/01/01/missing_preview.jpg",
+				}, nil).Once()
+				api.On("ReadFile", "2026/01/01/missing_preview.jpg").Return(
+					nil,
+					model.NewAppError("ReadFile", "api.file.read_file.app_error", nil, "not found", http.StatusNotFound),
+				).Once()
+			},
+			wantErr: ErrFilePreviewNotFound,
+		},
+		{
+			name: "storage 500 error propagates instead of turning into ErrFilePreviewNotFound",
+			setup: func(api *plugintest.API) {
+				api.On("GetFileInfo", "file1").Return(&model.FileInfo{
+					Id:          "file1",
+					PreviewPath: "2026/01/01/file1_preview.jpg",
+				}, nil).Once()
+				api.On("ReadFile", "2026/01/01/file1_preview.jpg").Return(
+					nil,
+					model.NewAppError("ReadFile", "api.file.read_file.app_error", nil, "s3 outage", http.StatusInternalServerError),
+				).Once()
+			},
+			wantNotPreview: true,
+		},
+		{
+			name: "GetFileInfo error propagates without calling ReadFile",
+			setup: func(api *plugintest.API) {
+				api.On("GetFileInfo", "file1").Return(
+					nil,
+					model.NewAppError("GetFileInfo", "app.file_info.get.app_error", nil, "db down", http.StatusInternalServerError),
+				).Once()
+			},
+			wantNotPreview: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockAPI := &plugintest.API{}
+			tt.setup(mockAPI)
+
+			reader, err := newTestClient(mockAPI).GetFilePreview("file1")
+			switch {
+			case tt.wantErr != nil:
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.Nil(t, reader)
+			case tt.wantNotPreview:
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, ErrFilePreviewNotFound)
+				assert.Nil(t, reader)
+			default:
+				require.NoError(t, err)
+				require.NotNil(t, reader)
+				data, readErr := io.ReadAll(reader)
+				require.NoError(t, readErr)
+				require.NoError(t, reader.Close())
+				assert.Equal(t, tt.wantData, string(data))
+			}
+			mockAPI.AssertExpectations(t)
 		})
 	}
 }

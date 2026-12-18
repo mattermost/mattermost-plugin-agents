@@ -11,8 +11,12 @@ import (
 )
 
 type File struct {
+	FileID   string
+	Name     string
 	MimeType string
 	Size     int64
+	Width    int
+	Height   int
 	Data     []byte
 	Reader   io.Reader
 }

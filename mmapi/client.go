@@ -23,6 +23,10 @@ var ErrKVNotFound = errors.New("kv key not found")
 // requesting session is absent or denied by the server's file policy.
 var ErrFileActionForbidden = errors.New("file action is not permitted")
 
+// ErrFilePreviewNotFound is returned by GetFilePreview when a file has no
+// preview image (empty PreviewPath or missing preview blob in storage).
+var ErrFilePreviewNotFound = errors.New("file preview not found")
+
 // FileActionPermissionAPI is the narrow raw plugin API surface needed to
 // enforce session-scoped file download policy.
 type FileActionPermissionAPI interface {
@@ -65,6 +69,7 @@ type Client interface {
 	HasPermissionToFileAction(sessionID, fileID, action string) bool
 	GetFileInfo(fileID string) (*model.FileInfo, error)
 	GetFile(fileID string) (io.ReadCloser, error)
+	GetFilePreview(fileID string) (io.ReadCloser, error)
 	UploadFile(content io.Reader, fileName, channelID string) (*model.FileInfo, error)
 	SendEphemeralPost(userID string, post *model.Post)
 }
@@ -209,6 +214,24 @@ func (m *client) HasPermissionToFileAction(sessionID, fileID, action string) boo
 func (m *client) GetFile(fileID string) (io.ReadCloser, error) {
 	file, err := m.pluginAPI.File.Get(fileID)
 	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(file), nil
+}
+
+func (m *client) GetFilePreview(fileID string) (io.ReadCloser, error) {
+	info, err := m.pluginAPI.File.GetInfo(fileID)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil || info.PreviewPath == "" {
+		return nil, ErrFilePreviewNotFound
+	}
+	file, err := m.pluginAPI.File.GetByPath(info.PreviewPath)
+	if err != nil {
+		if IsNotFound(err) {
+			return nil, ErrFilePreviewNotFound
+		}
 		return nil, err
 	}
 	return io.NopCloser(file), nil

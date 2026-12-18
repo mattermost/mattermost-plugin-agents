@@ -61,16 +61,24 @@ func (a *API) convertBridgePostsToInternal(req bridgeclient.CompletionRequest) (
 				if err != nil {
 					return nil, fmt.Errorf("failed to get file info for file ID %s: %w", fileID, err)
 				}
+				resolvedID := cmp.Or(fileInfo.Id, fileID)
 				if !llm.IsSupportedImageMimeType(fileInfo.MimeType) {
 					files[j] = llm.File{
+						FileID:   resolvedID,
+						Name:     fileInfo.Name,
 						MimeType: fileInfo.MimeType,
 						Size:     fileInfo.Size,
+						Width:    fileInfo.Width,
+						Height:   fileInfo.Height,
 					}
 					continue
 				}
 
-				// Get file reader
-				fileReader, err := a.mmClient.GetFile(fileID)
+				// Load preview first; fall back to the original only when no preview exists.
+				fileReader, err := a.mmClient.GetFilePreview(fileID)
+				if errors.Is(err, mmapi.ErrFilePreviewNotFound) {
+					fileReader, err = a.mmClient.GetFile(fileID)
+				}
 				if err != nil {
 					return nil, fmt.Errorf("failed to get file for file ID %s: %w", fileID, err)
 				}
@@ -83,8 +91,12 @@ func (a *API) convertBridgePostsToInternal(req bridgeclient.CompletionRequest) (
 				}
 
 				files[j] = llm.File{
+					FileID:   resolvedID,
+					Name:     fileInfo.Name,
 					MimeType: fileInfo.MimeType,
 					Size:     fileInfo.Size,
+					Width:    fileInfo.Width,
+					Height:   fileInfo.Height,
 					Data:     data,
 					Reader:   bytes.NewReader(data),
 				}

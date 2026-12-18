@@ -18,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	mmapimocks "github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -89,9 +90,102 @@ func TestConvertBridgePostsToInternalUnsupportedImageDoesNotReadFile(t *testing.
 	require.Len(t, posts, 1)
 	require.Len(t, posts[0].Files, 1)
 	mmClient.AssertNotCalled(t, "GetFile", "svg1")
+	mmClient.AssertNotCalled(t, "GetFilePreview", "svg1")
 	require.Equal(t, "image/svg+xml", posts[0].Files[0].MimeType)
+	require.Equal(t, "svg1", posts[0].Files[0].FileID)
+	require.Equal(t, "vector.svg", posts[0].Files[0].Name)
 	require.Empty(t, posts[0].Files[0].Data)
 	require.Nil(t, posts[0].Files[0].Reader)
+}
+
+func TestConvertBridgePostsToInternalImagePreview(t *testing.T) {
+	tests := []struct {
+		name        string
+		setup       func(m *mmapimocks.MockClient)
+		wantData    []byte
+		wantErr     error
+		wantAnyErr  bool
+		wantGetFile bool
+	}{
+		{
+			name: "loads preview first without reading original",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 8000, Width: 3840, Height: 2160,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(io.NopCloser(strings.NewReader("PREVIEW")), nil)
+			},
+			wantData:    []byte("PREVIEW"),
+			wantGetFile: false,
+		},
+		{
+			name: "falls back to original only on ErrFilePreviewNotFound",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 8000, Width: 800, Height: 600,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(nil, mmapi.ErrFilePreviewNotFound)
+				m.On("GetFile", "img1").Return(io.NopCloser(strings.NewReader("ORIGINAL")), nil)
+			},
+			wantData:    []byte("ORIGINAL"),
+			wantGetFile: true,
+		},
+		{
+			name: "never falls back on ErrFileActionForbidden",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					Id: "img1", Name: "secret.png", MimeType: "image/png", Size: 8000,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(nil, mmapi.ErrFileActionForbidden)
+			},
+			wantErr:     mmapi.ErrFileActionForbidden,
+			wantGetFile: false,
+		},
+		{
+			name: "never falls back on generic storage error",
+			setup: func(m *mmapimocks.MockClient) {
+				m.On("GetFileInfo", "img1").Return(&model.FileInfo{
+					Id: "img1", Name: "shot.png", MimeType: "image/png", Size: 8000,
+				}, nil)
+				m.On("GetFilePreview", "img1").Return(nil, fmt.Errorf("storage unavailable"))
+			},
+			wantAnyErr:  true,
+			wantGetFile: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mmClient := mmapimocks.NewMockClient(t)
+			tt.setup(mmClient)
+
+			api := &API{mmClient: mmClient}
+			posts, err := api.convertBridgePostsToInternal(bridgeclient.CompletionRequest{
+				Posts: []bridgeclient.Post{{
+					Role:    "user",
+					Message: "see attached",
+					FileIDs: []string{"img1"},
+				}},
+			})
+
+			switch {
+			case tt.wantErr != nil:
+				require.ErrorIs(t, err, tt.wantErr)
+			case tt.wantAnyErr:
+				require.Error(t, err)
+			default:
+				require.NoError(t, err)
+				require.Len(t, posts, 1)
+				require.Len(t, posts[0].Files, 1)
+				require.Equal(t, tt.wantData, posts[0].Files[0].Data)
+				require.Equal(t, "img1", posts[0].Files[0].FileID)
+				require.Equal(t, "shot.png", posts[0].Files[0].Name)
+			}
+			if !tt.wantGetFile {
+				mmClient.AssertNotCalled(t, "GetFile", "img1")
+			}
+		})
+	}
 }
 
 func TestBridgeClientAgentCompletion(t *testing.T) {
