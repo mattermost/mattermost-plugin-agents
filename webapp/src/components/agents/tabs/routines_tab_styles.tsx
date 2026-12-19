@@ -126,11 +126,20 @@ export const ScheduleTimezone = styled.div`
     min-width: 0;
 `;
 
+/** Custom recurrence: Days group then interval field. */
+export const CustomRecurrence = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xxl);
+    width: 100%;
+`;
+
 export const DaysRow = styled.div`
     display: flex;
     flex-wrap: wrap;
-    gap: var(--spacing-xs);
-    margin-top: var(--spacing-s);
+    align-items: center;
+    gap: var(--spacing-m);
+    margin-top: var(--spacing-m);
 `;
 
 /** Single bordered control: leading clock + time value, optional divider + AM/PM. */
@@ -210,21 +219,6 @@ export const TimeFieldDivider = styled.span`
 
 export const TimeFieldMeridiem = styled.div`
     flex-shrink: 0;
-`;
-
-export const DayChip = styled.button<{$active: boolean}>`
-    min-width: var(--spacing-xxxxl);
-    padding: var(--spacing-xs) var(--spacing-s);
-    border: 1px solid ${({$active}) => ($active ? 'var(--button-bg)' : 'rgba(var(--center-channel-color-rgb), 0.16)')};
-    border-radius: var(--radius-s);
-    background: ${({$active}) => ($active ? 'rgba(var(--button-bg-rgb), 0.08)' : 'transparent')};
-    color: var(--center-channel-color);
-    cursor: pointer;
-
-    &:focus-visible {
-        outline: 2px solid var(--button-bg);
-        outline-offset: 2px;
-    }
 `;
 
 export const Centered = styled.div`

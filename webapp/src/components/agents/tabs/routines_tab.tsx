@@ -14,6 +14,7 @@ import {
 } from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
+import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
@@ -46,7 +47,7 @@ import RoutineStatusLabel from './routine_status_label';
 
 import {
     Centered,
-    DayChip,
+    CustomRecurrence,
     DaysRow,
     EmptyFill,
     FieldLabel,
@@ -654,31 +655,32 @@ const RoutinesTab = ({agentId}: Props) => {
                 listboxLabel={intl.formatMessage({defaultMessage: 'Repeat'})}
             />
             {editor.form.recurrence === RECURRENCE_CUSTOM && (
-                <div>
-                    <FieldLabel><FormattedMessage defaultMessage='Days'/></FieldLabel>
-                    <DaysRow
-                        role='group'
-                        aria-label={intl.formatMessage({defaultMessage: 'Days'})}
-                    >
-                        {WEEKDAYS.map((d) => (
-                            <DayChip
-                                key={d.labelId}
-                                type='button'
-                                $active={(editor.form.days_of_week & d.bit) !== 0}
-                                onClick={() => toggleDay(d.bit)}
-                                disabled={saving}
-                                aria-pressed={(editor.form.days_of_week & d.bit) !== 0}
-                            >
-                                {dayLabels[d.labelId]}
-                            </DayChip>
-                        ))}
-                    </DaysRow>
-                    {fieldErrors.days_of_week && (
-                        <FieldMessage
-                            tone='error'
-                            message={fieldErrors.days_of_week}
-                        />
-                    )}
+                <CustomRecurrence>
+                    <div>
+                        <FieldLabel><FormattedMessage defaultMessage='Days'/></FieldLabel>
+                        <DaysRow
+                            role='group'
+                            aria-label={intl.formatMessage({defaultMessage: 'Days'})}
+                        >
+                            {WEEKDAYS.map((d) => (
+                                <Checkbox
+                                    key={d.labelId}
+                                    checked={(editor.form.days_of_week & d.bit) !== 0}
+                                    onChange={() => toggleDay(d.bit)}
+                                    disabled={saving}
+                                    invalid={Boolean(fieldErrors.days_of_week)}
+                                >
+                                    {dayLabelsLong[d.labelId]}
+                                </Checkbox>
+                            ))}
+                        </DaysRow>
+                        {fieldErrors.days_of_week && (
+                            <FieldMessage
+                                tone='error'
+                                message={fieldErrors.days_of_week}
+                            />
+                        )}
+                    </div>
                     <TextInput
                         label={intl.formatMessage({defaultMessage: 'Repeat every (weeks)'})}
                         type='number'
@@ -694,7 +696,7 @@ const RoutinesTab = ({agentId}: Props) => {
                         }}
                         disabled={saving}
                     />
-                </div>
+                </CustomRecurrence>
             )}
         </FormStack>
     );
