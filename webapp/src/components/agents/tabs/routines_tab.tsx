@@ -99,7 +99,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [form, setForm] = useState<FormFields>(() => emptyForm(currentUserId, userTimezone));
     const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
+    const [flushing, setFlushing] = useState(false);
     const mountedRef = useRef(true);
+    const flushingRef = useRef(false);
     const loadGenRef = useRef(0);
     const baselineRef = useRef(baseline);
     baselineRef.current = baseline;
@@ -201,6 +203,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             if (!flushAgentId) {
                 throw new Error('agent id required to save Routines');
             }
+            if (flushingRef.current) {
+                throw new Error('Routines save already in progress');
+            }
 
             let working = itemsRef.current.map((item) => ({...item, fields: {...item.fields}}));
             const openKey = editingKeyRef.current;
@@ -222,6 +227,8 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                 setItems(working);
             }
 
+            flushingRef.current = true;
+            setFlushing(true);
             try {
                 const result = await flushWorkingItems({
                     agentId: flushAgentId,
@@ -262,6 +269,11 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     setBaseline(baselineRef.current);
                 }
                 throw err;
+            } finally {
+                flushingRef.current = false;
+                if (mountedRef.current) {
+                    setFlushing(false);
+                }
             }
         },
     }), [applyServerList, currentUserId, intl]);
@@ -271,6 +283,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     };
 
     const openCreate = () => {
+        if (flushingRef.current) {
+            return;
+        }
         const key = nextDraftKey();
         const fields = emptyForm(currentUserId, userTimezone);
         setItems((prev) => [...prev, {key, deleted: false, fields}]);
@@ -281,6 +296,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     };
 
     const openEdit = (item: WorkingItem) => {
+        if (flushingRef.current) {
+            return;
+        }
         setEditingKey(item.key);
         setForm(item.fields);
         setFieldErrors({});
@@ -288,6 +306,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     };
 
     const updateForm = (fields: FormFields) => {
+        if (flushingRef.current) {
+            return;
+        }
         setForm(fields);
         if (editingKey) {
             syncFormToItems(editingKey, fields);
@@ -318,7 +339,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
 
     const closeForm = () => {
         const key = editingKey;
-        if (!key) {
+        if (!key || flushingRef.current) {
             return;
         }
 
@@ -330,18 +351,24 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     };
 
     const toggleDay = (bit: number) => {
+        if (flushingRef.current) {
+            return;
+        }
         const next = form.days_of_week & bit ? form.days_of_week & ~bit : form.days_of_week | bit;
         updateForm({...form, days_of_week: next || bit});
     };
 
     const onToggleEnabled = (item: WorkingItem, enabled: boolean) => {
+        if (flushingRef.current) {
+            return;
+        }
         setItems((prev) => prev.map((i) => (
             i.key === item.key ? {...i, fields: {...i.fields, enabled}} : i
         )));
     };
 
     const confirmDelete = () => {
-        if (!pendingDeleteKey) {
+        if (!pendingDeleteKey || flushingRef.current) {
             return;
         }
         const key = pendingDeleteKey;
@@ -408,6 +435,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                             icon={<Icon glyph={<ArrowLeftIcon/>}/>}
                             size='small'
                             onClick={closeForm}
+                            disabled={flushing}
                             aria-label={intl.formatMessage({defaultMessage: 'Back to Routines list'})}
                         />
                     </TooltipAboveModals>
@@ -424,6 +452,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     label={intl.formatMessage({defaultMessage: 'Title'})}
                     value={form.title}
                     onChange={(e) => updateForm({...form, title: e.target.value})}
+                    disabled={flushing}
                     message={fieldErrors.title}
                     {...(fieldErrors.title ? {messageTone: 'error' as const} : {})}
                 />
@@ -431,6 +460,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     label={intl.formatMessage({defaultMessage: 'Instructions'})}
                     value={form.prompt}
                     onChange={(e) => updateForm({...form, prompt: e.target.value})}
+                    disabled={flushing}
                     rows={6}
                     message={fieldErrors.prompt}
                     {...(fieldErrors.prompt ? {messageTone: 'error' as const} : {})}
@@ -447,6 +477,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                                 type='button'
                                 $active={(form.days_of_week & d.bit) !== 0}
                                 onClick={() => toggleDay(d.bit)}
+                                disabled={flushing}
                                 aria-pressed={(form.days_of_week & d.bit) !== 0}
                             >
                                 {dayLabels[d.labelId]}
@@ -464,6 +495,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     label={intl.formatMessage({defaultMessage: 'Time (HH:MM)'})}
                     value={form.time_of_day}
                     onChange={(e) => updateForm({...form, time_of_day: e.target.value})}
+                    disabled={flushing}
                     message={fieldErrors.time_of_day}
                     {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
                 />
@@ -471,6 +503,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     label={intl.formatMessage({defaultMessage: 'Timezone'})}
                     value={form.timezone}
                     onChange={(e) => updateForm({...form, timezone: e.target.value})}
+                    disabled={flushing}
                     message={fieldErrors.timezone}
                     {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
                 />
@@ -478,6 +511,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     id='routine-recurring'
                     checked={form.is_recurring}
                     onChange={(e) => updateForm({...form, is_recurring: e.target.checked})}
+                    disabled={flushing}
                 >
                     <FormattedMessage defaultMessage='Recurring'/>
                 </Checkbox>
@@ -485,6 +519,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     id='routine-enabled'
                     checked={Boolean(form.enabled)}
                     onChange={(e) => updateForm({...form, enabled: e.target.checked})}
+                    disabled={flushing}
                 >
                     <FormattedMessage defaultMessage='Enabled'/>
                 </Checkbox>
@@ -506,6 +541,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                             emphasis: 'primary',
                             size: 'small',
                             onClick: openCreate,
+                            disabled: flushing,
                         }}
                     />
                 </EmptyFill>
@@ -524,6 +560,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     emphasis='tertiary'
                     size='small'
                     onClick={openCreate}
+                    disabled={flushing}
                 >
                     <FormattedMessage defaultMessage='Add Routine'/>
                 </Button>
@@ -551,6 +588,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                             <ToggleSwitch
                                 checked={item.fields.enabled}
                                 onChange={(to) => onToggleEnabled(item, to)}
+                                disabled={flushing}
                                 ariaLabel={intl.formatMessage({defaultMessage: 'Enabled'})}
                                 size='small'
                             />
@@ -558,6 +596,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                                 emphasis='tertiary'
                                 size='small'
                                 onClick={() => openEdit(item)}
+                                disabled={flushing}
                             >
                                 <FormattedMessage defaultMessage='Edit'/>
                             </Button>
@@ -565,6 +604,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                                 emphasis='tertiary'
                                 size='small'
                                 onClick={() => setPendingDeleteKey(item.key)}
+                                disabled={flushing}
                             >
                                 <FormattedMessage defaultMessage='Delete'/>
                             </Button>

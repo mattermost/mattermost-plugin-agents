@@ -133,15 +133,15 @@ describe('flushWorkingItems', () => {
         };
 
         let failNextR2Update = true;
-        const api = mockAPI({
-            update: async (_agentId, id, input) => {
-                if (id === 'r2' && failNextR2Update) {
-                    failNextR2Update = false;
-                    throw new Error('network');
-                }
-                return makeRoutine({id, title: input.title, prompt: input.prompt, update_at: 40});
-            },
-        });
+        const api = mockAPI();
+        api.update = async (_agentId, id, input) => {
+            api.calls.update.push({id, input});
+            if (id === 'r2' && failNextR2Update) {
+                failNextR2Update = false;
+                throw new Error('network');
+            }
+            return makeRoutine({id, title: input.title, prompt: input.prompt, update_at: 40});
+        };
 
         const baseline = parseBaseline(serializeItems([other]));
         let progressBaseline = serializeItems([other]);

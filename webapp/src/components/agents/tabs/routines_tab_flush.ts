@@ -46,17 +46,12 @@ const toBaselineRaw = (item: WorkingItem): BaselineRaw => ({
 
 /** Serialize a mutable baseline map the same way as tab state. */
 export const serializeBaselineMap = (baselineByKey: Map<string, BaselineRaw>): string => (
-    serializeItems([...baselineByKey.values()].map((raw): WorkingItem => {
-        const item: WorkingItem = {
-            key: raw.key,
-            deleted: raw.deleted,
-            fields: raw.fields,
-        };
-        if (raw.serverId) {
-            item.serverId = raw.serverId;
-        }
-        return item;
-    }))
+    serializeItems([...baselineByKey.values()].map((raw) => ({
+        key: raw.key,
+        ...(raw.serverId === null ? {} : {serverId: raw.serverId}),
+        deleted: raw.deleted,
+        fields: raw.fields,
+    })))
 );
 
 /**
