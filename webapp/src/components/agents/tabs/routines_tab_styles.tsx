@@ -72,6 +72,9 @@ export const RowTitle = styled.div`
 `;
 
 export const RowMeta = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xxs);
     color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
     font-size: var(--font-size-75);
 `;

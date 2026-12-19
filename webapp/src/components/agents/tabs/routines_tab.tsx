@@ -65,6 +65,8 @@ import {
     applyMeridiem,
     collectFieldErrors,
     emptyForm,
+    formatSkipReason,
+    formatStatusLabel,
     formatTimeOfDay,
     getMeridiem,
     isValidTimeOfDay,
@@ -81,8 +83,21 @@ type ListItem = {
     id: string;
     updatedAt: number;
     nextRunAt: number;
+    lastRunAt: number;
+    lastStatus: string;
+    lastSkipReason: string;
     fields: FormFields;
 };
+
+const toListItem = (r: Routine, fallbackUserId: string): ListItem => ({
+    id: r.id,
+    updatedAt: r.update_at,
+    nextRunAt: r.next_run_at,
+    lastRunAt: r.last_run_at,
+    lastStatus: r.last_status || '',
+    lastSkipReason: r.last_skip_reason || '',
+    fields: routineToFields(r, fallbackUserId),
+});
 
 type EditorState =
     | {mode: 'create'; form: FormFields; baseline: FormFields}
@@ -139,12 +154,7 @@ const RoutinesTab = ({agentId}: Props) => {
     }), [intl]);
 
     const applyServerList = useCallback((list: Routine[]) => {
-        setItems((list ?? []).map((r) => ({
-            id: r.id,
-            updatedAt: r.update_at,
-            nextRunAt: r.next_run_at,
-            fields: routineToFields(r, currentUserId),
-        })));
+        setItems((list ?? []).map((r) => toListItem(r, currentUserId)));
     }, [currentUserId]);
 
     const reload = useCallback(async () => {
@@ -336,12 +346,7 @@ const RoutinesTab = ({agentId}: Props) => {
                 return;
             }
             setItems((prev) => prev.map((row) => (
-                row.id === item.id ? {
-                    id: updated.id,
-                    updatedAt: updated.update_at,
-                    nextRunAt: updated.next_run_at,
-                    fields: routineToFields(updated, currentUserId),
-                } : row
+                row.id === item.id ? toListItem(updated, currentUserId) : row
             )));
         } catch (err: unknown) {
             if (mountedRef.current) {
@@ -573,17 +578,40 @@ const RoutinesTab = ({agentId}: Props) => {
                                 <RowMain>
                                     <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
                                     <RowMeta>
-                                        <FormattedMessage
-                                            defaultMessage='{time} · {tz}{next}'
-                                            values={{
-                                                time: formatTimeOfDay(item.fields.time_of_day, useMilitaryTime),
-                                                tz: item.fields.timezone,
-                                                next: item.nextRunAt ? intl.formatMessage(
-                                                    {defaultMessage: ' · next {when}'},
-                                                    {when: new Date(item.nextRunAt).toLocaleString()},
-                                                ) : '',
-                                            }}
-                                        />
+                                        <div>
+                                            <FormattedMessage
+                                                defaultMessage='{time} · {tz}'
+                                                values={{
+                                                    time: formatTimeOfDay(item.fields.time_of_day, useMilitaryTime),
+                                                    tz: item.fields.timezone,
+                                                }}
+                                            />
+                                        </div>
+                                        <div>
+                                            <FormattedMessage
+                                                defaultMessage='Last run: {last} · Next: {next}'
+                                                values={{
+                                                    last: item.lastRunAt > 0 ?
+                                                        intl.formatMessage(
+                                                            {defaultMessage: '{when} · {status}{reason}'},
+                                                            {
+                                                                when: new Date(item.lastRunAt).toLocaleString(),
+                                                                status: formatStatusLabel(item.lastStatus, intl.formatMessage),
+                                                                reason: item.lastSkipReason ?
+                                                                    intl.formatMessage(
+                                                                        {defaultMessage: ' · {reason}'},
+                                                                        {reason: formatSkipReason(item.lastSkipReason, intl.formatMessage)},
+                                                                    ) :
+                                                                    '',
+                                                            },
+                                                        ) :
+                                                        intl.formatMessage({defaultMessage: 'Never'}),
+                                                    next: item.nextRunAt > 0 ?
+                                                        new Date(item.nextRunAt).toLocaleString() :
+                                                        intl.formatMessage({defaultMessage: '—'}),
+                                                }}
+                                            />
+                                        </div>
                                     </RowMeta>
                                 </RowMain>
                                 <RowActions>
