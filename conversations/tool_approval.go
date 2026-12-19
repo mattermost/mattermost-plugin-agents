@@ -688,7 +688,33 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 		}
 	}
 
-	// Classify the clicked post's tool_use blocks. DecidedAt applies to the
+	// The click decides the round anchored to the post (see
+	// beginToolDecision): the anchor's calls and the results of those calls
+	// its run wrote, or, in rows written before runs were recorded, those
+	// between the anchor and the next user turn. Call IDs repeat across
+	// rounds, so a result of another round, on this post or another, is never
+	// touched, whatever its ID.
+	anchor := slices.IndexFunc(turns, func(t store.Turn) bool {
+		return t.Role == "assistant" && t.PostID != nil && *t.PostID == post.Id
+	})
+	if anchor < 0 {
+		return fmt.Errorf("clicked post moved on to another round: %w", ErrStaleToolClick)
+	}
+	legacyEnd := len(turns)
+	if next := slices.IndexFunc(turns[anchor+1:], func(t store.Turn) bool { return t.Role == "user" }); next >= 0 {
+		legacyEnd = anchor + 1 + next
+	}
+	inRound := func(i int) bool {
+		if turns[i].Role != "tool_result" {
+			return false
+		}
+		if turns[i].RunPostID != nil {
+			return *turns[i].RunPostID == post.Id
+		}
+		return i > anchor && i < legacyEnd
+	}
+
+	// Classify the clicked round's tool_use blocks. DecidedAt applies to the
 	// matching tool_result blocks; we also need to know whether any tool
 	// actually executed to decide whether a follow-up stream is warranted.
 	clickedPostToolUseIDs := make(map[string]struct{})
@@ -697,31 +723,26 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 	acceptedToolNames := []string{}
 	rejectedToolNames := []string{}
 	var shareLicenseErr error
-	for i, turn := range turns {
-		if turn.Role != "assistant" || turn.PostID == nil || *turn.PostID != post.Id {
+	for _, b := range decoded[anchor] {
+		if b.Type != conversation.BlockTypeToolUse || b.ID == "" {
 			continue
 		}
-		for _, b := range decoded[i] {
-			if b.Type != conversation.BlockTypeToolUse || b.ID == "" {
-				continue
-			}
-			clickedPostToolUseIDs[b.ID] = struct{}{}
-			if acceptedSet[b.ID] {
-				acceptedToolNames = append(acceptedToolNames, b.Name)
-			} else {
-				rejectedToolNames = append(rejectedToolNames, b.Name)
-			}
-			if b.Status == conversation.StatusSuccess ||
-				b.Status == conversation.StatusError ||
-				b.Status == conversation.StatusAutoApproved {
-				clickedPostHasExecutedTool = true
-			}
-			if isUserRejectedToolUse(b) {
-				clickedPostUserRejected = true
-			}
-			if acceptedSet[b.ID] && shareLicenseErr == nil {
-				shareLicenseErr = c.remoteMCPDecisionAllowed(b.ServerOrigin)
-			}
+		clickedPostToolUseIDs[b.ID] = struct{}{}
+		if acceptedSet[b.ID] {
+			acceptedToolNames = append(acceptedToolNames, b.Name)
+		} else {
+			rejectedToolNames = append(rejectedToolNames, b.Name)
+		}
+		if b.Status == conversation.StatusSuccess ||
+			b.Status == conversation.StatusError ||
+			b.Status == conversation.StatusAutoApproved {
+			clickedPostHasExecutedTool = true
+		}
+		if isUserRejectedToolUse(b) {
+			clickedPostUserRejected = true
+		}
+		if acceptedSet[b.ID] && shareLicenseErr == nil {
+			shareLicenseErr = c.remoteMCPDecisionAllowed(b.ServerOrigin)
 		}
 	}
 
@@ -732,28 +753,32 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 		}
 	}
 
-	// Idempotency: if every tool_result for this post already has
-	// DecidedAt, the decision was already recorded and no further work is
-	// needed. Returning early makes repeat clicks safe and cheap — the
-	// webapp no longer needs to defend against this but the server still
-	// should.
-	alreadyDecided := true
-	sawMatchingResult := false
+	// A decided result keeps its decision: the click decides only the
+	// round's results still awaiting one. Idempotency: if every result of
+	// the round already has DecidedAt, the decision was already recorded and
+	// no further work is needed. Returning early makes repeat clicks safe and
+	// cheap — the webapp no longer needs to defend against this but the
+	// server still should.
+	awaitingDecision := func(b conversation.ContentBlock) bool {
+		_, ok := clickedPostToolUseIDs[b.ToolUseID]
+		return ok && b.Type == conversation.BlockTypeToolResult && b.DecidedAt == nil
+	}
+	deciding := make(map[string]bool)
+	sawRoundResult := false
 	for i := range turns {
+		if !inRound(i) {
+			continue
+		}
 		for _, b := range decoded[i] {
-			if b.Type != conversation.BlockTypeToolResult {
-				continue
+			if _, ok := clickedPostToolUseIDs[b.ToolUseID]; ok && b.Type == conversation.BlockTypeToolResult {
+				sawRoundResult = true
 			}
-			if _, ok := clickedPostToolUseIDs[b.ToolUseID]; !ok {
-				continue
-			}
-			sawMatchingResult = true
-			if b.DecidedAt == nil {
-				alreadyDecided = false
+			if awaitingDecision(b) {
+				deciding[b.ToolUseID] = true
 			}
 		}
 	}
-	if sawMatchingResult && alreadyDecided {
+	if sawRoundResult && len(deciding) == 0 {
 		return nil
 	}
 
@@ -777,31 +802,27 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 	// loser fails before writing anything or streaming a second follow-up.
 	var decisionUpdates, otherUpdates []turnUpdate
 	for i := range turns {
+		if i != anchor && !inRound(i) {
+			continue
+		}
 		blocks := decoded[i]
 
 		modified := false
 		recordsDecision := false
 		for j := range blocks {
-			switch blocks[j].Type {
-			case conversation.BlockTypeToolUse:
-				if acceptedSet[blocks[j].ID] {
-					if _, ok := clickedPostToolUseIDs[blocks[j].ID]; ok {
-						blocks[j].Shared = new(true)
-						modified = true
-					}
-				}
-			case conversation.BlockTypeToolResult:
-				if acceptedSet[blocks[j].ToolUseID] {
-					if _, ok := clickedPostToolUseIDs[blocks[j].ToolUseID]; ok {
-						blocks[j].Shared = new(true)
-						modified = true
-					}
-				}
-				if _, ok := clickedPostToolUseIDs[blocks[j].ToolUseID]; ok && blocks[j].DecidedAt == nil {
-					blocks[j].DecidedAt = new(now)
+			switch {
+			case i == anchor && blocks[j].Type == conversation.BlockTypeToolUse:
+				if acceptedSet[blocks[j].ID] && deciding[blocks[j].ID] {
+					blocks[j].Shared = new(true)
 					modified = true
-					recordsDecision = true
 				}
+			case i != anchor && awaitingDecision(blocks[j]):
+				if acceptedSet[blocks[j].ToolUseID] {
+					blocks[j].Shared = new(true)
+				}
+				blocks[j].DecidedAt = new(now)
+				modified = true
+				recordsDecision = true
 			}
 		}
 

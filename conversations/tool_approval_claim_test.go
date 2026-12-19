@@ -235,6 +235,138 @@ func TestHandleToolResultRetriesAfterPartialWriteFailure(t *testing.T) {
 	}
 }
 
+// A share decides only the clicked round. Tool call IDs repeat across rounds,
+// so an earlier round holding a result for the clicked call's ID, on another
+// post or on the clicked one, keeps its own decision, and its private output
+// never reaches the channel-visible follow-up.
+func TestHandleToolResultSharesOnlyTheClickedRound(t *testing.T) {
+	const (
+		clickedPostID  = "approval-post-id"
+		earlierPostID  = "earlier-post-id"
+		questionPostID = "second-question-post-id"
+		earlierOutput  = "earlier private output"
+		clickedOutput  = "clicked round output"
+	)
+	keptPrivateAt := int64(1000)
+	tests := []struct {
+		name string
+		// earlierAnchor is the post the earlier round is anchored to; nil
+		// when it was an earlier round of the clicked post, since demoted.
+		earlierAnchor *string
+		// earlierRun and clickedRun are the RunPostID of each round's
+		// results; nil for rows written before runs were recorded.
+		earlierRun        *string
+		clickedRun        *string
+		earlierDecidedAt  *int64
+		questionInBetween bool
+	}{
+		{
+			name:              "a result kept private on an earlier post",
+			earlierAnchor:     new(earlierPostID),
+			earlierRun:        new(earlierPostID),
+			clickedRun:        new(clickedPostID),
+			earlierDecidedAt:  &keptPrivateAt,
+			questionInBetween: true,
+		},
+		{
+			name:              "an undecided result on an earlier post",
+			earlierAnchor:     new(earlierPostID),
+			earlierRun:        new(earlierPostID),
+			clickedRun:        new(clickedPostID),
+			questionInBetween: true,
+		},
+		{
+			name:             "a result kept private in an earlier round of the clicked post",
+			earlierRun:       new(clickedPostID),
+			clickedRun:       new(clickedPostID),
+			earlierDecidedAt: &keptPrivateAt,
+		},
+		{
+			name:              "an undecided result on an earlier post written before runs were recorded",
+			earlierAnchor:     new(earlierPostID),
+			questionInBetween: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			convStore, conv := loadedStateConversationStore()
+			callContent, err := json.Marshal([]conversation.ContentBlock{{
+				Type: conversation.BlockTypeToolUse, ID: "tool-use-1", Name: "jira__get_issue",
+				Input: json.RawMessage(`{}`), Status: conversation.StatusSuccess, Shared: new(false),
+			}})
+			require.NoError(t, err)
+			result := func(output string, decidedAt *int64) json.RawMessage {
+				content, marshalErr := json.Marshal([]conversation.ContentBlock{{
+					Type: conversation.BlockTypeToolResult, ToolUseID: "tool-use-1", Content: output,
+					Status: conversation.StatusSuccess, Shared: new(false), DecidedAt: decidedAt,
+				}})
+				require.NoError(t, marshalErr)
+				return content
+			}
+
+			earlierAnchor := store.Turn{ID: "earlier-anchor", ConversationID: conv.ID, Role: "assistant", Content: callContent, Sequence: 1, PostID: tt.earlierAnchor}
+			if tt.earlierAnchor == nil {
+				earlierAnchor.RunPostID = new(clickedPostID)
+			}
+			turns := []store.Turn{
+				earlierAnchor,
+				{ID: "earlier-result", ConversationID: conv.ID, Role: "tool_result", Content: result(earlierOutput, tt.earlierDecidedAt), Sequence: 2, RunPostID: tt.earlierRun},
+				{ID: "assistant-turn", ConversationID: conv.ID, Role: "assistant", Content: callContent, Sequence: 4, PostID: new(clickedPostID)},
+				{ID: "result-turn", ConversationID: conv.ID, Role: "tool_result", Content: result(clickedOutput, nil), Sequence: 5, RunPostID: tt.clickedRun},
+			}
+			if tt.questionInBetween {
+				turns = append(turns, store.Turn{ID: "question-turn", ConversationID: conv.ID, Role: "user", Content: json.RawMessage(`[]`), Sequence: 3, PostID: new(questionPostID)})
+			}
+			for _, turn := range turns {
+				require.NoError(t, convStore.CreateTurn(&turn))
+			}
+
+			post := &model.Post{Id: clickedPostID, UserId: "bot-id", ChannelId: "channel-id"}
+			post.AddProp(streaming.ConversationIDProp, conv.ID)
+			channel := &model.Channel{Id: "channel-id", TeamId: "team-id", Type: model.ChannelTypeOpen}
+			lm := &loadedStateLLM{}
+			streamingService := &loadedStateStreamingService{}
+			c := newClaimTestConversations(t, convStore, lm, streamingService, nil)
+			c.mmClient.(*mocks.MockClient).On("GetPost", questionPostID).Maybe().Return(&model.Post{Id: questionPostID, UserId: testRequesterID}, nil)
+
+			require.NoError(t, c.HandleToolResult(t.Context(), testRequesterID, post, channel, []string{"tool-use-1"}))
+			streamingService.waitForStreaming()
+
+			saved, err := convStore.GetTurnsForConversation(conv.ID)
+			require.NoError(t, err)
+			blockOf := func(id string) conversation.ContentBlock {
+				for _, turn := range saved {
+					if turn.ID != id {
+						continue
+					}
+					blocks, unmarshalErr := conversation.UnmarshalBlocks(turn.Content)
+					require.NoError(t, unmarshalErr)
+					require.Len(t, blocks, 1)
+					return blocks[0]
+				}
+				require.Failf(t, "turn not found", "turn %s", id)
+				return conversation.ContentBlock{}
+			}
+			for _, id := range []string{"assistant-turn", "result-turn"} {
+				shared := blockOf(id).Shared
+				assert.True(t, shared != nil && *shared, "the clicked round's %s is shared", id)
+			}
+			assert.NotNil(t, blockOf("result-turn").DecidedAt, "the clicked round's decision is recorded")
+			for _, id := range []string{"earlier-anchor", "earlier-result"} {
+				shared := blockOf(id).Shared
+				assert.True(t, shared != nil && !*shared, "the earlier round's %s stays private", id)
+			}
+			assert.Equal(t, tt.earlierDecidedAt, blockOf("earlier-result").DecidedAt, "the earlier round keeps its own decision")
+
+			require.Len(t, lm.requests, 1, "the share streams the follow-up")
+			request, err := json.Marshal(lm.requests[0].Posts)
+			require.NoError(t, err)
+			assert.Contains(t, string(request), clickedOutput)
+			assert.NotContains(t, string(request), earlierOutput, "the earlier round's private output must not reach the channel follow-up")
+		})
+	}
+}
+
 // Concurrent share clicks must record the decision and stream the
 // channel-visible follow-up once.
 func TestHandleToolResultStreamsFollowUpOnceUnderConcurrentClicks(t *testing.T) {
