@@ -148,7 +148,8 @@ export const TimeFieldControl = styled.div<{$invalid?: boolean; $disabled?: bool
     width: 100%;
     min-height: 40px;
     box-sizing: border-box;
-    padding: 0 var(--spacing-xs);
+    /* Match Compass medium TextInput control padding. */
+    padding: var(--spacing-s) var(--spacing-l);
     border-radius: var(--radius-s);
     background-color: var(--center-channel-bg);
     box-shadow: inset 0 0 0 1px ${({$invalid}) => (
@@ -167,17 +168,24 @@ export const TimeFieldControl = styled.div<{$invalid?: boolean; $disabled?: bool
 export const TimeFieldInput = styled.input`
     flex: 1 1 auto;
     min-width: 0;
+    min-height: 100%;
     margin: 0;
     padding: 0;
     border: 0;
     background: transparent;
     font-family: var(--font-family-body);
-    font-size: var(--font-size-75);
-    line-height: var(--line-height-25);
+    /* Match Compass medium TextInput typography (not small). */
+    font-size: var(--font-size-100);
+    line-height: var(--line-height-100);
+    font-weight: var(--font-weight-regular);
     color: var(--center-channel-color);
 
     &:focus {
         outline: none;
+    }
+
+    &::placeholder {
+        color: rgba(var(--center-channel-color-rgb), 0.64);
     }
 
     &:disabled {
