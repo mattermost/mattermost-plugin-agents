@@ -123,26 +123,27 @@ beforeEach(() => {
 });
 
 describe('ProductSidebar', () => {
-    test('exposes a labelled landmark with the two nav rows as buttons', async () => {
+    test('exposes a labelled landmark with All agents and Skills nav rows', async () => {
         renderSidebar();
         expect(screen.getAllByRole('navigation', {name: 'Agents'})).toHaveLength(1);
         expect(screen.getByRole('button', {name: /All agents/})).toBeTruthy();
         expect(screen.getByRole('button', {name: /Skills/})).toBeTruthy();
-        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
+
+        // PR1: product LHS Routines is omitted until user-owned ships (PR2).
+        expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 
     test('rows invoke their handlers', async () => {
         const {onSelectAll, onSelectPrompts, onSelectRoutines} = renderSidebar({activeView: 'prompts'});
         fireEvent.click(screen.getByRole('button', {name: /Skills/}));
         fireEvent.click(screen.getByRole('button', {name: /All agents/}));
-        fireEvent.click(await screen.findByRole('button', {name: /Routines/}));
         expect(onSelectPrompts).toHaveBeenCalledTimes(1);
         expect(onSelectAll).toHaveBeenCalledTimes(1);
-        expect(onSelectRoutines).toHaveBeenCalledTimes(1);
+        expect(onSelectRoutines).not.toHaveBeenCalled();
     });
 
-    test('hides Routines when the system setting is off', async () => {
-        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: false});
+    test('omits Routines from the product nav even when the system setting is on', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
         renderSidebar();
         await waitFor(() => expect(getAIBots).toHaveBeenCalled());
         await act(async () => {/* let the flag settle */});

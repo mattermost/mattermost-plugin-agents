@@ -60,7 +60,11 @@ jest.mock('@/client', () => ({
 
 const mockRoutinesFeatureState = {visible: false};
 jest.mock('@/hooks/use_routines_feature', () => ({
-    useRoutinesFeature: () => ({loading: false, visible: mockRoutinesFeatureState.visible}),
+    useRoutinesFeature: () => ({
+        loading: false,
+        visible: mockRoutinesFeatureState.visible,
+        productNavVisible: false,
+    }),
 }));
 
 const mockRoutinesFlush = jest.fn() as jest.MockedFunction<(agentId: string) => Promise<void>>;

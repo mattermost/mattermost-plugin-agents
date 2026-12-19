@@ -77,10 +77,10 @@ const AgentsPage = () => {
     }, []);
 
     useEffect(() => {
-        if (route.view === 'routines' && !routinesFeature.loading && !routinesFeature.visible) {
+        if (route.view === 'routines' && !routinesFeature.loading && !routinesFeature.productNavVisible) {
             toAll();
         }
-    }, [route.view, routinesFeature.loading, routinesFeature.visible, toAll]);
+    }, [route.view, routinesFeature.loading, routinesFeature.productNavVisible, toAll]);
 
     useEffect(() => {
         const wrapper = pageRef.current;
@@ -119,7 +119,7 @@ const AgentsPage = () => {
             <ContentOutlet>
                 <Content
                     route={route}
-                    routinesVisible={routinesFeature.visible}
+                    routinesVisible={routinesFeature.productNavVisible}
                 />
             </ContentOutlet>
         </PageWrapper>

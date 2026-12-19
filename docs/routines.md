@@ -10,7 +10,7 @@ Requires **Enterprise**. System-wide enable defaults to **off**.
 |---|---|---|
 | **Enable Routines** | `enableRoutines` | Off |
 
-When off: create and fire are blocked, and the agent-editor **Routines** tab and product-sidebar **Routines** item are hidden entirely. Stored Routines are kept. Recurring Routines resume when you turn it back on. A one-shot Routine that came due while the setting was off is skipped and disabled, and must be re-enabled manually. Configure it under **Agents → Settings → General**.
+When off: create and fire are blocked, and the agent-editor **Routines** tab is hidden entirely. Stored Routines are kept. Recurring Routines resume when you turn it back on. A one-shot Routine that came due while the setting was off is skipped and disabled, and must be re-enabled manually. Configure it under **Agents → Settings → General**.
 
 Limits live under `routineSettings.defaultLimits` (Recaps-shaped): max fires per day (10), max scheduled Routines per agent (5), min interval minutes (60), max concurrent fires cluster-wide (10). Over limit, a fire is **Skipped** with a reason and the schedule advances.
 
@@ -24,7 +24,7 @@ Disabled Routines do not fire. Enabling recomputes the next run. One-shot Routin
 
 ## Product sidebar
 
-**Routines** is a top-level nav item next to Skills. In this release it is a shell for future user-owned Routines. Admin-defined Routines are managed only on the agent editor tab; users cannot pause them from the nav.
+User-owned Routines on the product sidebar (top-level next to Skills) ship in a later release. This release omits that nav item entirely—no empty shell. Admin-defined Routines are managed only on the agent editor tab.
 
 ## How a fire runs
 

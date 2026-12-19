@@ -164,7 +164,7 @@ const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectRouti
                             active={activeView === 'prompts'}
                             onClick={onSelectPrompts}
                         />
-                        {routinesFeature.visible && (
+                        {routinesFeature.productNavVisible && (
                             <NavRow
                                 name={intl.formatMessage({defaultMessage: 'Routines'})}
                                 glyph={<CalendarOutlineIcon/>}
