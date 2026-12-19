@@ -252,7 +252,8 @@ func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
 		abortRoutineError(c, actingErr)
 		return
 	}
-	if skillErr := a.validateRoutineSkills(userID, req.SkillIDs); skillErr != nil {
+	// Fire-time expansion uses the Routine owner; match that visibility check on save.
+	if skillErr := a.validateRoutineSkills(current.OwnerUserID, req.SkillIDs); skillErr != nil {
 		abortRoutineError(c, skillErr)
 		return
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -210,5 +211,37 @@ func TestRoutinesAPIGates(t *testing.T) {
 		rec = httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, rec, req)
 		assert.Equal(t, http.StatusNoContent, rec.Code)
+	})
+
+	t.Run("update validates skills against routine owner", func(t *testing.T) {
+		e, svc, agentID := setupRoutinesAPI(t, true)
+		defer e.Cleanup(t)
+
+		skillsStore := skills.NewStore(setupTestDBClient(t, "routines_skills_owner"))
+		e.api.skillsStore = skillsStore
+		managerOnly := createTestSkill(t, skillsStore, testUserID, false)
+
+		created, err := svc.Create(t.Context(), routines.CreateInput{
+			Title: "t", Prompt: "p", AgentID: agentID, OwnerUserID: testOtherUserID,
+			DaysOfWeek: routines.EveryDay, TimeOfDay: "15:00", Timezone: "UTC",
+			IsRecurring: true, Enabled: false, DeliveryMode: routines.DeliveryModeDM,
+			DeliveryUserID: testOtherUserID, SkillIDs: []string{},
+		})
+		require.NoError(t, err)
+
+		body := map[string]any{
+			"title": "t", "prompt": "p", "days_of_week": routines.EveryDay,
+			"time_of_day": "15:00", "timezone": "UTC", "is_recurring": true, "enabled": false,
+			"delivery_mode": "dm", "delivery_user_id": testOtherUserID,
+			"skill_ids":  []string{managerOnly.ID},
+			"updated_at": created.UpdateAt,
+		}
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPut, "/agents/"+agentID+"/routines/"+created.ID, bytes.NewReader(raw))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	})
 }

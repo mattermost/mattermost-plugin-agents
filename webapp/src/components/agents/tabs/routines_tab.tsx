@@ -50,14 +50,17 @@ import {
     Subtitle,
 } from './routines_tab_styles';
 import {
+    flushWorkingItems,
+    itemsAfterCloseForm,
+    parseBaseline,
+} from './routines_tab_flush';
+import {
     WEEKDAYS,
     collectFieldErrors,
     emptyForm,
-    fieldsEqual,
     nextDraftKey,
     routineToFields,
     serializeItems,
-    toInput,
     type FieldErrors,
     type FormFields,
     type WorkingItem,
@@ -97,6 +100,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     const [form, setForm] = useState<FormFields>(() => emptyForm(currentUserId, userTimezone));
     const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
     const mountedRef = useRef(true);
+    const loadGenRef = useRef(0);
+    const baselineRef = useRef(baseline);
+    baselineRef.current = baseline;
     const itemsRef = useRef(items);
     itemsRef.current = items;
     const formRef = useRef(form);
@@ -132,21 +138,22 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             setLoadFailed(false);
             return;
         }
+        const gen = ++loadGenRef.current;
         setLoading(true);
         setLoadFailed(false);
         setActionFailed(false);
         try {
             const list = await listAgentRoutines(agentId);
-            if (!mountedRef.current) {
+            if (!mountedRef.current || gen !== loadGenRef.current) {
                 return;
             }
             applyServerList(list);
         } catch {
-            if (mountedRef.current) {
+            if (mountedRef.current && gen === loadGenRef.current) {
                 setLoadFailed(true);
             }
         } finally {
-            if (mountedRef.current) {
+            if (mountedRef.current && gen === loadGenRef.current) {
                 setLoading(false);
             }
         }
@@ -215,76 +222,32 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                 setItems(working);
             }
 
-            type BaselineRaw = {
-                key: string;
-                serverId: string | null;
-                deleted: boolean;
-                fields: FormFields;
-            };
-            const baselineByKey = new Map(
-                (JSON.parse(baseline) as BaselineRaw[]).map((raw) => [raw.key, raw]),
-            );
-
             try {
-                // Sequential: each Routine row must finish before the next (HA-safe order + stop on first failure).
-                // After each success, reconcile local state so a retry does not replay completed work.
-                for (const item of working) {
-                    if (item.deleted) {
-                        if (item.serverId) {
-                            // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-                            await deleteAgentRoutine(flushAgentId, item.serverId);
-                        }
-                        working = working.filter((row) => row.key !== item.key);
+                const result = await flushWorkingItems({
+                    agentId: flushAgentId,
+                    working,
+                    baseline: parseBaseline(baselineRef.current),
+                    currentUserId,
+                    api: {
+                        create: createAgentRoutine,
+                        update: updateAgentRoutine,
+                        remove: deleteAgentRoutine,
+                        setEnabled: setAgentRoutineEnabled,
+                    },
+                    onProgress: ({working: next, baselineSerialized}) => {
+                        working = next;
+                        baselineRef.current = baselineSerialized;
                         if (mountedRef.current) {
-                            setItems(working);
+                            setItems(next);
+                            setBaseline(baselineSerialized);
                         }
-                        continue;
-                    }
-                    if (!item.serverId) {
-                        // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-                        const created = await createAgentRoutine(flushAgentId, toInput(item.fields));
-                        working = working.map((row) => (
-                            row.key === item.key ? {
-                                ...row,
-                                key: created.id,
-                                serverId: created.id,
-                                updatedAt: created.update_at,
-                                nextRunAt: created.next_run_at,
-                                fields: routineToFields(created, currentUserId),
-                            } : row
-                        ));
-                        if (mountedRef.current) {
-                            setItems(working);
-                        }
-                        continue;
-                    }
-
-                    const prior = baselineByKey.get(item.key);
-                    const priorFields = prior?.fields;
-                    const scheduleChanged = !priorFields || !fieldsEqual(
-                        {...priorFields, enabled: item.fields.enabled},
-                        item.fields,
-                    );
-                    if (scheduleChanged) {
-                        // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-                        const updated = await updateAgentRoutine(flushAgentId, item.serverId, toInput(item.fields, item.updatedAt));
-                        working = working.map((row) => (
-                            row.key === item.key ? {
-                                ...row,
-                                updatedAt: updated.update_at,
-                                nextRunAt: updated.next_run_at,
-                                fields: routineToFields(updated, currentUserId),
-                            } : row
-                        ));
-                        if (mountedRef.current) {
-                            setItems(working);
-                        }
-                    }
-                    const afterSchedule = working.find((row) => row.key === item.key) ?? item;
-                    if (!priorFields || priorFields.enabled !== afterSchedule.fields.enabled) {
-                        // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-                        await setAgentRoutineEnabled(flushAgentId, afterSchedule.serverId!, Boolean(afterSchedule.fields.enabled));
-                    }
+                    },
+                });
+                working = result.working;
+                baselineRef.current = result.baselineSerialized;
+                if (mountedRef.current) {
+                    setBaseline(result.baselineSerialized);
+                    setItems(working);
                 }
 
                 const list = await listAgentRoutines(flushAgentId);
@@ -295,11 +258,13 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             } catch (err) {
                 if (mountedRef.current) {
                     setActionFailed(true);
+                    setItems(working);
+                    setBaseline(baselineRef.current);
                 }
                 throw err;
             }
         },
-    }), [applyServerList, baseline, currentUserId, intl]);
+    }), [applyServerList, currentUserId, intl]);
 
     const syncFormToItems = (key: string, fields: FormFields) => {
         setItems((prev) => prev.map((item) => (item.key === key ? {...item, fields} : item)));
@@ -356,12 +321,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         if (!key) {
             return;
         }
-        const item = items.find((i) => i.key === key);
 
         // Drop an empty new draft; keep edits already synced into items (no in-tab Cancel).
-        if (item && !item.serverId && !form.title.trim() && !form.prompt.trim()) {
-            setItems((prev) => prev.filter((i) => i.key !== key));
-        }
+        setItems((prev) => itemsAfterCloseForm(prev, key, form));
         setEditingKey(null);
         setFieldErrors({});
         setActionFailed(false);
