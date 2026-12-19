@@ -70,7 +70,6 @@ import {
     formatScheduleSummary,
     formatSkipReason,
     formatStatusLabel,
-    formatTimeOfDay,
     getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
