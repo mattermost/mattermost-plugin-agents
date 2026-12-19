@@ -107,6 +107,12 @@ func TestAbortRoutineErrorMapping(t *testing.T) {
 			abortRoutineError(c, tc.err)
 			require.True(t, c.IsAborted())
 			assert.Equal(t, tc.code, w.Code)
+			var body routineErrorResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.NotEmpty(t, body.Error)
+			if tc.code >= http.StatusInternalServerError {
+				assert.Equal(t, "internal server error", body.Error)
+			}
 		})
 	}
 }
@@ -258,9 +264,19 @@ func TestRoutinesAPIGates(t *testing.T) {
 		e.api.ServeHTTP(&plugin.Context{}, rec, req)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-		var updated routines.Routine
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
-		assert.Equal(t, routines.StatusSuccess, updated.LastStatus)
+		var claimed routines.Routine
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &claimed))
+		assert.Equal(t, routines.StatusRunning, claimed.LastStatus)
+
+		require.Eventually(t, func() bool {
+			got, getErr := store.Get(created.ID)
+			return getErr == nil && got.LastStatus == routines.StatusSuccess
+		}, time.Second, 10*time.Millisecond)
+
+		runs, listErr := store.ListRuns(created.ID, 10)
+		require.NoError(t, listErr)
+		require.Len(t, runs, 1)
+		assert.Equal(t, routines.StatusSuccess, runs[0].Status)
 	})
 
 	t.Run("update validates skills against routine owner", func(t *testing.T) {

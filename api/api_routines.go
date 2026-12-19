@@ -26,25 +26,34 @@ func (a *API) routines() *routines.Service {
 	return a.routinesService
 }
 
+type routineErrorResponse struct {
+	Error string `json:"error"`
+}
+
 func abortRoutineError(c *gin.Context, err error) {
 	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
 		abortNotLicensed(c, err)
 		return
 	}
+	status := http.StatusInternalServerError
 	switch {
 	case errors.Is(err, routines.ErrValidation), errors.Is(err, routines.ErrChannelDeferred):
-		c.AbortWithError(http.StatusBadRequest, err)
+		status = http.StatusBadRequest
 	case errors.Is(err, routines.ErrForbidden), errors.Is(err, routines.ErrDisabled):
-		c.AbortWithError(http.StatusForbidden, err)
+		status = http.StatusForbidden
 	case errors.Is(err, routines.ErrNotFound):
-		c.AbortWithError(http.StatusNotFound, err)
+		status = http.StatusNotFound
 	case errors.Is(err, routines.ErrStaleUpdate), errors.Is(err, routines.ErrAlreadyRunning), errors.Is(err, routines.ErrNotClaimed):
-		c.AbortWithError(http.StatusConflict, err)
+		status = http.StatusConflict
 	case errors.Is(err, routines.ErrLimitExceeded):
-		c.AbortWithError(http.StatusTooManyRequests, err)
-	default:
-		c.AbortWithError(http.StatusInternalServerError, err)
+		status = http.StatusTooManyRequests
 	}
+	_ = c.Error(err)
+	publicMsg := err.Error()
+	if status >= http.StatusInternalServerError {
+		publicMsg = "internal server error"
+	}
+	c.AbortWithStatusJSON(status, routineErrorResponse{Error: publicMsg})
 }
 
 func (a *API) requireRoutinesManageableAgent(c *gin.Context) (agentID, userID string, ok bool) {
@@ -384,7 +393,7 @@ func (a *API) handleRunAgentRoutine(c *gin.Context) {
 		return
 	}
 	if current.AgentID != agentID {
-		c.AbortWithError(http.StatusNotFound, routines.ErrNotFound)
+		abortRoutineError(c, routines.ErrNotFound)
 		return
 	}
 

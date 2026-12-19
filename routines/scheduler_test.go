@@ -325,12 +325,23 @@ func TestWorkerFireNow(t *testing.T) {
 	w.now = func() time.Time { return fixedNow }
 	svc.SetImmediateRunner(w)
 
-	updated, err := svc.RunNow(context.Background(), r.ID)
+	claimed, err := svc.RunNow(context.Background(), r.ID)
 	require.NoError(t, err)
+	assert.Equal(t, StatusRunning, claimed.LastStatus)
+
+	require.Eventually(t, func() bool {
+		got, getErr := store.Get(r.ID)
+		return getErr == nil && got.LastStatus == StatusSuccess
+	}, time.Second, 10*time.Millisecond)
 	assert.Equal(t, 1, turns.called)
 	assert.Zero(t, turns.notifyCalled)
-	assert.Equal(t, StatusSuccess, updated.LastStatus)
+	updated, getErr := store.Get(r.ID)
+	require.NoError(t, getErr)
 	assert.Equal(t, "convid", updated.LastConversationID)
+	runs, listErr := store.ListRuns(r.ID, 10)
+	require.NoError(t, listErr)
+	require.Len(t, runs, 1)
+	assert.Equal(t, StatusSuccess, runs[0].Status)
 
 	t.Run("disabled rejected", func(t *testing.T) {
 		disabled := seedDueRoutine(t, store, func(r *Routine) { r.Enabled = false })
@@ -370,4 +381,106 @@ func TestSkipReasonFrom(t *testing.T) {
 func TestHandleJobOncePrefix(t *testing.T) {
 	w := NewWorker(NewMemStoreForTest(), nil, stubConfig{}, stubLicense{}, &stubTurns{}, nil)
 	assert.False(t, w.HandleJobOnce("other_key", nil))
+}
+
+func TestWorkerFireNowRecordsHistoryOnFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		oneShot    bool
+		turnErr    error
+		wantStatus string
+		wantReason string
+	}{
+		{
+			name:       "one-shot turn skip is recorded",
+			oneShot:    true,
+			turnErr:    errors.New(SkipReasonAgentUnavailable),
+			wantStatus: StatusSkipped,
+			wantReason: SkipReasonAgentUnavailable,
+		},
+		{
+			name:       "recurring turn failure is recorded",
+			turnErr:    errors.New("llm blew up"),
+			wantStatus: StatusFailed,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewMemStoreForTest()
+			r := seedDueRoutine(t, store, func(r *Routine) {
+				if tc.oneShot {
+					r.IsRecurring = false
+					r.Recurrence = RecurrenceOnce
+				}
+			})
+			cfg := stubConfig{enabled: true, settings: Settings{
+				EnforceFiresPerDay: model.NewPointer(false), EnforceMaxConcurrent: model.NewPointer(false), EnforceMinInterval: model.NewPointer(false),
+			}}
+			svc := NewService(store, cfg, stubLicense{allows: true}, &recordingScheduler{})
+			fixedNow := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC)
+			svc.now = func() time.Time { return fixedNow }
+			turns := &stubTurns{err: tc.turnErr}
+			w := NewWorker(store, svc, cfg, stubLicense{allows: true}, turns, nil)
+			w.now = func() time.Time { return fixedNow }
+			svc.SetImmediateRunner(w)
+
+			claimed, err := svc.RunNow(context.Background(), r.ID)
+			require.NoError(t, err)
+			assert.Equal(t, StatusRunning, claimed.LastStatus)
+			if tc.oneShot {
+				assert.False(t, claimed.Enabled, "one-shot disables when claimed")
+			}
+
+			require.Eventually(t, func() bool {
+				got, getErr := store.Get(r.ID)
+				return getErr == nil && got.LastStatus == tc.wantStatus
+			}, time.Second, 10*time.Millisecond)
+
+			updated, getErr := store.Get(r.ID)
+			require.NoError(t, getErr)
+			assert.Equal(t, tc.wantReason, updated.LastSkipReason)
+
+			runs, listErr := store.ListRuns(r.ID, 10)
+			require.NoError(t, listErr)
+			require.Len(t, runs, 1, "fail/skip Run now must create run history")
+			assert.Equal(t, tc.wantStatus, runs[0].Status)
+			assert.Equal(t, tc.wantReason, runs[0].SkipReason)
+		})
+	}
+}
+
+func TestWorkerFireNowRecordsHistoryOnLimitSkip(t *testing.T) {
+	store := NewMemStoreForTest()
+	fixedNow := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC)
+	r := seedDueRoutine(t, store, func(r *Routine) {
+		r.IsRecurring = false
+		r.Recurrence = RecurrenceOnce
+		r.LastRunAt = fixedNow.Add(-30 * time.Minute).UnixMilli()
+		r.LastStatus = StatusSuccess
+	})
+	cfg := stubConfig{enabled: true, settings: Settings{
+		DefaultLimits:        &LimitSettings{MinIntervalMinutes: model.NewPointer(60)},
+		EnforceMinInterval:   model.NewPointer(true),
+		EnforceFiresPerDay:   model.NewPointer(false),
+		EnforceMaxConcurrent: model.NewPointer(false),
+	}}
+	svc := NewService(store, cfg, stubLicense{allows: true}, &recordingScheduler{})
+	svc.now = func() time.Time { return fixedNow }
+	turns := &stubTurns{}
+	w := NewWorker(store, svc, cfg, stubLicense{allows: true}, turns, nil)
+	w.now = func() time.Time { return fixedNow }
+	svc.SetImmediateRunner(w)
+
+	updated, err := svc.RunNow(context.Background(), r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StatusSkipped, updated.LastStatus)
+	assert.Equal(t, SkipReasonMinInterval, updated.LastSkipReason)
+	assert.Zero(t, turns.called)
+
+	runs, listErr := store.ListRuns(r.ID, 10)
+	require.NoError(t, listErr)
+	require.Len(t, runs, 1)
+	assert.Equal(t, StatusSkipped, runs[0].Status)
+	assert.Equal(t, SkipReasonMinInterval, runs[0].SkipReason)
 }

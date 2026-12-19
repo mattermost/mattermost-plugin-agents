@@ -237,17 +237,29 @@ func (w *Worker) FireNow(ctx context.Context, routineID string) (Routine, error)
 		}
 	}
 
-	if runErr := w.runClaimed(ctx, claimed, scheduledFor); runErr != nil {
-		return Routine{}, runErr
-	}
-	updated, getErr := w.store.Get(routineID)
-	if getErr != nil {
-		return Routine{}, getErr
-	}
-	return updated, nil
+	// Run the turn in the background (same as JobOnce). Blocking the HTTP
+	// request on the LLM turn times out proxies and returns "Failed to run
+	// Routine" to the client without writing run history.
+	go func() {
+		bg := context.Background()
+		if runErr := w.runClaimed(bg, claimed, scheduledFor); runErr != nil && w.log != nil {
+			w.log.LogError("routines: run-now fire failed", "error", runErr, "routine_id", claimed.ID)
+		}
+	}()
+	return claimed, nil
 }
 
 func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor int64) error {
+	if w.turns == nil {
+		status := StatusFailed
+		skipReason := ""
+		if finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, "", ""); finErr != nil && w.log != nil {
+			w.log.LogWarn("routines: finalize after missing turn starter", "error", finErr, "routine_id", claimed.ID)
+		}
+		w.recordRun(claimed, scheduledFor, status, skipReason, "", "")
+		return errors.New("routine turn starter unavailable")
+	}
+
 	convID, postID, turnErr := w.turns.StartRoutineTurn(ctx, claimed)
 	status := StatusSuccess
 	skipReason := ""
@@ -268,10 +280,14 @@ func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor i
 			w.log.LogWarn("routines: turn ended with error", "error", turnErr, "routine_id", claimed.ID, "status", status)
 		}
 	}
-	if finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, convID, postID); finErr != nil {
+	finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, convID, postID)
+	// Always write history for this attempt — including fail/skip and one-shot
+	// fires — even when finalize fails, so Run now / JobOnce attempts appear
+	// in the run history modal.
+	w.recordRun(claimed, scheduledFor, status, skipReason, convID, postID)
+	if finErr != nil {
 		return finErr
 	}
-	w.recordRun(claimed, scheduledFor, status, skipReason, convID, postID)
 	w.notifyOutcome(ctx, claimed, status, skipReason)
 	return nil
 }
