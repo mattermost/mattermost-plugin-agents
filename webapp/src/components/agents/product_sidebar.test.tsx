@@ -7,7 +7,7 @@ import {IntlProvider} from 'react-intl';
 import {Provider} from 'react-redux';
 import {combineReducers, createStore} from 'redux';
 
-import {archiveConversation, getAIThreads, getMySettingsAccess, getPluginConfig, renameConversation, savePreferences} from '@/client';
+import {archiveConversation, getAIBots, getAIThreads, getMySettingsAccess, renameConversation, savePreferences} from '@/client';
 import {PREFERENCE_CATEGORY_AGENT_SIDEBAR_EXPANDED} from '@/hooks/use_agent_sidebar_expanded';
 import {useIsLicensedFor} from '@/license';
 import manifest from '@/manifest';
@@ -22,7 +22,7 @@ jest.mock('@/client', () => ({
     getAIThreads: jest.fn(),
     renameConversation: jest.fn(),
     getMySettingsAccess: jest.fn(),
-    getPluginConfig: jest.fn(),
+    getAIBots: jest.fn(),
     archiveConversation: jest.fn(),
     savePreferences: jest.fn(() => Promise.resolve()),
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
@@ -118,7 +118,7 @@ const renderSidebar = (props: Partial<React.ComponentProps<typeof ProductSidebar
 
 beforeEach(() => {
     (getMySettingsAccess as jest.Mock).mockResolvedValue({level: 'none', manageOthersAgents: false});
-    (getPluginConfig as jest.Mock).mockResolvedValue({enableRoutines: true});
+    (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
     (useIsLicensedFor as jest.Mock).mockReturnValue(true);
 });
 
@@ -142,10 +142,10 @@ describe('ProductSidebar', () => {
     });
 
     test('hides Routines when the system setting is off', async () => {
-        (getPluginConfig as jest.Mock).mockResolvedValue({enableRoutines: false});
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: false});
         renderSidebar();
-        await waitFor(() => expect(getPluginConfig).toHaveBeenCalled());
-        await act(async () => {/* let the config settle */});
+        await waitFor(() => expect(getAIBots).toHaveBeenCalled());
+        await act(async () => {/* let the flag settle */});
         expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 

@@ -19,7 +19,7 @@ jest.mock('@/client', () => ({
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
     getAIThreads: jest.fn().mockResolvedValue([]),
     getMySettingsAccess: jest.fn().mockResolvedValue({level: 'none', manageOthersAgents: false}),
-    getPluginConfig: jest.fn().mockResolvedValue({enableRoutines: false}),
+    getAIBots: jest.fn().mockResolvedValue({bots: [], enableRoutines: false}),
 }));
 jest.mock('@/license', () => ({
     useIsLicensedFor: jest.fn(() => false),

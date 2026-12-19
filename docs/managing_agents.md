@@ -37,8 +37,8 @@ A user sees an agent only if they can use it. System Admins also see agents whos
 
 1. On the **Agents** page, select **Create agent**.
 2. Fill in the **Configuration**, **Access**, **MCPs**, and **Skills** tabs.
-3. Select **Save**.
-4. Open the agent again and use the **Routines** tab to create scheduled tasks (the agent must be saved first).
+3. Optionally open the **Routines** tab and draft scheduled tasks (they are created with the agent on Save).
+4. Select **Save**. You can also reopen the agent later to add or edit Routines.
 
 Saving creates the Mattermost bot account, stores the agent, and updates every node in a high availability cluster within seconds.
 

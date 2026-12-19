@@ -3,7 +3,7 @@
 
 import {useEffect, useState} from 'react';
 
-import {getPluginConfig} from '@/client';
+import {getAIBots} from '@/client';
 import {useIsLicensedFor} from '@/license';
 
 export type RoutinesFeatureState = {
@@ -19,6 +19,10 @@ export type RoutinesFeatureState = {
  * Whether product UI should show Routines surfaces (agent-editor tab and LHS nav).
  * When the system setting is off, omit those surfaces entirely; APIs still reject
  * create/update and the scheduler no-ops while stored rows are kept.
+ *
+ * Reads Enable Routines from GET /ai_bots (any authenticated user), not
+ * /admin/config (settings-write only), so agent managers without settings
+ * access still see the gate correctly.
  */
 export function useRoutinesFeature(): RoutinesFeatureState {
     const licensed = useIsLicensedFor('routines');
@@ -28,15 +32,15 @@ export function useRoutinesFeature(): RoutinesFeatureState {
     useEffect(() => {
         let stale = false;
         setLoading(true);
-        getPluginConfig().
-            then((cfg) => {
+        getAIBots().
+            then((res) => {
                 if (!stale) {
-                    setEnabled(Boolean(cfg.enableRoutines));
+                    setEnabled(Boolean(res?.enableRoutines));
                 }
             }).
             catch(() => {
                 if (!stale) {
-                    // Fail closed: hide surfaces when config cannot be read.
+                    // Fail closed: hide surfaces when the flag cannot be read.
                     setEnabled(false);
                 }
             }).

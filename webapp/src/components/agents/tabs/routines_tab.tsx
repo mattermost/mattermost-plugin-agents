@@ -95,7 +95,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [form, setForm] = useState<FormFields>(() => emptyForm(currentUserId, userTimezone));
-    const [formSnapshot, setFormSnapshot] = useState<FormFields | null>(null);
     const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
     const mountedRef = useRef(true);
     const itemsRef = useRef(items);
@@ -124,7 +123,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         setItems(next);
         setBaseline(serializeItems(next));
         setEditingKey(null);
-        setFormSnapshot(null);
         setFieldErrors({});
     }, [currentUserId]);
 
@@ -185,7 +183,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                 if (Object.keys(errs).length > 0) {
                     setEditingKey(item.key);
                     setForm(item.fields);
-                    setFormSnapshot(item.fields);
                     setFieldErrors(errs);
                     return false;
                 }
@@ -214,7 +211,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     } : item
                 ));
                 setEditingKey(null);
-                setFormSnapshot(null);
                 setFieldErrors({});
                 setItems(working);
             }
@@ -231,17 +227,35 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
 
             try {
                 // Sequential: each Routine row must finish before the next (HA-safe order + stop on first failure).
+                // After each success, reconcile local state so a retry does not replay completed work.
                 for (const item of working) {
                     if (item.deleted) {
                         if (item.serverId) {
                             // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
                             await deleteAgentRoutine(flushAgentId, item.serverId);
                         }
+                        working = working.filter((row) => row.key !== item.key);
+                        if (mountedRef.current) {
+                            setItems(working);
+                        }
                         continue;
                     }
                     if (!item.serverId) {
                         // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-                        await createAgentRoutine(flushAgentId, toInput(item.fields));
+                        const created = await createAgentRoutine(flushAgentId, toInput(item.fields));
+                        working = working.map((row) => (
+                            row.key === item.key ? {
+                                ...row,
+                                key: created.id,
+                                serverId: created.id,
+                                updatedAt: created.update_at,
+                                nextRunAt: created.next_run_at,
+                                fields: routineToFields(created, currentUserId),
+                            } : row
+                        ));
+                        if (mountedRef.current) {
+                            setItems(working);
+                        }
                         continue;
                     }
 
@@ -253,11 +267,23 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     );
                     if (scheduleChanged) {
                         // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-                        await updateAgentRoutine(flushAgentId, item.serverId, toInput(item.fields, item.updatedAt));
+                        const updated = await updateAgentRoutine(flushAgentId, item.serverId, toInput(item.fields, item.updatedAt));
+                        working = working.map((row) => (
+                            row.key === item.key ? {
+                                ...row,
+                                updatedAt: updated.update_at,
+                                nextRunAt: updated.next_run_at,
+                                fields: routineToFields(updated, currentUserId),
+                            } : row
+                        ));
+                        if (mountedRef.current) {
+                            setItems(working);
+                        }
                     }
-                    if (!priorFields || priorFields.enabled !== item.fields.enabled) {
+                    const afterSchedule = working.find((row) => row.key === item.key) ?? item;
+                    if (!priorFields || priorFields.enabled !== afterSchedule.fields.enabled) {
                         // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-                        await setAgentRoutineEnabled(flushAgentId, item.serverId, Boolean(item.fields.enabled));
+                        await setAgentRoutineEnabled(flushAgentId, afterSchedule.serverId!, Boolean(afterSchedule.fields.enabled));
                     }
                 }
 
@@ -273,7 +299,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                 throw err;
             }
         },
-    }), [applyServerList, baseline, intl]);
+    }), [applyServerList, baseline, currentUserId, intl]);
 
     const syncFormToItems = (key: string, fields: FormFields) => {
         setItems((prev) => prev.map((item) => (item.key === key ? {...item, fields} : item)));
@@ -285,7 +311,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         setItems((prev) => [...prev, {key, deleted: false, fields}]);
         setEditingKey(key);
         setForm(fields);
-        setFormSnapshot(fields);
         setFieldErrors({});
         setActionFailed(false);
     };
@@ -293,7 +318,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     const openEdit = (item: WorkingItem) => {
         setEditingKey(item.key);
         setForm(item.fields);
-        setFormSnapshot(item.fields);
         setFieldErrors({});
         setActionFailed(false);
     };
@@ -332,15 +356,13 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         if (!key) {
             return;
         }
-        const snap = formSnapshot;
         const item = items.find((i) => i.key === key);
+
+        // Drop an empty new draft; keep edits already synced into items (no in-tab Cancel).
         if (item && !item.serverId && !form.title.trim() && !form.prompt.trim()) {
             setItems((prev) => prev.filter((i) => i.key !== key));
-        } else if (item?.serverId && snap) {
-            setItems((prev) => prev.map((i) => (i.key === key ? {...i, fields: snap} : i)));
         }
         setEditingKey(null);
-        setFormSnapshot(null);
         setFieldErrors({});
         setActionFailed(false);
     };
@@ -374,7 +396,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         });
         if (editingKey === key) {
             setEditingKey(null);
-            setFormSnapshot(null);
             setFieldErrors({});
         }
     };

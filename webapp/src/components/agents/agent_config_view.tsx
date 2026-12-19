@@ -350,6 +350,11 @@ const AgentConfigView = (props: Props) => {
     const routinesRef = useRef<RoutinesTabHandle>(null);
     const [routinesDirty, setRoutinesDirty] = useState(false);
 
+    // After createAgent succeeds, keep the server identity even if Routines flush fails so a
+    // later Save updates that agent instead of creating another. Do not pass this id to
+    // RoutinesTab until the parent switches to edit mode (avoids wiping local drafts).
+    const [createdAgent, setCreatedAgent] = useState<UserAgent | null>(null);
+
     // Leave the MCPs, Skills, or Routines tab when that surface is unavailable
     useEffect(() => {
         if ((mcpsTabDisabled && activeTab === 'mcps') || (skillsTabDisabled && activeTab === 'skills') || (!routinesTabVisible && activeTab === 'routines')) {
@@ -575,10 +580,15 @@ const AgentConfigView = (props: Props) => {
 
         try {
             let savedAgent: UserAgent;
-            if (mode === 'create') {
+            if (mode === 'create' && !createdAgent) {
                 savedAgent = await createAgent(draftToCreateAgentPayload(draft));
+                setCreatedAgent(savedAgent);
             } else {
-                savedAgent = await updateAgent(agent!.id, draftToUpdateAgentPayload(draft, expectedUpdateAt));
+                const id = mode === 'create' ? createdAgent!.id : agent!.id;
+                savedAgent = await updateAgent(id, draftToUpdateAgentPayload(draft, expectedUpdateAt));
+                if (mode === 'create') {
+                    setCreatedAgent(savedAgent);
+                }
             }
 
             // Upload avatar if one was selected (two-step: create/update first, then avatar)
@@ -642,7 +652,7 @@ const AgentConfigView = (props: Props) => {
         } finally {
             setSaving(false);
         }
-    }, [mode, agent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory, routinesTabVisible]);
+    }, [mode, agent, createdAgent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory, routinesTabVisible]);
 
     const handleSave = useCallback(() => {
         const validationErrors = validate();

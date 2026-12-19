@@ -941,6 +941,10 @@ type AIBotsResponse struct {
 	// ScopedSessionsSupported reports whether this server can create the
 	// scoped sessions scoped channel mode runs on.
 	ScopedSessionsSupported bool `json:"scopedSessionsSupported"`
+	// EnableRoutines is the system-wide Routines setting. Exposed on this
+	// authenticated (non-admin) route so agent managers without settings-write
+	// can show or hide Routines UI.
+	EnableRoutines bool `json:"enableRoutines"`
 }
 
 // usesServiceAccountAuth reports the effective service account mode for a bot:
@@ -1051,6 +1055,7 @@ func (a *API) handleGetAIBots(c *gin.Context) {
 		LinkPolicy:              a.config.LinkPolicy(),
 		HTMLArtifactsEnabled:    a.config.EnableHTMLArtifacts(),
 		ScopedSessionsSupported: a.contextBuilder.ServerSupportsScopedSessions(),
+		EnableRoutines:          a.config.EnableRoutines(),
 	})
 }
 
