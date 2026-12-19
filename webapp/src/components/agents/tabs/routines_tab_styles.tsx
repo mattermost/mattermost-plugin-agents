@@ -107,24 +107,23 @@ export const FieldLabel = styled.div`
     font-weight: var(--font-weight-semibold);
 `;
 
-/** Time + Timezone on one row; wraps on narrow widths. */
+/** Time + Timezone on one row; equal 50/50 columns. */
 export const ScheduleRow = styled.div`
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: stretch;
     gap: var(--spacing-m);
     width: 100%;
 `;
 
 export const ScheduleTime = styled.div`
     flex: 1 1 0;
-    min-width: calc(var(--spacing-xxxxl) * 5);
-    max-width: calc(var(--spacing-xxxxl) * 8);
+    min-width: 0;
 `;
 
 export const ScheduleTimezone = styled.div`
-    flex: 2 1 0;
-    min-width: calc(var(--spacing-xxxxl) * 5);
+    flex: 1 1 0;
+    min-width: 0;
 `;
 
 export const DaysRow = styled.div`
@@ -145,6 +144,8 @@ export const TimeFieldControl = styled.div<{$invalid?: boolean; $disabled?: bool
     align-items: center;
     gap: var(--spacing-xs);
     width: 100%;
+    /* Match Compass medium TextInput control height. */
+    height: 40px;
     min-height: 40px;
     box-sizing: border-box;
     /* Match Compass medium TextInput control padding. */

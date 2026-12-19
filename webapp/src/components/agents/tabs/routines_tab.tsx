@@ -561,7 +561,10 @@ const RoutinesTab = ({agentId}: Props) => {
                             $disabled={saving}
                         >
                             <TimeFieldIcon aria-hidden={true}>
-                                <Icon glyph={<ClockOutlineIcon/>}/>
+                                <Icon
+                                    size='16'
+                                    glyph={<ClockOutlineIcon/>}
+                                />
                             </TimeFieldIcon>
                             <TimeFieldInput
                                 type={useMilitaryTime ? 'time' : 'text'}
@@ -630,6 +633,7 @@ const RoutinesTab = ({agentId}: Props) => {
                     </FieldLabel>
                     <TimeField>
                         <TextInput
+                            size='medium'
                             aria-labelledby='routine-timezone-label'
                             value={editor.form.timezone}
                             onChange={(e) => updateForm({...editor.form, timezone: e.target.value})}
