@@ -621,18 +621,23 @@ const RoutinesTab = ({agentId}: Props) => {
                     </TimeField>
                 </ScheduleTime>
                 <ScheduleTimezone>
-                    <Select
-                        size='medium'
-                        label={intl.formatMessage({defaultMessage: 'Timezone'})}
-                        value={editor.form.timezone}
-                        options={timezoneOptions}
-                        onChange={(value) => updateForm({...editor.form, timezone: value})}
-                        disabled={saving}
-                        portalContainer={getPortalTarget()}
-                        listboxLabel={intl.formatMessage({defaultMessage: 'Timezone'})}
-                        message={fieldErrors.timezone}
-                        {...(fieldErrors.timezone ? {messageTone: 'error' as const, invalid: true as const} : {})}
-                    />
+                    <FieldLabel id='routine-timezone-label'>
+                        <FormattedMessage defaultMessage='Timezone'/>
+                    </FieldLabel>
+                    <TimeField>
+                        <Select
+                            size='medium'
+                            aria-label={intl.formatMessage({defaultMessage: 'Timezone'})}
+                            value={editor.form.timezone}
+                            options={timezoneOptions}
+                            onChange={(value) => updateForm({...editor.form, timezone: value})}
+                            disabled={saving}
+                            portalContainer={getPortalTarget()}
+                            listboxLabel={intl.formatMessage({defaultMessage: 'Timezone'})}
+                            message={fieldErrors.timezone}
+                            {...(fieldErrors.timezone ? {messageTone: 'error' as const, invalid: true as const} : {})}
+                        />
+                    </TimeField>
                 </ScheduleTimezone>
             </ScheduleRow>
             <Select
