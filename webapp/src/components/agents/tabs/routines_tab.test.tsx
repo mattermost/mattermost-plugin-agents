@@ -18,13 +18,26 @@ import RoutinesTab from './routines_tab';
 
 jest.mock('react-intl', () => {
     const actual = jest.requireActual('react-intl');
-    const intl = {
-        formatMessage: ({defaultMessage}: {defaultMessage: string}) => defaultMessage,
+    const formatMessage = (
+        {defaultMessage}: {defaultMessage: string},
+        values?: Record<string, string>,
+    ) => {
+        if (!values) {
+            return defaultMessage;
+        }
+        return defaultMessage.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? '');
     };
+    const intl = {formatMessage};
     return {
         ...actual,
         useIntl: () => intl,
-        FormattedMessage: ({defaultMessage}: {defaultMessage: string}) => defaultMessage,
+        FormattedMessage: ({
+            defaultMessage,
+            values,
+        }: {
+            defaultMessage: string;
+            values?: Record<string, string>;
+        }) => formatMessage({defaultMessage}, values),
     };
 });
 
@@ -179,6 +192,7 @@ describe('RoutinesTab', () => {
         renderTab();
 
         await screen.findByText('Morning');
+        expect(screen.getByText('Weekdays at 9:00 AM UTC')).not.toBeNull();
         expect(screen.getAllByRole('switch')).toHaveLength(1);
 
         fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));

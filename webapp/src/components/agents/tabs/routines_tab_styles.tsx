@@ -67,14 +67,31 @@ export const RowMain = styled.div`
     min-width: 0;
 `;
 
+export const RowTitleLine = styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--spacing-s);
+    min-width: 0;
+`;
+
 export const RowTitle = styled.div`
     font-weight: var(--font-weight-semibold);
+    min-width: 0;
+`;
+
+/** Same size as RowTitle, regular weight — schedule summary beside the name. */
+export const RowSchedule = styled.div`
+    font-weight: var(--font-weight-regular, 400);
+    color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
+    min-width: 0;
 `;
 
 export const RowMeta = styled.div`
     display: flex;
     flex-direction: column;
     gap: var(--spacing-xxs);
+    margin-top: var(--spacing-xxs);
     color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
     font-size: var(--font-size-75);
 `;

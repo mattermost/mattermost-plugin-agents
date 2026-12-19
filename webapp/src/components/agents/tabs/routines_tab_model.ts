@@ -32,6 +32,16 @@ export const WEEKDAYS = [
     {bit: 1, labelId: 'sun'},
 ] as const;
 
+/** Matches routines.Weekdays / Weekend / EveryDay on the server. */
+export const DAYS_WEEKDAYS = 62;
+export const DAYS_WEEKEND = 65;
+export const DAYS_EVERY_DAY = 127;
+
+type FormatMessage = (
+    descriptor: {defaultMessage: string},
+    values?: Record<string, string>,
+) => string;
+
 /** Matches routines.Validate / timeOfDayRegex on the server. */
 const TIME_OF_DAY_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const TIME_12H_RE = /^(\d{1,2}):([0-5]\d)\s*([AaPp][Mm])$/;
@@ -48,7 +58,7 @@ export const nextDraftKey = () => {
 export const emptyForm = (deliveryUserId: string, timezone: string): FormFields => ({
     title: '',
     prompt: '',
-    days_of_week: 62,
+    days_of_week: DAYS_WEEKDAYS,
     time_of_day: '09:00',
     timezone: timezone || 'UTC',
     is_recurring: true,
@@ -144,6 +154,44 @@ export const formatTimeOfDay = (raw: string, useMilitaryTime: boolean): string =
     const meridiem = hour24 >= 12 ? 'PM' : 'AM';
     const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
     return `${hour12}:${minute} ${meridiem}`;
+};
+
+/** Day mask → short label for the list row schedule summary. */
+export const formatDaysOfWeekLabel = (
+    daysOfWeek: number,
+    formatMessage: FormatMessage,
+    dayLabels: Record<(typeof WEEKDAYS)[number]['labelId'], string>,
+): string => {
+    if (daysOfWeek === DAYS_EVERY_DAY) {
+        return formatMessage({defaultMessage: 'Every day'});
+    }
+    if (daysOfWeek === DAYS_WEEKDAYS) {
+        return formatMessage({defaultMessage: 'Weekdays'});
+    }
+    if (daysOfWeek === DAYS_WEEKEND) {
+        return formatMessage({defaultMessage: 'Weekends'});
+    }
+    const parts = WEEKDAYS.
+        filter((d) => (daysOfWeek & d.bit) !== 0).
+        map((d) => dayLabels[d.labelId]);
+    return parts.join(', ');
+};
+
+/** e.g. "Weekdays at 2:56 PM America/Toronto" for the Routine list title row. */
+export const formatScheduleSummary = (
+    daysOfWeek: number,
+    timeOfDay: string,
+    timezone: string,
+    useMilitaryTime: boolean,
+    formatMessage: FormatMessage,
+    dayLabels: Record<(typeof WEEKDAYS)[number]['labelId'], string>,
+): string => {
+    const days = formatDaysOfWeekLabel(daysOfWeek, formatMessage, dayLabels);
+    const time = formatTimeOfDay(timeOfDay, useMilitaryTime);
+    return formatMessage(
+        {defaultMessage: '{days} at {time} {timezone}'},
+        {days, time, timezone: timezone.trim()},
+    );
 };
 
 /** IANA timezone check used by the browser (same acceptance bar as time.LoadLocation for common zones). */

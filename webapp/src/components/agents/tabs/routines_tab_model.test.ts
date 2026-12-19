@@ -2,9 +2,13 @@
 // See LICENSE.txt for license information.
 
 import {
+    DAYS_EVERY_DAY,
+    DAYS_WEEKDAYS,
+    DAYS_WEEKEND,
     applyMeridiem,
     collectFieldErrors,
     emptyForm,
+    formatScheduleSummary,
     formatTimeOfDay,
     getMeridiem,
     isValidTimeOfDay,
@@ -13,7 +17,22 @@ import {
     toInput,
 } from './routines_tab_model';
 
-const fmt = ({defaultMessage}: {defaultMessage: string}) => defaultMessage;
+const fmt = ({defaultMessage}: {defaultMessage: string}, values?: Record<string, string>) => {
+    if (!values) {
+        return defaultMessage;
+    }
+    return defaultMessage.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? '');
+};
+
+const dayLabels = {
+    mon: 'Mon',
+    tue: 'Tue',
+    wed: 'Wed',
+    thu: 'Thu',
+    fri: 'Fri',
+    sat: 'Sat',
+    sun: 'Sun',
+};
 
 describe('normalizeTimeOfDay', () => {
     test.each([
@@ -57,6 +76,26 @@ describe('formatTimeOfDay', () => {
         expect(formatTimeOfDay('00:00', false)).toBe('12:00 AM');
         expect(formatTimeOfDay('12:00', false)).toBe('12:00 PM');
         expect(formatTimeOfDay('17:30', false)).toBe('5:30 PM');
+    });
+});
+
+describe('formatScheduleSummary', () => {
+    test('summarizes weekdays', () => {
+        expect(formatScheduleSummary(DAYS_WEEKDAYS, '14:56', 'America/Toronto', false, fmt, dayLabels)).
+            toBe('Weekdays at 2:56 PM America/Toronto');
+    });
+
+    test('summarizes every day and weekends', () => {
+        expect(formatScheduleSummary(DAYS_EVERY_DAY, '09:00', 'UTC', true, fmt, dayLabels)).
+            toBe('Every day at 09:00 UTC');
+        expect(formatScheduleSummary(DAYS_WEEKEND, '10:00', 'UTC', false, fmt, dayLabels)).
+            toBe('Weekends at 10:00 AM UTC');
+    });
+
+    test('lists custom days', () => {
+        // Mon | Wed | Fri
+        expect(formatScheduleSummary(2 | 8 | 32, '17:30', 'UTC', false, fmt, dayLabels)).
+            toBe('Mon, Wed, Fri at 5:30 PM UTC');
     });
 });
 

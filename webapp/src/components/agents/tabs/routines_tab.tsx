@@ -53,7 +53,9 @@ import {
     RowActions,
     RowMain,
     RowMeta,
+    RowSchedule,
     RowTitle,
+    RowTitleLine,
     Stack,
     Subtitle,
     TimeInputGrow,
@@ -65,6 +67,7 @@ import {
     applyMeridiem,
     collectFieldErrors,
     emptyForm,
+    formatScheduleSummary,
     formatSkipReason,
     formatStatusLabel,
     formatTimeOfDay,
@@ -576,42 +579,43 @@ const RoutinesTab = ({agentId}: Props) => {
                         {items.map((item) => (
                             <Row key={item.id}>
                                 <RowMain>
-                                    <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
+                                    <RowTitleLine>
+                                        <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
+                                        <RowSchedule>
+                                            {formatScheduleSummary(
+                                                item.fields.days_of_week,
+                                                item.fields.time_of_day,
+                                                item.fields.timezone,
+                                                useMilitaryTime,
+                                                intl.formatMessage,
+                                                dayLabels,
+                                            )}
+                                        </RowSchedule>
+                                    </RowTitleLine>
                                     <RowMeta>
-                                        <div>
-                                            <FormattedMessage
-                                                defaultMessage='{time} · {tz}'
-                                                values={{
-                                                    time: formatTimeOfDay(item.fields.time_of_day, useMilitaryTime),
-                                                    tz: item.fields.timezone,
-                                                }}
-                                            />
-                                        </div>
-                                        <div>
-                                            <FormattedMessage
-                                                defaultMessage='Last run: {last} · Next: {next}'
-                                                values={{
-                                                    last: item.lastRunAt > 0 ?
-                                                        intl.formatMessage(
-                                                            {defaultMessage: '{when} · {status}{reason}'},
-                                                            {
-                                                                when: new Date(item.lastRunAt).toLocaleString(),
-                                                                status: formatStatusLabel(item.lastStatus, intl.formatMessage),
-                                                                reason: item.lastSkipReason ?
-                                                                    intl.formatMessage(
-                                                                        {defaultMessage: ' · {reason}'},
-                                                                        {reason: formatSkipReason(item.lastSkipReason, intl.formatMessage)},
-                                                                    ) :
-                                                                    '',
-                                                            },
-                                                        ) :
-                                                        intl.formatMessage({defaultMessage: 'Never'}),
-                                                    next: item.nextRunAt > 0 ?
-                                                        new Date(item.nextRunAt).toLocaleString() :
-                                                        intl.formatMessage({defaultMessage: '—'}),
-                                                }}
-                                            />
-                                        </div>
+                                        <FormattedMessage
+                                            defaultMessage='Last run: {last} · Next: {next}'
+                                            values={{
+                                                last: item.lastRunAt > 0 ?
+                                                    intl.formatMessage(
+                                                        {defaultMessage: '{when} · {status}{reason}'},
+                                                        {
+                                                            when: new Date(item.lastRunAt).toLocaleString(),
+                                                            status: formatStatusLabel(item.lastStatus, intl.formatMessage),
+                                                            reason: item.lastSkipReason ?
+                                                                intl.formatMessage(
+                                                                    {defaultMessage: ' · {reason}'},
+                                                                    {reason: formatSkipReason(item.lastSkipReason, intl.formatMessage)},
+                                                                ) :
+                                                                '',
+                                                        },
+                                                    ) :
+                                                    intl.formatMessage({defaultMessage: 'Never'}),
+                                                next: item.nextRunAt > 0 ?
+                                                    new Date(item.nextRunAt).toLocaleString() :
+                                                    intl.formatMessage({defaultMessage: '—'}),
+                                            }}
+                                        />
                                     </RowMeta>
                                 </RowMain>
                                 <RowActions>
