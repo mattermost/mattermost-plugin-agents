@@ -375,11 +375,12 @@ func TestHandleRegenerate(t *testing.T) {
 			wantPath:       pathMeeting,
 		},
 		{
-			name:         "losing the reservation mid-run stops the run",
+			// Another node may own the post and its turns by then.
+			name:         "losing the reservation before the scrub leaves the response to the new owner",
 			operation:    llm.OperationMeetingSummary,
 			postProps:    map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			stolenMidRun: true,
-			wantPath:     pathMeeting,
+			wantErrIs:    streaming.ErrRunOwnershipLost,
 		},
 		{
 			name:               "an abandoned run's saved tool rounds are scrubbed too",
@@ -669,6 +670,12 @@ func TestHandleRegenerate(t *testing.T) {
 				require.Empty(t, lm.requests, "no LLM request may be sent")
 				require.Empty(t, streamSvc.streamed)
 				require.Len(t, turns, 2, "a rejected regenerate must leave the conversation untouched")
+				if tt.stolenMidRun {
+					kvMu.Lock()
+					holder := kv[reservationKey]
+					kvMu.Unlock()
+					require.Equal(t, "other-node-token", holder, "a run must not release a reservation it lost")
+				}
 				if tt.streamingHere {
 					require.Equal(t, store.TurnStatusStreaming, turns[1].Status, "a live run's turn must not be claimed")
 				}
@@ -683,15 +690,10 @@ func TestHandleRegenerate(t *testing.T) {
 				holder, held := kv[reservationKey]
 				return holder, held
 			}
-			if tt.stolenMidRun {
-				holder, _ := reservation()
-				require.Equal(t, "other-node-token", holder, "a run must not release a reservation it lost")
-			} else {
-				require.Eventually(t, func() bool {
-					_, held := reservation()
-					return !held
-				}, 5*time.Second, time.Millisecond, "a finished regenerate must release its reservation")
-			}
+			require.Eventually(t, func() bool {
+				_, held := reservation()
+				return !held
+			}, 5*time.Second, time.Millisecond, "a finished regenerate must release its reservation")
 
 			require.Len(t, streamSvc.streamed, 1)
 			require.Same(t, post, streamSvc.streamed[0])

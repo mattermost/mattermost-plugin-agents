@@ -232,6 +232,15 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		return fmt.Errorf("could not regenerate %s post: %w", conv.Operation, err)
 	}
 
+	// The request builders above take no context, so a run that was stopped
+	// or lost the post while they ran is only caught here. Its scrub could
+	// delete turns of the run that holds the post now, so it changes nothing.
+	// A live context leaves at least half the lease's TTL before another run
+	// can take the post (see postrun), ample for the two writes below.
+	if err = stdcontext.Cause(ctx); err != nil {
+		return fmt.Errorf("regenerate ended before it replaced the response: %w", err)
+	}
+
 	// The request is built, so nothing below refuses the regenerate. Restore
 	// an archived conversation before scrubbing the old response, so a
 	// refused restore leaves that response in place, then start the run.
