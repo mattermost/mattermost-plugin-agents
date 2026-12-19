@@ -10,7 +10,7 @@ Requires **Enterprise**. System-wide enable defaults to **off**.
 |---|---|---|
 | **Enable Routines** | `enableRoutines` | Off |
 
-When off: create and fire are blocked, and the agent-editor **Routines** tab is hidden entirely. Stored Routines are kept. Recurring Routines resume when you turn it back on. A one-shot Routine that came due while the setting was off is skipped and disabled, and must be re-enabled manually. Configure it under **Agents → Settings → General**.
+When off: create and fire are blocked, and the agent-editor **Routines** tab and product-sidebar **Routines** item are hidden entirely. Stored Routines are kept. Recurring Routines resume when you turn it back on. A one-shot Routine that came due while the setting was off is skipped and disabled, and must be re-enabled manually. Configure it under **Agents → Settings → General**.
 
 Limits live under `routineSettings.defaultLimits` (Recaps-shaped): max fires per day (10), max scheduled Routines per agent (5), min interval minutes (60), max concurrent fires cluster-wide (10). Over limit, a fire is **Skipped** with a reason and the schedule advances.
 
@@ -26,7 +26,7 @@ Create and edit open a dialog with its own **Save** (separate from the agent edi
 
 ## Product sidebar
 
-User-owned Routines on the product sidebar (top-level next to Skills) ship in a later release. This release omits that nav item entirely—no empty shell. Admin-defined Routines are managed only on the agent editor tab.
+**Routines** is a top-level nav item next to Skills. System Admins and agent managers who can manage agents see **All Agent Routines** there when **Enable Routines** is on (and licensed). Create and edit stay on each agent’s **Routines** tab. User-owned Routines on this surface ship in a later release. When **Enable Routines** is off, the nav item is omitted entirely.
 
 ## How a fire runs
 
@@ -39,7 +39,7 @@ User-owned Routines on the product sidebar (top-level next to Skills) ship in a 
 
 **Next run** is the next occurrence for the Routine’s recurrence **strictly after** enable/save (or after a fire) in its timezone. There is no separate start date. If today’s slot has already passed or was just consumed by a fire, next run is the following matching occurrence. The default Repeat preset is every weekday (Mon–Fri); a Saturday enable therefore lands on Monday unless you choose a preset or custom days that include the weekend. One-shot (**Does not repeat**) fires once on the next matching day and then disables.
 
-The **min interval** (default 60 minutes) only applies after a **successful** fire. Skipped or failed attempts (for example agent unavailable) do not push an edited soon-slot to the next calendar day.
+The **min interval** (default 60 minutes) only applies after a **successful** fire. Skipped or failed attempts (for example agent unavailable) do not push an edited soon-slot to the next calendar day. On a development server (`EnableDeveloper` and `EnableTesting` both on), that success min-interval throttle is off so schedules can fire more often while testing; other limits stay enforced.
 
 ## Related
 

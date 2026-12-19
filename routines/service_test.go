@@ -24,12 +24,14 @@ func (c stubConfig) EnableRoutines() bool      { return c.enabled }
 func (c stubConfig) RoutineSettings() Settings { return c.settings }
 
 type stubLicense struct {
-	err    error
-	allows bool
+	err         error
+	allows      bool
+	development bool
 }
 
 func (l stubLicense) Check(enterprise.Capability) error { return l.err }
 func (l stubLicense) Allows(enterprise.Capability) bool { return l.allows }
+func (l stubLicense) IsDevelopment() bool               { return l.development }
 
 type recordingScheduler struct {
 	scheduled []string
@@ -261,6 +263,35 @@ func TestServiceUpdateMinIntervalHonorsSuccessfulLastRun(t *testing.T) {
 	require.NoError(t, err)
 	want := time.Date(2026, 3, 19, 14, 56, 0, 0, time.UTC).UnixMilli()
 	assert.Equal(t, want, updated.NextRunAt, "successful last run still enforces min interval")
+}
+
+func TestServiceUpdateMinIntervalSkippedInDevelopment(t *testing.T) {
+	store := NewMemStoreForTest()
+	sched := &recordingScheduler{}
+	svc := NewService(store, stubConfig{enabled: true, settings: Settings{
+		DefaultLimits:      &LimitSettings{MinIntervalMinutes: model.NewPointer(60)},
+		EnforceMinInterval: model.NewPointer(true),
+	}}, stubLicense{allows: true, development: true}, sched)
+	fixedNow := time.Date(2026, 3, 18, 14, 15, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixedNow }
+
+	seeded, err := store.Create(Routine{
+		Title: "t", Prompt: "p", AgentID: model.NewId(), OwnerUserID: model.NewId(),
+		DaysOfWeek: EveryDay, TimeOfDay: "14:15", Timezone: "UTC", IsRecurring: true,
+		Enabled: true, DeliveryMode: DeliveryModeDM, DeliveryUserID: model.NewId(),
+		SkillIDs: []string{}, LastRunAt: fixedNow.UnixMilli(), LastStatus: StatusSuccess,
+	})
+	require.NoError(t, err)
+
+	updated, err := svc.Update(context.Background(), seeded.ID, UpdateInput{
+		Title: seeded.Title, Prompt: seeded.Prompt, DaysOfWeek: EveryDay,
+		TimeOfDay: "14:56", Timezone: seeded.Timezone, IsRecurring: true,
+		DeliveryMode: DeliveryModeDM, DeliveryUserID: seeded.DeliveryUserID,
+		SkillIDs: []string{}, UpdatedAt: seeded.UpdateAt,
+	})
+	require.NoError(t, err)
+	want := time.Date(2026, 3, 18, 14, 56, 0, 0, time.UTC).UnixMilli()
+	assert.Equal(t, want, updated.NextRunAt, "development mode skips success min-interval throttle")
 }
 
 func TestServiceDeleteCancelsPending(t *testing.T) {

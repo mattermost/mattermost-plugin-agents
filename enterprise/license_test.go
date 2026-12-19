@@ -79,12 +79,43 @@ func TestLicenseCheckerFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, LevelUnlicensed, tc.checker.Level())
 			require.False(t, tc.checker.Allows(CapMultiplayerChannels))
+			require.False(t, tc.checker.IsDevelopment())
 			limit, capped := tc.checker.AgentLimit()
 			require.True(t, capped)
 			require.Equal(t, FreeAgentLimit, limit)
 			var licErr *LicenseError
 			require.ErrorAs(t, tc.checker.Check(CapThreadSummarization), &licErr)
 			require.ErrorIs(t, licErr, ErrNotLicensed)
+		})
+	}
+}
+
+func TestLicenseCheckerIsDevelopment(t *testing.T) {
+	tests := []struct {
+		name   string
+		config *model.Config
+		want   bool
+	}{
+		{name: "production", config: &model.Config{}, want: false},
+		{name: "development", config: devConfig(), want: true},
+		{
+			name: "only EnableTesting",
+			config: func() *model.Config {
+				cfg := &model.Config{}
+				cfg.ServiceSettings.EnableTesting = model.NewPointer(true)
+				return cfg
+			}(),
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &plugintest.API{}
+			api.On("GetConfig").Return(tc.config)
+			api.On("GetLicense").Return((*model.License)(nil)).Maybe()
+			checker := NewLicenseChecker(pluginapi.NewClient(api, nil))
+			require.Equal(t, tc.want, checker.IsDevelopment())
 		})
 	}
 }

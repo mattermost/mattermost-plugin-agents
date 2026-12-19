@@ -97,12 +97,13 @@ func TestWorkerFireSkipPaths(t *testing.T) {
 	tests := []struct {
 		name       string
 		cfgEnabled bool
-		licenseOK  bool
-		settings   Settings
-		mutate     func(*Routine)
-		forceRun   *int
-		wantReason string
-		wantTurn   bool
+		licenseOK   bool
+		development bool
+		settings    Settings
+		mutate      func(*Routine)
+		forceRun    *int
+		wantReason  string
+		wantTurn    bool
 	}{
 		{
 			name:       "system disabled",
@@ -186,6 +187,23 @@ func TestWorkerFireSkipPaths(t *testing.T) {
 			wantReason: SkipReasonMinInterval,
 		},
 		{
+			name:        "min interval skipped in development",
+			cfgEnabled:  true,
+			licenseOK:   true,
+			development: true,
+			settings: Settings{
+				DefaultLimits:        &LimitSettings{MinIntervalMinutes: model.NewPointer(60)},
+				EnforceMinInterval:   model.NewPointer(true),
+				EnforceFiresPerDay:   model.NewPointer(false),
+				EnforceMaxConcurrent: model.NewPointer(false),
+			},
+			mutate: func(r *Routine) {
+				r.LastRunAt = fixedNow.Add(-30 * time.Minute).UnixMilli()
+				r.LastStatus = StatusSuccess
+			},
+			wantTurn: true,
+		},
+		{
 			name:       "min interval ignores skipped last run",
 			cfgEnabled: true,
 			licenseOK:  true,
@@ -223,10 +241,11 @@ func TestWorkerFireSkipPaths(t *testing.T) {
 			}
 			r := seedDueRoutine(t, store, tc.mutate)
 			sched := &recordingScheduler{}
-			svc := NewService(store, stubConfig{enabled: tc.cfgEnabled, settings: tc.settings}, stubLicense{allows: tc.licenseOK}, sched)
+			lic := stubLicense{allows: tc.licenseOK, development: tc.development}
+			svc := NewService(store, stubConfig{enabled: tc.cfgEnabled, settings: tc.settings}, lic, sched)
 			svc.now = func() time.Time { return fixedNow }
 			turns := &stubTurns{}
-			w := NewWorker(store, svc, stubConfig{enabled: tc.cfgEnabled, settings: tc.settings}, stubLicense{allows: tc.licenseOK}, turns, nil)
+			w := NewWorker(store, svc, stubConfig{enabled: tc.cfgEnabled, settings: tc.settings}, lic, turns, nil)
 			w.now = func() time.Time { return fixedNow }
 
 			job := FireJob{RoutineID: r.ID, ScheduledFor: r.NextRunAt}

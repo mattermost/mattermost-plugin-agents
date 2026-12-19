@@ -4,6 +4,7 @@
 import {useEffect, useState} from 'react';
 
 import {getAIBots} from '@/client';
+import {useAgentPermissions} from '@/components/agents/agent_access';
 import {useIsLicensedFor} from '@/license';
 
 export type RoutinesFeatureState = {
@@ -18,9 +19,9 @@ export type RoutinesFeatureState = {
     visible: boolean;
 
     /**
-     * Product LHS / `/routines` nav (user-owned surface).
-     * Locked false in PR1 until user-owned Routines ship in PR2.
-     * Not a per-user “has ≥1 Routine” gate.
+     * Product LHS / `/routines` nav for system/agent admins who manage agents.
+     * Same license + Enable Routines gate as the editor tab, plus agent-manage
+     * permission. User-owned Routines on this surface ship in PR2.
      */
     productNavVisible: boolean;
 };
@@ -29,8 +30,9 @@ export type RoutinesFeatureState = {
  * Whether product UI should show Routines surfaces.
  *
  * - **Editor tab** (`visible`): license + system Enable Routines.
- * - **LHS nav** (`productNavVisible`): always omitted in PR1; PR2 will gate
- *   it the same way as `visible` once user-owned create/list exists.
+ * - **LHS nav** (`productNavVisible`): same, and only for people who can
+ *   manage agents (system admin, manage_own_agent / manage_others_agent,
+ *   or delegated agent managers).
  *
  * When the system setting is off, omit those surfaces entirely; APIs still reject
  * create/update and the scheduler no-ops while stored rows are kept.
@@ -41,6 +43,7 @@ export type RoutinesFeatureState = {
  */
 export function useRoutinesFeature(): RoutinesFeatureState {
     const licensed = useIsLicensedFor('routines');
+    const {canViewServices} = useAgentPermissions();
     const [enabled, setEnabled] = useState(false);
     const [loading, setLoading] = useState(true);
 
@@ -75,7 +78,7 @@ export function useRoutinesFeature(): RoutinesFeatureState {
         loading,
         visible: editorVisible,
 
-        // PR1: omit product nav until user-owned Routines (PR2).
-        productNavVisible: false,
+        // Admin overview of agent Routines (not user-owned PR2).
+        productNavVisible: editorVisible && canViewServices,
     };
 }

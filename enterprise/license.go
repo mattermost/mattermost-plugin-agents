@@ -214,6 +214,16 @@ func LevelFor(config *model.Config, license *model.License) Level {
 	return LevelUnlicensed
 }
 
+// IsDevelopment reports whether the Mattermost server is in developer mode
+// (EnableDeveloper and EnableTesting both on). Same flag Level uses to unlock
+// every capability locally.
+func (e *LicenseChecker) IsDevelopment() bool {
+	if e == nil || e.pluginAPIClient == nil {
+		return false
+	}
+	return pluginapi.IsConfiguredForDevelopment(e.pluginAPIClient.Configuration.GetConfig())
+}
+
 // Allows reports whether capability is available at the current level.
 func (e *LicenseChecker) Allows(capability Capability) bool {
 	return e.Level() >= RequiredLevel(capability)

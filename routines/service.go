@@ -19,10 +19,12 @@ type ConfigProvider interface {
 	RoutineSettings() Settings
 }
 
-// LicenseChecker gates Enterprise capability.
+// LicenseChecker gates Enterprise capability and exposes the Mattermost
+// developer-mode flag (EnableDeveloper + EnableTesting).
 type LicenseChecker interface {
 	Check(enterprise.Capability) error
 	Allows(enterprise.Capability) bool
+	IsDevelopment() bool
 }
 
 // Scheduler schedules and cancels JobOnce fires.
@@ -153,6 +155,19 @@ func (s *Service) limits() ResolvedLimits {
 	}
 	st := s.config.RoutineSettings()
 	return ResolveLimits(&st)
+}
+
+// enforceSuccessMinInterval is the post-success 60m gap used by Update and
+// fire prechecks. Disabled on development servers so schedules can fire more
+// often while testing; production behavior is unchanged.
+func (s *Service) enforceSuccessMinInterval(limits ResolvedLimits) bool {
+	if !limits.EnforceMinInterval || limits.MinIntervalMinutes <= 0 {
+		return false
+	}
+	if s != nil && s.license != nil && s.license.IsDevelopment() {
+		return false
+	}
+	return true
 }
 
 // Create creates a Routine for an agent and schedules the next fire when enabled.
@@ -322,8 +337,8 @@ func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine,
 		}
 		// Only successful fires enforce the min gap. Skipped/failed attempts
 		// (e.g. agent unavailable) must not push an edited soon-slot to the
-		// next calendar day.
-		if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 &&
+		// next calendar day. Development mode skips this throttle.
+		if s.enforceSuccessMinInterval(limits) &&
 			current.LastRunAt > 0 && current.LastStatus == StatusSuccess {
 			minNext := time.UnixMilli(current.LastRunAt).Add(time.Duration(limits.MinIntervalMinutes) * time.Minute).UnixMilli()
 			if next < minNext {

@@ -66,7 +66,12 @@ jest.mock('react-intl', () => {
 });
 
 // The plugin's real thread-list reducer, and the host's thread read and preference state.
-const makeStore = (host: {collapsedThreads?: string; threads?: Record<string, {unread_replies: number}>; expandedBots?: string[]} = {}) => {
+const makeStore = (host: {
+    collapsedThreads?: string;
+    threads?: Record<string, {unread_replies: number}>;
+    expandedBots?: string[];
+    permissions?: string[];
+} = {}) => {
     const initialPreferences = Object.fromEntries(
         (host.expandedBots ?? []).map((botId) => [
             `${PREFERENCE_CATEGORY_AGENT_SIDEBAR_EXPANDED}--${botId}`,
@@ -77,7 +82,7 @@ const makeStore = (host: {collapsedThreads?: string; threads?: Record<string, {u
         [`plugins-${manifest.id}`]: combineReducers({aiThreads}),
         entities: (state = {
             users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
-            roles: {roles: {}},
+            roles: {roles: {system_user: {permissions: host.permissions ?? []}}},
             posts: {posts: {}},
             general: {config: {CollapsedThreads: host.collapsedThreads ?? 'always_on'}},
             preferences: {myPreferences: initialPreferences},
@@ -95,14 +100,17 @@ const makeStore = (host: {collapsedThreads?: string; threads?: Record<string, {u
     } as any));
 };
 
-const renderSidebar = (props: Partial<React.ComponentProps<typeof ProductSidebar>> = {}) => {
+const renderSidebar = (
+    props: Partial<React.ComponentProps<typeof ProductSidebar>> = {},
+    storeOpts: Parameters<typeof makeStore>[0] = {},
+) => {
     const onSelectAll = jest.fn();
     const onSelectPrompts = jest.fn();
     const onSelectRoutines = jest.fn();
     const onSelectSettings = jest.fn();
     mockGetAIThreads.mockResolvedValue([]);
     render(
-        <Provider store={makeStore()}>
+        <Provider store={makeStore(storeOpts)}>
             <ProductSidebar
                 activeView='all'
                 onSelectAll={onSelectAll}
@@ -128,23 +136,39 @@ describe('ProductSidebar', () => {
         expect(screen.getAllByRole('navigation', {name: 'Agents'})).toHaveLength(1);
         expect(screen.getByRole('button', {name: /All agents/})).toBeTruthy();
         expect(screen.getByRole('button', {name: /Skills/})).toBeTruthy();
-
-        // PR1: product LHS Routines is omitted until user-owned ships (PR2).
         expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 
     test('rows invoke their handlers', async () => {
-        const {onSelectAll, onSelectPrompts, onSelectRoutines} = renderSidebar({activeView: 'prompts'});
+        const {onSelectAll, onSelectPrompts, onSelectRoutines} = renderSidebar(
+            {activeView: 'prompts'},
+            {permissions: ['manage_own_agent']},
+        );
         fireEvent.click(screen.getByRole('button', {name: /Skills/}));
         fireEvent.click(screen.getByRole('button', {name: /All agents/}));
+        fireEvent.click(await screen.findByRole('button', {name: /Routines/}));
         expect(onSelectPrompts).toHaveBeenCalledTimes(1);
         expect(onSelectAll).toHaveBeenCalledTimes(1);
-        expect(onSelectRoutines).not.toHaveBeenCalled();
+        expect(onSelectRoutines).toHaveBeenCalledTimes(1);
     });
 
-    test('omits Routines from the product nav even when the system setting is on', async () => {
+    test('shows Routines to agent managers when Enable Routines is on', async () => {
         (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
-        renderSidebar();
+        renderSidebar({}, {permissions: ['manage_own_agent']});
+        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
+    });
+
+    test('hides Routines when the system setting is off', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: false});
+        renderSidebar({}, {permissions: ['manage_own_agent']});
+        await waitFor(() => expect(getAIBots).toHaveBeenCalled());
+        await act(async () => {/* let the flag settle */});
+        expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
+    });
+
+    test('hides Routines from users who cannot manage agents', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
+        renderSidebar({}, {permissions: []});
         await waitFor(() => expect(getAIBots).toHaveBeenCalled());
         await act(async () => {/* let the flag settle */});
         expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();

@@ -8,8 +8,8 @@ import {FormattedMessage, useIntl} from 'react-intl';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 
 /**
- * Product sidebar Routines shell (PR1). User-owned CRUD lands in PR2; admin
- * Routines stay on the agent editor tab.
+ * Product sidebar “All Agent Routines” for system/agent admins (PR1).
+ * Create/edit stays on each agent’s Routines tab; user-owned CRUD is PR2.
  */
 const RoutinesPage = () => {
     const intl = useIntl();
@@ -20,7 +20,7 @@ const RoutinesPage = () => {
                 <PageHeader>
                     <TitleBlock>
                         <PageTitle>
-                            <FormattedMessage defaultMessage='Routines'/>
+                            <FormattedMessage defaultMessage='All Agent Routines'/>
                         </PageTitle>
                         <Subtitle>
                             <FormattedMessage defaultMessage='Run an agent on a schedule.'/>
@@ -30,7 +30,7 @@ const RoutinesPage = () => {
                 <PageBody>
                     <EmptyState
                         title={intl.formatMessage({defaultMessage: 'No Routines yet'})}
-                        description={intl.formatMessage({defaultMessage: 'Your Routines will appear here. Agent managers can create admin Routines on each agent’s Routines tab.'})}
+                        description={intl.formatMessage({defaultMessage: 'Create and manage Routines on each agent’s Routines tab.'})}
                     />
                 </PageBody>
             </ContentColumn>
