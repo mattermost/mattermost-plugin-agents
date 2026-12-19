@@ -536,6 +536,7 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	agentRouter.PUT("/:agentid/routines/:routineid", a.handleUpdateAgentRoutine)
 	agentRouter.DELETE("/:agentid/routines/:routineid", a.handleDeleteAgentRoutine)
 	agentRouter.PUT("/:agentid/routines/:routineid/enabled", a.handleSetAgentRoutineEnabled)
+	agentRouter.POST("/:agentid/routines/:routineid/run", a.handleRunAgentRoutine)
 
 	router.GET("/services", a.handleListServices)
 

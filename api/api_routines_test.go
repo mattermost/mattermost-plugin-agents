@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -38,6 +39,14 @@ type routinesMemScheduler struct{}
 
 func (routinesMemScheduler) ScheduleOnce(string, time.Time, any) error { return nil }
 func (routinesMemScheduler) Cancel(string)                             {}
+
+type apiRoutineTurns struct{}
+
+func (apiRoutineTurns) StartRoutineTurn(context.Context, routines.Routine) (string, string, error) {
+	return "convid", "", nil
+}
+
+func (apiRoutineTurns) NotifyRoutineOutcome(context.Context, routines.Routine, string, string) {}
 
 func createTestAgent(t *testing.T, e *TestEnvironment) string {
 	t.Helper()
@@ -86,6 +95,7 @@ func TestAbortRoutineErrorMapping(t *testing.T) {
 		{name: "disabled", err: routines.ErrDisabled, code: http.StatusForbidden},
 		{name: "not found", err: routines.ErrNotFound, code: http.StatusNotFound},
 		{name: "stale", err: routines.ErrStaleUpdate, code: http.StatusConflict},
+		{name: "already running", err: routines.ErrAlreadyRunning, code: http.StatusConflict},
 		{name: "limit", err: routines.ErrLimitExceeded, code: http.StatusTooManyRequests},
 		{name: "other", err: assert.AnError, code: http.StatusInternalServerError},
 	}
@@ -220,6 +230,37 @@ func TestRoutinesAPIGates(t *testing.T) {
 		rec = httptest.NewRecorder()
 		e.api.ServeHTTP(&plugin.Context{}, rec, req)
 		assert.Equal(t, http.StatusNoContent, rec.Code)
+	})
+
+	t.Run("run now fires enabled routine", func(t *testing.T) {
+		e, svc, agentID := setupRoutinesAPI(t, true)
+		defer e.Cleanup(t)
+
+		store := routines.NewMemStoreForTest()
+		cfg := &routinesTestConfig{testConfigImpl: &testConfigImpl{}, enableRoutines: true}
+		svc = routines.NewService(store, cfg, nil, routinesMemScheduler{})
+		w := routines.NewWorker(store, svc, cfg, nil, &apiRoutineTurns{}, nil)
+		svc.SetImmediateRunner(w)
+		e.api.SetRoutinesService(svc)
+		e.api.config = cfg
+
+		created, err := svc.Create(t.Context(), routines.CreateInput{
+			Title: "t", Prompt: "p", AgentID: agentID, OwnerUserID: testUserID,
+			DaysOfWeek: routines.EveryDay, TimeOfDay: "15:00", Timezone: "UTC",
+			IsRecurring: true, Enabled: true, DeliveryMode: routines.DeliveryModeDM,
+			DeliveryUserID: testUserID, SkillIDs: []string{},
+		})
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+"/routines/"+created.ID+"/run", nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var updated routines.Routine
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+		assert.Equal(t, routines.StatusSuccess, updated.LastStatus)
 	})
 
 	t.Run("update validates skills against routine owner", func(t *testing.T) {

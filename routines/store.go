@@ -326,6 +326,40 @@ func (s *Store) ClaimFire(id string, expectedNextRunAt int64, out ClaimFireOutco
 	return r, nil
 }
 
+// ClaimManualFire claims an enabled Routine for an immediate (Run now) fire
+// without matching NextRunAt. Rejects when another fire is still marked running
+// within MaxRunningAge.
+func (s *Store) ClaimManualFire(id string, out ClaimFireOutcome) (Routine, error) {
+	now := model.GetMillis()
+	runningCutoff := now - MaxRunningAge.Milliseconds()
+	query := s.db.Builder().
+		Update(tableName).
+		Set("NextRunAt", out.NextRunAt).
+		Set("Enabled", out.Enabled).
+		Set("LastRunAt", now).
+		Set("LastStatus", out.LastStatus).
+		Set("LastSkipReason", out.SkipReason).
+		Set("RunCount", sq.Expr("RunCount + 1")).
+		Set("UpdateAt", sq.Expr("GREATEST(?, UpdateAt + 1)", now)).
+		Where(sq.Eq{"ID": id}).
+		Where(sq.Eq{"DeleteAt": 0}).
+		Where(sq.Eq{"Enabled": true}).
+		Where(sq.Or{
+			sq.NotEq{"LastStatus": StatusRunning},
+			sq.Lt{"LastRunAt": runningCutoff},
+		}).
+		Suffix("RETURNING " + joinColumns(routineColumns))
+
+	r, err := s.scanOne(query)
+	if err != nil {
+		if err == ErrNotFound {
+			return Routine{}, ErrNotClaimed
+		}
+		return Routine{}, err
+	}
+	return r, nil
+}
+
 // FinalizeFire updates status after a claimed run finishes.
 func (s *Store) FinalizeFire(id string, status, skipReason, conversationID, postID string) error {
 	now := model.GetMillis()

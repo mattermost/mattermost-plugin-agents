@@ -631,6 +631,7 @@ func (p *Plugin) OnActivate() error {
 	}
 	routinesService.SetLogger(routinesLogger)
 	routinesWorker := routines.NewWorker(routinesStore, routinesService, &p.configuration, licenseChecker, conversationsService, routinesLogger)
+	routinesService.SetImmediateRunner(routinesWorker)
 	conversationsService.SetSkillTemplateLoader(&skills.RoutineTemplateLoader{Store: skillsStore})
 
 	wakeJobs := cluster.GetJobOnceScheduler(p.API)

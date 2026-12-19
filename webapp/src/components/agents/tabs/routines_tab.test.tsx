@@ -9,6 +9,7 @@ import {
     createAgentRoutine,
     deleteAgentRoutine,
     listAgentRoutines,
+    runAgentRoutine,
     setAgentRoutineEnabled,
     updateAgentRoutine,
 } from '@/client';
@@ -81,6 +82,7 @@ jest.mock('@/client', () => ({
     deleteAgentRoutine: jest.fn(),
     listAgentRoutines: jest.fn(),
     listAgentRoutineRuns: jest.fn(),
+    runAgentRoutine: jest.fn(),
     setAgentRoutineEnabled: jest.fn(),
     updateAgentRoutine: jest.fn(),
 }));
@@ -99,6 +101,7 @@ const mockUpdate = updateAgentRoutine as jest.MockedFunction<typeof updateAgentR
 const mockCreate = createAgentRoutine as jest.MockedFunction<typeof createAgentRoutine>;
 const mockRemove = deleteAgentRoutine as jest.MockedFunction<typeof deleteAgentRoutine>;
 const mockSetEnabled = setAgentRoutineEnabled as jest.MockedFunction<typeof setAgentRoutineEnabled>;
+const mockRunNow = runAgentRoutine as jest.MockedFunction<typeof runAgentRoutine>;
 
 const AGENT = 'agent1';
 const USER = 'user_me';
@@ -340,5 +343,35 @@ describe('RoutinesTab', () => {
         await waitFor(() => expect(within(dialog).getByText('network')).not.toBeNull());
         expect(screen.getByRole('dialog', {name: 'New Routine'})).not.toBeNull();
         expect(within(dialog).getByLabelText('Title')).toHaveProperty('value', 'Draft');
+    });
+
+    test('Run Routine now calls the run API and refreshes the row', async () => {
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning', enabled: true, next_run_at: 100})]);
+        mockRunNow.mockResolvedValue(makeRoutine({
+            id: 'r1',
+            title: 'Morning',
+            enabled: true,
+            last_status: 'success',
+            last_run_at: 200,
+            next_run_at: 300,
+            update_at: 40,
+        }));
+
+        renderTab();
+        await screen.findByText('Morning');
+        chooseMenuItem('Run Routine now');
+
+        await waitFor(() => expect(mockRunNow).toHaveBeenCalledWith(AGENT, 'r1'));
+        await waitFor(() => expect(screen.getByText(/Last run:/)).not.toBeNull());
+    });
+
+    test('Run Routine now requires the Routine to be enabled', async () => {
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Draft', enabled: false})]);
+        renderTab();
+        await screen.findByText('Draft');
+        chooseMenuItem('Run Routine now');
+
+        await waitFor(() => expect(screen.getByText('Enable the Routine before running it.')).not.toBeNull());
+        expect(mockRunNow).not.toHaveBeenCalled();
     });
 });

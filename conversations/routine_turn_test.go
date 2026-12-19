@@ -6,6 +6,7 @@ package conversations
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -99,6 +100,42 @@ func TestDMAutoRunKeepTool(t *testing.T) {
 			assert.Equal(t, tc.want, dmAutoRunKeepTool(checker, tc.tool))
 		})
 	}
+}
+
+func TestNotifyRoutineOutcome(t *testing.T) {
+	mockAPI := &plugintest.API{}
+	mockAPI.On("GetLicense").Return(enterprisetest.LicenseFor(enterprise.LevelEnterprise)).Maybe()
+	mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
+	client := pluginapi.NewClient(mockAPI, &plugintest.Driver{})
+	license := enterprise.NewLicenseChecker(client)
+
+	agentID := model.NewId()
+	botUserID := model.NewId()
+	deliveryUserID := model.NewId()
+	botsService := bots.New(mockAPI, client, license, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+	botsService.SetBotsForTesting([]*bots.Bot{
+		bots.NewBot(
+			llm.BotConfig{ID: agentID, Name: "matty", BotUserID: botUserID},
+			llm.ServiceConfig{},
+			&model.Bot{UserId: botUserID, Username: "matty"},
+			nil,
+		),
+	})
+
+	mmClient := mocks.NewMockClient(t)
+	mmClient.EXPECT().DM(deliveryUserID, botUserID, mock.MatchedBy(func(p *model.Post) bool {
+		return p != nil && strings.Contains(p.Message, "failed") && strings.Contains(p.Message, "agent_unavailable")
+	})).Return(nil).Once()
+
+	c := &Conversations{bots: botsService, mmClient: mmClient}
+	r := routines.Routine{
+		ID:             model.NewId(),
+		Title:          "Morning digest",
+		AgentID:        agentID,
+		DeliveryUserID: deliveryUserID,
+	}
+	c.NotifyRoutineOutcome(t.Context(), r, routines.StatusFailed, routines.SkipReasonAgentUnavailable)
+	c.NotifyRoutineOutcome(t.Context(), r, routines.StatusSuccess, "")
 }
 
 func TestStartRoutineTurnEarlyReturns(t *testing.T) {

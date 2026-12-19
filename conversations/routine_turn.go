@@ -44,9 +44,10 @@ func (c *Conversations) SetSkillTemplateLoader(loader SkillTemplateLoader) {
 	c.skillTemplates = loader
 }
 
-// StartRoutineTurn posts the Routine prompt into the delivery DM and streams
-// an unattended agent reply. Tools reuse MCP auto-run policy (DM: auto_run_in_dm
-// + everywhere/exempt); ask fails closed via catalog filter + non-interactive policy.
+// StartRoutineTurn runs an unattended agent turn for a Routine without posting
+// to the delivery DM. Tools reuse MCP auto-run policy (DM: auto_run_in_dm +
+// everywhere/exempt); ask fails closed via catalog filter + non-interactive
+// policy. Callers notify the delivery user on skip/failure separately.
 func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine) (conversationID, postID string, err error) {
 	ctx, span := telemetry.Tracer().Start(ctx, "routine.turn",
 		trace.WithAttributes(
@@ -91,8 +92,6 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		return "", "", err
 	}
 
-	// Delivery always targets DeliveryUserID. ActingUserID (when set) is only
-	// the tool/permission principal and must still be able to use the agent.
 	deliveryUser, err := c.mmClient.GetUser(r.DeliveryUserID)
 	if err != nil || deliveryUser == nil || deliveryUser.DeleteAt != 0 {
 		err = fmt.Errorf("%w: delivery user unavailable", routines.ErrForbidden)
@@ -133,20 +132,24 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		return "", "", err
 	}
 
-	channel, err := c.mmClient.GetDirectChannel(deliveryUser.Id, bot.GetMMBot().UserId)
-	if err != nil {
-		span.RecordError(err)
-		return "", "", fmt.Errorf("failed to get DM channel: %w", err)
+	// Synthetic DM channel for tool-policy context (auto_run_in_dm) only.
+	// Do not call GetDirectChannel here — that would open a sidebar DM on every
+	// successful fire. NotifyRoutineOutcome creates the real DM when needed.
+	botUserID := bot.GetMMBot().UserId
+	channel := &model.Channel{
+		Type: model.ChannelTypeDirect,
+		Name: model.GetDMNameFromIds(deliveryUser.Id, botUserID),
 	}
 
-	questionPost := &model.Post{
+	trigger := &model.Post{
+		Id:      model.NewId(),
 		UserId:  deliveryUser.Id,
 		Message: prompt,
 	}
-	questionPost.AddProp(FromPluginProp, "true")
-	questionPost.AddProp("agents_routine_id", r.ID)
+	trigger.AddProp(FromPluginProp, "true")
+	trigger.AddProp("agents_routine_id", r.ID)
 
-	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: policyUser, channel: channel, trigger: questionPost})
+	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: policyUser, channel: channel, trigger: trigger})
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "policy")
@@ -155,33 +158,11 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	policy.interactive = false
 	policy.dmAutoRunOnly = true
 
-	if dmErr := c.mmClient.DM(deliveryUser.Id, bot.GetMMBot().UserId, questionPost); dmErr != nil {
-		span.RecordError(dmErr)
-		return "", "", fmt.Errorf("failed to create routine prompt post: %w", dmErr)
-	}
-
-	responsePost := &model.Post{
-		ChannelId: channel.Id,
-		RootId:    questionPost.Id,
-	}
-	if placeholderErr := c.createResponsePlaceholder(bot.GetMMBot().UserId, responsePost, questionPost.Id); placeholderErr != nil {
-		return "", "", fmt.Errorf("unable to create response placeholder: %w", placeholderErr)
-	}
-	progress := newResponseProgressReporter(ctx, c.mmClient, responsePost)
-	defer progress.Flush()
-	progress.Advance(responseProgressCheckingMCP)
-	defer func() {
-		if err != nil {
-			c.failResponsePlaceholder(responsePost, deliveryUser.Locale)
-		}
-	}()
-
 	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences for routine")
 	if err != nil {
 		span.RecordError(err)
 		return "", "", err
 	}
-	progress.Advance(responseProgressLoadingConversation)
 
 	systemPrompt := ""
 	if c.prompts != nil {
@@ -192,40 +173,93 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		}
 		systemPrompt = sp
 	}
-	systemPrompt = strings.TrimSpace(systemPrompt + "\n\nScheduled Routine run. No human is present to approve tools. Use only tools that auto-run in DMs.")
+	systemPrompt = strings.TrimSpace(systemPrompt + "\n\nScheduled Routine run. No human is present to approve tools. Use only tools that auto-run in DMs. Do not address a user; complete the task silently.")
 
-	channelID := channel.Id
-	questionPostID := questionPost.Id
 	created, err := c.convService.CreateConversation(conversation.CreateConversationParams{
 		UserID:       deliveryUser.Id,
 		SessionID:    auth.SessionIDFromContext(ctx),
-		BotID:        bot.GetMMBot().UserId,
-		ChannelID:    &channelID,
-		RootPostID:   &questionPostID,
+		BotID:        botUserID,
 		Operation:    llm.OperationRoutine,
 		SystemPrompt: systemPrompt,
-		UserMessage:  questionPost.Message,
-		UserPostID:   &questionPostID,
+		UserMessage:  prompt,
 	})
 	if err != nil {
 		span.RecordError(err)
 		return "", "", fmt.Errorf("failed to create routine conversation: %w", err)
 	}
 
-	convResult := &DMConversationResult{
-		ConversationID: created.ConversationID,
-		IsNew:          true,
-		UserTurnID:     created.UserTurnID,
+	dmStream, err := c.processDMRequest(ctx, created.ConversationID, policy, llmContext, nil)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "request")
+		return created.ConversationID, "", err
 	}
+	defer dmStream.release()
 
-	if streamErr := c.streamDMConversation(ctx, policy, questionPost, responsePost, progress, llmContext, convResult); streamErr != nil {
-		err = streamErr
-		span.RecordError(streamErr)
+	if drainErr := drainTextStream(dmStream.Stream); drainErr != nil {
+		span.RecordError(drainErr)
 		span.SetStatus(codes.Error, "stream")
-		return created.ConversationID, responsePost.Id, streamErr
+		c.awaitToolRunner(dmStream.runnerDone, "")
+		return created.ConversationID, "", drainErr
+	}
+	c.awaitToolRunner(dmStream.runnerDone, "")
+
+	return created.ConversationID, "", nil
+}
+
+// NotifyRoutineOutcome DMs the delivery user when a fire is skipped or failed.
+// Successful fires stay silent. No-ops when the agent bot cannot be resolved.
+func (c *Conversations) NotifyRoutineOutcome(_ context.Context, r routines.Routine, status, skipReason string) {
+	if status != routines.StatusFailed && status != routines.StatusSkipped {
+		return
+	}
+	if r.DeliveryUserID == "" {
+		return
+	}
+	bot := c.bots.GetBotByAgentID(r.AgentID)
+	if bot == nil {
+		return
 	}
 
-	return created.ConversationID, responsePost.Id, nil
+	title := strings.TrimSpace(r.Title)
+	if title == "" {
+		title = "Routine"
+	}
+	var msg string
+	switch status {
+	case routines.StatusSkipped:
+		msg = fmt.Sprintf("Routine **%s** was skipped.", title)
+	default:
+		msg = fmt.Sprintf("Routine **%s** failed.", title)
+	}
+	if reason := strings.TrimSpace(skipReason); reason != "" {
+		msg += " Reason: `" + reason + "`."
+	}
+
+	post := &model.Post{Message: msg}
+	post.AddProp(FromPluginProp, "true")
+	post.AddProp("agents_routine_id", r.ID)
+	if err := c.mmClient.DM(r.DeliveryUserID, bot.GetMMBot().UserId, post); err != nil && c.mmClient != nil {
+		c.mmClient.LogWarn("routines: failed to notify delivery user", "error", err.Error(), "routine_id", r.ID)
+	}
+}
+
+func drainTextStream(stream *llm.TextStreamResult) error {
+	if stream == nil {
+		return nil
+	}
+	for event := range stream.Stream {
+		switch event.Type {
+		case llm.EventTypeError:
+			if err, ok := event.Value.(error); ok {
+				return err
+			}
+			return fmt.Errorf("routine stream error: %v", event.Value)
+		case llm.EventTypeEnd:
+			return nil
+		}
+	}
+	return nil
 }
 
 func (c *Conversations) expandRoutinePrompt(r routines.Routine) (string, error) {

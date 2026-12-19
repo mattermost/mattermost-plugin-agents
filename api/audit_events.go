@@ -52,6 +52,7 @@ const (
 	AuditEventUpdateRoutine     = audit.EventUpdateRoutine
 	AuditEventDeleteRoutine     = audit.EventDeleteRoutine
 	AuditEventSetRoutineEnabled = audit.EventSetRoutineEnabled
+	AuditEventRunRoutine        = audit.EventRunRoutine
 
 	// Channel configuration.
 	AuditEventUpdateChannelAutoReply = audit.EventUpdateChannelAutoReply
@@ -148,6 +149,7 @@ func buildAuditEventRegistry(a *API) map[string]string {
 		handlerFuncName(a.handleUpdateAgentRoutine):     AuditEventUpdateRoutine,
 		handlerFuncName(a.handleDeleteAgentRoutine):     AuditEventDeleteRoutine,
 		handlerFuncName(a.handleSetAgentRoutineEnabled): AuditEventSetRoutineEnabled,
+		handlerFuncName(a.handleRunAgentRoutine):        AuditEventRunRoutine,
 
 		// Channel configuration.
 		handlerFuncName(a.handlePutChannelAutoReply): AuditEventUpdateChannelAutoReply,

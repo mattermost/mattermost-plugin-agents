@@ -9,6 +9,7 @@ import {
     ClockOutlineIcon,
     DotsHorizontalIcon,
     PencilOutlineIcon,
+    PlayOutlineIcon,
     TrashCanOutlineIcon,
 } from '@mattermost/compass-icons/components';
 
@@ -29,6 +30,7 @@ import {
     createAgentRoutine,
     deleteAgentRoutine,
     listAgentRoutines,
+    runAgentRoutine,
     setAgentRoutineEnabled,
     updateAgentRoutine,
 } from '@/client';
@@ -395,6 +397,39 @@ const RoutinesTab = ({agentId}: Props) => {
         }
     };
 
+    const onRunNow = async (item: ListItem) => {
+        if (!agentId || saving || busyId) {
+            return;
+        }
+        if (!item.fields.enabled) {
+            setActionError(intl.formatMessage({defaultMessage: 'Enable the Routine before running it.'}));
+            return;
+        }
+        setBusyId(item.id);
+        setActionError(null);
+        try {
+            const updated = await runAgentRoutine(agentId, item.id);
+            if (!mountedRef.current) {
+                return;
+            }
+            setItems((prev) => prev.map((row) => (
+                row.id === item.id ? toListItem(updated, currentUserId) : row
+            )));
+        } catch (err: unknown) {
+            if (mountedRef.current) {
+                const message = (typeof (err as {message?: unknown})?.message === 'string' ?
+                    (err as {message: string}).message :
+                    ''
+                ).trim();
+                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to run Routine. Please try again.'}));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setBusyId(null);
+            }
+        }
+    };
+
     if (loading) {
         return (
             <Centered>
@@ -416,7 +451,7 @@ const RoutinesTab = ({agentId}: Props) => {
     const addDisabled = !canManage || listLocked;
 
     const emptyDescription = canManage ?
-        intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule and deliver the result in a DM.'}) :
+        intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule. Successful runs stay silent; failures and skips notify the delivery user by DM.'}) :
         intl.formatMessage({defaultMessage: 'Save the agent first, then add Routines from this tab.'});
 
     const formBody = editor && (
@@ -630,6 +665,15 @@ const RoutinesTab = ({agentId}: Props) => {
                                             icon={<PencilOutlineIcon/>}
                                             label={<FormattedMessage defaultMessage='Edit'/>}
                                             onClick={() => openEdit(item)}
+                                        />
+                                        <DropdownMenuItem
+                                            icon={<PlayOutlineIcon/>}
+                                            label={<FormattedMessage defaultMessage='Run Routine now'/>}
+                                            onClick={() => {
+                                                onRunNow(item).catch(() => {
+                                                    // Error is shown on the list notice.
+                                                });
+                                            }}
                                         />
                                         <DropdownMenuItem
                                             icon={<ClockOutlineIcon/>}

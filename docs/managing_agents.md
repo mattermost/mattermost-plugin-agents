@@ -119,7 +119,7 @@ Built-in skills aren't listed. They're offered whenever the tools they need are 
 
 ### Routines tab
 
-Schedule this agent to run on a calendar and deliver the result in a DM. Requires Enterprise and **Enable Routines** in Agents settings (off by default). When that setting is off, the tab is omitted. Save the agent first, then add Routines from this tab—create/edit opens a dialog with its own Save. Enable or pause each Routine with the Switch on the list (new Routines start disabled). See [Routines](routines.md).
+Schedule this agent to run on a calendar. Successful runs stay silent; failures and skips notify the delivery user by DM. Requires Enterprise and **Enable Routines** in Agents settings (off by default). When that setting is off, the tab is omitted. Save the agent first, then add Routines from this tab—create/edit opens a dialog with its own Save. Enable or pause each Routine with the Switch on the list (new Routines start disabled). Use **Run Routine now** on the row menu to fire immediately. See [Routines](routines.md).
 
 ## Edit an agent
 

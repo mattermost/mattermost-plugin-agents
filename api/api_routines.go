@@ -38,7 +38,7 @@ func abortRoutineError(c *gin.Context, err error) {
 		c.AbortWithError(http.StatusForbidden, err)
 	case errors.Is(err, routines.ErrNotFound):
 		c.AbortWithError(http.StatusNotFound, err)
-	case errors.Is(err, routines.ErrStaleUpdate):
+	case errors.Is(err, routines.ErrStaleUpdate), errors.Is(err, routines.ErrAlreadyRunning), errors.Is(err, routines.ErrNotClaimed):
 		c.AbortWithError(http.StatusConflict, err)
 	case errors.Is(err, routines.ErrLimitExceeded):
 		c.AbortWithError(http.StatusTooManyRequests, err)
@@ -346,6 +346,34 @@ func (a *API) handleSetAgentRoutineEnabled(c *gin.Context) {
 		return
 	}
 	updated, err := a.routines().SetEnabled(c.Request.Context(), routineID, req.Enabled)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}
+
+// handleRunAgentRoutine fires a Routine immediately (⋯ Run Routine now).
+func (a *API) handleRunAgentRoutine(c *gin.Context) {
+	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	routineID := c.Param("routineid")
+	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
+	audit.AddParam(auditRec(c), audit.KeyRoutineID, audit.TruncateID(routineID))
+
+	current, err := a.routines().Get(c.Request.Context(), routineID)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if current.AgentID != agentID {
+		c.AbortWithError(http.StatusNotFound, routines.ErrNotFound)
+		return
+	}
+
+	updated, err := a.routines().RunNow(c.Request.Context(), routineID)
 	if err != nil {
 		abortRoutineError(c, err)
 		return

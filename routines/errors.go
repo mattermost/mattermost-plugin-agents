@@ -13,5 +13,6 @@ var (
 	ErrStaleUpdate     = errors.New("routine was changed by another update")
 	ErrLimitExceeded   = errors.New("routine limit exceeded")
 	ErrNotClaimed      = errors.New("routine fire not claimed")
+	ErrAlreadyRunning  = errors.New("routine is already running")
 	ErrChannelDeferred = errors.New("channel delivery is not available yet")
 )

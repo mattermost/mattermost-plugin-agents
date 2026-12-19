@@ -179,6 +179,28 @@ func (m *MemStore) ClaimFire(id string, expectedNextRunAt int64, out ClaimFireOu
 	return r, nil
 }
 
+func (m *MemStore) ClaimManualFire(id string, out ClaimFireOutcome) (Routine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.byID[id]
+	if !ok || r.DeleteAt != 0 || !r.Enabled {
+		return Routine{}, ErrNotClaimed
+	}
+	now := model.GetMillis()
+	if r.LastStatus == StatusRunning && r.LastRunAt >= now-MaxRunningAge.Milliseconds() {
+		return Routine{}, ErrNotClaimed
+	}
+	r.NextRunAt = out.NextRunAt
+	r.Enabled = out.Enabled
+	r.LastRunAt = now
+	r.LastStatus = out.LastStatus
+	r.LastSkipReason = out.SkipReason
+	r.RunCount++
+	r.UpdateAt = now
+	m.byID[id] = r
+	return r, nil
+}
+
 func (m *MemStore) FinalizeFire(id string, status, skipReason, conversationID, postID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

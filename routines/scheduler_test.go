@@ -16,8 +16,11 @@ import (
 )
 
 type stubTurns struct {
-	err    error
-	called int
+	err            error
+	called         int
+	notifyCalled   int
+	lastStatus     string
+	lastSkipReason string
 }
 
 func (s *stubTurns) StartRoutineTurn(_ context.Context, _ Routine) (string, string, error) {
@@ -26,6 +29,12 @@ func (s *stubTurns) StartRoutineTurn(_ context.Context, _ Routine) (string, stri
 		return "", "", s.err
 	}
 	return "convid", "postid", nil
+}
+
+func (s *stubTurns) NotifyRoutineOutcome(_ context.Context, _ Routine, status, skipReason string) {
+	s.notifyCalled++
+	s.lastStatus = status
+	s.lastSkipReason = skipReason
 }
 
 func seedDueRoutine(t *testing.T, store *MemStore, mutate func(*Routine)) Routine {
@@ -253,6 +262,9 @@ func TestWorkerFireSkipPaths(t *testing.T) {
 			require.NoError(t, getErr)
 			assert.Equal(t, StatusSkipped, got.LastStatus)
 			assert.Equal(t, tc.wantReason, got.LastSkipReason)
+			assert.Equal(t, 1, turns.notifyCalled)
+			assert.Equal(t, StatusSkipped, turns.lastStatus)
+			assert.Equal(t, tc.wantReason, turns.lastSkipReason)
 		})
 	}
 }
@@ -275,6 +287,56 @@ func TestWorkerFireTurnErrorMapsSkip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StatusSkipped, got.LastStatus)
 	assert.Equal(t, SkipReasonChannelDeferred, got.LastSkipReason)
+	assert.Equal(t, 1, turns.notifyCalled)
+	assert.Equal(t, StatusSkipped, turns.lastStatus)
+}
+
+func TestWorkerFireNow(t *testing.T) {
+	store := NewMemStoreForTest()
+	r := seedDueRoutine(t, store, nil)
+	cfg := stubConfig{enabled: true, settings: Settings{
+		EnforceFiresPerDay: model.NewPointer(false), EnforceMaxConcurrent: model.NewPointer(false), EnforceMinInterval: model.NewPointer(false),
+	}}
+	sched := &recordingScheduler{}
+	svc := NewService(store, cfg, stubLicense{allows: true}, sched)
+	fixedNow := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixedNow }
+	turns := &stubTurns{}
+	w := NewWorker(store, svc, cfg, stubLicense{allows: true}, turns, nil)
+	w.now = func() time.Time { return fixedNow }
+	svc.SetImmediateRunner(w)
+
+	updated, err := svc.RunNow(context.Background(), r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, turns.called)
+	assert.Zero(t, turns.notifyCalled)
+	assert.Equal(t, StatusSuccess, updated.LastStatus)
+	assert.Equal(t, "convid", updated.LastConversationID)
+
+	t.Run("disabled rejected", func(t *testing.T) {
+		disabled := seedDueRoutine(t, store, func(r *Routine) { r.Enabled = false })
+		_, runErr := svc.RunNow(context.Background(), disabled.ID)
+		require.ErrorIs(t, runErr, ErrValidation)
+		assert.Equal(t, 1, turns.called)
+	})
+}
+
+func TestWorkerFireSuccessDoesNotNotify(t *testing.T) {
+	store := NewMemStoreForTest()
+	r := seedDueRoutine(t, store, nil)
+	cfg := stubConfig{enabled: true, settings: Settings{
+		EnforceFiresPerDay: model.NewPointer(false), EnforceMaxConcurrent: model.NewPointer(false), EnforceMinInterval: model.NewPointer(false),
+	}}
+	svc := NewService(store, cfg, stubLicense{allows: true}, &recordingScheduler{})
+	fixedNow := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixedNow }
+	turns := &stubTurns{}
+	w := NewWorker(store, svc, cfg, stubLicense{allows: true}, turns, nil)
+	w.now = func() time.Time { return fixedNow }
+
+	require.NoError(t, w.Fire(context.Background(), FireJob{RoutineID: r.ID, ScheduledFor: r.NextRunAt}))
+	assert.Equal(t, 1, turns.called)
+	assert.Zero(t, turns.notifyCalled)
 }
 
 func TestSkipReasonFrom(t *testing.T) {

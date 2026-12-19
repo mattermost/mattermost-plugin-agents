@@ -27,9 +27,11 @@ type FireJob struct {
 	ScheduledFor int64  `json:"scheduled_for"`
 }
 
-// TurnStarter starts a real conversation turn for a Routine fire.
+// TurnStarter starts a real conversation turn for a Routine fire and notifies
+// the delivery user on skip/failure (not on success).
 type TurnStarter interface {
 	StartRoutineTurn(ctx context.Context, r Routine) (conversationID, postID string, err error)
+	NotifyRoutineOutcome(ctx context.Context, r Routine, status, skipReason string)
 }
 
 // Logger is a minimal plugin logger.
@@ -135,44 +137,13 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 		return w.claimAndSkip(ctx, r, job, reason)
 	}
 
-	limits := w.service.limits()
+	if skip, reason, limErr := w.limitSkip(r); limErr != nil {
+		return limErr
+	} else if skip {
+		return w.claimAndSkip(ctx, r, job, reason)
+	}
+
 	now := w.now()
-
-	if limits.EnforceMaxConcurrent && !IsUnlimited(limits.MaxConcurrentFires) {
-		running, countErr := w.store.CountRunning()
-		if countErr != nil {
-			return countErr
-		}
-		if running >= limits.MaxConcurrentFires {
-			return w.claimAndSkip(ctx, r, job, SkipReasonClusterCapacity)
-		}
-	}
-
-	if limits.EnforceFiresPerDay && !IsUnlimited(limits.MaxFiresPerDay) {
-		midnight, tzErr := MidnightInTimezone(now, r.Timezone)
-		if tzErr != nil {
-			midnight = time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
-		}
-		n, fireErr := w.store.CountFiresSince(r.DeliveryUserID, midnight.UnixMilli())
-		if fireErr != nil {
-			return fireErr
-		}
-		if n >= limits.MaxFiresPerDay {
-			return w.claimAndSkip(ctx, r, job, SkipReasonDailyLimit)
-		}
-	}
-
-	// Min interval only after a successful fire. Skips/failures do not start
-	// the gap — otherwise a bad agent ID would burn today's slot and block
-	// a same-day retry for an hour.
-	if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 &&
-		r.LastRunAt > 0 && r.LastStatus == StatusSuccess {
-		minNext := time.UnixMilli(r.LastRunAt).Add(time.Duration(limits.MinIntervalMinutes) * time.Minute)
-		if now.Before(minNext) {
-			return w.claimAndSkip(ctx, r, job, SkipReasonMinInterval)
-		}
-	}
-
 	nextRun, enabled := w.nextAfterFire(r, now)
 	claimed, err := w.store.ClaimFire(r.ID, job.ScheduledFor, ClaimFireOutcome{
 		NextRunAt:  nextRun,
@@ -195,6 +166,88 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 		}
 	}
 
+	return w.runClaimed(ctx, claimed, job.ScheduledFor)
+}
+
+// FireNow claims and runs a Routine immediately (⋯ "Run Routine now").
+// The Routine must be enabled. Advances the schedule like a normal fire.
+func (w *Worker) FireNow(ctx context.Context, routineID string) (Routine, error) {
+	ctx, span := telemetry.Tracer().Start(ctx, "routine.fire_now",
+		trace.WithAttributes(telemetry.RoutineID.String(routineID)),
+	)
+	defer span.End()
+
+	r, err := w.store.Get(routineID)
+	if err != nil {
+		span.RecordError(err)
+		return Routine{}, err
+	}
+	span.SetAttributes(telemetry.AgentID.String(r.AgentID))
+
+	if !r.Enabled {
+		return Routine{}, fmt.Errorf("%w: enable the Routine before running it", ErrValidation)
+	}
+	if skip, reason := w.precheckManual(r); skip {
+		if claimErr := w.manualSkip(ctx, r, reason); claimErr != nil {
+			return Routine{}, claimErr
+		}
+		updated, getErr := w.store.Get(routineID)
+		if getErr != nil {
+			return Routine{}, getErr
+		}
+		return updated, nil
+	}
+	if skip, reason, limErr := w.limitSkip(r); limErr != nil {
+		return Routine{}, limErr
+	} else if skip {
+		if claimErr := w.manualSkip(ctx, r, reason); claimErr != nil {
+			return Routine{}, claimErr
+		}
+		updated, getErr := w.store.Get(routineID)
+		if getErr != nil {
+			return Routine{}, getErr
+		}
+		return updated, nil
+	}
+
+	now := w.now()
+	scheduledFor := now.UnixMilli()
+	nextRun, enabled := w.nextAfterFire(r, now)
+
+	w.service.cancelPending(r)
+
+	claimed, err := w.store.ClaimManualFire(r.ID, ClaimFireOutcome{
+		NextRunAt:  nextRun,
+		Enabled:    enabled,
+		LastStatus: StatusRunning,
+		SkipReason: "",
+	})
+	if err != nil {
+		if errors.Is(err, ErrNotClaimed) {
+			err = ErrAlreadyRunning
+		}
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "claim")
+		return Routine{}, err
+	}
+
+	if enabled && nextRun > 0 {
+		if enqErr := w.service.enqueue(claimed); enqErr != nil && w.log != nil {
+			w.log.LogWarn("routines: failed to schedule next fire after run-now", "error", enqErr, "routine_id", claimed.ID)
+		}
+	}
+
+	if runErr := w.runClaimed(ctx, claimed, scheduledFor); runErr != nil {
+		return Routine{}, runErr
+	}
+	updated, getErr := w.store.Get(routineID)
+	if getErr != nil {
+		return Routine{}, getErr
+	}
+	return updated, nil
+}
+
+func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor int64) error {
 	convID, postID, turnErr := w.turns.StartRoutineTurn(ctx, claimed)
 	status := StatusSuccess
 	skipReason := ""
@@ -207,8 +260,10 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 			status = StatusSkipped
 			skipReason = reason
 		}
-		span.RecordError(turnErr)
-		span.SetStatus(codes.Error, "turn")
+		if span := trace.SpanFromContext(ctx); span.IsRecording() {
+			span.RecordError(turnErr)
+			span.SetStatus(codes.Error, "turn")
+		}
 		if w.log != nil {
 			w.log.LogWarn("routines: turn ended with error", "error", turnErr, "routine_id", claimed.ID, "status", status)
 		}
@@ -216,16 +271,21 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 	if finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, convID, postID); finErr != nil {
 		return finErr
 	}
-	w.recordRun(claimed, job.ScheduledFor, status, skipReason, convID, postID)
+	w.recordRun(claimed, scheduledFor, status, skipReason, convID, postID)
+	w.notifyOutcome(ctx, claimed, status, skipReason)
 	return nil
 }
 
-func (w *Worker) precheck(r Routine, job FireJob) (bool, string) {
-	if w.config == nil || !w.config.EnableRoutines() {
-		return true, SkipReasonSystemDisabled
+func (w *Worker) notifyOutcome(ctx context.Context, r Routine, status, skipReason string) {
+	if w.turns == nil || (status != StatusFailed && status != StatusSkipped) {
+		return
 	}
-	if w.license != nil && !w.license.Allows(enterprise.CapRoutines) {
-		return true, SkipReasonLicense
+	w.turns.NotifyRoutineOutcome(ctx, r, status, skipReason)
+}
+
+func (w *Worker) precheck(r Routine, job FireJob) (bool, string) {
+	if skip, reason := w.precheckManual(r); skip {
+		return true, reason
 	}
 	if !r.Enabled {
 		return true, SkipReasonDisabled
@@ -234,13 +294,64 @@ func (w *Worker) precheck(r Routine, job FireJob) (bool, string) {
 		// Stale job for a rescheduled Routine.
 		return true, SkipReasonDisabled
 	}
+	return false, ""
+}
+
+func (w *Worker) precheckManual(r Routine) (bool, string) {
+	if w.config == nil || !w.config.EnableRoutines() {
+		return true, SkipReasonSystemDisabled
+	}
+	if w.license != nil && !w.license.Allows(enterprise.CapRoutines) {
+		return true, SkipReasonLicense
+	}
 	if r.DeliveryMode == DeliveryChannel {
 		return true, SkipReasonChannelDeferred
 	}
 	return false, ""
 }
 
-func (w *Worker) claimAndSkip(_ context.Context, r Routine, job FireJob, reason string) error {
+func (w *Worker) limitSkip(r Routine) (bool, string, error) {
+	limits := w.service.limits()
+	now := w.now()
+
+	if limits.EnforceMaxConcurrent && !IsUnlimited(limits.MaxConcurrentFires) {
+		running, countErr := w.store.CountRunning()
+		if countErr != nil {
+			return false, "", countErr
+		}
+		if running >= limits.MaxConcurrentFires {
+			return true, SkipReasonClusterCapacity, nil
+		}
+	}
+
+	if limits.EnforceFiresPerDay && !IsUnlimited(limits.MaxFiresPerDay) {
+		midnight, tzErr := MidnightInTimezone(now, r.Timezone)
+		if tzErr != nil {
+			midnight = time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+		}
+		n, fireErr := w.store.CountFiresSince(r.DeliveryUserID, midnight.UnixMilli())
+		if fireErr != nil {
+			return false, "", fireErr
+		}
+		if n >= limits.MaxFiresPerDay {
+			return true, SkipReasonDailyLimit, nil
+		}
+	}
+
+	// Min interval only after a successful fire. Skips/failures do not start
+	// the gap — otherwise a bad agent ID would burn today's slot and block
+	// a same-day retry for an hour.
+	if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 &&
+		r.LastRunAt > 0 && r.LastStatus == StatusSuccess {
+		minNext := time.UnixMilli(r.LastRunAt).Add(time.Duration(limits.MinIntervalMinutes) * time.Minute)
+		if now.Before(minNext) {
+			return true, SkipReasonMinInterval, nil
+		}
+	}
+	return false, "", nil
+}
+
+func (w *Worker) claimAndSkip(ctx context.Context, r Routine, job FireJob, reason string) error {
 	now := w.now()
 	nextRun, enabled := w.nextAfterFire(r, now)
 	claimed, err := w.store.ClaimFire(r.ID, job.ScheduledFor, ClaimFireOutcome{
@@ -261,6 +372,31 @@ func (w *Worker) claimAndSkip(_ context.Context, r Routine, job FireJob, reason 
 		}
 	}
 	w.recordRun(claimed, job.ScheduledFor, StatusSkipped, reason, "", "")
+	w.notifyOutcome(ctx, claimed, StatusSkipped, reason)
+	return nil
+}
+
+func (w *Worker) manualSkip(ctx context.Context, r Routine, reason string) error {
+	now := w.now()
+	scheduledFor := now.UnixMilli()
+	nextRun, enabled := w.nextAfterFire(r, now)
+	w.service.cancelPending(r)
+	claimed, err := w.store.ClaimManualFire(r.ID, ClaimFireOutcome{
+		NextRunAt:  nextRun,
+		Enabled:    enabled,
+		LastStatus: StatusSkipped,
+		SkipReason: reason,
+	})
+	if err != nil {
+		return err
+	}
+	if enabled && nextRun > 0 {
+		if enqErr := w.service.enqueue(claimed); enqErr != nil && w.log != nil {
+			w.log.LogWarn("routines: failed to schedule next fire after run-now skip", "error", enqErr, "routine_id", claimed.ID)
+		}
+	}
+	w.recordRun(claimed, scheduledFor, StatusSkipped, reason, "", "")
+	w.notifyOutcome(ctx, claimed, StatusSkipped, reason)
 	return nil
 }
 

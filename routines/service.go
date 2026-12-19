@@ -67,12 +67,18 @@ type UpdateInput struct {
 	UpdatedAt          int64
 }
 
+// ImmediateRunner runs a Routine outside the JobOnce schedule (Run now).
+type ImmediateRunner interface {
+	FireNow(ctx context.Context, routineID string) (Routine, error)
+}
+
 // Service owns CRUD + schedule enqueue for Routines.
 type Service struct {
 	store    Persistence
 	config   ConfigProvider
 	license  LicenseChecker
 	schedule Scheduler
+	runner   ImmediateRunner
 	log      Logger
 	now      func() time.Time
 }
@@ -94,6 +100,29 @@ func (s *Service) SetLogger(log Logger) {
 		return
 	}
 	s.log = log
+}
+
+// SetImmediateRunner installs the Run-now fire path (usually *Worker).
+func (s *Service) SetImmediateRunner(runner ImmediateRunner) {
+	if s == nil {
+		return
+	}
+	s.runner = runner
+}
+
+// RunNow fires an enabled Routine immediately. Advances the schedule like a
+// scheduled fire. Successful runs stay silent; skips/failures notify the delivery user.
+func (s *Service) RunNow(ctx context.Context, id string) (Routine, error) {
+	if err := s.requireFeature(); err != nil {
+		return Routine{}, err
+	}
+	if s.runner == nil {
+		return Routine{}, fmt.Errorf("%w: fire runner unavailable", ErrDisabled)
+	}
+	if _, err := s.store.Get(id); err != nil {
+		return Routine{}, err
+	}
+	return s.runner.FireNow(ctx, id)
 }
 
 func (s *Service) requireFeature() error {

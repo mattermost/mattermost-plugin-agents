@@ -1,6 +1,6 @@
 # Routines
 
-Routines run an agent on a calendar schedule and post the result in Mattermost. Product name: **Routines**. Subtitle: “Run an agent on a schedule.”
+Routines run an agent on a calendar schedule without posting on success. Product name: **Routines**. Subtitle: “Run an agent on a schedule.”
 
 Requires **Enterprise**. System-wide enable defaults to **off**.
 
@@ -16,13 +16,13 @@ Limits live under `routineSettings.defaultLimits` (Recaps-shaped): max fires per
 
 ## Agent editor
 
-Agent managers use the **Routines** tab (sibling of Configuration, Access, MCPs, and Skills) for full create, read, update, delete, and enable/disable.
+Agent managers use the **Routines** tab (sibling of Configuration, Access, MCPs, and Skills) for full create, read, update, delete, enable/disable, and **Run Routine now**.
 
-Each Routine has a title, instructions, days of week, time of day, IANA timezone, recurring or one-shot, and DM delivery to a user. Channel delivery is deferred. Optional skill IDs may be pinned for the fire. Time of day is shown and edited using the user’s **Display → Military time** preference (12-hour AM/PM or 24-hour HH:MM); the server always stores HH:MM.
+Each Routine has a title, instructions, days of week, time of day, IANA timezone, recurring or one-shot, and a delivery user (DM notify target for failures/skips). Channel delivery is deferred. Optional skill IDs may be pinned for the fire. Time of day is shown and edited using the user’s **Display → Military time** preference (12-hour AM/PM or 24-hour HH:MM); the server always stores HH:MM.
 
 Enable/disable is a Switch on the Routines list (not on the create/edit form). New Routines are created disabled until you enable them from the list. Disabled Routines do not fire. Enabling recomputes the next run. One-shot Routines disable after a successful fire.
 
-Create and edit open a dialog with its own **Save** (separate from the agent editor footer). When the agent editor was opened as a modal from chat, that dialog stacks above it (nested modal). Add Routine stays disabled until the agent has been saved and has an id. List enable/disable applies immediately. Each row’s **⋯** menu has Edit, **View run history**, and Delete. Run history lists each fire attempt with status (succeeded, failed, skipped) and a skip/failure reason when present.
+Create and edit open a dialog with its own **Save** (separate from the agent editor footer). When the agent editor was opened as a modal from chat, that dialog stacks above it (nested modal). Add Routine stays disabled until the agent has been saved and has an id. List enable/disable applies immediately. Each row’s **⋯** menu has Edit, **Run Routine now**, **View run history**, and Delete. Run history lists each fire attempt with status (succeeded, failed, skipped) and a skip/failure reason when present. **Run Routine now** requires the Routine to be enabled; it advances the schedule like a normal fire.
 
 ## Product sidebar
 
@@ -30,11 +30,12 @@ User-owned Routines on the product sidebar (top-level next to Skills) ship in a 
 
 ## How a fire runs
 
-1. JobOnce schedules the next `next_run_at` (cluster-safe). On plugin activate (and every few minutes) the plugin re-enqueues enabled Routines so a missed ScheduleOnce still fires; past-due times run immediately.
+1. JobOnce schedules the next `next_run_at` (cluster-safe). On plugin activate (and every few minutes) the plugin re-enqueues enabled Routines so a missed ScheduleOnce still fires; past-due times run immediately. Managers can also fire immediately via **Run Routine now**.
 2. At fire time the worker re-checks system enable, license, Routine enabled, and agent access (fail closed). The Routine’s `agent_id` is the agent config ID from the editor (not the Mattermost bot user ID).
-3. It starts a real conversation turn in the delivery user’s agent DM (not the LLM Bridge).
+3. It starts a real conversation turn (not the LLM Bridge) **without posting** to the delivery user’s agent DM on success. Tools still use DM auto-run policy.
 4. Tools follow MCP auto-run policy for DMs (`auto_run_in_dm` / `auto_run_everywhere` / exempt). Anything that would need `ask` is filtered out so the run never hangs on approval.
 5. Actor is the agent/bot; set `acting_user_id` only when tools need a user identity. That user is re-checked at fire time.
+6. On **failure or skip**, the delivery user gets a short DM from the agent with the Routine title and reason. Successful fires stay silent.
 
 **Next run** is the next matching weekday + time of day **strictly after** enable/save (or after a fire) in the Routine’s timezone. There is no separate start date. If today’s slot has already passed or was just consumed by a fire, next run is the following matching day. The default day mask is Mon–Fri; a Saturday enable therefore lands on Monday unless you include weekend days.
 

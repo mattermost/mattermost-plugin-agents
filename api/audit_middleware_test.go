@@ -256,6 +256,7 @@ func TestAuditRegistryAllRoutesEmit(t *testing.T) {
 		{event: AuditEventUpdateRoutine, method: http.MethodPut, path: "/agents/agentid/routines/routineid"},
 		{event: AuditEventDeleteRoutine, method: http.MethodDelete, path: "/agents/agentid/routines/routineid"},
 		{event: AuditEventSetRoutineEnabled, method: http.MethodPut, path: "/agents/agentid/routines/routineid/enabled"},
+		{event: AuditEventRunRoutine, method: http.MethodPost, path: "/agents/agentid/routines/routineid/run"},
 		{event: AuditEventUpdateChannelAutoReply, method: http.MethodPut, path: "/channel/channelid/autoreply"},
 		{event: AuditEventRenameConversation, method: http.MethodPut, path: "/conversations/conversationid/title"},
 		{event: AuditEventArchiveConversation, method: http.MethodPost, path: "/conversations/conversationid/archive"},
