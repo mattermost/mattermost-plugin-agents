@@ -57,6 +57,7 @@ jest.mock('@/client', () => ({
     createAgentRoutine: jest.fn(),
     deleteAgentRoutine: jest.fn(),
     listAgentRoutines: jest.fn(),
+    listAgentRoutineRuns: jest.fn(),
     setAgentRoutineEnabled: jest.fn(),
     updateAgentRoutine: jest.fn(),
 }));
@@ -113,6 +114,15 @@ function renderTab(agentId: string | undefined = AGENT) {
 
 function editorDialog() {
     return screen.getByRole('dialog', {name: /Routine/});
+}
+
+function openRoutineMenu() {
+    fireEvent.click(screen.getByRole('button', {name: 'Routine actions'}));
+}
+
+function chooseMenuItem(label: string) {
+    openRoutineMenu();
+    fireEvent.click(screen.getByRole('button', {name: label}));
 }
 
 describe('RoutinesTab', () => {
@@ -200,7 +210,7 @@ describe('RoutinesTab', () => {
         renderTab();
 
         await screen.findByText('Morning');
-        fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
+        chooseMenuItem('Edit');
         const dialog = editorDialog();
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Evening'}});
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
@@ -226,18 +236,17 @@ describe('RoutinesTab', () => {
         renderTab();
         await screen.findByText('Morning');
 
-        fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
+        chooseMenuItem('Edit');
         const dialog = editorDialog();
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Evening'}});
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
         await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
         await waitFor(() => {
-            expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(true);
+            expect((screen.getByRole('button', {name: 'Routine actions'}) as HTMLButtonElement).disabled).toBe(true);
         });
         expect((screen.getByRole('switch', {name: 'Enabled'}) as HTMLButtonElement).disabled).toBe(true);
         expect((screen.getByRole('button', {name: 'Add Routine'}) as HTMLButtonElement).disabled).toBe(true);
-        expect((screen.getByRole('button', {name: 'Delete'}) as HTMLButtonElement).disabled).toBe(true);
 
         mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Evening', enabled: true, update_at: 11})]);
         await act(async () => {
@@ -246,7 +255,7 @@ describe('RoutinesTab', () => {
 
         await waitFor(() => expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull());
         await waitFor(() => {
-            expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(false);
+            expect((screen.getByRole('button', {name: 'Routine actions'}) as HTMLButtonElement).disabled).toBe(false);
         });
     });
 
@@ -263,7 +272,7 @@ describe('RoutinesTab', () => {
         fireEvent.click(screen.getByRole('switch', {name: 'Enabled'}));
         await waitFor(() => expect(mockSetEnabled).toHaveBeenCalledWith(AGENT, 'r1', false));
 
-        fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
+        chooseMenuItem('Edit');
         const dialog = editorDialog();
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'First edited'}});
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));

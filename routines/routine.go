@@ -108,6 +108,21 @@ type Routine struct {
 	DeleteAt           int64    `json:"delete_at" db:"deleteat"`
 }
 
+// RoutineRun is one fire attempt (scheduled or skipped).
+type RoutineRun struct {
+	ID             string `json:"id" db:"id"`
+	RoutineID      string `json:"routine_id" db:"routineid"`
+	AgentID        string `json:"agent_id" db:"agentid"`
+	ScheduledFor   int64  `json:"scheduled_for" db:"scheduledfor"`
+	StartedAt      int64  `json:"started_at" db:"startedat"`
+	FinishedAt     int64  `json:"finished_at" db:"finishedat"`
+	Status         string `json:"status" db:"status"`
+	SkipReason     string `json:"skip_reason,omitempty" db:"skipreason"`
+	ConversationID string `json:"conversation_id,omitempty" db:"conversationid"`
+	PostID         string `json:"post_id,omitempty" db:"postid"`
+	CreateAt       int64  `json:"create_at" db:"createat"`
+}
+
 // MarshalSkillIDs encodes SkillIDs into SkillIDsJSON for persistence.
 func (r *Routine) MarshalSkillIDs() error {
 	if r.SkillIDs == nil {

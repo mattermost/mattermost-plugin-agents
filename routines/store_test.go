@@ -111,4 +111,19 @@ func TestStoreCreatePersistsSkillIDsJSONB(t *testing.T) {
 	}, created.UpdateAt)
 	require.NoError(t, err)
 	require.Equal(t, []string{skillID}, updated.SkillIDs)
+
+	run, err := s.InsertRun(routines.RoutineRun{
+		RoutineID:    created.ID,
+		AgentID:      agentID,
+		ScheduledFor: 1000,
+		Status:       routines.StatusFailed,
+		SkipReason:   "",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, run.ID)
+
+	list, err := s.ListRuns(created.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, routines.StatusFailed, list[0].Status)
 }

@@ -208,6 +208,28 @@ func (s *Service) ListByAgent(_ context.Context, agentID string) ([]Routine, err
 	return list, nil
 }
 
+// ListRuns returns fire history for a Routine owned by agentID.
+func (s *Service) ListRuns(_ context.Context, agentID, routineID string) ([]RoutineRun, error) {
+	if err := s.requireFeature(); err != nil {
+		return nil, err
+	}
+	r, err := s.store.Get(routineID)
+	if err != nil {
+		return nil, err
+	}
+	if r.AgentID != agentID {
+		return nil, ErrNotFound
+	}
+	list, err := s.store.ListRuns(routineID, DefaultListRunsLimit)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []RoutineRun{}
+	}
+	return list, nil
+}
+
 // Update updates a Routine and reschedules when needed.
 func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine, error) {
 	if err := s.requireFeature(); err != nil {

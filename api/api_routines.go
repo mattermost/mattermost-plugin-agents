@@ -209,6 +209,20 @@ func (a *API) handleGetAgentRoutine(c *gin.Context) {
 	c.JSON(http.StatusOK, r)
 }
 
+// handleListAgentRoutineRuns returns fire history for one Routine.
+func (a *API) handleListAgentRoutineRuns(c *gin.Context) {
+	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	list, err := a.routines().ListRuns(c.Request.Context(), agentID, c.Param("routineid"))
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
 // handleUpdateAgentRoutine updates a Routine.
 func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
 	agentID, userID, ok := a.requireRoutinesManageableAgent(c)

@@ -4,7 +4,13 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
-import {CalendarOutlineIcon} from '@mattermost/compass-icons/components';
+import {
+    CalendarOutlineIcon,
+    ClockOutlineIcon,
+    DotsHorizontalIcon,
+    PencilOutlineIcon,
+    TrashCanOutlineIcon,
+} from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
 import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
@@ -28,8 +34,11 @@ import {
 } from '@/client';
 import {AnimatedModalShell} from '@/components/animated_modal_shell';
 import ConfirmationDialog from '@/components/confirmation_dialog';
+import DotMenu, {DropdownMenuItem} from '@/components/dot_menu';
 import {ToggleSwitch} from '@/components/toggle_switch';
 import {Routine} from '@/types';
+
+import RoutineHistoryModal from './routine_history_modal';
 
 import {
     Centered,
@@ -113,6 +122,7 @@ const RoutinesTab = ({agentId}: Props) => {
     const [saving, setSaving] = useState(false);
     const [busyId, setBusyId] = useState<string | null>(null);
     const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+    const [historyItem, setHistoryItem] = useState<ListItem | null>(null);
     const [discardOpen, setDiscardOpen] = useState(false);
     const mountedRef = useRef(true);
     const loadGenRef = useRef(0);
@@ -584,22 +594,30 @@ const RoutinesTab = ({agentId}: Props) => {
                                         ariaLabel={intl.formatMessage({defaultMessage: 'Enabled'})}
                                         size='small'
                                     />
-                                    <Button
-                                        emphasis='tertiary'
-                                        size='small'
-                                        onClick={() => openEdit(item)}
+                                    <DotMenu
+                                        icon={<DotsHorizontalIcon/>}
+                                        title={intl.formatMessage({defaultMessage: 'Routine actions'})}
+                                        placement='bottom-end'
                                         disabled={listLocked}
+                                        portal={false}
                                     >
-                                        <FormattedMessage defaultMessage='Edit'/>
-                                    </Button>
-                                    <Button
-                                        emphasis='tertiary'
-                                        size='small'
-                                        onClick={() => setPendingDeleteId(item.id)}
-                                        disabled={listLocked}
-                                    >
-                                        <FormattedMessage defaultMessage='Delete'/>
-                                    </Button>
+                                        <DropdownMenuItem
+                                            icon={<PencilOutlineIcon/>}
+                                            label={<FormattedMessage defaultMessage='Edit'/>}
+                                            onClick={() => openEdit(item)}
+                                        />
+                                        <DropdownMenuItem
+                                            icon={<ClockOutlineIcon/>}
+                                            label={<FormattedMessage defaultMessage='View run history'/>}
+                                            onClick={() => setHistoryItem(item)}
+                                        />
+                                        <DropdownMenuItem
+                                            icon={<TrashCanOutlineIcon/>}
+                                            label={<FormattedMessage defaultMessage='Delete'/>}
+                                            onClick={() => setPendingDeleteId(item.id)}
+                                            destructive={true}
+                                        />
+                                    </DotMenu>
                                 </RowActions>
                             </Row>
                         ))}
@@ -675,6 +693,16 @@ const RoutinesTab = ({agentId}: Props) => {
                 onConfirm={confirmDiscard}
                 onCancel={() => setDiscardOpen(false)}
             />
+
+            {agentId && historyItem && (
+                <RoutineHistoryModal
+                    show={Boolean(historyItem)}
+                    agentId={agentId}
+                    routineId={historyItem.id}
+                    routineTitle={historyItem.fields.title}
+                    onClose={() => setHistoryItem(null)}
+                />
+            )}
         </Stack>
     );
 };

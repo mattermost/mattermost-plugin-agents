@@ -24,7 +24,7 @@ import {isValidId} from '@/utils/ids';
 
 import manifest from './manifest';
 
-import {Routine, RoutineInput, Skill} from './types';
+import {Routine, RoutineInput, RoutineRun, Skill} from './types';
 
 export const Client4 = new Client4Class();
 
@@ -1763,6 +1763,19 @@ export async function setAgentRoutineEnabled(agentId: string, routineId: string,
         method: 'PUT',
         body: JSON.stringify({enabled}),
     }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function listAgentRoutineRuns(agentId: string, routineId: string): Promise<RoutineRun[]> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/runs`;
+    const response = await fetch(url, Client4.getOptions({method: 'GET'}));
     if (response.ok) {
         return response.json();
     }

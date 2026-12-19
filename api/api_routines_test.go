@@ -181,6 +181,15 @@ func TestRoutinesAPIGates(t *testing.T) {
 		e.api.ServeHTTP(&plugin.Context{}, rec, req)
 		require.Equal(t, http.StatusOK, rec.Code)
 
+		req = httptest.NewRequest(http.MethodGet, "/agents/"+agentID+"/routines/"+created.ID+"/runs", nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var runs []routines.RoutineRun
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &runs))
+		assert.Empty(t, runs)
+
 		body["title"] = "Evening"
 		body["updated_at"] = created.UpdateAt
 		raw, err = json.Marshal(body)

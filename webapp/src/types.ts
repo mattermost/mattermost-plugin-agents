@@ -62,3 +62,17 @@ export type RoutineInput = {
     skill_ids: string[];
     updated_at?: number;
 };
+
+export interface RoutineRun {
+    id: string;
+    routine_id: string;
+    agent_id: string;
+    scheduled_for: number;
+    started_at: number;
+    finished_at: number;
+    status: string;
+    skip_reason?: string;
+    conversation_id?: string;
+    post_id?: string;
+    create_at: number;
+}

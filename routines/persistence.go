@@ -16,6 +16,8 @@ type Persistence interface {
 	SetEnabled(id string, enabled bool, nextRunAt int64, expectEnabled bool) (Routine, error)
 	ClaimFire(id string, expectedNextRunAt int64, out ClaimFireOutcome) (Routine, error)
 	FinalizeFire(id string, status, skipReason, conversationID, postID string) error
+	InsertRun(run RoutineRun) (RoutineRun, error)
+	ListRuns(routineID string, limit uint64) ([]RoutineRun, error)
 }
 
 // Ensure the Postgres store implements Persistence.

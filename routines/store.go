@@ -13,7 +13,12 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-const tableName = "Agents_Routines"
+const (
+	tableName     = "Agents_Routines"
+	runsTableName = "Agents_RoutineRuns"
+	// DefaultListRunsLimit caps history returned to the editor.
+	DefaultListRunsLimit = 100
+)
 
 var routineColumns = []string{
 	"ID", "Title", "Prompt", "AgentID", "OwnerUserID",
@@ -357,6 +362,60 @@ func (s *Store) GetDueBefore(before time.Time, limit uint64) ([]Routine, error) 
 		Where(sq.Gt{"NextRunAt": 0}).
 		OrderBy("NextRunAt ASC").
 		Limit(limit))
+}
+
+var runColumns = []string{
+	"ID", "RoutineID", "AgentID", "ScheduledFor", "StartedAt", "FinishedAt",
+	"Status", "SkipReason", "ConversationID", "PostID", "CreateAt",
+}
+
+// InsertRun persists one fire attempt for history.
+func (s *Store) InsertRun(run RoutineRun) (RoutineRun, error) {
+	if run.ID == "" {
+		run.ID = model.NewId()
+	}
+	now := model.GetMillis()
+	if run.CreateAt == 0 {
+		run.CreateAt = now
+	}
+	if run.StartedAt == 0 {
+		run.StartedAt = now
+	}
+	if run.FinishedAt == 0 {
+		run.FinishedAt = now
+	}
+	_, err := s.db.ExecBuilder(s.db.Builder().
+		Insert(runsTableName).
+		Columns(runColumns...).
+		Values(
+			run.ID, run.RoutineID, run.AgentID, run.ScheduledFor,
+			run.StartedAt, run.FinishedAt, run.Status, run.SkipReason,
+			run.ConversationID, run.PostID, run.CreateAt,
+		))
+	if err != nil {
+		return RoutineRun{}, fmt.Errorf("insert routine run: %w", err)
+	}
+	return run, nil
+}
+
+// ListRuns returns recent fires for a Routine, newest first.
+func (s *Store) ListRuns(routineID string, limit uint64) ([]RoutineRun, error) {
+	if limit == 0 {
+		limit = DefaultListRunsLimit
+	}
+	var rows []RoutineRun
+	if err := s.db.DoQuery(&rows, s.db.Builder().
+		Select(runColumns...).
+		From(runsTableName).
+		Where(sq.Eq{"RoutineID": routineID}).
+		OrderBy("StartedAt DESC").
+		Limit(limit)); err != nil {
+		return nil, fmt.Errorf("list routine runs: %w", err)
+	}
+	if rows == nil {
+		rows = []RoutineRun{}
+	}
+	return rows, nil
 }
 
 func joinColumns(cols []string) string {

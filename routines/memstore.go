@@ -14,6 +14,7 @@ import (
 type MemStore struct {
 	mu       sync.Mutex
 	byID     map[string]Routine
+	runs     []RoutineRun
 	forceRun *int
 }
 
@@ -191,4 +192,46 @@ func (m *MemStore) FinalizeFire(id string, status, skipReason, conversationID, p
 	r.UpdateAt = model.GetMillis()
 	m.byID[id] = r
 	return nil
+}
+
+func (m *MemStore) InsertRun(run RoutineRun) (RoutineRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if run.ID == "" {
+		run.ID = model.NewId()
+	}
+	now := model.GetMillis()
+	if run.CreateAt == 0 {
+		run.CreateAt = now
+	}
+	if run.StartedAt == 0 {
+		run.StartedAt = now
+	}
+	if run.FinishedAt == 0 {
+		run.FinishedAt = now
+	}
+	m.runs = append(m.runs, run)
+	return run, nil
+}
+
+func (m *MemStore) ListRuns(routineID string, limit uint64) ([]RoutineRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if limit == 0 {
+		limit = DefaultListRunsLimit
+	}
+	var out []RoutineRun
+	for i := len(m.runs) - 1; i >= 0; i-- {
+		if m.runs[i].RoutineID != routineID {
+			continue
+		}
+		out = append(out, m.runs[i])
+		if uint64(len(out)) >= limit {
+			break
+		}
+	}
+	if out == nil {
+		out = []RoutineRun{}
+	}
+	return out, nil
 }

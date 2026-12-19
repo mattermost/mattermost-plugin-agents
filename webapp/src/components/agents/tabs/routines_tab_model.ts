@@ -217,6 +217,50 @@ export const fieldsEqual = (a: FormFields, b: FormFields): boolean => (
 
 type FormatMessage = (descriptor: {defaultMessage: string}) => string;
 
+export const formatStatusLabel = (status: string, formatMessage: FormatMessage): string => {
+    switch (status) {
+    case 'success':
+        return formatMessage({defaultMessage: 'Succeeded'});
+    case 'failed':
+        return formatMessage({defaultMessage: 'Failed'});
+    case 'skipped':
+        return formatMessage({defaultMessage: 'Skipped'});
+    case 'running':
+        return formatMessage({defaultMessage: 'Running'});
+    default:
+        return status || formatMessage({defaultMessage: 'Unknown'});
+    }
+};
+
+export const formatSkipReason = (reason: string, formatMessage: FormatMessage): string => {
+    switch (reason) {
+    case 'daily_limit_reached':
+        return formatMessage({defaultMessage: 'Daily fire limit reached'});
+    case 'min_interval':
+        return formatMessage({defaultMessage: 'Minimum interval not met'});
+    case 'cluster_capacity':
+        return formatMessage({defaultMessage: 'Cluster at capacity'});
+    case 'disabled':
+        return formatMessage({defaultMessage: 'Routine was disabled'});
+    case 'system_disabled':
+        return formatMessage({defaultMessage: 'Routines are turned off'});
+    case 'license':
+        return formatMessage({defaultMessage: 'License does not allow Routines'});
+    case 'agent_unavailable':
+        return formatMessage({defaultMessage: 'Agent unavailable'});
+    case 'access_denied':
+        return formatMessage({defaultMessage: 'Access denied'});
+    case 'channel_delivery_deferred':
+        return formatMessage({defaultMessage: 'Channel delivery not available yet'});
+    case 'tools_need_approval':
+        return formatMessage({defaultMessage: 'Tools required approval'});
+    case 'skills_missing':
+        return formatMessage({defaultMessage: 'Pinned skills missing'});
+    default:
+        return reason;
+    }
+};
+
 export const collectFieldErrors = (
     fields: FormFields,
     formatMessage: FormatMessage,

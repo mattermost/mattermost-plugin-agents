@@ -13,6 +13,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
+	"github.com/mattermost/mattermost/server/public/model"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -211,6 +212,7 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 	if finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, convID, postID); finErr != nil {
 		return finErr
 	}
+	w.recordRun(claimed, job.ScheduledFor, status, skipReason, convID, postID)
 	return nil
 }
 
@@ -254,7 +256,31 @@ func (w *Worker) claimAndSkip(_ context.Context, r Routine, job FireJob, reason 
 			w.log.LogWarn("routines: failed to schedule next fire after skip", "error", enqErr, "routine_id", claimed.ID)
 		}
 	}
+	w.recordRun(claimed, job.ScheduledFor, StatusSkipped, reason, "", "")
 	return nil
+}
+
+// recordRun writes fire history; failures are logged and do not fail the fire.
+func (w *Worker) recordRun(r Routine, scheduledFor int64, status, skipReason, conversationID, postID string) {
+	now := model.GetMillis()
+	started := r.LastRunAt
+	if started == 0 {
+		started = now
+	}
+	_, err := w.store.InsertRun(RoutineRun{
+		RoutineID:      r.ID,
+		AgentID:        r.AgentID,
+		ScheduledFor:   scheduledFor,
+		StartedAt:      started,
+		FinishedAt:     now,
+		Status:         status,
+		SkipReason:     skipReason,
+		ConversationID: conversationID,
+		PostID:         postID,
+	})
+	if err != nil && w.log != nil {
+		w.log.LogWarn("routines: failed to record run history", "error", err, "routine_id", r.ID)
+	}
 }
 
 func (w *Worker) nextAfterFire(r Routine, now time.Time) (nextRunAt int64, enabled bool) {
