@@ -111,6 +111,7 @@ function editorDialog() {
 describe('RoutinesTab', () => {
     beforeEach(() => {
         cleanup();
+
         // resetAllMocks clears Once queues left by prior tests; clearAllMocks does not.
         jest.resetAllMocks();
         mockList.mockResolvedValue([]);
@@ -135,9 +136,10 @@ describe('RoutinesTab', () => {
 
     test('Add Routine is disabled until the agent has an id', async () => {
         mockList.mockResolvedValue([]);
+        let missingAgentId: string | undefined;
         render(
             <IntlProvider locale='en'>
-                <RoutinesTab agentId={undefined}/>
+                <RoutinesTab agentId={missingAgentId}/>
             </IntlProvider>,
         );
 
