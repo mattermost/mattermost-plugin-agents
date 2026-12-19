@@ -206,8 +206,9 @@ describe('RoutinesTab', () => {
         await waitFor(() => expect(screen.getByText('Evening')).not.toBeNull());
 
         let flushDone = false;
+        let flushPromise!: Promise<void>;
         await act(async () => {
-            void ref.current!.flush(AGENT).then(() => {
+            flushPromise = ref.current!.flush(AGENT).then(() => {
                 flushDone = true;
             });
         });
@@ -239,8 +240,9 @@ describe('RoutinesTab', () => {
                 enabled: true,
                 update_at: 11,
             }));
+            await flushPromise;
         });
-        await waitFor(() => expect(flushDone).toBe(true));
+        expect(flushDone).toBe(true);
         expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(false);
     });
 
