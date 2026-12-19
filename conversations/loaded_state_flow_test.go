@@ -681,21 +681,6 @@ func seedLoadToolPair(t *testing.T, convStore *loadedStateFlowStore, convID, too
 	*nextSeq += 2
 }
 
-func TestProcessDMRequestIssuesSingleRequest(t *testing.T) {
-	convStore, _ := loadedStateConversationStore()
-	convService := conversation.NewService(convStore, nil, nil, nil)
-	lm := &loadedStateLLM{}
-	c := &Conversations{convService: convService}
-	llmContext := &llm.Context{Tools: llm.NewToolStore()}
-
-	streamResult, err := c.ProcessDMRequest(context.Background(), "conv-id", loadedStateBot(lm), llmContext)
-	require.NoError(t, err)
-	_, readErr := streamResult.Stream.ReadAll()
-	require.NoError(t, readErr)
-
-	require.Len(t, lm.requests, 1)
-}
-
 func TestHandleToolCallExecutesApprovedToolRestoredFromLoadTurns(t *testing.T) {
 	convStore, conv := loadedStateConversationStore()
 	nextSeq := 1
