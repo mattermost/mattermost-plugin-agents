@@ -211,6 +211,9 @@ func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
 	if req.DeliveryMode == "" {
 		req.DeliveryMode = routines.DeliveryModeDM
 	}
+	if req.DeliveryUserID == "" {
+		req.DeliveryUserID = current.DeliveryUserID
+	}
 
 	updated, err := a.routines().Update(c.Request.Context(), routineID, routines.UpdateInput{
 		Title:              req.Title,

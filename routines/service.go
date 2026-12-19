@@ -69,7 +69,7 @@ type UpdateInput struct {
 
 // Service owns CRUD + schedule enqueue for Routines.
 type Service struct {
-	store    *Store
+	store    Persistence
 	config   ConfigProvider
 	license  LicenseChecker
 	schedule Scheduler
@@ -77,7 +77,7 @@ type Service struct {
 }
 
 // NewService wires a Routines service.
-func NewService(store *Store, config ConfigProvider, license LicenseChecker, schedule Scheduler) *Service {
+func NewService(store Persistence, config ConfigProvider, license LicenseChecker, schedule Scheduler) *Service {
 	return &Service{
 		store:    store,
 		config:   config,

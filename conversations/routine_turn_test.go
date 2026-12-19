@@ -1,0 +1,145 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package conversations
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+)
+
+type routineTestConfig struct {
+	enabled bool
+}
+
+func (c routineTestConfig) EnableChannelMentionToolCalling() bool { return false }
+func (c routineTestConfig) AllowNativeWebSearchInChannels() bool  { return false }
+func (c routineTestConfig) EnableAmbientAutoReply() bool          { return false }
+func (c routineTestConfig) EnableRoutines() bool                  { return c.enabled }
+func (c routineTestConfig) MCP() mcp.Config                       { return mcp.Config{} }
+
+type mapSkillLoader map[string]struct{ name, template string }
+
+func (m mapSkillLoader) GetTemplate(id string) (string, string, error) {
+	s, ok := m[id]
+	if !ok {
+		return "", "", errors.New("missing")
+	}
+	return s.name, s.template, nil
+}
+
+func TestExpandRoutinePrompt(t *testing.T) {
+	c := &Conversations{}
+	r := routines.Routine{Prompt: "Do the thing", SkillIDs: nil}
+	got, err := c.expandRoutinePrompt(r)
+	require.NoError(t, err)
+	assert.Equal(t, "Do the thing", got)
+
+	r.SkillIDs = []string{"s1"}
+	_, err = c.expandRoutinePrompt(r)
+	require.ErrorIs(t, err, ErrRoutineSkillsMissing)
+
+	c.skillTemplates = mapSkillLoader{
+		"s1": {name: "Brief", template: "Use bullet points"},
+		"s2": {name: "Tone", template: "Be concise"},
+	}
+	got, err = c.expandRoutinePrompt(routines.Routine{
+		Prompt:   "Do the thing",
+		SkillIDs: []string{"s1", "s2"},
+	})
+	require.NoError(t, err)
+	assert.Contains(t, got, "Skill: Brief")
+	assert.Contains(t, got, "Use bullet points")
+	assert.Contains(t, got, "Skill: Tone")
+	assert.Contains(t, got, "Do the thing")
+
+	_, err = c.expandRoutinePrompt(routines.Routine{Prompt: "x", SkillIDs: []string{"missing"}})
+	require.ErrorIs(t, err, ErrRoutineSkillsMissing)
+}
+
+func TestDMAutoRunKeepTool(t *testing.T) {
+	checker := mapPolicyChecker{
+		"https://mcp.example": {
+			"search":   {policy: mcp.ToolPolicyAutoRunInDM, enabled: true},
+			"delete":   {policy: mcp.ToolPolicyAsk, enabled: true},
+			"disabled": {policy: mcp.ToolPolicyAutoRunInDM, enabled: false},
+		},
+	}
+
+	tests := []struct {
+		name string
+		tool llm.Tool
+		want bool
+	}{
+		{name: "meta search_tools", tool: llm.Tool{Name: mcp.SearchToolsName}, want: true},
+		{name: "built-in auto execute", tool: llm.Tool{Name: "create_file", AutoExecute: true}, want: true},
+		{name: "built-in without auto", tool: llm.Tool{Name: "create_file"}, want: false},
+		{name: "auto_run_in_dm enabled", tool: llm.Tool{Name: "search", ServerOrigin: "https://mcp.example"}, want: true},
+		{name: "ask filtered", tool: llm.Tool{Name: "delete", ServerOrigin: "https://mcp.example"}, want: false},
+		{name: "disabled auto_run", tool: llm.Tool{Name: "disabled", ServerOrigin: "https://mcp.example"}, want: false},
+		{name: "no origin", tool: llm.Tool{Name: "orphan"}, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, dmAutoRunKeepTool(checker, tc.tool))
+		})
+	}
+}
+
+func TestStartRoutineTurnEarlyReturns(t *testing.T) {
+	mockAPI := &plugintest.API{}
+	mockAPI.On("GetLicense").Return(enterprisetest.LicenseFor(enterprise.LevelEnterprise)).Maybe()
+	mockAPI.On("GetConfig").Return(&model.Config{}).Maybe()
+	mockAPI.On("LogDebug", mock.Anything).Maybe()
+	mockAPI.On("LogError", mock.Anything).Maybe()
+	client := pluginapi.NewClient(mockAPI, &plugintest.Driver{})
+	license := enterprise.NewLicenseChecker(client)
+
+	base := routines.Routine{
+		ID:             model.NewId(),
+		AgentID:        model.NewId(),
+		DeliveryMode:   routines.DeliveryModeDM,
+		DeliveryUserID: model.NewId(),
+		Prompt:         "hi",
+	}
+
+	t.Run("system disabled", func(t *testing.T) {
+		c := &Conversations{configProvider: routineTestConfig{enabled: false}, licenseChecker: license}
+		_, _, err := c.StartRoutineTurn(t.Context(), base)
+		require.ErrorIs(t, err, routines.ErrDisabled)
+	})
+
+	t.Run("channel deferred", func(t *testing.T) {
+		c := &Conversations{configProvider: routineTestConfig{enabled: true}, licenseChecker: license}
+		r := base
+		r.DeliveryMode = routines.DeliveryChannel
+		_, _, err := c.StartRoutineTurn(t.Context(), r)
+		require.ErrorIs(t, err, routines.ErrChannelDeferred)
+	})
+
+	t.Run("agent unavailable", func(t *testing.T) {
+		botsService := bots.New(mockAPI, client, license, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+		botsService.SetBotsForTesting(nil)
+		c := &Conversations{
+			configProvider: routineTestConfig{enabled: true},
+			licenseChecker: license,
+			bots:           botsService,
+		}
+		_, _, err := c.StartRoutineTurn(t.Context(), base)
+		require.ErrorIs(t, err, ErrRoutineAgentUnavailable)
+	})
+}

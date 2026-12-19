@@ -39,7 +39,7 @@ type Logger interface {
 
 // Worker runs Routine fires from JobOnce callbacks.
 type Worker struct {
-	store   *Store
+	store   Persistence
 	service *Service
 	config  ConfigProvider
 	license LicenseChecker
@@ -49,7 +49,7 @@ type Worker struct {
 }
 
 // NewWorker creates a fire worker.
-func NewWorker(store *Store, service *Service, config ConfigProvider, license LicenseChecker, turns TurnStarter, log Logger) *Worker {
+func NewWorker(store Persistence, service *Service, config ConfigProvider, license LicenseChecker, turns TurnStarter, log Logger) *Worker {
 	return &Worker{
 		store:   store,
 		service: service,

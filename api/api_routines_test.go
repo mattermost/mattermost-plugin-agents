@@ -1,0 +1,214 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+)
+
+type routinesTestConfig struct {
+	*testConfigImpl
+	enableRoutines bool
+}
+
+func (c *routinesTestConfig) EnableRoutines() bool { return c.enableRoutines }
+
+type routinesMemScheduler struct{}
+
+func (routinesMemScheduler) ScheduleOnce(string, time.Time, any) error { return nil }
+func (routinesMemScheduler) Cancel(string)                             {}
+
+func createTestAgent(t *testing.T, e *TestEnvironment) string {
+	t.Helper()
+	cfg := &llm.BotConfig{
+		Name:        "routines-agent-" + model.NewId()[:8],
+		DisplayName: "Routines Agent",
+		BotUserID:   model.NewId(),
+		CreatorID:   testUserID,
+	}
+	require.NoError(t, e.api.agentStore.CreateAgent(cfg, store.SystemAgentVersionMeta()))
+	return cfg.ID
+}
+
+func setupRoutinesAPI(t *testing.T, enable bool) (*TestEnvironment, *routines.Service, string) {
+	t.Helper()
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	e := SetupTestEnvironment(t)
+	cfg := &routinesTestConfig{testConfigImpl: &testConfigImpl{}, enableRoutines: enable}
+	e.api.config = cfg
+	e.api.licenseChecker = enterprise.NewLicenseChecker(e.client)
+	e.OverrideLicense(enterprisetest.LicenseFor(enterprise.LevelEnterprise))
+	e.mockAPI.On("LogError", mock.Anything).Maybe()
+	e.mockAPI.On("LogWarn", mock.Anything).Maybe()
+	e.mockAPI.On("HasPermissionTo", mock.Anything, mock.Anything).Return(true).Maybe()
+
+	agentID := createTestAgent(t, e)
+	svc := routines.NewService(routines.NewMemStoreForTest(), cfg, nil, routinesMemScheduler{})
+	e.api.SetRoutinesService(svc)
+	return e, svc, agentID
+}
+
+func TestAbortRoutineErrorMapping(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	tests := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{name: "validation", err: routines.ErrValidation, code: http.StatusBadRequest},
+		{name: "channel deferred", err: routines.ErrChannelDeferred, code: http.StatusBadRequest},
+		{name: "forbidden", err: routines.ErrForbidden, code: http.StatusForbidden},
+		{name: "disabled", err: routines.ErrDisabled, code: http.StatusForbidden},
+		{name: "not found", err: routines.ErrNotFound, code: http.StatusNotFound},
+		{name: "stale", err: routines.ErrStaleUpdate, code: http.StatusConflict},
+		{name: "limit", err: routines.ErrLimitExceeded, code: http.StatusTooManyRequests},
+		{name: "other", err: assert.AnError, code: http.StatusInternalServerError},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			abortRoutineError(c, tc.err)
+			require.True(t, c.IsAborted())
+			assert.Equal(t, tc.code, w.Code)
+		})
+	}
+}
+
+func TestRoutinesAPIGates(t *testing.T) {
+	t.Run("service unavailable", func(t *testing.T) {
+		e := SetupTestEnvironment(t)
+		defer e.Cleanup(t)
+		e.api.config = &routinesTestConfig{testConfigImpl: &testConfigImpl{}, enableRoutines: true}
+		e.api.licenseChecker = enterprise.NewLicenseChecker(e.client)
+		e.OverrideLicense(enterprisetest.LicenseFor(enterprise.LevelEnterprise))
+		e.mockAPI.On("LogError", mock.Anything).Maybe()
+
+		req := httptest.NewRequest(http.MethodGet, "/agents/"+model.NewId()+"/routines", nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	})
+
+	t.Run("feature disabled", func(t *testing.T) {
+		e, _, agentID := setupRoutinesAPI(t, false)
+		defer e.Cleanup(t)
+
+		req := httptest.NewRequest(http.MethodGet, "/agents/"+agentID+"/routines", nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+	})
+
+	t.Run("wrong agent returns not found on get", func(t *testing.T) {
+		e, svc, agentID := setupRoutinesAPI(t, true)
+		defer e.Cleanup(t)
+
+		created, err := svc.Create(t.Context(), routines.CreateInput{
+			Title: "t", Prompt: "p", AgentID: agentID, OwnerUserID: testUserID,
+			DaysOfWeek: routines.EveryDay, TimeOfDay: "15:00", Timezone: "UTC",
+			IsRecurring: true, Enabled: false, DeliveryMode: routines.DeliveryModeDM,
+			DeliveryUserID: testUserID, SkillIDs: []string{},
+		})
+		require.NoError(t, err)
+
+		otherAgent := createTestAgent(t, e)
+		req := httptest.NewRequest(http.MethodGet, "/agents/"+otherAgent+"/routines/"+created.ID, nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
+	t.Run("create list get update delete enabled", func(t *testing.T) {
+		e, _, agentID := setupRoutinesAPI(t, true)
+		defer e.Cleanup(t)
+
+		body := map[string]any{
+			"title": "Morning", "prompt": "Summarize", "days_of_week": routines.Weekdays,
+			"time_of_day": "09:00", "timezone": "UTC", "is_recurring": true, "enabled": true,
+			"delivery_mode": "dm", "delivery_user_id": testUserID, "skill_ids": []string{},
+		}
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+"/routines", bytes.NewReader(raw))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+		var created routines.Routine
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		require.NotEmpty(t, created.ID)
+
+		req = httptest.NewRequest(http.MethodGet, "/agents/"+agentID+"/routines", nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		req = httptest.NewRequest(http.MethodGet, "/agents/"+agentID+"/routines/"+created.ID, nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		body["title"] = "Evening"
+		body["updated_at"] = created.UpdateAt
+		raw, err = json.Marshal(body)
+		require.NoError(t, err)
+		req = httptest.NewRequest(http.MethodPut, "/agents/"+agentID+"/routines/"+created.ID, bytes.NewReader(raw))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		// Stale update → 409 (still sending the original updated_at)
+		raw, err = json.Marshal(body)
+		require.NoError(t, err)
+		req = httptest.NewRequest(http.MethodPut, "/agents/"+agentID+"/routines/"+created.ID, bytes.NewReader(raw))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		assert.Equal(t, http.StatusConflict, rec.Code)
+
+		req = httptest.NewRequest(http.MethodPut, "/agents/"+agentID+"/routines/"+created.ID+"/enabled", strings.NewReader(`{"enabled":false}`))
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		req = httptest.NewRequest(http.MethodDelete, "/agents/"+agentID+"/routines/"+created.ID, nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec = httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		assert.Equal(t, http.StatusNoContent, rec.Code)
+	})
+}
