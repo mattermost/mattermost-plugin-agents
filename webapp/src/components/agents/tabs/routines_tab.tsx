@@ -229,6 +229,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
 
             flushingRef.current = true;
             setFlushing(true);
+
+            // Invalidate any in-flight reload so it cannot overwrite post-flush state.
+            const flushLoadGen = ++loadGenRef.current;
             try {
                 const result = await flushWorkingItems({
                     agentId: flushAgentId,
@@ -258,10 +261,11 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                 }
 
                 const list = await listAgentRoutines(flushAgentId);
-                if (mountedRef.current) {
-                    applyServerList(list);
-                    setActionFailed(false);
+                if (!mountedRef.current || flushLoadGen !== loadGenRef.current) {
+                    return;
                 }
+                applyServerList(list);
+                setActionFailed(false);
             } catch (err) {
                 if (mountedRef.current) {
                     setActionFailed(true);
