@@ -544,6 +544,9 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 		return c.dropWake("chain limit reached", nil, "conversation_id", conv.ID, "wakes", wakes)
 	}
 
+	// The wake reply, failed or not, is read in the server's language in a
+	// channel.
+	locale := c.responseLocale(user, channel)
 	wakePost := &model.Post{
 		ChannelId: post.ChannelId,
 		RootId:    threadRootID(post),
@@ -553,13 +556,13 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	}
 	run, err := c.claimResponsePost(ctx, wakePost, conv.ID)
 	if err != nil {
-		c.failResponsePlaceholder(wakePost, user.Locale)
+		c.failResponsePlaceholder(wakePost, locale)
 		return err
 	}
 
 	if err = c.convService.AppendSyntheticUserTurn(conv.ID, conversation.SyntheticKindWake, mmtools.WakeUserMessage); err != nil {
 		run.Close()
-		c.failResponsePlaceholder(wakePost, user.Locale)
+		c.failResponsePlaceholder(wakePost, locale)
 		return err
 	}
 
@@ -567,7 +570,7 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	// requester who clicked it.
 	if err = c.streamToolFollowUp(run, policy, wakePost, conv, followUpOptions{Unattended: !job.checkNow}); err != nil {
 		run.Close()
-		c.failResponsePlaceholder(wakePost, user.Locale)
+		c.failResponsePlaceholder(wakePost, locale)
 		return err
 	}
 	return nil

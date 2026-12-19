@@ -775,3 +775,33 @@ func TestAutoReplyLicenseGate(t *testing.T) {
 		require.Empty(t, allConversations(env.convStore))
 	})
 }
+
+// A reply that fails in a channel shows the error in the server's language,
+// like the answer it replaces, not in the requester's.
+func TestFailedChannelReplyUsesTheServerLocale(t *testing.T) {
+	cases := []struct {
+		name        string
+		settingMode autoreply.Mode
+		message     string
+	}{
+		{name: "mention", message: "@" + autoReplyBotUsername + " help me"},
+		{name: "auto-reply", settingMode: autoreply.ModeRootPosts, message: "help me"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// No response is configured, so the model call fails.
+			env := setupAutoReplyTestEnv(t, []llm.BotConfig{autoReplyBotConfig()})
+			env.mmClient.users[autoReplyUserID].Locale = "es"
+			if tc.settingMode != "" {
+				env.settings.set(autoreply.Setting{ChannelID: autoReplyChannelID, BotID: autoReplyBotUserID, Mode: tc.settingMode})
+			}
+
+			env.conversations.MessageHasBeenPosted(nil, env.rootPost(autoReplyUserID, tc.message))
+
+			require.Len(t, env.mmClient.createdPosts, 1)
+			require.NotEmpty(t, env.mmClient.updatedPosts)
+			last := env.mmClient.updatedPosts[len(env.mmClient.updatedPosts)-1]
+			require.Equal(t, "Sorry! An error occurred while accessing the LLM. See server logs for details.", last.Message)
+		})
+	}
+}

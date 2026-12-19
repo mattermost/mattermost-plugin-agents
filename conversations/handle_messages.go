@@ -286,7 +286,8 @@ func (c *Conversations) respondToMention(ctx context.Context, policy *turnPolicy
 	if err != nil {
 		return err
 	}
-	defer func() { c.endReply(r, err, false, postingUser.Locale) }()
+	// A channel reply, failed or not, is read in the server's language.
+	defer func() { c.endReply(r, err, false, c.responseLocale(postingUser, channel)) }()
 
 	return c.answer(ctx, newTurn{
 		policy:          policy,

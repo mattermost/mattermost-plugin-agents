@@ -18,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
+	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
@@ -920,5 +921,70 @@ func TestRegenerationCancelsThreadWakeWithoutNote(t *testing.T) {
 		for _, block := range blocks {
 			require.NotEqual(t, mmtools.WakeCanceledUserMessage, block.Text)
 		}
+	}
+}
+
+// failingLLM is a provider whose every streaming call fails.
+type failingLLM struct{ loadedStateLLM }
+
+func (*failingLLM) ChatCompletion(context.Context, llm.CompletionRequest, ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+	return nil, errors.New("provider unavailable")
+}
+
+// A wake whose model call fails shows the error on its reply post, in the
+// language the reply would have been in.
+func TestFailedWakeShowsTheErrorOnItsReply(t *testing.T) {
+	tests := []struct {
+		name        string
+		channel     *model.Channel
+		wantMessage string
+	}{
+		{
+			name:        "channel wake in the server's language",
+			channel:     &model.Channel{Id: "open-channel", Type: model.ChannelTypeOpen, TeamId: "team-id"},
+			wantMessage: "Sorry! An error occurred while accessing the LLM. See server logs for details.",
+		},
+		{
+			name:        "DM wake in the requester's language",
+			channel:     &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: "bot-id__user-id"},
+			wantMessage: "Lo siento, ha ocurrido un error mientras se accedía al LLM. Vea los logs del servidor para más detalles.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newWakeEnv(t, loadedStateBot(&failingLLM{}))
+			env.c.licenseChecker = enterprisetest.CheckerAt(enterprise.LevelProfessional)
+			env.c.i18n = i18n.Init()
+			rootPostID := "mention-post-id"
+			env.conv.RootPostID = &rootPostID
+			require.NoError(t, env.convStore.CreateConversation(env.conv))
+			replyPostID := "bot-post-id"
+			env.seedTurn(t, "user-1", "user", "@matty watch the job", &rootPostID, 1, 0)
+			env.seedTurn(t, "assistant-1", "assistant", "waiting on the job", &replyPostID, 2, 0)
+
+			mention := &model.Post{Id: rootPostID, UserId: wakeUserID, ChannelId: tt.channel.Id, Message: "@matty watch the job"}
+			post := &model.Post{Id: replyPostID, UserId: "bot-id", ChannelId: tt.channel.Id, RootId: rootPostID}
+			thread := &model.PostList{Order: []string{rootPostID, replyPostID}, Posts: map[string]*model.Post{rootPostID: mention, replyPostID: post}}
+
+			var messages []string
+			env.mmClient.On("UpdatePost", mock.Anything).Run(func(args mock.Arguments) {
+				messages = append(messages, args.Get(0).(*model.Post).Message)
+			}).Return(nil)
+			env.mmClient.On("GetUser", wakeUserID).Return(&model.User{Id: wakeUserID, Username: "user", Locale: "es"}, nil)
+			env.mmClient.On("GetUser", "bot-id").Return(&model.User{Id: "bot-id", Username: "matty", IsBot: true}, nil).Maybe()
+			env.mmClient.On("GetPost", rootPostID).Return(mention, nil).Maybe()
+			env.mmClient.On("GetPostThread", rootPostID).Return(thread, nil).Maybe()
+			env.expectLiveWake(post, tt.channel, wakeUserID)
+
+			job := newWakeJob(post.Id, env.conv.ID, wakeUserID, wakeScheduledAt)
+			job.checkNow = true
+			env.setMarker(t, post, job)
+			require.ErrorContains(t, env.c.ResumeConversation(t.Context(), job), "provider unavailable")
+
+			require.NotNil(t, env.wakePost)
+			require.NotEmpty(t, messages)
+			require.Equal(t, tt.wantMessage, messages[len(messages)-1])
+			require.Zero(t, env.kv.len(), "the failed wake consumes its marker and releases its post")
+		})
 	}
 }
