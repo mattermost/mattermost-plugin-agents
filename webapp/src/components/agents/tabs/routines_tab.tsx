@@ -14,12 +14,13 @@ import {
 } from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
+import {Combobox} from '@mattermost/compass-ui/components/combobox';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
+import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {SegmentedControl} from '@mattermost/compass-ui/components/segmented-control';
-import {Combobox} from '@mattermost/compass-ui/components/combobox';
 import {Select} from '@mattermost/compass-ui/components/select';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {TextArea} from '@mattermost/compass-ui/components/text-area';
@@ -54,7 +55,6 @@ import {
     FormStack,
     Header,
     List,
-    RoutineEditorModal,
     Row,
     RowActions,
     RowMain,
@@ -519,11 +519,8 @@ const RoutinesTab = ({agentId}: Props) => {
         intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule. Successful runs stay silent; failures and skips notify the delivery user by DM.'}) :
         intl.formatMessage({defaultMessage: 'Save the agent first, then add Routines from this tab.'});
 
-    // Match Agents Settings: Cancel/Save only while dirty (or save in flight / failed).
-    const showEditorFooter = Boolean(editor) && (editorDirty || saving || Boolean(actionError));
-
     const formBody = editor && (
-        <FormStack $footerPad={showEditorFooter}>
+        <FormStack>
             {actionError && editor && (
                 <div role='alert'>
                     <SectionNotice
@@ -850,7 +847,7 @@ const RoutinesTab = ({agentId}: Props) => {
                 zIndex='var(--z-confirm-modal)'
                 onBackdropClick={requestCloseEditor}
             >
-                <RoutineEditorModal
+                <Modal
                     open={Boolean(editor)}
                     size='medium'
                     title={editor?.mode === 'edit' ?
@@ -860,33 +857,31 @@ const RoutinesTab = ({agentId}: Props) => {
                     onClose={requestCloseEditor}
                     closeOnEscape={false}
                     closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
-                    {...(showEditorFooter ? {
-                        footer: (
-                            <>
-                                <Button
-                                    emphasis='tertiary'
-                                    disabled={saving}
-                                    onClick={requestCloseEditor}
-                                >
-                                    <FormattedMessage defaultMessage='Cancel'/>
-                                </Button>
-                                <Button
-                                    emphasis='primary'
-                                    disabled={saving || !editorDirty}
-                                    onClick={() => {
-                                        saveEditor().catch(() => {
-                                            // Error is shown in the modal notice.
-                                        });
-                                    }}
-                                >
-                                    <FormattedMessage defaultMessage='Save'/>
-                                </Button>
-                            </>
-                        ),
-                    } : {})}
+                    footer={(
+                        <>
+                            <Button
+                                emphasis='tertiary'
+                                disabled={saving}
+                                onClick={requestCloseEditor}
+                            >
+                                <FormattedMessage defaultMessage='Cancel'/>
+                            </Button>
+                            <Button
+                                emphasis='primary'
+                                disabled={saving || !editorDirty}
+                                onClick={() => {
+                                    saveEditor().catch(() => {
+                                        // Error is shown in the modal notice.
+                                    });
+                                }}
+                            >
+                                <FormattedMessage defaultMessage='Save'/>
+                            </Button>
+                        </>
+                    )}
                 >
                     {formBody}
-                </RoutineEditorModal>
+                </Modal>
             </AnimatedModalShell>
 
             <ConfirmationDialog

@@ -3,26 +3,6 @@
 
 import styled from 'styled-components';
 
-import {Modal} from '@mattermost/compass-ui/components/modal';
-
-/**
- * Create/edit Routine dialog: dirty Cancel/Save floats over the body so mounting
- * the footer does not grow modal height (Matt 2026-12-19).
- */
-export const RoutineEditorModal = styled(Modal)`
-    && {
-        position: relative;
-    }
-
-    && [class*='modal-footer'] {
-        position: absolute;
-        inset-inline: 0;
-        bottom: 0;
-        z-index: 1;
-        background-color: var(--center-channel-bg);
-    }
-`;
-
 export const Stack = styled.div<{$fill?: boolean}>`
     display: flex;
     flex-direction: column;
@@ -44,15 +24,11 @@ export const EmptyFill = styled.div`
     width: 100%;
 `;
 
-export const FormStack = styled.div<{$footerPad?: boolean}>`
+export const FormStack = styled.div`
     display: flex;
     flex-direction: column;
     gap: var(--spacing-xxl);
     width: 100%;
-    /* Clear the floating footer (padding-block + medium button ≈ spacing-xxxxl). */
-    padding-bottom: ${({$footerPad}) => (
-        $footerPad ? 'calc((var(--spacing-xxl) * 2) + var(--spacing-xxxxl))' : '0'
-    )};
 `;
 
 export const Header = styled.div`
