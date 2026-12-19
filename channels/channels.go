@@ -16,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner"
@@ -233,8 +234,8 @@ func (c *Channels) BuildRegenerateRequest(
 
 // RunAnalysis runs a channel analysis request in conversationID through the
 // ToolRunner loop, always approving the bound tools and persisting its tool
-// turns, anchored to runPostID. The returned channel closes once the tool
-// runner has exited.
+// turns, anchored to runPostID, unless the run lost its post. The returned
+// channel closes once the tool runner has exited.
 func (c *Channels) RunAnalysis(ctx stdcontext.Context, request llm.CompletionRequest, conversationID, runPostID string) (*llm.TextStreamResult, <-chan struct{}, error) {
 	runner := toolrunner.New(c.llm, c.toolLimits)
 	runResult, err := runner.Run(
@@ -242,6 +243,12 @@ func (c *Channels) RunAnalysis(ctx stdcontext.Context, request llm.CompletionReq
 		request,
 		func(_ llm.ToolCall) bool { return true },
 		func(turns []toolrunner.ToolTurn) {
+			// The loop saves its rounds when it ends, which a tool that
+			// ignores cancellation can delay past the run's loss of its post.
+			if postrun.LostPost(ctx) {
+				c.client.LogWarn("Run lost its post; its tool rounds were not saved", "conversation_id", conversationID)
+				return
+			}
 			if writeErr := c.convSvc.WriteToolTurns(conversationID, turns, true, runPostID); writeErr != nil {
 				c.client.LogError("Failed to write tool turns", "error", writeErr, "conversation_id", conversationID)
 			}

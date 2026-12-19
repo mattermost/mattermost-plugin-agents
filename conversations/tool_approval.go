@@ -340,7 +340,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		c.undoToolDecisionClaim(pendingTurn, claimedContent)
 		return err
 	}
-	toolRun := c.startToolRun(ctx, d.run, pendingTurn.ID, post)
+	toolRun := c.startToolRun(ctx, pendingTurn.ID, post)
 	defer func() { c.endToolRun(toolRun, post, followUpStarted) }()
 
 	// Execute approved tools and build results. Blocks resolved in a prior
@@ -506,10 +506,10 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	// A Stop ends the run with the results recorded so far and no follow-up.
 	// Cancellation is final, so halted is read before stopped: a Stop that
 	// lands between the reads takes the stopped path, never the interrupted
-	// one.
+	// one. A run that lost its post records nothing, even after a Stop.
 	halted := toolRun.halted()
 	stopped := toolRun.stopped()
-	if halted && !stopped {
+	if (halted && !stopped) || d.run.Lost() {
 		return c.interruptToolRun(toolRun, pendingTurn.ID, post)
 	}
 	toolRun.stopHeartbeat()

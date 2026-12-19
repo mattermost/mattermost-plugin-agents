@@ -122,7 +122,6 @@ func (l *Leases) Acquire(ctx context.Context, postID string) (*Run, error) {
 	}
 
 	r := &Run{
-		Ctx:       runCtx,
 		leases:    l,
 		postID:    postID,
 		token:     token,
@@ -130,6 +129,7 @@ func (l *Leases) Acquire(ctx context.Context, postID string) (*Run, error) {
 		stopRenew: make(chan struct{}),
 		renewDone: make(chan struct{}),
 	}
+	r.Ctx = context.WithValue(runCtx, runKey{}, r)
 	go r.renew(key, attempt, l.ttl, l.renewEvery)
 	return r, nil
 }
@@ -211,6 +211,17 @@ func (r *Run) lose(why string) {
 // or shutdown that canceled the run first does not hide the loss.
 func (r *Run) Lost() bool {
 	return r.lost.Load()
+}
+
+// runKey keys a run in its own Ctx.
+type runKey struct{}
+
+// LostPost reports whether ctx derives from the Ctx of a run that lost its
+// post (see Run.Lost), for code that holds only the run's context, such as a
+// tool loop saving its rounds when it ends.
+func LostPost(ctx context.Context) bool {
+	r, ok := ctx.Value(runKey{}).(*Run)
+	return ok && r.Lost()
 }
 
 // Defer registers f to run when the run closes, after Ctx is canceled and

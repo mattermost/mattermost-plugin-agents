@@ -190,3 +190,64 @@ func TestStoppedRunThatLostItsPostWritesNoError(t *testing.T) {
 		assert.NotContains(t, post.Message, "An error occurred", "a run that lost its post must not write its error there")
 	}
 }
+
+// TestRunThatLostItsPostSavesNoToolRounds pins that a DM turn whose run loses
+// its post while an auto-run tool that ignores cancellation runs does not save
+// its earlier tool rounds when the loop ends: another run may own the post and
+// its conversation by then.
+func TestRunThatLostItsPostSavesNoToolRounds(t *testing.T) {
+	defer conversations.SetPostRunReservationTiming(5*time.Second, 10*time.Millisecond)()
+
+	env := setupInvariantEnv(t, policyBotConfig(),
+		dmMakeToolCallStream([]llm.ToolCall{policyWeatherCall}),
+		dmMakeToolCallStream([]llm.ToolCall{policyWeatherCall}),
+		dmMakeTextStream("It's sunny"),
+	)
+	env.checker.setPolicy(policyToolOrigin, policyToolName, mcp.ToolPolicyAutoRunInDM)
+	reserved := make(chan string, 1)
+	env.mmClient.onKVReserve = func(key string) {
+		if postID, ok := strings.CutPrefix(key, postrun.KeyPrefix); ok {
+			select {
+			case reserved <- postID:
+			default:
+			}
+		}
+	}
+	secondTool := make(chan struct{})
+	finishTool := make(chan struct{})
+	var calls atomic.Int32
+	env.mcpMgr.tools[0].Resolver = func(context.Context, *llm.Context, llm.ToolArgumentGetter) (string, error) {
+		if calls.Add(1) == 2 {
+			close(secondTool)
+			<-finishTool
+		}
+		return "72F and sunny", nil
+	}
+
+	go env.conversations.MessageHasBeenPosted(nil, dmMessage(env, "what is the weather"))
+	select {
+	case <-secondTool:
+	case <-time.After(5 * time.Second):
+		close(finishTool)
+		require.FailNow(t, "the second tool round never started")
+	}
+	replyID := <-reserved
+
+	// Another run takes the post, and this run's next renewal finds it gone.
+	env.mmClient.kvMu.Lock()
+	env.mmClient.kv[postrun.KeyPrefix+replyID] = "other-run"
+	env.mmClient.kvMu.Unlock()
+	require.Eventually(t, func() bool {
+		return slices.ContainsFunc(env.mmClient.loggedWarnings(), func(line string) bool {
+			return strings.HasPrefix(line, "Post run reservation was lost")
+		})
+	}, 5*time.Second, 5*time.Millisecond, "the run never found its reservation taken")
+	close(finishTool)
+	env.waitForStream(t)
+
+	convs := allConversations(env.convStore)
+	require.Len(t, convs, 1)
+	for _, turn := range env.convStore.turnsFor(convs[0].ID) {
+		assert.NotEqual(t, "tool_result", turn.Role, "a run that lost its post must not save its tool rounds")
+	}
+}

@@ -45,7 +45,6 @@ var toolRunHeartbeatMaxAge = streaming.StaleStreamThreshold / 2
 // plugin shutdown cancels ctx with lifecycle.ErrShutdown.
 type toolRun struct {
 	ctx           context.Context
-	run           *postrun.Run
 	root          context.Context
 	cancel        context.CancelCauseFunc
 	stopRootWatch func() bool
@@ -94,13 +93,12 @@ func (c *Conversations) WaitForToolRuns(timeout time.Duration) bool {
 
 // startToolRun begins the run for turnID, whose claim already moved it to the
 // streaming state. The caller must call endToolRun.
-func (c *Conversations) startToolRun(ctx context.Context, run *postrun.Run, turnID string, post *model.Post) *toolRun {
+func (c *Conversations) startToolRun(ctx context.Context, turnID string, post *model.Post) *toolRun {
 	c.activeToolRuns.Add(1)
 	root := c.root()
 	runCtx, cancel := context.WithCancelCause(ctx)
 	r := &toolRun{
 		ctx:           runCtx,
-		run:           run,
 		root:          root,
 		cancel:        cancel,
 		stopRootWatch: context.AfterFunc(root, func() { cancel(context.Cause(root)) }),
@@ -195,7 +193,7 @@ func (r *toolRun) stopped() bool {
 func (c *Conversations) endToolRun(r *toolRun, post *model.Post, handedOff bool) {
 	r.endOnce.Do(func() {
 		r.stopHeartbeat()
-		if !handedOff && !r.run.Lost() {
+		if !handedOff && !postrun.LostPost(r.ctx) {
 			c.publishPostControl(post, streaming.PostStreamingControlEnd)
 		}
 		r.stopRootWatch()
@@ -208,26 +206,30 @@ func (c *Conversations) endToolRun(r *toolRun, post *model.Post, handedOff bool)
 // interrupted and its post carries the shutdown notice, so the user is offered
 // Regenerate instead of approving calls that may already have had side
 // effects. The claimed tool_use blocks stay accepted (never pending again).
+// A run that lost its post records nothing, whatever else ended it.
 func (c *Conversations) interruptToolRun(r *toolRun, turnID string, post *model.Post) error {
 	r.stopHeartbeat()
 
-	if !r.shuttingDown() {
-		switch cause := context.Cause(r.ctx); {
-		case errors.Is(cause, errToolRunTakenOver):
-			c.mmClient.LogError("Approved tool run was marked interrupted by stream recovery while its tools ran; results discarded", "post_id", post.Id, "turn_id", turnID)
-			return fmt.Errorf("turn %s left the streaming state while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
-		case errors.Is(cause, errToolRunHeartbeatLost):
-			// The turn stays streaming without a heartbeat; the recovery
-			// sweep marks the post.
-			c.mmClient.LogError("Approved tool run stopped after its turn could not be kept fresh; results discarded", "post_id", post.Id, "turn_id", turnID)
-			return fmt.Errorf("turn %s could not be kept fresh while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
-		default:
-			// The run lost its post (another run may own it now), so it
-			// writes nothing more; the turn stays streaming without a
-			// heartbeat and the recovery sweep marks the post.
-			c.mmClient.LogError("Approved tool run lost its post while its tools ran; results discarded", "error", cause, "post_id", post.Id, "turn_id", turnID)
-			return fmt.Errorf("run on post %s ended while its tool calls ran: %w: %w", post.Id, cause, ErrToolRunInterrupted)
-		}
+	switch cause := context.Cause(r.ctx); {
+	case postrun.LostPost(r.ctx):
+		// Another run may own the post now, so this one writes nothing
+		// more; the turn stays streaming without a heartbeat and the
+		// recovery sweep marks the post.
+		c.mmClient.LogError("Approved tool run lost its post while its tools ran; results discarded", "error", cause, "post_id", post.Id, "turn_id", turnID)
+		return fmt.Errorf("run on post %s lost the post while its tool calls ran: %w", post.Id, ErrToolRunInterrupted)
+	case r.shuttingDown():
+		// Recorded below.
+	case errors.Is(cause, errToolRunTakenOver):
+		c.mmClient.LogError("Approved tool run was marked interrupted by stream recovery while its tools ran; results discarded", "post_id", post.Id, "turn_id", turnID)
+		return fmt.Errorf("turn %s left the streaming state while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
+	case errors.Is(cause, errToolRunHeartbeatLost):
+		// The turn stays streaming without a heartbeat; the recovery
+		// sweep marks the post.
+		c.mmClient.LogError("Approved tool run stopped after its turn could not be kept fresh; results discarded", "post_id", post.Id, "turn_id", turnID)
+		return fmt.Errorf("turn %s could not be kept fresh while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
+	default:
+		c.mmClient.LogError("Approved tool run ended while its tools ran; results discarded", "error", cause, "post_id", post.Id, "turn_id", turnID)
+		return fmt.Errorf("run on post %s ended while its tool calls ran: %w: %w", post.Id, cause, ErrToolRunInterrupted)
 	}
 
 	moved, err := c.convService.TransitionTurnStatus(turnID, store.TurnStatusStreaming, store.TurnStatusInterrupted)

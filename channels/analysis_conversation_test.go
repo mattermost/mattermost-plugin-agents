@@ -8,16 +8,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -286,6 +291,52 @@ func (f *fakeLLM) CountTokens(_ context.Context, _ llm.CompletionRequest, _ ...l
 }
 func (f *fakeLLM) InputTokenLimit() int  { return 100000 }
 func (f *fakeLLM) OutputTokenLimit() int { return 8192 }
+
+// leaseKV is an in-memory plugin KV store for post leases.
+type leaseKV struct {
+	mu   sync.Mutex
+	data map[string]any
+}
+
+func (k *leaseKV) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
+	return k.KVCompareAndSet(key, oldValue, newValue)
+}
+
+func (k *leaseKV) KVCompareAndSet(key string, oldValue, newValue any) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.data == nil {
+		k.data = map[string]any{}
+	}
+	current, held := k.data[key]
+	switch {
+	case oldValue == nil && held, oldValue != nil && current != oldValue:
+		return false, nil
+	case newValue == nil:
+		delete(k.data, key)
+	default:
+		k.data[key] = newValue
+	}
+	return true, nil
+}
+
+// set stores value under key, as another run taking the lease does.
+func (k *leaseKV) set(key string, value any) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.data[key] = value
+}
+
+func (k *leaseKV) LogWarn(string, ...any) {}
+
+// localStreams is a node with no other stream on the post.
+type localStreams struct{}
+
+func (localStreams) GetStreamingContext(ctx context.Context, _ string) (context.Context, error) {
+	return ctx, nil
+}
+
+func (localStreams) FinishStreaming(string) {}
 
 // makeTool creates a minimal llm.Tool with a simple resolver for testing.
 func makeTool(name, result string) llm.Tool {
@@ -610,6 +661,63 @@ func TestAnalyzeChannelAndInterval(t *testing.T) {
 				assert.Equal(t, 3, turns[2].Sequence) // tool_result round 1
 				assert.Equal(t, 4, turns[3].Sequence) // assistant tool round 2
 				assert.Equal(t, 5, turns[4].Sequence) // tool_result round 2
+			},
+		},
+		{
+			name: "AnalyzeChannel whose run lost its post saves no tool rounds",
+			run: func(t *testing.T) {
+				memStore := newInMemoryStore()
+				convSvc := setupConvSvc(memStore)
+				fakeLM := &fakeLLM{
+					calls: [][]llm.TextStreamEvent{
+						toolCallStreamEvents("tc1", "read_channel", json.RawMessage(`{}`)),
+						toolCallStreamEvents("tc2", "get_channel_info", json.RawMessage(`{}`)),
+					},
+				}
+				// The second round's tool ignores cancellation, so the loop
+				// ends after the run lost its post.
+				secondTool := make(chan struct{})
+				finishTool := make(chan struct{})
+				slowTool := makeTool("get_channel_info", "info data")
+				slowTool.Resolver = func(context.Context, *llm.Context, llm.ToolArgumentGetter) (string, error) {
+					close(secondTool)
+					<-finishTool
+					return "info data", nil
+				}
+				tools := llm.NewToolStore()
+				tools.AddTools([]llm.Tool{makeTool("read_channel", "posts data"), slowTool})
+				ctx := llm.NewContext()
+				ctx.Channel = &model.Channel{Id: "chan-lost", DisplayName: "Lost Channel"}
+				ctx.RequestingUser = &model.User{Id: "user5"}
+				ctx.Tools = tools
+
+				kv := &leaseKV{}
+				run, err := postrun.New(kv, localStreams{}).WithTiming(5*time.Second, time.Millisecond).Acquire(context.Background(), "analysis-post")
+				require.NoError(t, err)
+				defer run.Close()
+				client := mocks.NewMockClient(t)
+				client.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Maybe().Return()
+
+				ch := New(fakeLM, toolrunner.Limits{}, nil, client, convSvc)
+				result, err := ch.AnalyzeChannelWithRequest(run.Ctx, ctx, "user5", "bot5", "test system prompt", "test user prompt", "summary")
+				require.NoError(t, err)
+				// The loop runs as its stream is read.
+				go func() { _, _ = result.Stream.ReadAll() }()
+				select {
+				case <-secondTool:
+				case <-time.After(5 * time.Second):
+					close(finishTool)
+					require.FailNow(t, "the second tool round never started")
+				}
+				kv.set(postrun.KeyPrefix+"analysis-post", "other-run")
+				require.Eventually(t, run.Lost, 5*time.Second, time.Millisecond, "the run never found its reservation taken")
+				close(finishTool)
+				<-result.Done
+
+				turns, err := memStore.GetTurnsForConversation(result.ConversationID)
+				require.NoError(t, err)
+				require.Len(t, turns, 1, "only the request is saved")
+				assert.Equal(t, "user", turns[0].Role)
 			},
 		},
 		{

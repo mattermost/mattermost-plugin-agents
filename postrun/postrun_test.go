@@ -187,6 +187,7 @@ func TestStopReachesTheRun(t *testing.T) {
 
 	assert.Error(t, run.Ctx.Err(), "a Stop cancels the run as soon as it holds the post")
 	assert.False(t, run.Lost(), "a stopped run still holds its post")
+	assert.False(t, postrun.LostPost(run.Ctx))
 }
 
 func TestRunStopsWhenItsLeaseIsLost(t *testing.T) {
@@ -235,6 +236,7 @@ func TestRunStopsWhenItsLeaseIsLost(t *testing.T) {
 				assert.LessOrEqual(t, time.Since(acquiredAt), 100*time.Millisecond, "the run stops by half its lease TTL")
 				assert.ErrorIs(t, context.Cause(run.Ctx), streaming.ErrRunOwnershipLost)
 				assert.True(t, run.Lost())
+				assert.True(t, postrun.LostPost(run.Ctx), "the loss is read from the run's context too")
 			})
 		})
 	}

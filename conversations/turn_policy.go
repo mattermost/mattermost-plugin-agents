@@ -15,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner"
@@ -443,12 +444,18 @@ func (p *turnPolicy) sharedForTurns(turns []toolrunner.ToolTurn, llmCtx *llm.Con
 
 // runToolLoop runs the ToolRunner over req with the agent's round cap and the
 // turn's auto-execute decision, persisting each intermediate tool round to
-// convID as it completes. writeFailMsg is logged, with the conversation and
-// post, when persisting a round fails.
+// convID as it completes, unless the run lost its post. writeFailMsg is
+// logged, with the conversation and post, when persisting a round fails.
 func (p *turnPolicy) runToolLoop(ctx context.Context, llmCtx *llm.Context, convID string, req llm.CompletionRequest, writeFailMsg string) (*toolrunner.ToolRunResult, error) {
 	opts := p.c.withProviderWebSearchLicense(p.c.toolsDisabledLLMOptions(p.bot, !p.tools.Enabled))
 	runner := toolrunner.New(p.bot.LLM(), AgentToolLimits(p.bot))
 	return runner.Run(ctx, req, p.autoExecute(llmCtx), func(turns []toolrunner.ToolTurn) {
+		// The loop saves its rounds when it ends, which a tool that ignores
+		// cancellation can delay past the run's loss of its post.
+		if postrun.LostPost(ctx) {
+			p.c.mmClient.LogWarn("Run lost its post; its tool rounds were not saved", "conversation_id", convID, "post_id", llmCtx.ResponsePostID)
+			return
+		}
 		if writeErr := p.c.convService.WriteToolTurns(convID, turns, p.sharedForTurns(turns, llmCtx), llmCtx.ResponsePostID); writeErr != nil {
 			p.c.mmClient.LogError(writeFailMsg, "error", writeErr, "conversation_id", convID, "post_id", llmCtx.ResponsePostID)
 		}

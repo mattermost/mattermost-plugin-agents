@@ -671,53 +671,87 @@ func TestHandleToolCallStopEndsTheRun(t *testing.T) {
 	}
 }
 
-// A run stopped while a tool that ignores the Stop runs, and that loses its
-// post before the tool returns, does not tell clients the run ended: another
-// run may own the post by then. The Stop that canceled it first must not hide
-// the loss.
-func TestStoppedToolRunThatLostItsPostPublishesNoEnd(t *testing.T) {
-	postRunReservationRenewInterval = time.Millisecond
-	t.Cleanup(func() { postRunReservationRenewInterval = streaming.StaleStreamThreshold / 3 })
-	f := newToolRunFixture(t, true, false, "tool-use-1")
-	posts := streaming.NewMMPostStreamService(f.mmClient, nil)
-	f.c.streamingService = &stoppableStreamingService{followUpStatusStreamingService: f.streaming, posts: posts}
-	// Once taken, the reservation is another run's: renewals find it gone.
-	var taken atomic.Bool
-	isTaken := mock.MatchedBy(func(key string) bool { return taken.Load() && strings.HasPrefix(key, postrun.KeyPrefix) })
-	lost := make(chan struct{})
-	var lostOnce sync.Once
-	f.mmClient.On("KVCompareAndSetWithExpiry", isTaken, mock.Anything, mock.Anything, mock.Anything).Return(false, nil).Maybe()
-	f.mmClient.On("LogWarn", "Post run reservation was lost; stopping the run", mock.Anything, mock.Anything).
-		Run(func(mock.Arguments) { lostOnce.Do(func() { close(lost) }) }).Maybe()
-	// The first matching expectation wins, so these go ahead of the
-	// fixture's catch-alls.
-	calls := f.mmClient.ExpectedCalls
-	f.mmClient.ExpectedCalls = slices.Concat(calls[len(calls)-2:], calls[:len(calls)-2])
-
-	errCh := f.click("tool-use-1")
-	f.waitRunning(t)
-	f.mu.Lock()
-	toolCtx := f.toolCtx
-	f.mu.Unlock()
-
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		posts.StopStreaming(toolRunPostID)
-	}()
-	<-toolCtx.Done()
-	taken.Store(true)
-	select {
-	case <-lost:
-	case <-time.After(5 * time.Second):
-		close(f.release)
-		require.FailNow(t, "the run never found its reservation taken")
+// An approval run that loses its post while a tool that ignores cancellation
+// runs writes nothing once the tool returns, whether a Stop or a shutdown also
+// ended it: another run may own the post by then. Its turn stays streaming
+// for the recovery sweep.
+func TestToolRunThatLostItsPostWritesNothing(t *testing.T) {
+	tests := []struct {
+		name string
+		// stop stops the run before it loses its post; shutdown shuts the
+		// plugin down after.
+		stop, shutdown bool
+	}{
+		{name: "stopped first", stop: true},
+		{name: "shut down after", shutdown: true},
 	}
-	close(f.release)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			postRunReservationRenewInterval = time.Millisecond
+			t.Cleanup(func() { postRunReservationRenewInterval = streaming.StaleStreamThreshold / 3 })
+			f := newToolRunFixture(t, true, false, "tool-use-1")
+			posts := streaming.NewMMPostStreamService(f.mmClient, nil)
+			f.c.streamingService = &stoppableStreamingService{followUpStatusStreamingService: f.streaming, posts: posts}
+			// Once taken, the reservation is another run's: renewals find it
+			// gone.
+			var taken atomic.Bool
+			isTaken := mock.MatchedBy(func(key string) bool { return taken.Load() && strings.HasPrefix(key, postrun.KeyPrefix) })
+			lost := make(chan struct{})
+			var lostOnce sync.Once
+			f.mmClient.On("KVCompareAndSetWithExpiry", isTaken, mock.Anything, mock.Anything, mock.Anything).Return(false, nil).Maybe()
+			f.mmClient.On("LogWarn", "Post run reservation was lost; stopping the run", mock.Anything, mock.Anything).
+				Run(func(mock.Arguments) { lostOnce.Do(func() { close(lost) }) }).Maybe()
+			// The first matching expectation wins, so these go ahead of the
+			// fixture's catch-alls.
+			calls := f.mmClient.ExpectedCalls
+			f.mmClient.ExpectedCalls = slices.Concat(calls[len(calls)-2:], calls[:len(calls)-2])
 
-	require.NoError(t, f.waitResult(t, errCh))
-	<-stopped
-	assert.Equal(t, []string{streaming.PostStreamingControlCancel}, f.postControls(), "a run that lost its post must not end it for clients")
+			errCh := f.click("tool-use-1")
+			f.waitRunning(t)
+			stopped := make(chan struct{})
+			if tt.stop {
+				go func() {
+					defer close(stopped)
+					posts.StopStreaming(toolRunPostID)
+				}()
+				f.mu.Lock()
+				toolCtx := f.toolCtx
+				f.mu.Unlock()
+				<-toolCtx.Done()
+			} else {
+				close(stopped)
+			}
+			taken.Store(true)
+			select {
+			case <-lost:
+			case <-time.After(5 * time.Second):
+				close(f.release)
+				require.FailNow(t, "the run never found its reservation taken")
+			}
+			if tt.shutdown {
+				f.cancelRoot(lifecycle.ErrShutdown)
+			}
+			close(f.release)
+
+			require.ErrorIs(t, f.waitResult(t, errCh), ErrToolRunInterrupted)
+			<-stopped
+			assert.Empty(t, f.postControls(), "a run that lost its post must not tell clients how it ended")
+			for _, update := range f.postUpdates() {
+				assert.Nil(t, update.GetProp(streaming.GenerationStoppedProp), "a run that lost its post must not mark it stopped")
+				assert.Nil(t, update.GetProp(streaming.InterruptedProp), "a run that lost its post must not mark it interrupted")
+			}
+			assert.Equal(t, store.TurnStatusStreaming, f.anchor(t).Status, "the turn is left to the recovery sweep")
+			turns, err := f.convStore.GetTurnsForConversation(f.conv.ID)
+			require.NoError(t, err)
+			for _, turn := range turns {
+				blocks, unmarshalErr := conversation.UnmarshalBlocks(turn.Content)
+				require.NoError(t, unmarshalErr)
+				for _, b := range blocks {
+					assert.NotEqual(t, "tool-use-1", b.ToolUseID, "a run that lost its post must not save its results")
+				}
+			}
+		})
+	}
 }
 
 // Regenerate must not start a second run over a live approval run, and must be
