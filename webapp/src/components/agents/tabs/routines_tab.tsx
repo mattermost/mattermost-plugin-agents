@@ -20,6 +20,7 @@ import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {SegmentedControl} from '@mattermost/compass-ui/components/segmented-control';
+import {Combobox} from '@mattermost/compass-ui/components/combobox';
 import {Select} from '@mattermost/compass-ui/components/select';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {TextArea} from '@mattermost/compass-ui/components/text-area';
@@ -628,15 +629,21 @@ const RoutinesTab = ({agentId}: Props) => {
                         <FormattedMessage defaultMessage='Timezone'/>
                     </FieldLabel>
                     <TimeField>
-                        <Select
+                        <Combobox
                             size='medium'
                             aria-label={intl.formatMessage({defaultMessage: 'Timezone'})}
                             value={editor.form.timezone}
                             options={timezoneOptions}
-                            onChange={(value) => updateForm({...editor.form, timezone: value})}
+                            onChange={(value) => {
+                                if (typeof value === 'string' && value) {
+                                    updateForm({...editor.form, timezone: value});
+                                }
+                            }}
+                            filter={true}
                             disabled={saving}
                             portalContainer={getPortalTarget()}
                             listboxLabel={intl.formatMessage({defaultMessage: 'Timezone'})}
+                            emptyMessage={intl.formatMessage({defaultMessage: 'No timezones match'})}
                             message={fieldErrors.timezone}
                             {...(fieldErrors.timezone ? {messageTone: 'error' as const, invalid: true as const} : {})}
                         />
