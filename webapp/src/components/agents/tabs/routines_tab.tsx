@@ -81,7 +81,6 @@ import {
     RECURRENCE_ONCE,
     RECURRENCE_WEEKDAYS,
     RECURRENCE_WEEKLY,
-    RECURRENCE_YEARLY,
     WEEKDAYS,
     applyMeridiem,
     applyRecurrencePreset,
@@ -97,7 +96,6 @@ import {
     parseTimeFieldValue,
     routineToFields,
     toInput,
-    todayMonthAndDay,
     todayMonthWeek,
     todayWeekdayBit,
     type FieldErrors,
@@ -325,10 +323,9 @@ const RoutinesTab = ({agentId}: Props) => {
         const todayDay = WEEKDAYS.find((d) => d.bit === todayBit);
         const todayName = todayDay ? dayLabelsLong[todayDay.labelId] : '';
         const nth = formatMonthWeekOrdinal(todayMonthWeek(tz), intl.formatMessage);
-        const {month, day} = todayMonthAndDay(tz);
-        const monthName = new Intl.DateTimeFormat(intl.locale, {month: 'long'}).format(new Date(2000, month - 1, 1));
         return [
             {value: RECURRENCE_ONCE, label: intl.formatMessage({defaultMessage: 'Does not repeat'})},
+            {value: RECURRENCE_WEEKDAYS, label: intl.formatMessage({defaultMessage: 'Weekdays (Mon - Fri)'})},
             {value: RECURRENCE_DAILY, label: intl.formatMessage({defaultMessage: 'Daily'})},
             {
                 value: RECURRENCE_WEEKLY,
@@ -345,14 +342,6 @@ const RoutinesTab = ({agentId}: Props) => {
                     ) :
                     intl.formatMessage({defaultMessage: 'Monthly'}),
             },
-            {
-                value: RECURRENCE_YEARLY,
-                label: intl.formatMessage(
-                    {defaultMessage: 'Annually on {month} {day}'},
-                    {month: monthName, day: String(day)},
-                ),
-            },
-            {value: RECURRENCE_WEEKDAYS, label: intl.formatMessage({defaultMessage: 'Every weekday (Monday to Friday)'})},
             {value: RECURRENCE_CUSTOM, label: intl.formatMessage({defaultMessage: 'Custom…'})},
         ];
     }, [dayLabelsLong, editor?.form.timezone, intl, userTimezone]);

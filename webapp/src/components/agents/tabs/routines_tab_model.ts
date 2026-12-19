@@ -436,7 +436,7 @@ export const formatScheduleSummary = (
             formatMessage({defaultMessage: 'Weekly'});
         break;
     case RECURRENCE_WEEKDAYS:
-        days = formatMessage({defaultMessage: 'Every weekday'});
+        days = formatMessage({defaultMessage: 'Weekdays'});
         break;
     case RECURRENCE_MONTHLY:
         days = dayName && monthWeek ?

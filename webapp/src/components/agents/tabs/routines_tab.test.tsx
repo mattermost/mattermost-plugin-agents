@@ -242,7 +242,7 @@ describe('RoutinesTab', () => {
         renderTab();
 
         await screen.findByText('Morning');
-        expect(screen.getByText('Every weekday at 9:00 AM UTC')).not.toBeNull();
+        expect(screen.getByText('Weekdays at 9:00 AM UTC')).not.toBeNull();
         expect(screen.getAllByRole('switch')).toHaveLength(1);
 
         fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));

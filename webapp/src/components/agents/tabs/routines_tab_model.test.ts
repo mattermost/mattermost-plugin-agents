@@ -100,7 +100,7 @@ describe('formatTimeFieldValue / parseTimeFieldValue', () => {
 describe('formatScheduleSummary', () => {
     test('summarizes weekdays preset', () => {
         expect(formatScheduleSummary(DAYS_WEEKDAYS, '14:56', 'America/Toronto', false, fmt, dayLabels, 'weekdays')).
-            toBe('Every weekday at 2:56 PM America/Toronto');
+            toBe('Weekdays at 2:56 PM America/Toronto');
     });
 
     test('summarizes weekly and custom day masks', () => {
