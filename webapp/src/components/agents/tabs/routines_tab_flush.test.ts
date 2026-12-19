@@ -95,7 +95,20 @@ function mockAPI(partial: Partial<FlushAPI> = {}): FlushAPI & {
         }),
         setEnabled: partial.setEnabled ?? (async (_agentId, id, enabled) => {
             calls.setEnabled.push({id, enabled});
-            return makeRoutine({id, title: 'Saved', enabled, update_at: 30});
+            const lastUpdate = [...calls.update].reverse().find((row) => row.id === id)?.input;
+            return makeRoutine({
+                id,
+                title: lastUpdate?.title ?? 'Saved',
+                prompt: lastUpdate?.prompt ?? 'Do work',
+                ...(lastUpdate ? {
+                    days_of_week: lastUpdate.days_of_week,
+                    time_of_day: lastUpdate.time_of_day,
+                    timezone: lastUpdate.timezone,
+                    is_recurring: lastUpdate.is_recurring,
+                } : {}),
+                enabled,
+                update_at: 30,
+            });
         }),
     };
 }
@@ -274,6 +287,50 @@ describe('flushWorkingItems', () => {
         expect(progressWorking.find((row) => row.key === 'r1')?.updatedAt).toBe(77);
         expect(progressWorking.find((row) => row.key === 'r1')?.nextRunAt).toBe(0);
         expect(progressWorking.find((row) => row.key === 'r1')?.fields.enabled).toBe(false);
+    });
+
+    test('setEnabled adopts the server schedule so a concurrent edit is not overwritten later', async () => {
+        const item = savedItem('r1', {title: 'Morning', enabled: true});
+        const working: WorkingItem[] = [
+            {...item, fields: {...item.fields, enabled: false}},
+        ];
+
+        const api = mockAPI();
+        api.setEnabled = async (_agentId, id, enabled) => {
+            api.calls.setEnabled.push({id, enabled});
+
+            // Another manager saved "Noon" before this enable toggle.
+            return makeRoutine({id, title: 'Noon', prompt: 'Do work', enabled, update_at: 21});
+        };
+
+        const result = await flushWorkingItems({
+            agentId: AGENT,
+            working,
+            baseline: parseBaseline(serializeItems([item])),
+            currentUserId: USER,
+            api,
+        });
+
+        expect(result.working[0].fields.title).toBe('Noon');
+        expect(result.working[0].updatedAt).toBe(21);
+        expect(result.working[0].fields.enabled).toBe(false);
+
+        // A later local title edit must send the concurrent version, not the stale load.
+        const edited: WorkingItem = {
+            ...result.working[0],
+            fields: {...result.working[0].fields, title: 'Evening'},
+        };
+        await flushWorkingItems({
+            agentId: AGENT,
+            working: [edited],
+            baseline: parseBaseline(result.baselineSerialized),
+            currentUserId: USER,
+            api,
+        });
+        expect(api.calls.update[0].input).toEqual(expect.objectContaining({
+            title: 'Evening',
+            updated_at: 21,
+        }));
     });
 });
 

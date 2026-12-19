@@ -163,12 +163,16 @@ export async function flushWorkingItems(opts: FlushOptions): Promise<{
                 Boolean(afterSchedule.fields.enabled),
             );
 
-            // Keep local schedule fields; only refresh version / next-run from the response
-            // so a later failure does not leave a stale updatedAt for optimistic concurrency.
+            // Adopt the whole response so version and schedule match server state (avoids
+            // taking a new update_at while keeping a stale local title/schedule).
             const nextItem: WorkingItem = {
                 ...afterSchedule,
                 updatedAt: enabledRow.update_at,
                 nextRunAt: enabledRow.next_run_at,
+                fields: {
+                    ...routineToFields(enabledRow, currentUserId),
+                    enabled: Boolean(afterSchedule.fields.enabled),
+                },
             };
             working = working.map((row) => (row.key === item.key ? nextItem : row));
             baselineByKey.set(item.key, toBaselineRaw(nextItem));
