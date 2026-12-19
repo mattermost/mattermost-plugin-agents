@@ -60,6 +60,9 @@ import {
     RowSchedule,
     RowTitle,
     RowTitleLine,
+    ScheduleRow,
+    ScheduleTime,
+    ScheduleTimezone,
     Stack,
     Subtitle,
     TimeField,
@@ -547,87 +550,96 @@ const RoutinesTab = ({agentId}: Props) => {
                 message={fieldErrors.prompt}
                 {...(fieldErrors.prompt ? {messageTone: 'error' as const} : {})}
             />
-            <div>
-                <FieldLabel id='routine-time-label'>
-                    <FormattedMessage defaultMessage='Time'/>
-                </FieldLabel>
-                <TimeField>
-                    <TimeFieldControl
-                        $invalid={Boolean(fieldErrors.time_of_day)}
-                        $disabled={saving}
-                    >
-                        <TimeFieldIcon aria-hidden={true}>
-                            <Icon glyph={<ClockOutlineIcon/>}/>
-                        </TimeFieldIcon>
-                        <TimeFieldInput
-                            type={useMilitaryTime ? 'time' : 'text'}
-                            {...(useMilitaryTime ? {} : {inputMode: 'numeric' as const})}
-                            aria-labelledby='routine-time-label'
-                            {...(fieldErrors.time_of_day ? {'aria-invalid': true as const} : {})}
-                            value={formatTimeFieldValue(editor.form.time_of_day, useMilitaryTime)}
-                            placeholder={useMilitaryTime ? 'HH:MM' : 'H:MM'}
-                            disabled={saving}
-                            onChange={(e) => {
-                                const next = parseTimeFieldValue(
-                                    e.target.value,
-                                    useMilitaryTime,
-                                    getMeridiem(editor.form.time_of_day),
-                                );
-                                if (next) {
-                                    updateForm({...editor.form, time_of_day: next});
-                                    return;
-                                }
+            <ScheduleRow>
+                <ScheduleTime>
+                    <FieldLabel id='routine-time-label'>
+                        <FormattedMessage defaultMessage='Time'/>
+                    </FieldLabel>
+                    <TimeField>
+                        <TimeFieldControl
+                            $invalid={Boolean(fieldErrors.time_of_day)}
+                            $disabled={saving}
+                        >
+                            <TimeFieldIcon aria-hidden={true}>
+                                <Icon glyph={<ClockOutlineIcon/>}/>
+                            </TimeFieldIcon>
+                            <TimeFieldInput
+                                type={useMilitaryTime ? 'time' : 'text'}
+                                {...(useMilitaryTime ? {} : {inputMode: 'numeric' as const})}
+                                aria-labelledby='routine-time-label'
+                                {...(fieldErrors.time_of_day ? {'aria-invalid': true as const} : {})}
+                                value={formatTimeFieldValue(editor.form.time_of_day, useMilitaryTime)}
+                                placeholder={useMilitaryTime ? 'HH:MM' : 'H:MM'}
+                                disabled={saving}
+                                onChange={(e) => {
+                                    const next = parseTimeFieldValue(
+                                        e.target.value,
+                                        useMilitaryTime,
+                                        getMeridiem(editor.form.time_of_day),
+                                    );
+                                    if (next) {
+                                        updateForm({...editor.form, time_of_day: next});
+                                        return;
+                                    }
 
-                                // Keep typing free-form until blur/save validates.
-                                updateForm({...editor.form, time_of_day: e.target.value});
-                            }}
-                        />
-                        {!useMilitaryTime && (
-                            <>
-                                <TimeFieldDivider aria-hidden={true}/>
-                                <TimeFieldMeridiem>
-                                    <SegmentedControl
-                                        role='radiogroup'
-                                        size='small'
-                                        aria-label={intl.formatMessage({defaultMessage: 'AM or PM'})}
-                                        value={getMeridiem(editor.form.time_of_day)}
-                                        onChange={(key) => updateForm({
-                                            ...editor.form,
-                                            time_of_day: applyMeridiem(editor.form.time_of_day, key as Meridiem),
-                                        })}
-                                        options={[
-                                            {
-                                                key: 'am',
-                                                label: intl.formatMessage({defaultMessage: 'AM'}),
-                                                disabled: saving,
-                                            },
-                                            {
-                                                key: 'pm',
-                                                label: intl.formatMessage({defaultMessage: 'PM'}),
-                                                disabled: saving,
-                                            },
-                                        ]}
-                                    />
-                                </TimeFieldMeridiem>
-                            </>
+                                    // Keep typing free-form until blur/save validates.
+                                    updateForm({...editor.form, time_of_day: e.target.value});
+                                }}
+                            />
+                            {!useMilitaryTime && (
+                                <>
+                                    <TimeFieldDivider aria-hidden={true}/>
+                                    <TimeFieldMeridiem>
+                                        <SegmentedControl
+                                            role='radiogroup'
+                                            size='small'
+                                            aria-label={intl.formatMessage({defaultMessage: 'AM or PM'})}
+                                            value={getMeridiem(editor.form.time_of_day)}
+                                            onChange={(key) => updateForm({
+                                                ...editor.form,
+                                                time_of_day: applyMeridiem(editor.form.time_of_day, key as Meridiem),
+                                            })}
+                                            options={[
+                                                {
+                                                    key: 'am',
+                                                    label: intl.formatMessage({defaultMessage: 'AM'}),
+                                                    disabled: saving,
+                                                },
+                                                {
+                                                    key: 'pm',
+                                                    label: intl.formatMessage({defaultMessage: 'PM'}),
+                                                    disabled: saving,
+                                                },
+                                            ]}
+                                        />
+                                    </TimeFieldMeridiem>
+                                </>
+                            )}
+                        </TimeFieldControl>
+                        {fieldErrors.time_of_day && (
+                            <FieldMessage
+                                tone='error'
+                                message={fieldErrors.time_of_day}
+                            />
                         )}
-                    </TimeFieldControl>
-                    {fieldErrors.time_of_day && (
-                        <FieldMessage
-                            tone='error'
-                            message={fieldErrors.time_of_day}
+                    </TimeField>
+                </ScheduleTime>
+                <ScheduleTimezone>
+                    <FieldLabel id='routine-timezone-label'>
+                        <FormattedMessage defaultMessage='Timezone'/>
+                    </FieldLabel>
+                    <TimeField>
+                        <TextInput
+                            aria-labelledby='routine-timezone-label'
+                            value={editor.form.timezone}
+                            onChange={(e) => updateForm({...editor.form, timezone: e.target.value})}
+                            disabled={saving}
+                            message={fieldErrors.timezone}
+                            {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
                         />
-                    )}
-                </TimeField>
-            </div>
-            <TextInput
-                label={intl.formatMessage({defaultMessage: 'Timezone'})}
-                value={editor.form.timezone}
-                onChange={(e) => updateForm({...editor.form, timezone: e.target.value})}
-                disabled={saving}
-                message={fieldErrors.timezone}
-                {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
-            />
+                    </TimeField>
+                </ScheduleTimezone>
+            </ScheduleRow>
             <Select
                 label={intl.formatMessage({defaultMessage: 'Repeat'})}
                 value={editor.form.recurrence || RECURRENCE_WEEKDAYS}

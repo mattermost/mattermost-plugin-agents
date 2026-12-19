@@ -108,6 +108,26 @@ export const FieldLabel = styled.div`
     font-weight: var(--font-weight-semibold);
 `;
 
+/** Time + Timezone on one row; wraps on narrow widths. */
+export const ScheduleRow = styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--spacing-m);
+    width: 100%;
+`;
+
+export const ScheduleTime = styled.div`
+    flex: 1 1 0;
+    min-width: calc(var(--spacing-xxxxl) * 5);
+    max-width: calc(var(--spacing-xxxxl) * 8);
+`;
+
+export const ScheduleTimezone = styled.div`
+    flex: 2 1 0;
+    min-width: calc(var(--spacing-xxxxl) * 5);
+`;
+
 export const DaysRow = styled.div`
     display: flex;
     flex-wrap: wrap;
