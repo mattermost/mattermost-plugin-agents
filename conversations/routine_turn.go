@@ -75,7 +75,9 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		return "", "", err
 	}
 
-	bot := c.bots.GetBotByID(r.AgentID)
+	// Routines store the agent config ID (from the agent editor), not the
+	// Mattermost bot user ID that GetBotByID expects.
+	bot := c.bots.GetBotByAgentID(r.AgentID)
 	if bot == nil {
 		err = ErrRoutineAgentUnavailable
 		span.RecordError(err)
