@@ -27,27 +27,33 @@ type Props = {
 const HistoryList = styled.ul`
     display: flex;
     flex-direction: column;
-    gap: var(--spacing-s);
     margin: 0;
     padding: 0;
     list-style: none;
 `;
 
+/** Table-like row: date/time left, status right; horizontal divider between rows only. */
 const HistoryRow = styled.li`
     display: flex;
-    flex-direction: column;
-    gap: var(--spacing-xxs);
-    padding: var(--spacing-m);
-    border: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
-    border-radius: var(--radius-s);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-m);
+    padding: var(--spacing-m) 0;
+    border-block-end: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+
+    &:last-child {
+        border-block-end: none;
+    }
 `;
 
 const HistoryMeta = styled.div`
-    color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
-    font-size: var(--font-size-75);
+    min-width: 0;
+    color: var(--center-channel-color);
+    font-size: var(--font-size-100);
 `;
 
 const HistoryStatus = styled.div`
+    flex-shrink: 0;
     font-weight: var(--font-weight-semibold);
 `;
 
@@ -116,12 +122,6 @@ const RoutineHistoryModal = ({show, agentId, routineId, routineTitle, onClose}: 
             <HistoryList>
                 {runs.map((run) => (
                     <HistoryRow key={run.id}>
-                        <HistoryStatus>
-                            <RoutineStatusLabel
-                                status={run.status}
-                                skipReason={run.skip_reason}
-                            />
-                        </HistoryStatus>
                         <HistoryMeta>
                             {intl.formatDate(run.started_at, {
                                 year: 'numeric',
@@ -131,6 +131,12 @@ const RoutineHistoryModal = ({show, agentId, routineId, routineTitle, onClose}: 
                                 minute: '2-digit',
                             })}
                         </HistoryMeta>
+                        <HistoryStatus>
+                            <RoutineStatusLabel
+                                status={run.status}
+                                skipReason={run.skip_reason}
+                            />
+                        </HistoryStatus>
                     </HistoryRow>
                 ))}
             </HistoryList>
