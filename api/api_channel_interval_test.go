@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,57 +25,99 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// intervalPostList is count channel posts by testOtherUserID, oldest first,
-// whose messages are msg000, msg001, and so on.
-func intervalPostList(count int) *model.PostList {
-	list := model.NewPostList()
-	for i := range count {
-		post := &model.Post{
+// intervalChannel is a channel's posts as the Mattermost server serves them
+// to an interval summary.
+type intervalChannel []*model.Post
+
+// recentPosts is count posts by testOtherUserID created in the last hour,
+// oldest first, whose messages are msg0000, msg0001, and so on.
+func recentPosts(count int) intervalChannel {
+	start := time.Now().Add(-time.Hour).UnixMilli()
+	posts := make(intervalChannel, count)
+	for i := range posts {
+		posts[i] = &model.Post{
 			Id:        model.NewId(),
 			ChannelId: testChannelID,
 			UserId:    testOtherUserID,
-			Message:   fmt.Sprintf("msg%03d", i),
-			CreateAt:  int64(1000 + i),
+			Message:   fmt.Sprintf("msg%04d", i),
+			CreateAt:  start + int64(i),
+			UpdateAt:  start + int64(i),
 		}
-		list.AddPost(post)
-		list.AddOrder(post.Id)
 	}
-	return list
+	return posts
 }
 
-// TestHandleIntervalBoundsWhatItReads pins that an interval summary reads at
-// most channels.IntervalMaxAge back and sends at most the
-// channels.IntervalMaxPosts most recent posts to the model, and that the
-// unused range form is refused.
+// serve answers the server's post listing like its SQL store: it pages the
+// channel's undeleted posts newest first.
+func (posts intervalChannel) serve(mmClient *mmapimocks.MockClient) {
+	mmClient.On("GetPostsForChannel", testChannelID, mock.AnythingOfType("int"), mock.AnythingOfType("int")).Return(func(_ string, page, perPage int) (*model.PostList, error) {
+		newest := slices.DeleteFunc(slices.Clone(posts), func(post *model.Post) bool { return post.DeleteAt != 0 })
+		slices.Reverse(newest)
+		result := model.NewPostList()
+		for _, post := range newest[min(page*perPage, len(newest)):min((page+1)*perPage, len(newest))] {
+			result.AddPost(post)
+			result.AddOrder(post.Id)
+		}
+		return result, nil
+	}).Maybe()
+}
+
+// TestHandleIntervalBoundsWhatItReads pins that an interval summary sends
+// the posts created since its start, at most channels.IntervalMaxAge back,
+// and of those at most the channels.IntervalMaxPosts most recent, and that
+// the unused range form is refused.
 func TestHandleIntervalBoundsWhatItReads(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
 
+	tooOld := time.Now().Add(-channels.IntervalMaxAge - time.Hour).UnixMilli()
+	withOldPost := func(edited bool) intervalChannel {
+		old := &model.Post{Id: model.NewId(), ChannelId: testChannelID, UserId: testOtherUserID, Message: "old-post", CreateAt: tooOld, UpdateAt: tooOld}
+		if edited {
+			old.UpdateAt = time.Now().UnixMilli()
+		}
+		return append(intervalChannel{old}, recentPosts(2)...)
+	}
 	tests := []struct {
-		name         string
-		startTime    int64
-		endTime      int64
-		posts        int
-		wantStatus   int
-		wantSent     []string
-		wantNotSent  []string
-		wantMinSince int64
+		name        string
+		startTime   int64
+		endTime     int64
+		posts       intervalChannel
+		wantStatus  int
+		wantSent    []string
+		wantNotSent []string
 	}{
 		{
-			name:         "a start older than the maximum age reads from the maximum age",
-			startTime:    1,
-			posts:        2,
-			wantStatus:   http.StatusOK,
-			wantSent:     []string{"msg000", "msg001"},
-			wantMinSince: time.Now().Add(-channels.IntervalMaxAge).UnixMilli(),
+			name:        "a start older than the maximum age reads from the maximum age",
+			startTime:   1,
+			posts:       withOldPost(false),
+			wantStatus:  http.StatusOK,
+			wantSent:    []string{"msg0000", "msg0001"},
+			wantNotSent: []string{"old-post"},
+		},
+		{
+			name:        "a post created before the start and edited since is not sent",
+			startTime:   1,
+			posts:       withOldPost(true),
+			wantStatus:  http.StatusOK,
+			wantSent:    []string{"msg0000", "msg0001"},
+			wantNotSent: []string{"old-post"},
 		},
 		{
 			name:        "more posts than the cap sends only the most recent",
-			startTime:   time.Now().Add(-time.Hour).UnixMilli(),
-			posts:       channels.IntervalMaxPosts + 5,
+			startTime:   time.Now().Add(-2 * time.Hour).UnixMilli(),
+			posts:       recentPosts(channels.IntervalMaxPosts + 5),
 			wantStatus:  http.StatusOK,
-			wantSent:    []string{"msg005", fmt.Sprintf("msg%03d", channels.IntervalMaxPosts+4)},
-			wantNotSent: []string{"msg000", "msg004"},
+			wantSent:    []string{"msg0005", fmt.Sprintf("msg%04d", channels.IntervalMaxPosts+4)},
+			wantNotSent: []string{"msg0000", "msg0004"},
+		},
+		{
+			name:        "more posts than one read returns sends the most recent",
+			startTime:   time.Now().Add(-2 * time.Hour).UnixMilli(),
+			posts:       recentPosts(1200),
+			wantStatus:  http.StatusOK,
+			wantSent:    []string{"msg0700", "msg1199"},
+			wantNotSent: []string{"msg0000", "msg0699"},
 		},
 		{
 			name:       "an end time is refused",
@@ -102,10 +145,7 @@ func TestHandleIntervalBoundsWhatItReads(t *testing.T) {
 			e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
 			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "requester", Locale: "en"}, nil).Maybe()
 			mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil).Maybe()
-			var since int64
-			mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Run(func(args mock.Arguments) {
-				since = args.Get(1).(int64)
-			}).Return(intervalPostList(tt.posts), nil).Maybe()
+			tt.posts.serve(mmClient)
 
 			body := fmt.Sprintf(`{"start_time":%d,"end_time":%d,"preset_prompt":"summarize_range"}`, tt.startTime, tt.endTime)
 			request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/interval", strings.NewReader(body))
@@ -118,7 +158,6 @@ func TestHandleIntervalBoundsWhatItReads(t *testing.T) {
 				assert.Empty(t, fakeLLM.AllRequests, "a refused summary must not call the model")
 				return
 			}
-			assert.GreaterOrEqual(t, since, max(tt.startTime, tt.wantMinSince))
 			require.Len(t, fakeLLM.AllRequests, 1)
 			var sent strings.Builder
 			for _, post := range fakeLLM.AllRequests[0].Posts {

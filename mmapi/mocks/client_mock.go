@@ -774,70 +774,76 @@ func (_c *MockClient_GetPostThread_Call) RunAndReturn(run func(postID string) (*
 	return _c
 }
 
-// GetPostsSince provides a mock function for the type MockClient
-func (_mock *MockClient) GetPostsSince(channelID string, since int64) (*model.PostList, error) {
-	ret := _mock.Called(channelID, since)
+// GetPostsForChannel provides a mock function for the type MockClient
+func (_mock *MockClient) GetPostsForChannel(channelID string, page int, perPage int) (*model.PostList, error) {
+	ret := _mock.Called(channelID, page, perPage)
 
 	if len(ret) == 0 {
-		panic("no return value specified for GetPostsSince")
+		panic("no return value specified for GetPostsForChannel")
 	}
 
 	var r0 *model.PostList
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, int64) (*model.PostList, error)); ok {
-		return returnFunc(channelID, since)
+	if returnFunc, ok := ret.Get(0).(func(string, int, int) (*model.PostList, error)); ok {
+		return returnFunc(channelID, page, perPage)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, int64) *model.PostList); ok {
-		r0 = returnFunc(channelID, since)
+	if returnFunc, ok := ret.Get(0).(func(string, int, int) *model.PostList); ok {
+		r0 = returnFunc(channelID, page, perPage)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*model.PostList)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string, int64) error); ok {
-		r1 = returnFunc(channelID, since)
+	if returnFunc, ok := ret.Get(1).(func(string, int, int) error); ok {
+		r1 = returnFunc(channelID, page, perPage)
 	} else {
 		r1 = ret.Error(1)
 	}
 	return r0, r1
 }
 
-// MockClient_GetPostsSince_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetPostsSince'
-type MockClient_GetPostsSince_Call struct {
+// MockClient_GetPostsForChannel_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetPostsForChannel'
+type MockClient_GetPostsForChannel_Call struct {
 	*mock.Call
 }
 
-// GetPostsSince is a helper method to define mock.On call
+// GetPostsForChannel is a helper method to define mock.On call
 //   - channelID string
-//   - since int64
-func (_e *MockClient_Expecter) GetPostsSince(channelID any, since any) *MockClient_GetPostsSince_Call {
-	return &MockClient_GetPostsSince_Call{Call: _e.mock.On("GetPostsSince", channelID, since)}
+//   - page int
+//   - perPage int
+func (_e *MockClient_Expecter) GetPostsForChannel(channelID any, page any, perPage any) *MockClient_GetPostsForChannel_Call {
+	return &MockClient_GetPostsForChannel_Call{Call: _e.mock.On("GetPostsForChannel", channelID, page, perPage)}
 }
 
-func (_c *MockClient_GetPostsSince_Call) Run(run func(channelID string, since int64)) *MockClient_GetPostsSince_Call {
+func (_c *MockClient_GetPostsForChannel_Call) Run(run func(channelID string, page int, perPage int)) *MockClient_GetPostsForChannel_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
-		var arg1 int64
+		var arg1 int
 		if args[1] != nil {
-			arg1 = args[1].(int64)
+			arg1 = args[1].(int)
+		}
+		var arg2 int
+		if args[2] != nil {
+			arg2 = args[2].(int)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
 }
 
-func (_c *MockClient_GetPostsSince_Call) Return(postList *model.PostList, err error) *MockClient_GetPostsSince_Call {
+func (_c *MockClient_GetPostsForChannel_Call) Return(postList *model.PostList, err error) *MockClient_GetPostsForChannel_Call {
 	_c.Call.Return(postList, err)
 	return _c
 }
 
-func (_c *MockClient_GetPostsSince_Call) RunAndReturn(run func(channelID string, since int64) (*model.PostList, error)) *MockClient_GetPostsSince_Call {
+func (_c *MockClient_GetPostsForChannel_Call) RunAndReturn(run func(channelID string, page int, perPage int) (*model.PostList, error)) *MockClient_GetPostsForChannel_Call {
 	_c.Call.Return(run)
 	return _c
 }

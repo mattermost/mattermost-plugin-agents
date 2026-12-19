@@ -262,7 +262,15 @@ const IntervalMaxAge = 14 * 24 * time.Hour
 // The most recent posts are kept.
 const IntervalMaxPosts = 500
 
-// Interval summarizes the channel's posts since startTime, at most
+// intervalPageSize is how many posts an interval summary reads at a time,
+// and intervalMaxPages how many reads it makes at most, so a channel flooded
+// with posts it skips (like join/leave messages) ends the read.
+const (
+	intervalPageSize = 200
+	intervalMaxPages = 10
+)
+
+// Interval summarizes the channel's posts created since startTime, at most
 // IntervalMaxAge back and at most IntervalMaxPosts of them, in a new
 // conversation. No tools are used.
 func (c *Channels) Interval(
@@ -275,12 +283,12 @@ func (c *Channels) Interval(
 	promptName string,
 ) (*AnalysisResult, error) {
 	startTime = max(startTime, time.Now().Add(-IntervalMaxAge).UnixMilli())
-	posts, err := c.client.GetPostsSince(channelID, startTime)
+	posts, err := c.intervalPosts(channelID, startTime)
 	if err != nil {
 		return nil, err
 	}
 
-	threadData, err := mmapi.GetMetadataForPosts(c.client, intervalPosts(posts))
+	threadData, err := mmapi.GetMetadataForPosts(c.client, posts)
 	if err != nil {
 		return nil, err
 	}
@@ -303,23 +311,48 @@ func (c *Channels) Interval(
 	return c.IntervalWithRequest(ctx, context, userID, botID, systemPrompt, userPrompt, promptName)
 }
 
-// intervalPosts returns the posts of list an interval summary reads: no
-// deleted posts or system posts (like join/leave messages), and only the
-// IntervalMaxPosts most recent ones.
-func intervalPosts(list *model.PostList) *model.PostList {
-	kept := slices.DeleteFunc(list.ToSlice(), func(post *model.Post) bool {
-		return post.DeleteAt != 0 || post.Type != ""
-	})
-	slices.SortFunc(kept, func(a, b *model.Post) int { return cmp.Compare(a.CreateAt, b.CreateAt) })
-	if len(kept) > IntervalMaxPosts {
-		kept = kept[len(kept)-IntervalMaxPosts:]
+// intervalPosts returns, oldest first, the posts of channelID an interval
+// summary reads: the IntervalMaxPosts most recent ones created since
+// startTime, without deleted posts or system posts (like join/leave
+// messages). It reads the channel newest first, since a post edited after
+// startTime was not necessarily created after it.
+func (c *Channels) intervalPosts(channelID string, startTime int64) (*model.PostList, error) {
+	var kept []*model.Post
+	seen := make(map[string]bool)
+read:
+	for page := range intervalMaxPages {
+		list, err := c.client.GetPostsForChannel(channelID, page, intervalPageSize)
+		if err != nil {
+			return nil, err
+		}
+		posts := list.ToSlice()
+		slices.SortFunc(posts, func(a, b *model.Post) int { return cmp.Compare(b.CreateAt, a.CreateAt) })
+		for _, post := range posts {
+			if post.CreateAt < startTime {
+				break read
+			}
+			// A post created while the channel is read can shift a page.
+			if seen[post.Id] || post.DeleteAt != 0 || post.Type != "" {
+				continue
+			}
+			seen[post.Id] = true
+			kept = append(kept, post)
+			if len(kept) == IntervalMaxPosts {
+				break read
+			}
+		}
+		if len(posts) < intervalPageSize {
+			break
+		}
 	}
+
+	slices.Reverse(kept)
 	result := model.NewPostList()
 	for _, post := range kept {
 		result.AddPost(post)
 		result.AddOrder(post.Id)
 	}
-	return result
+	return result, nil
 }
 
 // IntervalWithRequest creates a conversation and runs the LLM with pre-formatted

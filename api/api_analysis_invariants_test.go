@@ -168,8 +168,8 @@ var analysisEntryPoints = []analysisEntryPoint{
 		path: "/channel/" + testChannelID + "/interval",
 		body: `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 		setup: func(_ *TestEnvironment, mmClient *mmapimocks.MockClient) {
-			channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-			mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
+			channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
+			mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
 		},
 	},
 }

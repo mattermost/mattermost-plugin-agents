@@ -260,7 +260,7 @@ func (c *fakeMMClient) GetPost(postID string) (*model.Post, error) {
 	return nil, pluginapi.ErrNotFound
 }
 
-func (c *fakeMMClient) GetPostsSince(string, int64) (*model.PostList, error) {
+func (c *fakeMMClient) GetPostsForChannel(string, int, int) (*model.PostList, error) {
 	return nil, errors.New("not implemented")
 }
 

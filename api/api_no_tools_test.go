@@ -406,7 +406,7 @@ func TestHandleIntervalDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) {
 
 	requestingUser := &model.User{Id: testUserID, Username: "requester", Locale: "en"}
 	channel := &model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen, TeamId: "teamid"}
-	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
+	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
 
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
@@ -417,7 +417,7 @@ func TestHandleIntervalDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) {
 		Order: []string{"post-1"},
 		Posts: map[string]*model.Post{"post-1": channelPost},
 	}
-	mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(postList, nil)
+	mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(postList, nil)
 	mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)
 
 	request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/interval", strings.NewReader(`{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`))
@@ -480,7 +480,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 
 	requestingUser := &model.User{Id: testUserID, Username: "requester", Locale: "en"}
 	channel := &model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen, TeamId: "teamid"}
-	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
+	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
 
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
@@ -491,7 +491,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 		Order: []string{"post-1"},
 		Posts: map[string]*model.Post{"post-1": channelPost},
 	}
-	mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(postList, nil)
+	mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(postList, nil)
 	mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)
 
 	request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/interval", strings.NewReader(`{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`))
@@ -548,8 +548,8 @@ func TestChannelAnalysisPostsRecordTheAnalyzedChannel(t *testing.T) {
 			noRegen: true,
 			body:    `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 			setup: func(mmClient *mmapimocks.MockClient) {
-				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-				mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{
+				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
+				mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(&model.PostList{
 					Order: []string{"post-1"},
 					Posts: map[string]*model.Post{"post-1": channelPost},
 				}, nil)
@@ -620,8 +620,8 @@ func TestAnalysisFixedTitlesAreSentToTheRequester(t *testing.T) {
 			body:      `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 			wantTitle: TitleSummarizeChannel,
 			setup: func(_ *TestEnvironment, mmClient *mmapimocks.MockClient) {
-				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-				mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
+				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
+				mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
 			},
 		},
 	}
@@ -700,8 +700,8 @@ func TestAnalysisStartsWhenItsTitleCannotBeSet(t *testing.T) {
 			path: "/channel/" + testChannelID + "/interval",
 			body: `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 			setup: func(_ *TestEnvironment, mmClient *mmapimocks.MockClient) {
-				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-				mmClient.On("GetPostsSince", testChannelID, mock.AnythingOfType("int64")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
+				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
+				mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
 			},
 		},
 	}
