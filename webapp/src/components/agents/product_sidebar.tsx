@@ -16,6 +16,7 @@ import {useBotlist, type LLMBot} from '@/bots';
 import {useAgentSidebarExpanded} from '@/hooks/use_agent_sidebar_expanded';
 import {useUnreadThreadRoots} from '@/hooks/use_agent_thread_read';
 import {useAgentThreads} from '@/hooks/use_agent_threads';
+import {useRoutinesFeature} from '@/hooks/use_routines_feature';
 
 import {useGeneratingThreadRoots} from '@/components/agent_chat/use_thread_generating';
 
@@ -137,6 +138,7 @@ const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectRouti
     // System admins and the users they delegate settings access to.
     const settingsAccess = useSettingsAccess();
     const showSettings = settingsAccess.level !== 'none';
+    const routinesFeature = useRoutinesFeature();
 
     return (
         <Aside aria-label={title}>
@@ -162,12 +164,14 @@ const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectRouti
                             active={activeView === 'prompts'}
                             onClick={onSelectPrompts}
                         />
-                        <NavRow
-                            name={intl.formatMessage({defaultMessage: 'Routines'})}
-                            glyph={<CalendarOutlineIcon/>}
-                            active={activeView === 'routines'}
-                            onClick={onSelectRoutines}
-                        />
+                        {routinesFeature.visible && (
+                            <NavRow
+                                name={intl.formatMessage({defaultMessage: 'Routines'})}
+                                glyph={<CalendarOutlineIcon/>}
+                                active={activeView === 'routines'}
+                                onClick={onSelectRoutines}
+                            />
+                        )}
                         {showSettings && (
                             <NavRow
                                 name={intl.formatMessage({defaultMessage: 'Settings'})}

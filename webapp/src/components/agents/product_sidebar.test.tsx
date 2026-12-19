@@ -7,8 +7,9 @@ import {IntlProvider} from 'react-intl';
 import {Provider} from 'react-redux';
 import {combineReducers, createStore} from 'redux';
 
-import {archiveConversation, getAIThreads, getMySettingsAccess, renameConversation, savePreferences} from '@/client';
+import {archiveConversation, getAIThreads, getMySettingsAccess, getPluginConfig, renameConversation, savePreferences} from '@/client';
 import {PREFERENCE_CATEGORY_AGENT_SIDEBAR_EXPANDED} from '@/hooks/use_agent_sidebar_expanded';
+import {useIsLicensedFor} from '@/license';
 import manifest from '@/manifest';
 import {aiThreads} from '@/redux';
 import type {AIThread} from '@/types/ai_thread';
@@ -21,12 +22,16 @@ jest.mock('@/client', () => ({
     getAIThreads: jest.fn(),
     renameConversation: jest.fn(),
     getMySettingsAccess: jest.fn(),
+    getPluginConfig: jest.fn(),
     archiveConversation: jest.fn(),
     savePreferences: jest.fn(() => Promise.resolve()),
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
 }));
 jest.mock('@/bots', () => ({
     useBotlist: () => ({bots: mockBots}),
+}));
+jest.mock('@/license', () => ({
+    useIsLicensedFor: jest.fn(() => true),
 }));
 jest.mock('@mattermost/shared/components/tooltip', () => ({
     WithTooltip: ({children}: {children: React.ReactNode}) => <>{children}</>,
@@ -113,25 +118,35 @@ const renderSidebar = (props: Partial<React.ComponentProps<typeof ProductSidebar
 
 beforeEach(() => {
     (getMySettingsAccess as jest.Mock).mockResolvedValue({level: 'none', manageOthersAgents: false});
+    (getPluginConfig as jest.Mock).mockResolvedValue({enableRoutines: true});
+    (useIsLicensedFor as jest.Mock).mockReturnValue(true);
 });
 
 describe('ProductSidebar', () => {
-    test('exposes a labelled landmark with the two nav rows as buttons', () => {
+    test('exposes a labelled landmark with the two nav rows as buttons', async () => {
         renderSidebar();
         expect(screen.getAllByRole('navigation', {name: 'Agents'})).toHaveLength(1);
         expect(screen.getByRole('button', {name: /All agents/})).toBeTruthy();
         expect(screen.getByRole('button', {name: /Skills/})).toBeTruthy();
-        expect(screen.getByRole('button', {name: /Routines/})).toBeTruthy();
+        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
     });
 
-    test('rows invoke their handlers', () => {
+    test('rows invoke their handlers', async () => {
         const {onSelectAll, onSelectPrompts, onSelectRoutines} = renderSidebar({activeView: 'prompts'});
         fireEvent.click(screen.getByRole('button', {name: /Skills/}));
         fireEvent.click(screen.getByRole('button', {name: /All agents/}));
-        fireEvent.click(screen.getByRole('button', {name: /Routines/}));
+        fireEvent.click(await screen.findByRole('button', {name: /Routines/}));
         expect(onSelectPrompts).toHaveBeenCalledTimes(1);
         expect(onSelectAll).toHaveBeenCalledTimes(1);
         expect(onSelectRoutines).toHaveBeenCalledTimes(1);
+    });
+
+    test('hides Routines when the system setting is off', async () => {
+        (getPluginConfig as jest.Mock).mockResolvedValue({enableRoutines: false});
+        renderSidebar();
+        await waitFor(() => expect(getPluginConfig).toHaveBeenCalled());
+        await act(async () => {/* let the config settle */});
+        expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 
     test('shows Settings to a user with write access', async () => {

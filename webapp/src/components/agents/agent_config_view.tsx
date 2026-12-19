@@ -33,6 +33,7 @@ import {ChannelAccessLevel, UserAccessLevel} from '@/components/system_console/b
 import {defaultReasoningEffort} from '@/components/system_console/reasoning_config';
 import ConfirmationDialog from '@/components/confirmation_dialog';
 import {UnderlineTab, UnderlineTabs} from '@/components/underline_tabs';
+import {useRoutinesFeature} from '@/hooks/use_routines_feature';
 import {useIsLicensedFor} from '@/license';
 import {useABACSupport} from '@/utils/access_control';
 import {useCurrentUserHasSystemPermission} from '@/utils/permissions';
@@ -44,7 +45,7 @@ import ConfigTab from './tabs/config_tab';
 import AccessTab from './tabs/access_tab';
 import McpsTab from './tabs/mcps_tab';
 import SkillsTab from './tabs/skills_tab';
-import RoutinesTab from './tabs/routines_tab';
+import RoutinesTab, {type RoutinesTabHandle} from './tabs/routines_tab';
 import AgentVersionHistoryModal from './agent_version_history_modal';
 import {formatRelativeTime} from './agent_version_labels';
 import {hasVersions, useAgentVersionHistory} from './use_agent_version_history';
@@ -344,16 +345,21 @@ const AgentConfigView = (props: Props) => {
     // Skills are loaded through tools, so they need tools enabled too.
     const skillsTabDisabled = draft.disableTools;
 
-    // Leave the MCPs or Skills tab if tools are disabled
+    const routinesFeature = useRoutinesFeature();
+    const routinesTabVisible = routinesFeature.visible;
+    const routinesRef = useRef<RoutinesTabHandle>(null);
+    const [routinesDirty, setRoutinesDirty] = useState(false);
+
+    // Leave the MCPs, Skills, or Routines tab when that surface is unavailable
     useEffect(() => {
-        if ((mcpsTabDisabled && activeTab === 'mcps') || (skillsTabDisabled && activeTab === 'skills')) {
+        if ((mcpsTabDisabled && activeTab === 'mcps') || (skillsTabDisabled && activeTab === 'skills') || (!routinesTabVisible && activeTab === 'routines')) {
             setActiveTab('config');
         }
-    }, [mcpsTabDisabled, skillsTabDisabled, activeTab]);
+    }, [mcpsTabDisabled, skillsTabDisabled, routinesTabVisible, activeTab]);
 
     const isDirty = useMemo(
-        () => avatarFile !== null || !draftsEqual(draft, baselineDraft),
-        [draft, baselineDraft, avatarFile],
+        () => avatarFile !== null || !draftsEqual(draft, baselineDraft) || routinesDirty,
+        [draft, baselineDraft, avatarFile, routinesDirty],
     );
 
     const requestBack = useCallback(() => {
@@ -584,10 +590,29 @@ const AgentConfigView = (props: Props) => {
                 }
             }
 
+            if (routinesTabVisible && routinesRef.current) {
+                try {
+                    await routinesRef.current.flush(savedAgent.id);
+                } catch {
+                    setErrors({
+                        general: intl.formatMessage({defaultMessage: 'Agent saved, but Routines could not be saved. Open the Routines tab and try again.'}),
+                    });
+                    setActiveTab('routines');
+                    setBaselineDraft(cloneDraft(draft));
+                    setExpectedUpdateAt(savedAgent.updateAt ?? null);
+                    setAvatarFile(null);
+                    if (mode === 'edit') {
+                        refreshHistory();
+                    }
+                    return;
+                }
+            }
+
             // Clear dirty state so onSaved -> onBack flow doesn't trigger discard prompt
             setBaselineDraft(cloneDraft(draft));
             setExpectedUpdateAt(savedAgent.updateAt ?? null);
             setAvatarFile(null);
+            setRoutinesDirty(false);
             if (mode === 'edit') {
                 refreshHistory();
             }
@@ -617,7 +642,7 @@ const AgentConfigView = (props: Props) => {
         } finally {
             setSaving(false);
         }
-    }, [mode, agent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory]);
+    }, [mode, agent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory, routinesTabVisible]);
 
     const handleSave = useCallback(() => {
         const validationErrors = validate();
@@ -626,13 +651,17 @@ const AgentConfigView = (props: Props) => {
             setActiveTab('config');
             return;
         }
+        if (routinesTabVisible && routinesRef.current && !routinesRef.current.validate()) {
+            setActiveTab('routines');
+            return;
+        }
         setErrors({});
         if (isRenaming) {
             setShowRenameDialog(true);
             return;
         }
         save();
-    }, [validate, isRenaming, save]);
+    }, [validate, isRenaming, save, routinesTabVisible]);
 
     const handleRenameConfirm = useCallback(() => {
         setShowRenameDialog(false);
@@ -782,18 +811,20 @@ const AgentConfigView = (props: Props) => {
             >
                 <FormattedMessage defaultMessage='Skills'/>
             </UnderlineTab>
-            <UnderlineTab
-                type='button'
-                role='tab'
-                id='agent-routines-tab'
-                aria-controls='agent-routines-panel'
-                aria-selected={activeTab === 'routines'}
-                tabIndex={activeTab === 'routines' ? 0 : -1}
-                $active={activeTab === 'routines'}
-                onClick={() => setActiveTab('routines')}
-            >
-                <FormattedMessage defaultMessage='Routines'/>
-            </UnderlineTab>
+            {routinesTabVisible && (
+                <UnderlineTab
+                    type='button'
+                    role='tab'
+                    id='agent-routines-tab'
+                    aria-controls='agent-routines-panel'
+                    aria-selected={activeTab === 'routines'}
+                    tabIndex={activeTab === 'routines' ? 0 : -1}
+                    $active={activeTab === 'routines'}
+                    onClick={() => setActiveTab('routines')}
+                >
+                    <FormattedMessage defaultMessage='Routines'/>
+                </UnderlineTab>
+            )}
         </ConfigTabs>
     );
 
@@ -897,14 +928,19 @@ const AgentConfigView = (props: Props) => {
                     />
                 </div>
             )}
-            {activeTab === 'routines' && (
-                <div
+            {routinesTabVisible && (
+                <RoutinesPanel
                     role='tabpanel'
                     id='agent-routines-panel'
                     aria-labelledby='agent-routines-tab'
+                    hidden={activeTab !== 'routines'}
                 >
-                    <RoutinesTab agentId={agent?.id}/>
-                </div>
+                    <RoutinesTab
+                        ref={routinesRef}
+                        agentId={agent?.id}
+                        onDirtyChange={setRoutinesDirty}
+                    />
+                </RoutinesPanel>
             )}
         </ViewBody>
     );
@@ -1123,10 +1159,22 @@ const BackButton = styled(IconButton)`
 `;
 
 const ViewBody = styled.div<{$modal: boolean}>`
+    display: flex;
+    flex-direction: column;
     padding: ${({$modal}) => ($modal ? 'var(--spacing-xxl) var(--spacing-xxxl)' : 'var(--spacing-xxxl) var(--spacing-l)')};
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+`;
+
+const RoutinesPanel = styled.div`
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+
+    &[hidden] {
+        display: none;
+    }
 `;
 
 const Notice = styled(SectionNotice)`

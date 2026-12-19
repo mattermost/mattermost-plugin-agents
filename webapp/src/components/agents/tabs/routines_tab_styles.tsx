@@ -3,17 +3,22 @@
 
 import styled from 'styled-components';
 
-export const Stack = styled.div`
+export const Stack = styled.div<{$fill?: boolean}>`
     display: flex;
     flex-direction: column;
     gap: var(--spacing-l);
+    width: 100%;
+    ${({$fill}) => ($fill ? `
+        height: 100%;
+        min-height: 0;
+    ` : '')}
 `;
 
-export const FormStack = styled.form`
+export const FormStack = styled.div`
     display: flex;
     flex-direction: column;
     gap: var(--spacing-xxl);
-    max-width: 40rem;
+    width: 100%;
 `;
 
 export const Header = styled.div`
@@ -25,7 +30,7 @@ export const Header = styled.div`
 
 export const Subtitle = styled.p`
     margin: 0;
-    color: rgba(var(--center-channel-color-rgb), 0.75);
+    color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
     font-size: var(--font-size-100);
 `;
 
@@ -57,7 +62,7 @@ export const RowTitle = styled.div`
 `;
 
 export const RowMeta = styled.div`
-    color: rgba(var(--center-channel-color-rgb), 0.75);
+    color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
     font-size: var(--font-size-75);
 `;
 
@@ -65,12 +70,6 @@ export const RowActions = styled.div`
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--spacing-s);
-`;
-
-export const Actions = styled.div`
-    display: flex;
-    justify-content: flex-end;
     gap: var(--spacing-s);
 `;
 
@@ -94,6 +93,11 @@ export const DayChip = styled.button<{$active: boolean}>`
     background: ${({$active}) => ($active ? 'rgba(var(--button-bg-rgb), 0.08)' : 'transparent')};
     color: var(--center-channel-color);
     cursor: pointer;
+
+    &:focus-visible {
+        outline: 2px solid var(--button-bg);
+        outline-offset: 2px;
+    }
 `;
 
 export const Centered = styled.div`
@@ -102,3 +106,14 @@ export const Centered = styled.div`
     padding: var(--spacing-xxl);
 `;
 
+export const FormHeader = styled.div`
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-s);
+`;
+
+export const FormTitle = styled.h3`
+    margin: 0;
+    font-size: var(--font-size-200);
+    font-weight: var(--font-weight-semibold);
+`;

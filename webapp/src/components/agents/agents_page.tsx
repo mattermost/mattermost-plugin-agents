@@ -6,6 +6,7 @@ import styled from 'styled-components';
 
 import SkillsPage from '@/components/skills/skills_page';
 import RoutinesPage from '@/components/routines/routines_page';
+import {useRoutinesFeature} from '@/hooks/use_routines_feature';
 
 import AgentChatPage from './agent_chat_page';
 import AgentsLanding from './agents_landing';
@@ -17,14 +18,20 @@ import {AGENTS_ROUTE, AgentsNavigation, AgentsRoute, useAgentsRoute} from './use
 export {AGENTS_ROUTE};
 
 // The center pane for the current route.
-const Content = ({route}: {route: AgentsRoute & AgentsNavigation}) => {
+const Content = ({route, routinesVisible}: {route: AgentsRoute & AgentsNavigation; routinesVisible: boolean}) => {
     switch (route.view) {
     case 'landing':
         return <AgentsLanding nav={route}/>;
     case 'prompts':
         return <SkillsPage/>;
     case 'routines':
-        return <RoutinesPage/>;
+        return routinesVisible ? <RoutinesPage/> : (
+            <AgentsList
+                onStartChat={route.toChat}
+                openCreate={route.create === true}
+                onCloseCreate={route.closeNewAgent}
+            />
+        );
     case 'settings':
         return (
             <AgentsSettingsPage
@@ -57,6 +64,7 @@ const AgentsPage = () => {
     const pageRef = useRef<HTMLDivElement>(null);
     const route = useAgentsRoute();
     const {toAll, toPrompts, toRoutines, toSettings} = route;
+    const routinesFeature = useRoutinesFeature();
 
     useEffect(() => {
         // The host webapp owns `app__body` on document.body (see MM-67913 / Boards #188).
@@ -67,6 +75,12 @@ const AgentsPage = () => {
             root.classList.add('channel-view');
         }
     }, []);
+
+    useEffect(() => {
+        if (route.view === 'routines' && !routinesFeature.loading && !routinesFeature.visible) {
+            toAll();
+        }
+    }, [route.view, routinesFeature.loading, routinesFeature.visible, toAll]);
 
     useEffect(() => {
         const wrapper = pageRef.current;
@@ -103,7 +117,10 @@ const AgentsPage = () => {
                 onSelectSettings={() => toSettings()}
             />
             <ContentOutlet>
-                <Content route={route}/>
+                <Content
+                    route={route}
+                    routinesVisible={routinesFeature.visible}
+                />
             </ContentOutlet>
         </PageWrapper>
     );

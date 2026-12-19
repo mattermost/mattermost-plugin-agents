@@ -85,7 +85,7 @@ const PageTitle = styled.h1`
 
 const Subtitle = styled.p`
     margin: 0;
-    color: rgba(var(--center-channel-color-rgb), 0.75);
+    color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
     font-size: var(--font-size-100);
 `;
 

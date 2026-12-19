@@ -10,7 +10,7 @@ Requires **Enterprise**. System-wide enable defaults to **off**.
 |---|---|---|
 | **Enable Routines** | `enableRoutines` | Off |
 
-When off: create and fire are blocked, and the agent-editor Routines tab shows that the feature is off. Stored Routines are kept. Recurring Routines resume when you turn it back on. A one-shot Routine that came due while the setting was off is skipped and disabled, and must be re-enabled manually. Configure it under **Agents → Settings → General**.
+When off: create and fire are blocked, and the agent-editor **Routines** tab and product-sidebar **Routines** item are hidden entirely. Stored Routines are kept. Recurring Routines resume when you turn it back on. A one-shot Routine that came due while the setting was off is skipped and disabled, and must be re-enabled manually. Configure it under **Agents → Settings → General**.
 
 Limits live under `routineSettings.defaultLimits` (Recaps-shaped): max fires per day (10), max scheduled Routines per agent (5), min interval minutes (60), max concurrent fires cluster-wide (10). Over limit, a fire is **Skipped** with a reason and the schedule advances.
 
