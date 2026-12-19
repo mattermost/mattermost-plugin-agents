@@ -9,11 +9,13 @@ import {
     collectFieldErrors,
     emptyForm,
     formatScheduleSummary,
+    formatTimeFieldValue,
     formatTimeOfDay,
     getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
     normalizeTimeOfDay,
+    parseTimeFieldValue,
     toInput,
 } from './routines_tab_model';
 
@@ -79,23 +81,44 @@ describe('formatTimeOfDay', () => {
     });
 });
 
+describe('formatTimeFieldValue / parseTimeFieldValue', () => {
+    test('formats without meridiem text for the composite field', () => {
+        expect(formatTimeFieldValue('09:00', true)).toBe('09:00');
+        expect(formatTimeFieldValue('17:30', false)).toBe('5:30');
+        expect(formatTimeFieldValue('00:00', false)).toBe('12:00');
+    });
+
+    test('parses typed 12-hour values with the segment meridiem', () => {
+        expect(parseTimeFieldValue('5:30', false, 'pm')).toBe('17:30');
+        expect(parseTimeFieldValue('12:00', false, 'am')).toBe('00:00');
+        expect(parseTimeFieldValue('12:00', false, 'pm')).toBe('12:00');
+        expect(parseTimeFieldValue('09:15', true, 'am')).toBe('09:15');
+        expect(parseTimeFieldValue('13:00', false, 'pm')).toBeNull();
+    });
+});
+
 describe('formatScheduleSummary', () => {
-    test('summarizes weekdays', () => {
-        expect(formatScheduleSummary(DAYS_WEEKDAYS, '14:56', 'America/Toronto', false, fmt, dayLabels)).
-            toBe('Weekdays at 2:56 PM America/Toronto');
+    test('summarizes weekdays preset', () => {
+        expect(formatScheduleSummary(DAYS_WEEKDAYS, '14:56', 'America/Toronto', false, fmt, dayLabels, 'weekdays')).
+            toBe('Every weekday at 2:56 PM America/Toronto');
     });
 
-    test('summarizes every day and weekends', () => {
-        expect(formatScheduleSummary(DAYS_EVERY_DAY, '09:00', 'UTC', true, fmt, dayLabels)).
-            toBe('Every day at 09:00 UTC');
-        expect(formatScheduleSummary(DAYS_WEEKEND, '10:00', 'UTC', false, fmt, dayLabels)).
+    test('summarizes weekly and custom day masks', () => {
+        expect(formatScheduleSummary(2, '09:00', 'UTC', true, fmt, dayLabels, 'weekly')).
+            toBe('Weekly on Mon at 09:00 UTC');
+        expect(formatScheduleSummary(DAYS_WEEKEND, '10:00', 'UTC', false, fmt, dayLabels, 'custom')).
             toBe('Weekends at 10:00 AM UTC');
+
+        // Mon | Wed | Fri
+        expect(formatScheduleSummary(2 | 8 | 32, '17:30', 'UTC', false, fmt, dayLabels, 'custom')).
+            toBe('Mon, Wed, Fri at 5:30 PM UTC');
     });
 
-    test('lists custom days', () => {
-        // Mon | Wed | Fri
-        expect(formatScheduleSummary(2 | 8 | 32, '17:30', 'UTC', false, fmt, dayLabels)).
-            toBe('Mon, Wed, Fri at 5:30 PM UTC');
+    test('summarizes daily and once', () => {
+        expect(formatScheduleSummary(DAYS_EVERY_DAY, '09:00', 'UTC', true, fmt, dayLabels, 'daily')).
+            toBe('Daily at 09:00 UTC');
+        expect(formatScheduleSummary(2, '09:00', 'UTC', false, fmt, dayLabels, 'once')).
+            toBe('Does not repeat at 9:00 AM UTC');
     });
 });
 

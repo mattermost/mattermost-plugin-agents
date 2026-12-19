@@ -115,6 +115,11 @@ function makeRoutine(overrides: Partial<Routine> & Pick<Routine, 'id' | 'title'>
         time_of_day: '09:00',
         timezone: 'UTC',
         is_recurring: true,
+        recurrence: 'weekdays',
+        recurrence_interval: 1,
+        month_week: 0,
+        month_day: 0,
+        month: 0,
         enabled: true,
         delivery_mode: 'dm',
         delivery_user_id: USER,
@@ -237,13 +242,13 @@ describe('RoutinesTab', () => {
         renderTab();
 
         await screen.findByText('Morning');
-        expect(screen.getByText('Weekdays at 9:00 AM UTC')).not.toBeNull();
+        expect(screen.getByText('Every weekday at 9:00 AM UTC')).not.toBeNull();
         expect(screen.getAllByRole('switch')).toHaveLength(1);
 
         fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
         const dialog = editorDialog();
         expect(within(dialog).queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
-        expect(within(dialog).getByRole('checkbox', {name: 'Recurring'})).not.toBeNull();
+        expect(within(dialog).getByLabelText('Repeat')).not.toBeNull();
 
         // Footer stays mounted so modal height does not jump when the form becomes dirty.
         expect((within(dialog).getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(true);

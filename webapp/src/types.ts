@@ -29,6 +29,11 @@ export interface Routine {
     time_of_day: string;
     timezone: string;
     is_recurring: boolean;
+    recurrence: string;
+    recurrence_interval: number;
+    month_week: number;
+    month_day: number;
+    month: number;
     enabled: boolean;
     delivery_mode: string;
     delivery_user_id: string;
@@ -55,6 +60,11 @@ export type RoutineInput = {
     time_of_day: string;
     timezone: string;
     is_recurring: boolean;
+    recurrence: string;
+    recurrence_interval: number;
+    month_week: number;
+    month_day: number;
+    month: number;
     enabled?: boolean;
     delivery_mode: string;
     delivery_user_id: string;

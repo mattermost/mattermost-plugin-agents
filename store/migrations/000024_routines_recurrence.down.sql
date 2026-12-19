@@ -1,0 +1,6 @@
+ALTER TABLE Agents_Routines
+    DROP COLUMN IF EXISTS Recurrence,
+    DROP COLUMN IF EXISTS RecurrenceInterval,
+    DROP COLUMN IF EXISTS MonthWeek,
+    DROP COLUMN IF EXISTS MonthDay,
+    DROP COLUMN IF EXISTS Month;

@@ -77,6 +77,11 @@ type routineRequest struct {
 	TimeOfDay          string   `json:"time_of_day"`
 	Timezone           string   `json:"timezone"`
 	IsRecurring        bool     `json:"is_recurring"`
+	Recurrence         string   `json:"recurrence"`
+	RecurrenceInterval int      `json:"recurrence_interval"`
+	MonthWeek          int      `json:"month_week"`
+	MonthDay           int      `json:"month_day"`
+	Month              int      `json:"month"`
 	Enabled            bool     `json:"enabled"`
 	DeliveryMode       string   `json:"delivery_mode"`
 	DeliveryUserID     string   `json:"delivery_user_id"`
@@ -175,6 +180,11 @@ func (a *API) handleCreateAgentRoutine(c *gin.Context) {
 		TimeOfDay:          req.TimeOfDay,
 		Timezone:           req.Timezone,
 		IsRecurring:        req.IsRecurring,
+		Recurrence:         req.Recurrence,
+		RecurrenceInterval: req.RecurrenceInterval,
+		MonthWeek:          req.MonthWeek,
+		MonthDay:           req.MonthDay,
+		Month:              req.Month,
 		Enabled:            req.Enabled,
 		DeliveryMode:       req.DeliveryMode,
 		DeliveryUserID:     req.DeliveryUserID,
@@ -279,6 +289,11 @@ func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
 		TimeOfDay:          req.TimeOfDay,
 		Timezone:           req.Timezone,
 		IsRecurring:        req.IsRecurring,
+		Recurrence:         req.Recurrence,
+		RecurrenceInterval: req.RecurrenceInterval,
+		MonthWeek:          req.MonthWeek,
+		MonthDay:           req.MonthDay,
+		Month:              req.Month,
 		DeliveryMode:       req.DeliveryMode,
 		DeliveryUserID:     req.DeliveryUserID,
 		DeliveryChannelID:  req.DeliveryChannelID,

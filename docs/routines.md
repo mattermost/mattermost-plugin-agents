@@ -18,7 +18,7 @@ Limits live under `routineSettings.defaultLimits` (Recaps-shaped): max fires per
 
 Agent managers use the **Routines** tab (sibling of Configuration, Access, MCPs, and Skills) for full create, read, update, delete, enable/disable, and **Run Routine now**.
 
-Each Routine has a title, instructions, days of week, time of day, IANA timezone, recurring or one-shot, and a delivery user (DM notify target for failures/skips). Channel delivery is deferred. Optional skill IDs may be pinned for the fire. Time of day is shown and edited using the user’s **Display → Military time** preference (12-hour AM/PM or 24-hour HH:MM); the server always stores HH:MM.
+Each Routine has a title, instructions, time of day, IANA timezone, a Google Calendar–style **Repeat** preset (does not repeat, daily, weekly on a weekday, monthly on the nth weekday, annually, every weekday, or custom days), and a delivery user (DM notify target for failures/skips). Channel delivery is deferred. Optional skill IDs may be pinned for the fire. Time of day is shown and edited using the user’s **Display → Military time** preference (12-hour with AM/PM inside the time field, or 24-hour HH:MM); the server always stores HH:MM.
 
 Enable/disable is a Switch on the Routines list (not on the create/edit form). New Routines are created disabled until you enable them from the list. Disabled Routines do not fire. Enabling recomputes the next run. One-shot Routines disable after a successful fire.
 
@@ -37,7 +37,7 @@ User-owned Routines on the product sidebar (top-level next to Skills) ship in a 
 5. Actor is the agent/bot; set `acting_user_id` only when tools need a user identity. That user is re-checked at fire time.
 6. On **failure or skip**, the delivery user gets a short DM from the agent with the Routine title and reason. Successful fires stay silent.
 
-**Next run** is the next matching weekday + time of day **strictly after** enable/save (or after a fire) in the Routine’s timezone. There is no separate start date. If today’s slot has already passed or was just consumed by a fire, next run is the following matching day. The default day mask is Mon–Fri; a Saturday enable therefore lands on Monday unless you include weekend days.
+**Next run** is the next occurrence for the Routine’s recurrence **strictly after** enable/save (or after a fire) in its timezone. There is no separate start date. If today’s slot has already passed or was just consumed by a fire, next run is the following matching occurrence. The default Repeat preset is every weekday (Mon–Fri); a Saturday enable therefore lands on Monday unless you choose a preset or custom days that include the weekend. One-shot (**Does not repeat**) fires once on the next matching day and then disables.
 
 The **min interval** (default 60 minutes) only applies after a **successful** fire. Skipped or failed attempts (for example agent unavailable) do not push an edited soon-slot to the next calendar day.
 

@@ -115,18 +115,73 @@ export const DaysRow = styled.div`
     margin-top: var(--spacing-s);
 `;
 
-/** Native time input + optional AM/PM segment on one row. */
-export const TimeRow = styled.div`
-    display: flex;
-    align-items: flex-start;
-    gap: var(--spacing-s);
+/** Single bordered control: time value + clock, optional divider + AM/PM. */
+export const TimeField = styled.div`
     margin-top: var(--spacing-s);
     width: 100%;
 `;
 
-export const TimeInputGrow = styled.div`
+export const TimeFieldControl = styled.div<{$invalid?: boolean; $disabled?: boolean}>`
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    width: 100%;
+    min-height: 40px;
+    box-sizing: border-box;
+    padding: 0 var(--spacing-xs);
+    border-radius: var(--radius-s);
+    background-color: var(--center-channel-bg);
+    box-shadow: inset 0 0 0 1px ${({$invalid}) => (
+        $invalid ? 'var(--error-text)' : 'rgba(var(--center-channel-color-rgb), 0.16)'
+    )};
+    opacity: ${({$disabled}) => ($disabled ? 0.56 : 1)};
+    cursor: ${({$disabled}) => ($disabled ? 'not-allowed' : 'text')};
+
+    &:focus-within {
+        box-shadow:
+            inset 0 0 0 1px var(--focus-ring-color),
+            0 0 0 1px var(--focus-ring-color);
+    }
+`;
+
+export const TimeFieldInput = styled.input`
     flex: 1 1 auto;
     min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-family: var(--font-family-body);
+    font-size: var(--font-size-75);
+    line-height: var(--line-height-25);
+    color: var(--center-channel-color);
+
+    &:focus {
+        outline: none;
+    }
+
+    &:disabled {
+        cursor: not-allowed;
+    }
+`;
+
+export const TimeFieldIcon = styled.span`
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    color: rgba(var(--center-channel-color-rgb), 0.64);
+`;
+
+export const TimeFieldDivider = styled.span`
+    flex-shrink: 0;
+    align-self: stretch;
+    width: 1px;
+    margin-block: var(--spacing-xs);
+    background: rgba(var(--center-channel-color-rgb), 0.16);
+`;
+
+export const TimeFieldMeridiem = styled.div`
+    flex-shrink: 0;
 `;
 
 export const DayChip = styled.button<{$active: boolean}>`

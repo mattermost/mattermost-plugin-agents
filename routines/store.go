@@ -22,7 +22,9 @@ const (
 
 var routineColumns = []string{
 	"ID", "Title", "Prompt", "AgentID", "OwnerUserID",
-	"DaysOfWeek", "TimeOfDay", "Timezone", "IsRecurring", "Enabled",
+	"DaysOfWeek", "TimeOfDay", "Timezone", "IsRecurring",
+	"Recurrence", "RecurrenceInterval", "MonthWeek", "MonthDay", "Month",
+	"Enabled",
 	"DeliveryMode", "DeliveryUserID", "DeliveryChannelID", "DeliveryRootPostID",
 	"ActingUserID", "SkillIDs",
 	"NextRunAt", "LastRunAt", "RunCount",
@@ -101,7 +103,9 @@ func (s *Store) Create(r Routine) (Routine, error) {
 		Columns(routineColumns...).
 		Values(
 			r.ID, r.Title, r.Prompt, r.AgentID, r.OwnerUserID,
-			r.DaysOfWeek, r.TimeOfDay, r.Timezone, r.IsRecurring, r.Enabled,
+			r.DaysOfWeek, r.TimeOfDay, r.Timezone, r.IsRecurring,
+			r.Recurrence, r.RecurrenceInterval, r.MonthWeek, r.MonthDay, r.Month,
+			r.Enabled,
 			r.DeliveryMode, r.DeliveryUserID, r.DeliveryChannelID, r.DeliveryRootPostID,
 			r.ActingUserID, string(r.SkillIDsJSON),
 			r.NextRunAt, r.LastRunAt, r.RunCount,
@@ -224,6 +228,11 @@ func (s *Store) Update(r Routine, expectedUpdatedAt int64) (Routine, error) {
 		Set("TimeOfDay", r.TimeOfDay).
 		Set("Timezone", r.Timezone).
 		Set("IsRecurring", r.IsRecurring).
+		Set("Recurrence", r.Recurrence).
+		Set("RecurrenceInterval", r.RecurrenceInterval).
+		Set("MonthWeek", r.MonthWeek).
+		Set("MonthDay", r.MonthDay).
+		Set("Month", r.Month).
 		Set("Enabled", r.Enabled).
 		Set("DeliveryMode", r.DeliveryMode).
 		Set("DeliveryUserID", r.DeliveryUserID).

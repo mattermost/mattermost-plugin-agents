@@ -14,12 +14,16 @@ import (
 
 func TestComputeNextRunAt(t *testing.T) {
 	tests := []struct {
-		name      string
-		days      int
-		timeOfDay string
-		timezone  string
-		from      string
-		wantLocal string
+		name       string
+		days       int
+		timeOfDay  string
+		timezone   string
+		recurrence string
+		monthWeek  int
+		month      int
+		monthDay   int
+		from       string
+		wantLocal  string
 	}{
 		{
 			name:      "same day later",
@@ -61,6 +65,36 @@ func TestComputeNextRunAt(t *testing.T) {
 			from:      "2026-03-20T10:00:00Z", // Friday
 			wantLocal: "2026-03-23T09:00:00Z", // Monday
 		},
+		{
+			name:       "daily after slot",
+			days:       EveryDay,
+			timeOfDay:  "09:00",
+			timezone:   "UTC",
+			recurrence: RecurrenceDaily,
+			from:       "2026-03-18T10:00:00Z",
+			wantLocal:  "2026-03-19T09:00:00Z",
+		},
+		{
+			name:       "monthly third wednesday",
+			days:       Wednesday,
+			timeOfDay:  "09:00",
+			timezone:   "UTC",
+			recurrence: RecurrenceMonthly,
+			monthWeek:  3,
+			from:       "2026-03-18T10:00:00Z", // after 3rd Wed Mar 18
+			wantLocal:  "2026-04-15T09:00:00Z", // 3rd Wed Apr
+		},
+		{
+			name:       "yearly later this year",
+			days:       EveryDay,
+			timeOfDay:  "09:00",
+			timezone:   "UTC",
+			recurrence: RecurrenceYearly,
+			month:      12,
+			monthDay:   25,
+			from:       "2026-03-18T10:00:00Z",
+			wantLocal:  "2026-12-25T09:00:00Z",
+		},
 	}
 
 	for _, tc := range tests {
@@ -70,7 +104,15 @@ func TestComputeNextRunAt(t *testing.T) {
 			want, err := time.Parse(time.RFC3339, tc.wantLocal)
 			require.NoError(t, err)
 
-			r := Routine{DaysOfWeek: tc.days, TimeOfDay: tc.timeOfDay, Timezone: tc.timezone}
+			r := Routine{
+				DaysOfWeek: tc.days,
+				TimeOfDay:  tc.timeOfDay,
+				Timezone:   tc.timezone,
+				Recurrence: tc.recurrence,
+				MonthWeek:  tc.monthWeek,
+				Month:      tc.month,
+				MonthDay:   tc.monthDay,
+			}
 			got, err := r.ComputeNextRunAt(from)
 			require.NoError(t, err)
 			assert.Equal(t, want.UnixMilli(), got)

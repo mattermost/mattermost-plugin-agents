@@ -14,13 +14,13 @@ import {
 } from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
-import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {SegmentedControl} from '@mattermost/compass-ui/components/segmented-control';
+import {Select} from '@mattermost/compass-ui/components/select';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {TextArea} from '@mattermost/compass-ui/components/text-area';
 import {TextInput} from '@mattermost/compass-ui/components/text-input';
@@ -39,6 +39,7 @@ import ConfirmationDialog from '@/components/confirmation_dialog';
 import DotMenu, {DropdownMenuItem} from '@/components/dot_menu';
 import {ToggleSwitch} from '@/components/toggle_switch';
 import {Routine} from '@/types';
+import {getPortalTarget} from '@/utils/dom';
 
 import RoutineHistoryModal from './routine_history_modal';
 import RoutineStatusLabel from './routine_status_label';
@@ -61,22 +62,40 @@ import {
     RowTitleLine,
     Stack,
     Subtitle,
-    TimeInputGrow,
-    TimeRow,
+    TimeField,
+    TimeFieldControl,
+    TimeFieldDivider,
+    TimeFieldIcon,
+    TimeFieldInput,
+    TimeFieldMeridiem,
 } from './routines_tab_styles';
 import {
     MILITARY_TIME_PREF_KEY,
+    RECURRENCE_CUSTOM,
+    RECURRENCE_DAILY,
+    RECURRENCE_MONTHLY,
+    RECURRENCE_ONCE,
+    RECURRENCE_WEEKDAYS,
+    RECURRENCE_WEEKLY,
+    RECURRENCE_YEARLY,
     WEEKDAYS,
     applyMeridiem,
+    applyRecurrencePreset,
     collectFieldErrors,
     emptyForm,
+    formatMonthWeekOrdinal,
     formatScheduleSummary,
+    formatTimeFieldValue,
     getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
     normalizeTimeOfDay,
+    parseTimeFieldValue,
     routineToFields,
     toInput,
+    todayMonthAndDay,
+    todayMonthWeek,
+    todayWeekdayBit,
     type FieldErrors,
     type FormFields,
     type Meridiem,
@@ -146,7 +165,7 @@ const RoutinesTab = ({agentId}: Props) => {
     const loadGenRef = useRef(0);
 
     const canManage = Boolean(agentId);
-    const dayLabels: Record<string, string> = useMemo(() => ({
+    const dayLabels: Record<(typeof WEEKDAYS)[number]['labelId'], string> = useMemo(() => ({
         mon: intl.formatMessage({defaultMessage: 'Mon'}),
         tue: intl.formatMessage({defaultMessage: 'Tue'}),
         wed: intl.formatMessage({defaultMessage: 'Wed'}),
@@ -154,6 +173,15 @@ const RoutinesTab = ({agentId}: Props) => {
         fri: intl.formatMessage({defaultMessage: 'Fri'}),
         sat: intl.formatMessage({defaultMessage: 'Sat'}),
         sun: intl.formatMessage({defaultMessage: 'Sun'}),
+    }), [intl]);
+    const dayLabelsLong: Record<(typeof WEEKDAYS)[number]['labelId'], string> = useMemo(() => ({
+        mon: intl.formatMessage({defaultMessage: 'Monday'}),
+        tue: intl.formatMessage({defaultMessage: 'Tuesday'}),
+        wed: intl.formatMessage({defaultMessage: 'Wednesday'}),
+        thu: intl.formatMessage({defaultMessage: 'Thursday'}),
+        fri: intl.formatMessage({defaultMessage: 'Friday'}),
+        sat: intl.formatMessage({defaultMessage: 'Saturday'}),
+        sun: intl.formatMessage({defaultMessage: 'Sunday'}),
     }), [intl]);
 
     const applyServerList = useCallback((list: Routine[]) => {
@@ -286,6 +314,44 @@ const RoutinesTab = ({agentId}: Props) => {
         const next = editor.form.days_of_week & bit ? editor.form.days_of_week & ~bit : editor.form.days_of_week | bit;
         updateForm({...editor.form, days_of_week: next || bit});
     };
+
+    const recurrenceOptions = useMemo(() => {
+        const tz = editor?.form.timezone || userTimezone || 'UTC';
+        const todayBit = todayWeekdayBit(tz);
+        const todayDay = WEEKDAYS.find((d) => d.bit === todayBit);
+        const todayName = todayDay ? dayLabelsLong[todayDay.labelId] : '';
+        const nth = formatMonthWeekOrdinal(todayMonthWeek(tz), intl.formatMessage);
+        const {month, day} = todayMonthAndDay(tz);
+        const monthName = new Intl.DateTimeFormat(intl.locale, {month: 'long'}).format(new Date(2000, month - 1, 1));
+        return [
+            {value: RECURRENCE_ONCE, label: intl.formatMessage({defaultMessage: 'Does not repeat'})},
+            {value: RECURRENCE_DAILY, label: intl.formatMessage({defaultMessage: 'Daily'})},
+            {
+                value: RECURRENCE_WEEKLY,
+                label: todayName ?
+                    intl.formatMessage({defaultMessage: 'Weekly on {day}'}, {day: todayName}) :
+                    intl.formatMessage({defaultMessage: 'Weekly'}),
+            },
+            {
+                value: RECURRENCE_MONTHLY,
+                label: todayName ?
+                    intl.formatMessage(
+                        {defaultMessage: 'Monthly on the {nth} {day}'},
+                        {nth, day: todayName},
+                    ) :
+                    intl.formatMessage({defaultMessage: 'Monthly'}),
+            },
+            {
+                value: RECURRENCE_YEARLY,
+                label: intl.formatMessage(
+                    {defaultMessage: 'Annually on {month} {day}'},
+                    {month: monthName, day: String(day)},
+                ),
+            },
+            {value: RECURRENCE_WEEKDAYS, label: intl.formatMessage({defaultMessage: 'Every weekday (Monday to Friday)'})},
+            {value: RECURRENCE_CUSTOM, label: intl.formatMessage({defaultMessage: 'Custom…'})},
+        ];
+    }, [dayLabelsLong, editor?.form.timezone, intl, userTimezone]);
 
     const saveEditor = async () => {
         if (!editor || !agentId || saving) {
@@ -482,72 +548,77 @@ const RoutinesTab = ({agentId}: Props) => {
                 {...(fieldErrors.prompt ? {messageTone: 'error' as const} : {})}
             />
             <div>
-                <FieldLabel><FormattedMessage defaultMessage='Days'/></FieldLabel>
-                <DaysRow
-                    role='group'
-                    aria-label={intl.formatMessage({defaultMessage: 'Days'})}
-                >
-                    {WEEKDAYS.map((d) => (
-                        <DayChip
-                            key={d.labelId}
-                            type='button'
-                            $active={(editor.form.days_of_week & d.bit) !== 0}
-                            onClick={() => toggleDay(d.bit)}
-                            disabled={saving}
-                            aria-pressed={(editor.form.days_of_week & d.bit) !== 0}
-                        >
-                            {dayLabels[d.labelId]}
-                        </DayChip>
-                    ))}
-                </DaysRow>
-                {fieldErrors.days_of_week && (
-                    <FieldMessage
-                        tone='error'
-                        message={fieldErrors.days_of_week}
-                    />
-                )}
-            </div>
-            <div>
                 <FieldLabel id='routine-time-label'>
                     <FormattedMessage defaultMessage='Time'/>
                 </FieldLabel>
-                <TimeRow>
-                    <TimeInputGrow>
-                        <TextInput
-                            type='time'
+                <TimeField>
+                    <TimeFieldControl
+                        $invalid={Boolean(fieldErrors.time_of_day)}
+                        $disabled={saving}
+                    >
+                        <TimeFieldInput
+                            type={useMilitaryTime ? 'time' : 'text'}
+                            {...(useMilitaryTime ? {} : {inputMode: 'numeric' as const})}
                             aria-labelledby='routine-time-label'
-                            value={editor.form.time_of_day}
-                            onChange={(e) => updateForm({...editor.form, time_of_day: e.target.value})}
+                            {...(fieldErrors.time_of_day ? {'aria-invalid': true as const} : {})}
+                            value={formatTimeFieldValue(editor.form.time_of_day, useMilitaryTime)}
+                            placeholder={useMilitaryTime ? 'HH:MM' : 'H:MM'}
                             disabled={saving}
-                            message={fieldErrors.time_of_day}
-                            {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
+                            onChange={(e) => {
+                                const next = parseTimeFieldValue(
+                                    e.target.value,
+                                    useMilitaryTime,
+                                    getMeridiem(editor.form.time_of_day),
+                                );
+                                if (next) {
+                                    updateForm({...editor.form, time_of_day: next});
+                                    return;
+                                }
+
+                                // Keep typing free-form until blur/save validates.
+                                updateForm({...editor.form, time_of_day: e.target.value});
+                            }}
                         />
-                    </TimeInputGrow>
-                    {!useMilitaryTime && (
-                        <SegmentedControl
-                            role='radiogroup'
-                            size='small'
-                            aria-label={intl.formatMessage({defaultMessage: 'AM or PM'})}
-                            value={getMeridiem(editor.form.time_of_day)}
-                            onChange={(key) => updateForm({
-                                ...editor.form,
-                                time_of_day: applyMeridiem(editor.form.time_of_day, key as Meridiem),
-                            })}
-                            options={[
-                                {
-                                    key: 'am',
-                                    label: intl.formatMessage({defaultMessage: 'AM'}),
-                                    disabled: saving,
-                                },
-                                {
-                                    key: 'pm',
-                                    label: intl.formatMessage({defaultMessage: 'PM'}),
-                                    disabled: saving,
-                                },
-                            ]}
+                        <TimeFieldIcon aria-hidden={true}>
+                            <Icon glyph={<ClockOutlineIcon/>}/>
+                        </TimeFieldIcon>
+                        {!useMilitaryTime && (
+                            <>
+                                <TimeFieldDivider aria-hidden={true}/>
+                                <TimeFieldMeridiem>
+                                    <SegmentedControl
+                                        role='radiogroup'
+                                        size='small'
+                                        aria-label={intl.formatMessage({defaultMessage: 'AM or PM'})}
+                                        value={getMeridiem(editor.form.time_of_day)}
+                                        onChange={(key) => updateForm({
+                                            ...editor.form,
+                                            time_of_day: applyMeridiem(editor.form.time_of_day, key as Meridiem),
+                                        })}
+                                        options={[
+                                            {
+                                                key: 'am',
+                                                label: intl.formatMessage({defaultMessage: 'AM'}),
+                                                disabled: saving,
+                                            },
+                                            {
+                                                key: 'pm',
+                                                label: intl.formatMessage({defaultMessage: 'PM'}),
+                                                disabled: saving,
+                                            },
+                                        ]}
+                                    />
+                                </TimeFieldMeridiem>
+                            </>
+                        )}
+                    </TimeFieldControl>
+                    {fieldErrors.time_of_day && (
+                        <FieldMessage
+                            tone='error'
+                            message={fieldErrors.time_of_day}
                         />
                     )}
-                </TimeRow>
+                </TimeField>
             </div>
             <TextInput
                 label={intl.formatMessage({defaultMessage: 'Timezone'})}
@@ -557,14 +628,58 @@ const RoutinesTab = ({agentId}: Props) => {
                 message={fieldErrors.timezone}
                 {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
             />
-            <Checkbox
-                id='routine-recurring'
-                checked={editor.form.is_recurring}
-                onChange={(e) => updateForm({...editor.form, is_recurring: e.target.checked})}
+            <Select
+                label={intl.formatMessage({defaultMessage: 'Repeat'})}
+                value={editor.form.recurrence || RECURRENCE_WEEKDAYS}
+                options={recurrenceOptions}
+                onChange={(value) => updateForm(applyRecurrencePreset(editor.form, value))}
                 disabled={saving}
-            >
-                <FormattedMessage defaultMessage='Recurring'/>
-            </Checkbox>
+                portalContainer={getPortalTarget()}
+                listboxLabel={intl.formatMessage({defaultMessage: 'Repeat'})}
+            />
+            {editor.form.recurrence === RECURRENCE_CUSTOM && (
+                <div>
+                    <FieldLabel><FormattedMessage defaultMessage='Days'/></FieldLabel>
+                    <DaysRow
+                        role='group'
+                        aria-label={intl.formatMessage({defaultMessage: 'Days'})}
+                    >
+                        {WEEKDAYS.map((d) => (
+                            <DayChip
+                                key={d.labelId}
+                                type='button'
+                                $active={(editor.form.days_of_week & d.bit) !== 0}
+                                onClick={() => toggleDay(d.bit)}
+                                disabled={saving}
+                                aria-pressed={(editor.form.days_of_week & d.bit) !== 0}
+                            >
+                                {dayLabels[d.labelId]}
+                            </DayChip>
+                        ))}
+                    </DaysRow>
+                    {fieldErrors.days_of_week && (
+                        <FieldMessage
+                            tone='error'
+                            message={fieldErrors.days_of_week}
+                        />
+                    )}
+                    <TextInput
+                        label={intl.formatMessage({defaultMessage: 'Repeat every (weeks)'})}
+                        type='number'
+                        min={1}
+                        max={365}
+                        value={String(editor.form.recurrence_interval || 1)}
+                        onChange={(e) => {
+                            const n = Number(e.target.value);
+                            updateForm({
+                                ...editor.form,
+                                recurrence_interval: Number.isFinite(n) && n >= 1 ? Math.min(365, Math.floor(n)) : 1,
+                            });
+                        }}
+                        disabled={saving}
+                    />
+                </div>
+            )}
         </FormStack>
     );
 
@@ -623,6 +738,8 @@ const RoutinesTab = ({agentId}: Props) => {
                                                 useMilitaryTime,
                                                 intl.formatMessage,
                                                 dayLabels,
+                                                item.fields.recurrence,
+                                                item.fields.month_week,
                                             )}
                                         </RowSchedule>
                                     </RowTitleLine>

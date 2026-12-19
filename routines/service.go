@@ -41,6 +41,11 @@ type CreateInput struct {
 	TimeOfDay          string
 	Timezone           string
 	IsRecurring        bool
+	Recurrence         string
+	RecurrenceInterval int
+	MonthWeek          int
+	MonthDay           int
+	Month              int
 	Enabled            bool
 	DeliveryMode       string
 	DeliveryUserID     string
@@ -58,6 +63,11 @@ type UpdateInput struct {
 	TimeOfDay          string
 	Timezone           string
 	IsRecurring        bool
+	Recurrence         string
+	RecurrenceInterval int
+	MonthWeek          int
+	MonthDay           int
+	Month              int
 	DeliveryMode       string
 	DeliveryUserID     string
 	DeliveryChannelID  string
@@ -165,6 +175,11 @@ func (s *Service) Create(_ context.Context, in CreateInput) (Routine, error) {
 		TimeOfDay:          in.TimeOfDay,
 		Timezone:           in.Timezone,
 		IsRecurring:        in.IsRecurring,
+		Recurrence:         in.Recurrence,
+		RecurrenceInterval: in.RecurrenceInterval,
+		MonthWeek:          in.MonthWeek,
+		MonthDay:           in.MonthDay,
+		Month:              in.Month,
 		Enabled:            in.Enabled,
 		DeliveryMode:       in.DeliveryMode,
 		DeliveryUserID:     in.DeliveryUserID,
@@ -279,6 +294,11 @@ func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine,
 	current.TimeOfDay = in.TimeOfDay
 	current.Timezone = in.Timezone
 	current.IsRecurring = in.IsRecurring
+	current.Recurrence = in.Recurrence
+	current.RecurrenceInterval = in.RecurrenceInterval
+	current.MonthWeek = in.MonthWeek
+	current.MonthDay = in.MonthDay
+	current.Month = in.Month
 	current.DeliveryMode = in.DeliveryMode
 	if current.DeliveryMode == "" {
 		current.DeliveryMode = DeliveryModeDM

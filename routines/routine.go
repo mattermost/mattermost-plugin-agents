@@ -33,6 +33,15 @@ const (
 	MinDaysOfWeek = 1
 	MaxDaysOfWeek = 127
 
+	// Recurrence mirrors Google Calendar's repeat presets (custom expands the same fields).
+	RecurrenceOnce     = "once"
+	RecurrenceDaily    = "daily"
+	RecurrenceWeekly   = "weekly"
+	RecurrenceMonthly  = "monthly"
+	RecurrenceYearly   = "yearly"
+	RecurrenceWeekdays = "weekdays"
+	RecurrenceCustom   = "custom"
+
 	TitleMaxLength  = 255
 	PromptMaxRunes  = 32000
 	MinInterval     = time.Hour
@@ -88,6 +97,11 @@ type Routine struct {
 	TimeOfDay          string   `json:"time_of_day" db:"timeofday"`
 	Timezone           string   `json:"timezone" db:"timezone"`
 	IsRecurring        bool     `json:"is_recurring" db:"isrecurring"`
+	Recurrence         string   `json:"recurrence" db:"recurrence"`
+	RecurrenceInterval int      `json:"recurrence_interval" db:"recurrenceinterval"`
+	MonthWeek          int      `json:"month_week" db:"monthweek"`
+	MonthDay           int      `json:"month_day" db:"monthday"`
+	Month              int      `json:"month" db:"month"`
 	Enabled            bool     `json:"enabled" db:"enabled"`
 	DeliveryMode       string   `json:"delivery_mode" db:"deliverymode"`
 	DeliveryUserID     string   `json:"delivery_user_id" db:"deliveryuserid"`
@@ -171,8 +185,9 @@ func (r *Routine) Validate() error {
 	if !model.IsValidId(r.OwnerUserID) {
 		return fmt.Errorf("%w: owner_user_id is required", ErrValidation)
 	}
-	if r.DaysOfWeek < MinDaysOfWeek || r.DaysOfWeek > MaxDaysOfWeek {
-		return fmt.Errorf("%w: days_of_week must be between %d and %d", ErrValidation, MinDaysOfWeek, MaxDaysOfWeek)
+	r.normalizeRecurrenceFields()
+	if err := r.validateRecurrence(); err != nil {
+		return err
 	}
 	r.Timezone = strings.TrimSpace(r.Timezone)
 	if normalized, ok := NormalizeTimeOfDay(r.TimeOfDay); ok {
@@ -206,7 +221,6 @@ func (r *Routine) Validate() error {
 }
 
 // ComputeNextRunAt calculates the next scheduled execution time in UTC milliseconds.
-// Copied from Mattermost Recaps ScheduledRecap.ComputeNextRunAt.
 func (r *Routine) ComputeNextRunAt(fromTime time.Time) (int64, error) {
 	loc, err := time.LoadLocation(r.Timezone)
 	if err != nil {
@@ -215,32 +229,217 @@ func (r *Routine) ComputeNextRunAt(fromTime time.Time) (int64, error) {
 	if !timeOfDayRegex.MatchString(r.TimeOfDay) {
 		return 0, fmt.Errorf("%w: time_of_day must be HH:MM", ErrValidation)
 	}
-	if r.DaysOfWeek < MinDaysOfWeek || r.DaysOfWeek > MaxDaysOfWeek {
-		return 0, fmt.Errorf("%w: days_of_week out of range", ErrValidation)
+	r.normalizeRecurrenceFields()
+	if err := r.validateRecurrence(); err != nil {
+		return 0, err
 	}
 
 	parts := strings.Split(r.TimeOfDay, ":")
 	hour, _ := strconv.Atoi(parts[0])
 	minute, _ := strconv.Atoi(parts[1])
+	interval := max(r.RecurrenceInterval, 1)
 
+	switch r.Recurrence {
+	case RecurrenceMonthly:
+		return nextMonthlyNthWeekday(fromTime, loc, hour, minute, r.DaysOfWeek, r.MonthWeek, interval)
+	case RecurrenceYearly:
+		return nextYearly(fromTime, loc, hour, minute, r.Month, r.MonthDay, interval)
+	case RecurrenceDaily:
+		return nextDaily(fromTime, loc, hour, minute, interval)
+	default:
+		// once, weekly, weekdays, custom-as-weekly
+		return nextByDaysOfWeek(fromTime, loc, hour, minute, r.DaysOfWeek, interval)
+	}
+}
+
+func (r *Routine) normalizeRecurrenceFields() {
+	r.Recurrence = strings.ToLower(strings.TrimSpace(r.Recurrence))
+	if r.Recurrence == "" {
+		switch {
+		case !r.IsRecurring:
+			r.Recurrence = RecurrenceOnce
+		case r.DaysOfWeek == Weekdays:
+			r.Recurrence = RecurrenceWeekdays
+		default:
+			r.Recurrence = RecurrenceWeekly
+		}
+	}
+	if r.RecurrenceInterval < 1 {
+		r.RecurrenceInterval = 1
+	}
+	switch r.Recurrence {
+	case RecurrenceOnce:
+		r.IsRecurring = false
+	case RecurrenceDaily:
+		r.IsRecurring = true
+		if r.DaysOfWeek == 0 {
+			r.DaysOfWeek = EveryDay
+		}
+	case RecurrenceWeekdays:
+		r.IsRecurring = true
+		r.DaysOfWeek = Weekdays
+	case RecurrenceWeekly, RecurrenceCustom, RecurrenceMonthly, RecurrenceYearly:
+		r.IsRecurring = true
+	}
+}
+
+func (r *Routine) validateRecurrence() error {
+	switch r.Recurrence {
+	case RecurrenceOnce, RecurrenceDaily, RecurrenceWeekly, RecurrenceWeekdays, RecurrenceCustom:
+		if r.DaysOfWeek < MinDaysOfWeek || r.DaysOfWeek > MaxDaysOfWeek {
+			return fmt.Errorf("%w: days_of_week must be between %d and %d", ErrValidation, MinDaysOfWeek, MaxDaysOfWeek)
+		}
+	case RecurrenceMonthly:
+		if r.MonthWeek == 0 || r.MonthWeek < -1 || r.MonthWeek > 4 {
+			return fmt.Errorf("%w: month_week must be 1-4 or -1 (last)", ErrValidation)
+		}
+		if bits := bitsSet(r.DaysOfWeek); bits != 1 {
+			return fmt.Errorf("%w: monthly recurrence requires exactly one weekday", ErrValidation)
+		}
+	case RecurrenceYearly:
+		if r.Month < 1 || r.Month > 12 {
+			return fmt.Errorf("%w: month must be 1-12", ErrValidation)
+		}
+		if r.MonthDay < 1 || r.MonthDay > 31 {
+			return fmt.Errorf("%w: month_day must be 1-31", ErrValidation)
+		}
+	default:
+		return fmt.Errorf("%w: invalid recurrence", ErrValidation)
+	}
+	if r.RecurrenceInterval < 1 || r.RecurrenceInterval > 365 {
+		return fmt.Errorf("%w: recurrence_interval must be 1-365", ErrValidation)
+	}
+	return nil
+}
+
+func bitsSet(mask int) int {
+	n := 0
+	for mask != 0 {
+		n += mask & 1
+		mask >>= 1
+	}
+	return n
+}
+
+func atTimeOfDay(day time.Time, hour, minute int) time.Time {
+	return time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, day.Location())
+}
+
+func nextByDaysOfWeek(fromTime time.Time, loc *time.Location, hour, minute, daysOfWeek, interval int) (int64, error) {
 	localNow := fromTime.In(loc)
 	day := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
-	candidate := time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
+	candidate := atTimeOfDay(day, hour, minute)
 	if !candidate.After(localNow) {
 		day = day.AddDate(0, 0, 1)
-		candidate = time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
+		candidate = atTimeOfDay(day, hour, minute)
 	}
 
 	for range 7 {
 		weekday := int(candidate.Weekday())
 		dayBit := 1 << weekday
-		if r.DaysOfWeek&dayBit != 0 {
+		if daysOfWeek&dayBit != 0 {
+			if interval > 1 {
+				fromDay := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+				fromBit := 1 << int(localNow.Weekday())
+				slotToday := atTimeOfDay(fromDay, hour, minute)
+				if daysOfWeek&fromBit != 0 && !slotToday.After(localNow) {
+					candidate = atTimeOfDay(fromDay, hour, minute).AddDate(0, 0, 7*interval)
+				}
+			}
 			return candidate.UnixMilli(), nil
 		}
 		day = day.AddDate(0, 0, 1)
-		candidate = time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
+		candidate = atTimeOfDay(day, hour, minute)
 	}
 	return 0, errors.New("no valid day of week")
+}
+
+func nextDaily(fromTime time.Time, loc *time.Location, hour, minute, interval int) (int64, error) {
+	localNow := fromTime.In(loc)
+	day := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	candidate := atTimeOfDay(day, hour, minute)
+	if candidate.After(localNow) {
+		return candidate.UnixMilli(), nil
+	}
+	if interval < 1 {
+		interval = 1
+	}
+	day = day.AddDate(0, 0, interval)
+	return atTimeOfDay(day, hour, minute).UnixMilli(), nil
+}
+
+func nextMonthlyNthWeekday(fromTime time.Time, loc *time.Location, hour, minute, daysOfWeek, monthWeek, interval int) (int64, error) {
+	weekday := weekdayFromMask(daysOfWeek)
+	if weekday < 0 {
+		return 0, fmt.Errorf("%w: monthly recurrence requires a weekday", ErrValidation)
+	}
+	localNow := fromTime.In(loc)
+	year, month := localNow.Year(), localNow.Month()
+	for range 48 { // up to 4 years of months
+		candidate := nthWeekdayOfMonth(year, month, weekday, monthWeek, hour, minute, loc)
+		if candidate.After(localNow) {
+			return candidate.UnixMilli(), nil
+		}
+		month = time.Month(int(month) + interval)
+		for month > 12 {
+			month -= 12
+			year++
+		}
+	}
+	return 0, errors.New("no valid monthly occurrence")
+}
+
+func nextYearly(fromTime time.Time, loc *time.Location, hour, minute, month, monthDay, interval int) (int64, error) {
+	localNow := fromTime.In(loc)
+	year := localNow.Year()
+	for range 8 {
+		candidate := clampMonthDay(year, time.Month(month), monthDay, hour, minute, loc)
+		if candidate.After(localNow) {
+			return candidate.UnixMilli(), nil
+		}
+		year += interval
+	}
+	return 0, errors.New("no valid yearly occurrence")
+}
+
+func weekdayFromMask(daysOfWeek int) int {
+	for d := range 7 {
+		if daysOfWeek&(1<<d) != 0 {
+			return d
+		}
+	}
+	return -1
+}
+
+func nthWeekdayOfMonth(year int, month time.Month, weekday, nth, hour, minute int, loc *time.Location) time.Time {
+	if nth == -1 {
+		// Last weekday: start from day 1 of next month and step back.
+		firstNext := time.Date(year, month+1, 1, hour, minute, 0, 0, loc)
+		d := firstNext.AddDate(0, 0, -1)
+		for int(d.Weekday()) != weekday {
+			d = d.AddDate(0, 0, -1)
+		}
+		return d
+	}
+	d := time.Date(year, month, 1, hour, minute, 0, 0, loc)
+	for int(d.Weekday()) != weekday {
+		d = d.AddDate(0, 0, 1)
+	}
+	d = d.AddDate(0, 0, 7*(nth-1))
+	if d.Month() != month {
+		// Nth doesn't exist (e.g. 5th); use last.
+		return nthWeekdayOfMonth(year, month, weekday, -1, hour, minute, loc)
+	}
+	return d
+}
+
+func clampMonthDay(year int, month time.Month, day, hour, minute int, loc *time.Location) time.Time {
+	d := time.Date(year, month, day, hour, minute, 0, 0, loc)
+	// time.Date normalizes overflow (e.g. Feb 31 → Mar); clamp back to month end.
+	if d.Month() != month {
+		d = time.Date(year, month+1, 0, hour, minute, 0, 0, loc)
+	}
+	return d
 }
 
 // IntervalTooShort reports whether the schedule would fire more often than MinInterval.

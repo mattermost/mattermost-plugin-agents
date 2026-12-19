@@ -55,6 +55,14 @@ export const nextDraftKey = () => {
     return `draft-${Date.now()}-${draftKeyCounter}`;
 };
 
+export const RECURRENCE_ONCE = 'once';
+export const RECURRENCE_DAILY = 'daily';
+export const RECURRENCE_WEEKLY = 'weekly';
+export const RECURRENCE_MONTHLY = 'monthly';
+export const RECURRENCE_YEARLY = 'yearly';
+export const RECURRENCE_WEEKDAYS = 'weekdays';
+export const RECURRENCE_CUSTOM = 'custom';
+
 export const emptyForm = (deliveryUserId: string, timezone: string): FormFields => ({
     title: '',
     prompt: '',
@@ -62,11 +70,29 @@ export const emptyForm = (deliveryUserId: string, timezone: string): FormFields 
     time_of_day: '09:00',
     timezone: timezone || 'UTC',
     is_recurring: true,
+    recurrence: RECURRENCE_WEEKDAYS,
+    recurrence_interval: 1,
+    month_week: 0,
+    month_day: 0,
+    month: 0,
     enabled: false, // Enable from the list Switch after save — not on create/edit form.
     delivery_mode: 'dm',
     delivery_user_id: deliveryUserId,
     skill_ids: [],
 });
+
+const inferredRecurrence = (r: Routine): string => {
+    if (r.recurrence) {
+        return r.recurrence;
+    }
+    if (!r.is_recurring) {
+        return RECURRENCE_ONCE;
+    }
+    if (r.days_of_week === DAYS_WEEKDAYS) {
+        return RECURRENCE_WEEKDAYS;
+    }
+    return RECURRENCE_WEEKLY;
+};
 
 export const routineToFields = (r: Routine, fallbackUserId: string): FormFields => ({
     title: r.title,
@@ -75,11 +101,54 @@ export const routineToFields = (r: Routine, fallbackUserId: string): FormFields 
     time_of_day: r.time_of_day,
     timezone: r.timezone,
     is_recurring: r.is_recurring,
+    recurrence: inferredRecurrence(r),
+    recurrence_interval: r.recurrence_interval || 1,
+    month_week: r.month_week || 0,
+    month_day: r.month_day || 0,
+    month: r.month || 0,
     enabled: r.enabled,
     delivery_mode: r.delivery_mode || 'dm',
     delivery_user_id: r.delivery_user_id || fallbackUserId,
     skill_ids: r.skill_ids ?? [],
 });
+
+/** Weekday bit for "today" in the given IANA timezone (Sunday=1 … Saturday=64). */
+export const todayWeekdayBit = (timezone: string): number => {
+    try {
+        const weekday = new Intl.DateTimeFormat('en-US', {timeZone: timezone || 'UTC', weekday: 'short'}).
+            format(new Date());
+        const map: Record<string, number> = {Sun: 1, Mon: 2, Tue: 4, Wed: 8, Thu: 16, Fri: 32, Sat: 64};
+        return map[weekday] ?? 2;
+    } catch {
+        return 2;
+    }
+};
+
+/** 1–4 or -1 (last) for today's date in the timezone. */
+export const todayMonthWeek = (timezone: string): number => {
+    try {
+        const day = Number(new Intl.DateTimeFormat('en-US', {timeZone: timezone || 'UTC', day: 'numeric'}).format(new Date()));
+        const nth = Math.floor((day - 1) / 7) + 1;
+        return nth > 4 ? -1 : nth;
+    } catch {
+        return 1;
+    }
+};
+
+export const todayMonthAndDay = (timezone: string): {month: number; day: number} => {
+    try {
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: timezone || 'UTC',
+            month: 'numeric',
+            day: 'numeric',
+        }).formatToParts(new Date());
+        const month = Number(parts.find((p) => p.type === 'month')?.value || '1');
+        const day = Number(parts.find((p) => p.type === 'day')?.value || '1');
+        return {month, day};
+    } catch {
+        return {month: 1, day: 1};
+    }
+};
 
 /**
  * Normalize a time string to HH:MM for the server.
@@ -156,6 +225,53 @@ export const formatTimeOfDay = (raw: string, useMilitaryTime: boolean): string =
     return `${hour12}:${minute} ${meridiem}`;
 };
 
+/**
+ * Value shown in the composite time field (no AM/PM text — that lives in the
+ * SegmentedControl). Military: HH:MM. 12-hour: H:MM.
+ */
+export const formatTimeFieldValue = (raw: string, useMilitaryTime: boolean): string => {
+    const hhmm = normalizeTimeOfDay(raw);
+    if (!hhmm) {
+        return raw.trim();
+    }
+    if (useMilitaryTime) {
+        return hhmm;
+    }
+    const hour24 = Number(hhmm.slice(0, 2));
+    const minute = hhmm.slice(3);
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return `${hour12}:${minute}`;
+};
+
+/**
+ * Parse the composite time field into stored HH:MM. In 12-hour mode the
+ * meridiem comes from the SegmentedControl, not the typed text.
+ */
+export const parseTimeFieldValue = (
+    typed: string,
+    useMilitaryTime: boolean,
+    meridiem: Meridiem,
+): string | null => {
+    const trimmed = typed.trim();
+    if (useMilitaryTime) {
+        return normalizeTimeOfDay(trimmed);
+    }
+    const match = trimmed.match(/^(\d{1,2}):([0-5]\d)$/);
+    if (!match) {
+        return null;
+    }
+    let hour = Number(match[1]);
+    if (hour < 1 || hour > 12) {
+        return null;
+    }
+    if (meridiem === 'am') {
+        hour = hour === 12 ? 0 : hour;
+    } else {
+        hour = hour === 12 ? 12 : hour + 12;
+    }
+    return `${String(hour).padStart(2, '0')}:${match[2]}`;
+};
+
 /** Day mask → short label for the list row schedule summary. */
 export const formatDaysOfWeekLabel = (
     daysOfWeek: number,
@@ -177,6 +293,119 @@ export const formatDaysOfWeekLabel = (
     return parts.join(', ');
 };
 
+/** First set weekday bit in Mon→Sun order; 0 when empty. */
+export const firstWeekdayBit = (daysOfWeek: number): number => {
+    for (const d of WEEKDAYS) {
+        if ((daysOfWeek & d.bit) !== 0) {
+            return d.bit;
+        }
+    }
+    return 0;
+};
+
+export const formatMonthWeekOrdinal = (monthWeek: number, formatMessage: FormatMessage): string => {
+    switch (monthWeek) {
+    case 1:
+        return formatMessage({defaultMessage: 'first'});
+    case 2:
+        return formatMessage({defaultMessage: 'second'});
+    case 3:
+        return formatMessage({defaultMessage: 'third'});
+    case 4:
+        return formatMessage({defaultMessage: 'fourth'});
+    case -1:
+        return formatMessage({defaultMessage: 'last'});
+    default:
+        return String(monthWeek);
+    }
+};
+
+/** Apply a GCal-style Repeat preset onto form fields (uses "today" in the Routine timezone). */
+export const applyRecurrencePreset = (fields: FormFields, recurrence: string): FormFields => {
+    const tz = fields.timezone || 'UTC';
+    const todayBit = todayWeekdayBit(tz);
+    switch (recurrence) {
+    case RECURRENCE_ONCE:
+        return {
+            ...fields,
+            recurrence,
+            is_recurring: false,
+            days_of_week: todayBit,
+            recurrence_interval: 1,
+            month_week: 0,
+            month_day: 0,
+            month: 0,
+        };
+    case RECURRENCE_DAILY:
+        return {
+            ...fields,
+            recurrence,
+            is_recurring: true,
+            days_of_week: DAYS_EVERY_DAY,
+            recurrence_interval: 1,
+            month_week: 0,
+            month_day: 0,
+            month: 0,
+        };
+    case RECURRENCE_WEEKLY:
+        return {
+            ...fields,
+            recurrence,
+            is_recurring: true,
+            days_of_week: todayBit,
+            recurrence_interval: 1,
+            month_week: 0,
+            month_day: 0,
+            month: 0,
+        };
+    case RECURRENCE_MONTHLY:
+        return {
+            ...fields,
+            recurrence,
+            is_recurring: true,
+            days_of_week: todayBit,
+            month_week: todayMonthWeek(tz),
+            recurrence_interval: 1,
+            month_day: 0,
+            month: 0,
+        };
+    case RECURRENCE_YEARLY: {
+        const {month, day} = todayMonthAndDay(tz);
+        return {
+            ...fields,
+            recurrence,
+            is_recurring: true,
+            days_of_week: todayBit,
+            month,
+            month_day: day,
+            month_week: 0,
+            recurrence_interval: 1,
+        };
+    }
+    case RECURRENCE_WEEKDAYS:
+        return {
+            ...fields,
+            recurrence,
+            is_recurring: true,
+            days_of_week: DAYS_WEEKDAYS,
+            recurrence_interval: 1,
+            month_week: 0,
+            month_day: 0,
+            month: 0,
+        };
+    case RECURRENCE_CUSTOM:
+        return {
+            ...fields,
+            recurrence,
+            is_recurring: true,
+            days_of_week: fields.days_of_week || todayBit,
+            recurrence_interval: Math.max(1, fields.recurrence_interval || 1),
+        };
+    default:
+        return {...fields, recurrence};
+    }
+};
+
 /** e.g. "Weekdays at 2:56 PM America/Toronto" for the Routine list title row. */
 export const formatScheduleSummary = (
     daysOfWeek: number,
@@ -185,12 +414,50 @@ export const formatScheduleSummary = (
     useMilitaryTime: boolean,
     formatMessage: FormatMessage,
     dayLabels: Record<(typeof WEEKDAYS)[number]['labelId'], string>,
+    recurrence = RECURRENCE_WEEKLY,
+    monthWeek = 0,
 ): string => {
-    const days = formatDaysOfWeekLabel(daysOfWeek, formatMessage, dayLabels);
     const time = formatTimeOfDay(timeOfDay, useMilitaryTime);
+    const tz = timezone.trim();
+    const dayBit = firstWeekdayBit(daysOfWeek);
+    const dayEntry = WEEKDAYS.find((d) => d.bit === dayBit);
+    const dayName = dayEntry ? dayLabels[dayEntry.labelId] : '';
+    let days: string;
+    switch (recurrence) {
+    case RECURRENCE_ONCE:
+        days = formatMessage({defaultMessage: 'Does not repeat'});
+        break;
+    case RECURRENCE_DAILY:
+        days = formatMessage({defaultMessage: 'Daily'});
+        break;
+    case RECURRENCE_WEEKLY:
+        days = dayName ?
+            formatMessage({defaultMessage: 'Weekly on {day}'}, {day: dayName}) :
+            formatMessage({defaultMessage: 'Weekly'});
+        break;
+    case RECURRENCE_WEEKDAYS:
+        days = formatMessage({defaultMessage: 'Every weekday'});
+        break;
+    case RECURRENCE_MONTHLY:
+        days = dayName && monthWeek ?
+            formatMessage(
+                {defaultMessage: 'Monthly on the {nth} {day}'},
+                {nth: formatMonthWeekOrdinal(monthWeek, formatMessage), day: dayName},
+            ) :
+            formatMessage({defaultMessage: 'Monthly'});
+        break;
+    case RECURRENCE_YEARLY:
+        days = formatMessage({defaultMessage: 'Annually'});
+        break;
+    case RECURRENCE_CUSTOM:
+        days = formatDaysOfWeekLabel(daysOfWeek, formatMessage, dayLabels);
+        break;
+    default:
+        days = formatDaysOfWeekLabel(daysOfWeek, formatMessage, dayLabels);
+    }
     return formatMessage(
         {defaultMessage: '{days} at {time} {timezone}'},
-        {days, time, timezone: timezone.trim()},
+        {days, time, timezone: tz},
     );
 };
 
@@ -212,13 +479,19 @@ export const isValidTimezone = (raw: string): boolean => {
 
 export const toInput = (fields: FormFields, updatedAt?: number): RoutineInput => {
     const normalizedTime = normalizeTimeOfDay(fields.time_of_day) ?? fields.time_of_day.trim();
+    const recurrence = fields.recurrence || RECURRENCE_WEEKLY;
     return {
         title: fields.title.trim(),
         prompt: fields.prompt.trim(),
         days_of_week: fields.days_of_week,
         time_of_day: normalizedTime,
         timezone: fields.timezone.trim(),
-        is_recurring: fields.is_recurring,
+        is_recurring: recurrence !== RECURRENCE_ONCE,
+        recurrence,
+        recurrence_interval: Math.max(1, fields.recurrence_interval || 1),
+        month_week: fields.month_week || 0,
+        month_day: fields.month_day || 0,
+        month: fields.month || 0,
         enabled: fields.enabled,
         delivery_mode: fields.delivery_mode || 'dm',
         delivery_user_id: fields.delivery_user_id,
@@ -241,6 +514,11 @@ export const serializeItems = (items: WorkingItem[]): string => JSON.stringify(
                 time_of_day: item.fields.time_of_day,
                 timezone: item.fields.timezone,
                 is_recurring: item.fields.is_recurring,
+                recurrence: item.fields.recurrence,
+                recurrence_interval: item.fields.recurrence_interval,
+                month_week: item.fields.month_week,
+                month_day: item.fields.month_day,
+                month: item.fields.month,
                 enabled: item.fields.enabled,
                 delivery_mode: item.fields.delivery_mode,
                 delivery_user_id: item.fields.delivery_user_id,
@@ -257,6 +535,11 @@ export const fieldsEqual = (a: FormFields, b: FormFields): boolean => (
     a.time_of_day === b.time_of_day &&
     a.timezone === b.timezone &&
     a.is_recurring === b.is_recurring &&
+    a.recurrence === b.recurrence &&
+    a.recurrence_interval === b.recurrence_interval &&
+    a.month_week === b.month_week &&
+    a.month_day === b.month_day &&
+    a.month === b.month &&
     a.enabled === b.enabled &&
     a.delivery_mode === b.delivery_mode &&
     a.delivery_user_id === b.delivery_user_id &&
@@ -331,8 +614,17 @@ export const collectFieldErrors = (
     } else if (!isValidTimezone(fields.timezone)) {
         errs.timezone = formatMessage({defaultMessage: 'Enter a valid IANA timezone (for example America/Toronto)'});
     }
-    if (!fields.days_of_week) {
-        errs.days_of_week = formatMessage({defaultMessage: 'Select at least one day'});
+    const recurrence = fields.recurrence || RECURRENCE_WEEKLY;
+    if (
+        recurrence === RECURRENCE_ONCE ||
+        recurrence === RECURRENCE_WEEKLY ||
+        recurrence === RECURRENCE_CUSTOM ||
+        recurrence === RECURRENCE_DAILY ||
+        recurrence === RECURRENCE_WEEKDAYS
+    ) {
+        if (!fields.days_of_week) {
+            errs.days_of_week = formatMessage({defaultMessage: 'Select at least one day'});
+        }
     }
     return errs;
 };
