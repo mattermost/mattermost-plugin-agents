@@ -4,6 +4,7 @@
 import {
     collectFieldErrors,
     emptyForm,
+    formatTimeOfDay,
     isValidTimeOfDay,
     isValidTimezone,
     normalizeTimeOfDay,
@@ -20,13 +21,19 @@ describe('normalizeTimeOfDay', () => {
         ['17:30', '17:30'],
         ['00:00', '00:00'],
         ['23:59', '23:59'],
+        ['9:00 AM', '09:00'],
+        ['9:00 am', '09:00'],
+        ['12:00 AM', '00:00'],
+        ['12:00 PM', '12:00'],
+        ['1:30 PM', '13:30'],
+        ['01:30 PM', '13:30'],
     ])('normalizes %j to %j', (raw, want) => {
         expect(normalizeTimeOfDay(raw)).toBe(want);
     });
 
     test.each([
-        '9:00 AM',
-        '01:30 PM',
+        '13:00 PM',
+        '0:30 AM',
         '24:00',
         '12:60',
         'abc',
@@ -34,6 +41,20 @@ describe('normalizeTimeOfDay', () => {
     ])('rejects %j', (raw) => {
         expect(normalizeTimeOfDay(raw)).toBeNull();
         expect(isValidTimeOfDay(raw)).toBe(false);
+    });
+});
+
+describe('formatTimeOfDay', () => {
+    test('formats military as HH:MM', () => {
+        expect(formatTimeOfDay('09:00', true)).toBe('09:00');
+        expect(formatTimeOfDay('17:30', true)).toBe('17:30');
+    });
+
+    test('formats 12-hour with meridiem', () => {
+        expect(formatTimeOfDay('09:00', false)).toBe('9:00 AM');
+        expect(formatTimeOfDay('00:00', false)).toBe('12:00 AM');
+        expect(formatTimeOfDay('12:00', false)).toBe('12:00 PM');
+        expect(formatTimeOfDay('17:30', false)).toBe('5:30 PM');
     });
 });
 
@@ -50,15 +71,17 @@ describe('isValidTimezone', () => {
 });
 
 describe('collectFieldErrors', () => {
-    test('flags 12-hour time that the server would reject', () => {
-        const fields = {...emptyForm('user1', 'America/Toronto'), title: 't', prompt: 'p', time_of_day: '9:00 AM'};
-        expect(collectFieldErrors(fields, fmt).time_of_day).toMatch(/HH:MM/);
+    test('accepts 12-hour input and military HH:MM', () => {
+        const base = {...emptyForm('user1', 'UTC'), title: 't', prompt: 'p'};
+        expect(collectFieldErrors({...base, time_of_day: '9:00 AM'}, fmt, false).time_of_day).toBeUndefined();
+        expect(collectFieldErrors({...base, time_of_day: '09:00'}, fmt, true).time_of_day).toBeUndefined();
+        expect(collectFieldErrors({...base, time_of_day: '9:00'}, fmt, true).time_of_day).toBeUndefined();
     });
 
-    test('accepts padded and unpadded 24-hour times', () => {
-        const base = {...emptyForm('user1', 'UTC'), title: 't', prompt: 'p'};
-        expect(collectFieldErrors({...base, time_of_day: '09:00'}, fmt).time_of_day).toBeUndefined();
-        expect(collectFieldErrors({...base, time_of_day: '9:00'}, fmt).time_of_day).toBeUndefined();
+    test('flags invalid time with preference-aware copy', () => {
+        const fields = {...emptyForm('user1', 'UTC'), title: 't', prompt: 'p', time_of_day: 'abc'};
+        expect(collectFieldErrors(fields, fmt, true).time_of_day).toMatch(/HH:MM/);
+        expect(collectFieldErrors(fields, fmt, false).time_of_day).toMatch(/AM\/PM/);
     });
 
     test('flags invalid timezone', () => {
@@ -68,9 +91,10 @@ describe('collectFieldErrors', () => {
 });
 
 describe('toInput', () => {
-    test('pads H:MM before send so create/update match server Validate', () => {
-        const fields = {...emptyForm('user1', 'UTC'), title: 't', prompt: 'p', time_of_day: '9:05', enabled: false};
-        expect(toInput(fields).time_of_day).toBe('09:05');
-        expect(toInput(fields).enabled).toBe(false);
+    test('pads H:MM and converts 12-hour before send so create/update match server Validate', () => {
+        const base = {...emptyForm('user1', 'UTC'), title: 't', prompt: 'p', enabled: false};
+        expect(toInput({...base, time_of_day: '9:05'}).time_of_day).toBe('09:05');
+        expect(toInput({...base, time_of_day: '5:30 PM'}).time_of_day).toBe('17:30');
+        expect(toInput({...base, time_of_day: '9:05'}).enabled).toBe(false);
     });
 });

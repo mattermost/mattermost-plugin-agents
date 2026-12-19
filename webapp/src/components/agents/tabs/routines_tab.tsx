@@ -48,9 +48,11 @@ import {
     Subtitle,
 } from './routines_tab_styles';
 import {
+    MILITARY_TIME_PREF_KEY,
     WEEKDAYS,
     collectFieldErrors,
     emptyForm,
+    formatTimeOfDay,
     isValidTimeOfDay,
     isValidTimezone,
     normalizeTimeOfDay,
@@ -85,6 +87,9 @@ type Props = {
 const RoutinesTab = ({agentId}: Props) => {
     const intl = useIntl();
     const currentUserId = useSelector((state: GlobalState) => state.entities.users.currentUserId);
+    const useMilitaryTime = useSelector((state: GlobalState) =>
+        state.entities.preferences?.myPreferences?.[MILITARY_TIME_PREF_KEY]?.value === 'true',
+    );
     const userTimezone = useSelector((state: GlobalState) => {
         const user = state.entities.users.profiles[state.entities.users.currentUserId];
         const useAuto = user?.timezone?.useAutomaticTimezone === true || user?.timezone?.useAutomaticTimezone === 'true';
@@ -170,6 +175,7 @@ const RoutinesTab = ({agentId}: Props) => {
             return;
         }
         const fields = emptyForm(currentUserId, userTimezone);
+        fields.time_of_day = formatTimeOfDay(fields.time_of_day, useMilitaryTime);
         setActionError(null);
         setFieldErrors({});
         setDiscardOpen(false);
@@ -180,7 +186,11 @@ const RoutinesTab = ({agentId}: Props) => {
         if (saving || busyId) {
             return;
         }
-        const fields = {...item.fields, skill_ids: [...(item.fields.skill_ids ?? [])]};
+        const fields = {
+            ...item.fields,
+            skill_ids: [...(item.fields.skill_ids ?? [])],
+            time_of_day: formatTimeOfDay(item.fields.time_of_day, useMilitaryTime),
+        };
         setActionError(null);
         setFieldErrors({});
         setDiscardOpen(false);
@@ -254,7 +264,7 @@ const RoutinesTab = ({agentId}: Props) => {
         if (!editor || !agentId || saving) {
             return;
         }
-        const errs = collectFieldErrors(editor.form, intl.formatMessage);
+        const errs = collectFieldErrors(editor.form, intl.formatMessage, useMilitaryTime);
         setFieldErrors(errs);
         if (Object.keys(errs).length > 0) {
             return;
@@ -443,11 +453,12 @@ const RoutinesTab = ({agentId}: Props) => {
                 )}
             </div>
             <TextInput
-                type='time'
+                type={useMilitaryTime ? 'time' : 'text'}
                 label={intl.formatMessage({defaultMessage: 'Time'})}
                 value={editor.form.time_of_day}
                 onChange={(e) => updateForm({...editor.form, time_of_day: e.target.value})}
                 disabled={saving}
+                placeholder={useMilitaryTime ? '09:00' : '9:00 AM'}
                 message={fieldErrors.time_of_day}
                 {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
             />
@@ -519,7 +530,7 @@ const RoutinesTab = ({agentId}: Props) => {
                                         <FormattedMessage
                                             defaultMessage='{time} · {tz}{next}'
                                             values={{
-                                                time: item.fields.time_of_day,
+                                                time: formatTimeOfDay(item.fields.time_of_day, useMilitaryTime),
                                                 tz: item.fields.timezone,
                                                 next: item.nextRunAt ? intl.formatMessage(
                                                     {defaultMessage: ' · next {when}'},

@@ -18,7 +18,7 @@ Limits live under `routineSettings.defaultLimits` (Recaps-shaped): max fires per
 
 Agent managers use the **Routines** tab (sibling of Configuration, Access, MCPs, and Skills) for full create, read, update, delete, and enable/disable.
 
-Each Routine has a title, instructions, days of week, time of day, IANA timezone, recurring or one-shot, and DM delivery to a user. Channel delivery is deferred. Optional skill IDs may be pinned for the fire.
+Each Routine has a title, instructions, days of week, time of day, IANA timezone, recurring or one-shot, and DM delivery to a user. Channel delivery is deferred. Optional skill IDs may be pinned for the fire. Time of day is shown and edited using the user’s **Display → Military time** preference (12-hour AM/PM or 24-hour HH:MM); the server always stores HH:MM.
 
 Enable/disable is a Switch on the Routines list (not on the create/edit form). New Routines are created disabled until you enable them from the list. Disabled Routines do not fire. Enabling recomputes the next run. One-shot Routines disable after a successful fire.
 

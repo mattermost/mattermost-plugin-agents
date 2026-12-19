@@ -415,6 +415,7 @@
   "KepPWy70": "Search for people to make agent managers",
   "Ki0KZIxb": "The connection to the speech service was lost.",
   "KiXNvzjY": "Run",
+  "KnNY6noJ": "Use time as H:MM AM/PM (for example 9:00 AM or 5:30 PM)",
   "KoTsNeio": "Context Variables",
   "KxwPEAyP": "True keeps only recent versions per agent and permanently deletes older ones. False keeps all versions.",
   "L9B/+sZC": "IAM access key ID. Takes precedence over API Key and AWS_ACCESS_KEY_ID.",

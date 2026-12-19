@@ -42,6 +42,13 @@ jest.mock('react-redux', () => ({
                     },
                 },
             },
+            preferences: {
+                myPreferences: {
+
+                    // Default Mattermost display: 12-hour clock.
+                    'display_settings--use_military_time': {value: 'false'},
+                },
+            },
         },
     }),
 }));

@@ -34,6 +34,10 @@ export const WEEKDAYS = [
 
 /** Matches routines.Validate / timeOfDayRegex on the server. */
 const TIME_OF_DAY_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const TIME_12H_RE = /^(\d{1,2}):([0-5]\d)\s*([AaPp][Mm])$/;
+
+/** Mattermost display_settings preference key for 24-hour clock. */
+export const MILITARY_TIME_PREF_KEY = 'display_settings--use_military_time';
 
 let draftKeyCounter = 0;
 export const nextDraftKey = () => {
@@ -69,10 +73,25 @@ export const routineToFields = (r: Routine, fallbackUserId: string): FormFields 
 
 /**
  * Normalize a time string to HH:MM for the server.
- * Accepts H:MM (pads hour) and HH:MM; rejects 12h suffixes and out-of-range values.
+ * Accepts H:MM / HH:MM (24h) and H:MM AM/PM (12h).
  */
 export const normalizeTimeOfDay = (raw: string): string | null => {
     const trimmed = raw.trim();
+    const twelve = trimmed.match(TIME_12H_RE);
+    if (twelve) {
+        let hour = Number(twelve[1]);
+        const minute = twelve[2];
+        const meridiem = twelve[3].toUpperCase();
+        if (hour < 1 || hour > 12) {
+            return null;
+        }
+        if (meridiem === 'AM') {
+            hour = hour === 12 ? 0 : hour;
+        } else {
+            hour = hour === 12 ? 12 : hour + 12;
+        }
+        return `${String(hour).padStart(2, '0')}:${minute}`;
+    }
     const padded = trimmed.match(/^(\d{1,2}):([0-5]\d)$/);
     if (!padded) {
         return null;
@@ -85,6 +104,22 @@ export const normalizeTimeOfDay = (raw: string): string | null => {
 };
 
 export const isValidTimeOfDay = (raw: string): boolean => TIME_OF_DAY_RE.test(raw.trim()) || normalizeTimeOfDay(raw) !== null;
+
+/** Format a stored HH:MM (or parseable) time for the viewer's clock preference. */
+export const formatTimeOfDay = (raw: string, useMilitaryTime: boolean): string => {
+    const hhmm = normalizeTimeOfDay(raw);
+    if (!hhmm) {
+        return raw.trim();
+    }
+    if (useMilitaryTime) {
+        return hhmm;
+    }
+    const hour24 = Number(hhmm.slice(0, 2));
+    const minute = hhmm.slice(3);
+    const meridiem = hour24 >= 12 ? 'PM' : 'AM';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return `${hour12}:${minute} ${meridiem}`;
+};
 
 /** IANA timezone check used by the browser (same acceptance bar as time.LoadLocation for common zones). */
 export const isValidTimezone = (raw: string): boolean => {
@@ -157,7 +192,11 @@ export const fieldsEqual = (a: FormFields, b: FormFields): boolean => (
 
 type FormatMessage = (descriptor: {defaultMessage: string}) => string;
 
-export const collectFieldErrors = (fields: FormFields, formatMessage: FormatMessage): FieldErrors => {
+export const collectFieldErrors = (
+    fields: FormFields,
+    formatMessage: FormatMessage,
+    useMilitaryTime = true,
+): FieldErrors => {
     const errs: FieldErrors = {};
     if (!fields.title.trim()) {
         errs.title = formatMessage({defaultMessage: 'Title is required'});
@@ -168,7 +207,9 @@ export const collectFieldErrors = (fields: FormFields, formatMessage: FormatMess
     if (!fields.time_of_day.trim()) {
         errs.time_of_day = formatMessage({defaultMessage: 'Time is required'});
     } else if (!isValidTimeOfDay(fields.time_of_day)) {
-        errs.time_of_day = formatMessage({defaultMessage: 'Use 24-hour time as HH:MM (for example 09:00 or 17:30)'});
+        errs.time_of_day = useMilitaryTime ?
+            formatMessage({defaultMessage: 'Use 24-hour time as HH:MM (for example 09:00 or 17:30)'}) :
+            formatMessage({defaultMessage: 'Use time as H:MM AM/PM (for example 9:00 AM or 5:30 PM)'});
     }
     if (!fields.timezone.trim()) {
         errs.timezone = formatMessage({defaultMessage: 'Timezone is required'});
