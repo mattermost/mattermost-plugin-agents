@@ -46,12 +46,17 @@ const toBaselineRaw = (item: WorkingItem): BaselineRaw => ({
 
 /** Serialize a mutable baseline map the same way as tab state. */
 export const serializeBaselineMap = (baselineByKey: Map<string, BaselineRaw>): string => (
-    serializeItems([...baselineByKey.values()].map((raw) => ({
-        key: raw.key,
-        serverId: raw.serverId ?? undefined,
-        deleted: raw.deleted,
-        fields: raw.fields,
-    })))
+    serializeItems([...baselineByKey.values()].map((raw): WorkingItem => {
+        const item: WorkingItem = {
+            key: raw.key,
+            deleted: raw.deleted,
+            fields: raw.fields,
+        };
+        if (raw.serverId) {
+            item.serverId = raw.serverId;
+        }
+        return item;
+    }))
 );
 
 /**
@@ -82,6 +87,7 @@ export async function flushWorkingItems(opts: FlushOptions): Promise<{
     for (const item of working) {
         if (item.deleted) {
             if (item.serverId) {
+                // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
                 await api.remove(agentId, item.serverId);
             }
             working = working.filter((row) => row.key !== item.key);
@@ -90,6 +96,7 @@ export async function flushWorkingItems(opts: FlushOptions): Promise<{
             continue;
         }
         if (!item.serverId) {
+            // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
             const created = await api.create(agentId, toInput(item.fields));
             const nextFields = routineToFields(created, currentUserId);
             working = working.map((row) => (
@@ -121,6 +128,7 @@ export async function flushWorkingItems(opts: FlushOptions): Promise<{
             item.fields,
         );
         if (scheduleChanged) {
+            // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
             const updated = await api.update(agentId, item.serverId, toInput(item.fields, item.updatedAt));
 
             // Update does not change Enabled; keep the pending toggle for setEnabled / retries.
@@ -153,6 +161,7 @@ export async function flushWorkingItems(opts: FlushOptions): Promise<{
         const afterSchedule = working.find((row) => row.key === item.key) ?? item;
         const baselineAfter = baselineByKey.get(item.key)?.fields;
         if (!baselineAfter || baselineAfter.enabled !== afterSchedule.fields.enabled) {
+            // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
             await api.setEnabled(agentId, afterSchedule.serverId!, Boolean(afterSchedule.fields.enabled));
             baselineByKey.set(item.key, toBaselineRaw(afterSchedule));
             publish();
