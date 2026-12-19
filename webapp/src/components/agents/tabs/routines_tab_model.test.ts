@@ -14,6 +14,7 @@ import {
     getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
+    listTimezoneOptions,
     normalizeTimeOfDay,
     parseTimeFieldValue,
     toInput,
@@ -168,7 +169,31 @@ describe('collectFieldErrors', () => {
 
     test('flags invalid timezone', () => {
         const fields = {...emptyForm('user1', 'Nope'), title: 't', prompt: 'p'};
-        expect(collectFieldErrors(fields, fmt).timezone).toMatch(/IANA/);
+        expect(collectFieldErrors(fields, fmt).timezone).toMatch(/valid timezone/i);
+    });
+});
+
+describe('listTimezoneOptions', () => {
+    test('maps timezones.json like Mattermost Settings (value from utc[], label from text)', () => {
+        const options = listTimezoneOptions('', [
+            {value: 'Eastern', abbr: 'EST', offset: -5, isdst: false, text: '(UTC-05:00) Eastern', utc: ['America/New_York', 'America/Toronto']},
+            {value: 'Eastern2', abbr: 'EST', offset: -5, isdst: false, text: '(UTC-05:00) Eastern Toronto', utc: ['America/New_York', 'America/Toronto']},
+        ]);
+        expect(options[0]).toEqual({value: 'America/New_York', label: '(UTC-05:00) Eastern'});
+        expect(options[1]).toEqual({value: 'America/Toronto', label: '(UTC-05:00) Eastern Toronto'});
+    });
+
+    test('prepends current value when missing from the Mattermost list', () => {
+        const options = listTimezoneOptions('Etc/Unknown', [
+            {value: 'UTC', abbr: 'UTC', offset: 0, isdst: false, text: '(UTC) UTC', utc: ['UTC']},
+        ]);
+        expect(options[0]).toEqual({value: 'Etc/Unknown', label: 'Etc/Unknown'});
+        expect(options[1].value).toBe('UTC');
+    });
+
+    test('emptyForm defaults timezone from the caller (user preference)', () => {
+        expect(emptyForm('user1', 'America/Toronto').timezone).toBe('America/Toronto');
+        expect(emptyForm('user1', '').timezone).toBe('UTC');
     });
 });
 

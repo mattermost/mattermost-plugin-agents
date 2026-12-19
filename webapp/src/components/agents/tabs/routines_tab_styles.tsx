@@ -59,7 +59,7 @@ export const Row = styled.li`
     justify-content: space-between;
     gap: var(--spacing-m);
     padding: var(--spacing-m);
-    border-inline: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+    border-block: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
 `;
 
 export const RowMain = styled.div`

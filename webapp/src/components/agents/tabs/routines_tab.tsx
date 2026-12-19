@@ -91,6 +91,7 @@ import {
     getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
+    listTimezoneOptions,
     normalizeTimeOfDay,
     parseTimeFieldValue,
     routineToFields,
@@ -344,6 +345,11 @@ const RoutinesTab = ({agentId}: Props) => {
             {value: RECURRENCE_CUSTOM, label: intl.formatMessage({defaultMessage: 'Custom…'})},
         ];
     }, [dayLabelsLong, editor?.form.timezone, intl, userTimezone]);
+
+    const timezoneOptions = useMemo(
+        () => listTimezoneOptions(editor?.form.timezone || userTimezone),
+        [editor?.form.timezone, userTimezone],
+    );
 
     const saveEditor = async () => {
         if (!editor || !agentId || saving) {
@@ -614,20 +620,18 @@ const RoutinesTab = ({agentId}: Props) => {
                     </TimeField>
                 </ScheduleTime>
                 <ScheduleTimezone>
-                    <FieldLabel id='routine-timezone-label'>
-                        <FormattedMessage defaultMessage='Timezone'/>
-                    </FieldLabel>
-                    <TimeField>
-                        <TextInput
-                            size='medium'
-                            aria-labelledby='routine-timezone-label'
-                            value={editor.form.timezone}
-                            onChange={(e) => updateForm({...editor.form, timezone: e.target.value})}
-                            disabled={saving}
-                            message={fieldErrors.timezone}
-                            {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
-                        />
-                    </TimeField>
+                    <Select
+                        size='medium'
+                        label={intl.formatMessage({defaultMessage: 'Timezone'})}
+                        value={editor.form.timezone}
+                        options={timezoneOptions}
+                        onChange={(value) => updateForm({...editor.form, timezone: value})}
+                        disabled={saving}
+                        portalContainer={getPortalTarget()}
+                        listboxLabel={intl.formatMessage({defaultMessage: 'Timezone'})}
+                        message={fieldErrors.timezone}
+                        {...(fieldErrors.timezone ? {messageTone: 'error' as const, invalid: true as const} : {})}
+                    />
                 </ScheduleTimezone>
             </ScheduleRow>
             <Select

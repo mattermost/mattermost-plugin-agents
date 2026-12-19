@@ -1,6 +1,8 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import timezones, {type Timezone} from 'timezones.json';
+
 import {Routine, RoutineInput} from '@/types';
 
 export type FormFields = RoutineInput & {enabled: boolean};
@@ -477,6 +479,39 @@ export const isValidTimezone = (raw: string): boolean => {
     }
 };
 
+/**
+ * Mattermost Display → Timezone options from `timezones.json`
+ * (same package and option mapping as manage_timezones).
+ */
+export const listTimezoneOptions = (
+    currentValue?: string,
+    zones: Timezone[] = timezones,
+): Array<{value: string; label: string}> => {
+    let index = 0;
+    let previousTimezone: Timezone | undefined;
+
+    const options = zones.map((timeObject) => {
+        if (timeObject.utc[index] === previousTimezone?.utc[index]) {
+            index += 1;
+        } else {
+            // Consecutive rows rarely share the same utc[0]; rotate when they do.
+            // https://github.com/mattermost/mattermost/pull/29290#issuecomment-2478492626
+            index = index === 0 ? index : 0;
+        }
+        previousTimezone = timeObject;
+        return {
+            value: timeObject.utc[index],
+            label: timeObject.text,
+        };
+    });
+
+    const current = currentValue?.trim();
+    if (current && !options.some((opt) => opt.value === current)) {
+        options.unshift({value: current, label: current});
+    }
+    return options;
+};
+
 export const toInput = (fields: FormFields, updatedAt?: number): RoutineInput => {
     const normalizedTime = normalizeTimeOfDay(fields.time_of_day) ?? fields.time_of_day.trim();
     const recurrence = fields.recurrence || RECURRENCE_WEEKLY;
@@ -612,7 +647,7 @@ export const collectFieldErrors = (
     if (!fields.timezone.trim()) {
         errs.timezone = formatMessage({defaultMessage: 'Timezone is required'});
     } else if (!isValidTimezone(fields.timezone)) {
-        errs.timezone = formatMessage({defaultMessage: 'Enter a valid IANA timezone (for example America/Toronto)'});
+        errs.timezone = formatMessage({defaultMessage: 'Select a valid timezone'});
     }
     const recurrence = fields.recurrence || RECURRENCE_WEEKLY;
     if (
