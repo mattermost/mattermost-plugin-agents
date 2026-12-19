@@ -556,6 +556,9 @@ const RoutinesTab = ({agentId}: Props) => {
                         $invalid={Boolean(fieldErrors.time_of_day)}
                         $disabled={saving}
                     >
+                        <TimeFieldIcon aria-hidden={true}>
+                            <Icon glyph={<ClockOutlineIcon/>}/>
+                        </TimeFieldIcon>
                         <TimeFieldInput
                             type={useMilitaryTime ? 'time' : 'text'}
                             {...(useMilitaryTime ? {} : {inputMode: 'numeric' as const})}
@@ -579,9 +582,6 @@ const RoutinesTab = ({agentId}: Props) => {
                                 updateForm({...editor.form, time_of_day: e.target.value});
                             }}
                         />
-                        <TimeFieldIcon aria-hidden={true}>
-                            <Icon glyph={<ClockOutlineIcon/>}/>
-                        </TimeFieldIcon>
                         {!useMilitaryTime && (
                             <>
                                 <TimeFieldDivider aria-hidden={true}/>

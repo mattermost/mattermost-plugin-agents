@@ -115,7 +115,7 @@ export const DaysRow = styled.div`
     margin-top: var(--spacing-s);
 `;
 
-/** Single bordered control: time value + clock, optional divider + AM/PM. */
+/** Single bordered control: leading clock + time value, optional divider + AM/PM. */
 export const TimeField = styled.div`
     margin-top: var(--spacing-s);
     width: 100%;
