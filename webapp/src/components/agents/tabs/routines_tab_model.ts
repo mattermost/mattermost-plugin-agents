@@ -263,8 +263,6 @@ export const fieldsEqual = (a: FormFields, b: FormFields): boolean => (
     JSON.stringify(a.skill_ids ?? []) === JSON.stringify(b.skill_ids ?? [])
 );
 
-type FormatMessage = (descriptor: {defaultMessage: string}) => string;
-
 export const formatStatusLabel = (status: string, formatMessage: FormatMessage): string => {
     switch (status) {
     case 'success':
