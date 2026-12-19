@@ -20,6 +20,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
@@ -55,6 +56,16 @@ func (s *recordingStreams) GetStreamingContext(ctx context.Context, _ string) (c
 
 func (s *recordingStreams) FinishStreaming(string) {}
 
+// failingRenameStore fails every conversation title change with err.
+type failingRenameStore struct {
+	*store.Store
+	err error
+}
+
+func (s *failingRenameStore) RenameConversation(string, string) (bool, error) {
+	return false, s.err
+}
+
 // HandleSummarizeTranscription summarizes a long transcript in chunks before
 // the summary post exists, then streams the summary in the requester's
 // language, with provider web search only while the server is licensed for
@@ -75,6 +86,8 @@ func TestHandleSummarizeTranscriptionStartsTheSummary(t *testing.T) {
 		lapse     bool
 		chunkErr  error
 		streamErr error
+		// titleErr fails titling the summary's conversation.
+		titleErr error
 		// wantSummaryPost is set when the summary post is created.
 		wantSummaryPost   bool
 		wantSkipWebSearch bool
@@ -86,6 +99,7 @@ func TestHandleSummarizeTranscriptionStartsTheSummary(t *testing.T) {
 		{name: "the license lapses while chunks are summarized", lapse: true, wantSummaryPost: true, wantSkipWebSearch: true},
 		{name: "chunk summarization fails", chunkErr: errors.New("provider unavailable"), wantErrorOn: "request"},
 		{name: "the summary fails to start", streamErr: errors.New("provider unavailable"), wantSummaryPost: true, wantErrorOn: "summary"},
+		{name: "the summary's conversation cannot be titled", titleErr: errors.New("database unavailable"), wantSummaryPost: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -142,6 +156,7 @@ func TestHandleSummarizeTranscriptionStartsTheSummary(t *testing.T) {
 			mockAPI.On("LogError", "Error in call recording post", mock.Anything, mock.Anything).Run(endWorker).Maybe()
 			mockAPI.On("LogError", "Failed to start meeting summary", mock.Anything, mock.Anything).Run(endWorker).Maybe()
 			mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
+			mockAPI.On("LogError", "Failed to set meeting summary conversation title", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 			pluginAPI := pluginapi.NewClient(mockAPI, nil)
 
 			file := &transcriptFile{id: model.NewId(), content: longVTT(), allowed: map[string]bool{initialSession: true}}
@@ -176,7 +191,11 @@ func TestHandleSummarizeTranscriptionStartsTheSummary(t *testing.T) {
 
 			p, err := llm.NewPrompts(prompts.PromptsFolder)
 			require.NoError(t, err)
-			convService := conversation.NewService(convStore, p, mm, summaryBotLookup{})
+			var turnStore conversation.Store = convStore
+			if tt.titleErr != nil {
+				turnStore = &failingRenameStore{Store: convStore, err: tt.titleErr}
+			}
+			convService := conversation.NewService(turnStore, p, mm, summaryBotLookup{})
 			streams := &recordingStreams{done: make(chan struct{})}
 			operations := conversations.New(p, mm, streams, nil, nil, nil, checker, i18n.Init(), nil, nil)
 			operations.SetConversationService(convService)

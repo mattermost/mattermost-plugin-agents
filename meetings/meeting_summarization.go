@@ -239,8 +239,10 @@ func (s *Service) startSummary(ctx stdcontext.Context, bot *bots.Bot, request *l
 	if err != nil {
 		return nil, fmt.Errorf("unable to create meeting summary conversation: %w", err)
 	}
-	if err = s.convService.UpdateConversationTitle(convResult.ConversationID, TitleMeetingSummary); err != nil {
-		return nil, fmt.Errorf("unable to title meeting summary conversation: %w", err)
+	// The title only labels the conversation in the history: the summary
+	// streams without it.
+	if titleErr := s.convService.UpdateConversationTitle(convResult.ConversationID, TitleMeetingSummary); titleErr != nil {
+		s.pluginAPI.Log.Error("Failed to set meeting summary conversation title", "error", titleErr, "conversation_id", convResult.ConversationID)
 	}
 
 	summaryStream, err := conversations.LicensedModel(bot.LLM(), s.licenseChecker).ChatCompletion(ctx, *request, llm.WithToolsDisabled())

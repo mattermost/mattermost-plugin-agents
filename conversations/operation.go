@@ -92,9 +92,11 @@ func (c *Conversations) runOperation(run *postrun.Run, op Operation, locale stri
 			return fmt.Errorf("failed to root the conversation at its answer: %w", err)
 		}
 	}
+	// The title only labels the conversation in the history: the answer
+	// streams without it.
 	if op.Title != "" {
-		if err = c.convService.UpdateConversationTitle(started.ConversationID, op.Title); err != nil {
-			return fmt.Errorf("failed to title the conversation: %w", err)
+		if titleErr := c.convService.UpdateConversationTitle(started.ConversationID, op.Title); titleErr != nil {
+			c.mmClient.LogError("Failed to title the conversation", "error", titleErr, "conversation_id", started.ConversationID)
 		}
 	}
 	if err = c.linkResponsePost(post, started.ConversationID); err != nil {
