@@ -89,6 +89,8 @@ func (s *Store) Create(r Routine) (Routine, error) {
 		return Routine{}, err
 	}
 
+	// JSONB must be bound as text (string), not []byte — []byte is sent as bytea
+	// and Postgres rejects it for JSONB columns (same pattern as store/turns.go).
 	_, err := s.db.ExecBuilder(s.db.Builder().
 		Insert(tableName).
 		Columns(routineColumns...).
@@ -96,7 +98,7 @@ func (s *Store) Create(r Routine) (Routine, error) {
 			r.ID, r.Title, r.Prompt, r.AgentID, r.OwnerUserID,
 			r.DaysOfWeek, r.TimeOfDay, r.Timezone, r.IsRecurring, r.Enabled,
 			r.DeliveryMode, r.DeliveryUserID, r.DeliveryChannelID, r.DeliveryRootPostID,
-			r.ActingUserID, r.SkillIDsJSON,
+			r.ActingUserID, string(r.SkillIDsJSON),
 			r.NextRunAt, r.LastRunAt, r.RunCount,
 			r.LastStatus, r.LastSkipReason, r.LastConversationID, r.LastPostID,
 			r.CreateAt, r.UpdateAt, r.DeleteAt,
@@ -223,7 +225,7 @@ func (s *Store) Update(r Routine, expectedUpdatedAt int64) (Routine, error) {
 		Set("DeliveryChannelID", r.DeliveryChannelID).
 		Set("DeliveryRootPostID", r.DeliveryRootPostID).
 		Set("ActingUserID", r.ActingUserID).
-		Set("SkillIDs", r.SkillIDsJSON).
+		Set("SkillIDs", string(r.SkillIDsJSON)).
 		Set("NextRunAt", r.NextRunAt).
 		Set("UpdateAt", sq.Expr("GREATEST(?, UpdateAt + 1)", now)).
 		Where(sq.Eq{"ID": r.ID}).
