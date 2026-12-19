@@ -68,7 +68,6 @@ import {
     Subtitle,
     TimeField,
     TimeFieldControl,
-    TimeFieldDivider,
     TimeFieldIcon,
     TimeFieldInput,
     TimeFieldMeridiem,
@@ -580,33 +579,30 @@ const RoutinesTab = ({agentId}: Props) => {
                                 }}
                             />
                             {!useMilitaryTime && (
-                                <>
-                                    <TimeFieldDivider aria-hidden={true}/>
-                                    <TimeFieldMeridiem>
-                                        <SegmentedControl
-                                            role='radiogroup'
-                                            size='small'
-                                            aria-label={intl.formatMessage({defaultMessage: 'AM or PM'})}
-                                            value={getMeridiem(editor.form.time_of_day)}
-                                            onChange={(key) => updateForm({
-                                                ...editor.form,
-                                                time_of_day: applyMeridiem(editor.form.time_of_day, key as Meridiem),
-                                            })}
-                                            options={[
-                                                {
-                                                    key: 'am',
-                                                    label: intl.formatMessage({defaultMessage: 'AM'}),
-                                                    disabled: saving,
-                                                },
-                                                {
-                                                    key: 'pm',
-                                                    label: intl.formatMessage({defaultMessage: 'PM'}),
-                                                    disabled: saving,
-                                                },
-                                            ]}
-                                        />
-                                    </TimeFieldMeridiem>
-                                </>
+                                <TimeFieldMeridiem>
+                                    <SegmentedControl
+                                        role='radiogroup'
+                                        size='small'
+                                        aria-label={intl.formatMessage({defaultMessage: 'AM or PM'})}
+                                        value={getMeridiem(editor.form.time_of_day)}
+                                        onChange={(key) => updateForm({
+                                            ...editor.form,
+                                            time_of_day: applyMeridiem(editor.form.time_of_day, key as Meridiem),
+                                        })}
+                                        options={[
+                                            {
+                                                key: 'am',
+                                                label: intl.formatMessage({defaultMessage: 'AM'}),
+                                                disabled: saving,
+                                            },
+                                            {
+                                                key: 'pm',
+                                                label: intl.formatMessage({defaultMessage: 'PM'}),
+                                                disabled: saving,
+                                            },
+                                        ]}
+                                    />
+                                </TimeFieldMeridiem>
                             )}
                         </TimeFieldControl>
                         {fieldErrors.time_of_day && (

@@ -142,7 +142,7 @@ export const DaysRow = styled.div`
     margin-top: var(--spacing-m);
 `;
 
-/** Single bordered control: leading clock + time value, optional divider + AM/PM. */
+/** Single bordered control: leading clock + time value, optional AM/PM. */
 export const TimeField = styled.div`
     margin-top: var(--spacing-s);
     width: 100%;
@@ -207,14 +207,6 @@ export const TimeFieldIcon = styled.span`
     flex-shrink: 0;
     align-items: center;
     color: rgba(var(--center-channel-color-rgb), 0.64);
-`;
-
-export const TimeFieldDivider = styled.span`
-    flex-shrink: 0;
-    align-self: stretch;
-    width: 1px;
-    margin-block: var(--spacing-xs);
-    background: rgba(var(--center-channel-color-rgb), 0.16);
 `;
 
 export const TimeFieldMeridiem = styled.div`
