@@ -105,6 +105,31 @@ export const normalizeTimeOfDay = (raw: string): string | null => {
 
 export const isValidTimeOfDay = (raw: string): boolean => TIME_OF_DAY_RE.test(raw.trim()) || normalizeTimeOfDay(raw) !== null;
 
+export type Meridiem = 'am' | 'pm';
+
+/** AM/PM for a stored HH:MM (defaults to am when unparseable). */
+export const getMeridiem = (raw: string): Meridiem => {
+    const hhmm = normalizeTimeOfDay(raw);
+    if (!hhmm) {
+        return 'am';
+    }
+    return Number(hhmm.slice(0, 2)) >= 12 ? 'pm' : 'am';
+};
+
+/** Flip a HH:MM value between AM and PM; keeps minutes. Falls back to 09:00. */
+export const applyMeridiem = (raw: string, meridiem: Meridiem): string => {
+    const hhmm = normalizeTimeOfDay(raw) ?? '09:00';
+    let hour = Number(hhmm.slice(0, 2));
+    const minute = hhmm.slice(3);
+    const isPM = hour >= 12;
+    if (meridiem === 'pm' && !isPM) {
+        hour += 12;
+    } else if (meridiem === 'am' && isPM) {
+        hour = hour === 12 ? 0 : hour - 12;
+    }
+    return `${String(hour).padStart(2, '0')}:${minute}`;
+};
+
 /** Format a stored HH:MM (or parseable) time for the viewer's clock preference. */
 export const formatTimeOfDay = (raw: string, useMilitaryTime: boolean): string => {
     const hhmm = normalizeTimeOfDay(raw);

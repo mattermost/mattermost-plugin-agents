@@ -13,6 +13,7 @@ import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
+import {SegmentedControl} from '@mattermost/compass-ui/components/segmented-control';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {TextArea} from '@mattermost/compass-ui/components/text-area';
 import {TextInput} from '@mattermost/compass-ui/components/text-input';
@@ -46,13 +47,17 @@ import {
     RowTitle,
     Stack,
     Subtitle,
+    TimeInputGrow,
+    TimeRow,
 } from './routines_tab_styles';
 import {
     MILITARY_TIME_PREF_KEY,
     WEEKDAYS,
+    applyMeridiem,
     collectFieldErrors,
     emptyForm,
     formatTimeOfDay,
+    getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
     normalizeTimeOfDay,
@@ -60,6 +65,7 @@ import {
     toInput,
     type FieldErrors,
     type FormFields,
+    type Meridiem,
 } from './routines_tab_model';
 
 type ListItem = {
@@ -175,7 +181,6 @@ const RoutinesTab = ({agentId}: Props) => {
             return;
         }
         const fields = emptyForm(currentUserId, userTimezone);
-        fields.time_of_day = formatTimeOfDay(fields.time_of_day, useMilitaryTime);
         setActionError(null);
         setFieldErrors({});
         setDiscardOpen(false);
@@ -189,7 +194,6 @@ const RoutinesTab = ({agentId}: Props) => {
         const fields = {
             ...item.fields,
             skill_ids: [...(item.fields.skill_ids ?? [])],
-            time_of_day: formatTimeOfDay(item.fields.time_of_day, useMilitaryTime),
         };
         setActionError(null);
         setFieldErrors({});
@@ -452,16 +456,48 @@ const RoutinesTab = ({agentId}: Props) => {
                     />
                 )}
             </div>
-            <TextInput
-                type={useMilitaryTime ? 'time' : 'text'}
-                label={intl.formatMessage({defaultMessage: 'Time'})}
-                value={editor.form.time_of_day}
-                onChange={(e) => updateForm({...editor.form, time_of_day: e.target.value})}
-                disabled={saving}
-                placeholder={useMilitaryTime ? '09:00' : '9:00 AM'}
-                message={fieldErrors.time_of_day}
-                {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
-            />
+            <div>
+                <FieldLabel id='routine-time-label'>
+                    <FormattedMessage defaultMessage='Time'/>
+                </FieldLabel>
+                <TimeRow>
+                    <TimeInputGrow>
+                        <TextInput
+                            type='time'
+                            aria-labelledby='routine-time-label'
+                            value={editor.form.time_of_day}
+                            onChange={(e) => updateForm({...editor.form, time_of_day: e.target.value})}
+                            disabled={saving}
+                            message={fieldErrors.time_of_day}
+                            {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
+                        />
+                    </TimeInputGrow>
+                    {!useMilitaryTime && (
+                        <SegmentedControl
+                            role='radiogroup'
+                            size='small'
+                            aria-label={intl.formatMessage({defaultMessage: 'AM or PM'})}
+                            value={getMeridiem(editor.form.time_of_day)}
+                            onChange={(key) => updateForm({
+                                ...editor.form,
+                                time_of_day: applyMeridiem(editor.form.time_of_day, key as Meridiem),
+                            })}
+                            options={[
+                                {
+                                    key: 'am',
+                                    label: intl.formatMessage({defaultMessage: 'AM'}),
+                                    disabled: saving,
+                                },
+                                {
+                                    key: 'pm',
+                                    label: intl.formatMessage({defaultMessage: 'PM'}),
+                                    disabled: saving,
+                                },
+                            ]}
+                        />
+                    )}
+                </TimeRow>
+            </div>
             <TextInput
                 label={intl.formatMessage({defaultMessage: 'Timezone'})}
                 value={editor.form.timezone}

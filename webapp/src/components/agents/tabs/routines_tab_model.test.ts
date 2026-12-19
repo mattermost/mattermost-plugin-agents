@@ -2,9 +2,11 @@
 // See LICENSE.txt for license information.
 
 import {
+    applyMeridiem,
     collectFieldErrors,
     emptyForm,
     formatTimeOfDay,
+    getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
     normalizeTimeOfDay,
@@ -55,6 +57,24 @@ describe('formatTimeOfDay', () => {
         expect(formatTimeOfDay('00:00', false)).toBe('12:00 AM');
         expect(formatTimeOfDay('12:00', false)).toBe('12:00 PM');
         expect(formatTimeOfDay('17:30', false)).toBe('5:30 PM');
+    });
+});
+
+describe('getMeridiem / applyMeridiem', () => {
+    test('reads AM/PM from HH:MM', () => {
+        expect(getMeridiem('09:00')).toBe('am');
+        expect(getMeridiem('00:00')).toBe('am');
+        expect(getMeridiem('12:00')).toBe('pm');
+        expect(getMeridiem('17:30')).toBe('pm');
+    });
+
+    test('flips period without changing minutes', () => {
+        expect(applyMeridiem('09:00', 'pm')).toBe('21:00');
+        expect(applyMeridiem('21:00', 'am')).toBe('09:00');
+        expect(applyMeridiem('00:00', 'pm')).toBe('12:00');
+        expect(applyMeridiem('12:00', 'am')).toBe('00:00');
+        expect(applyMeridiem('17:30', 'am')).toBe('05:30');
+        expect(applyMeridiem('05:30', 'pm')).toBe('17:30');
     });
 });
 

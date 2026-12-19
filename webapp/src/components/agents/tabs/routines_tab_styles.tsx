@@ -95,6 +95,20 @@ export const DaysRow = styled.div`
     margin-top: var(--spacing-s);
 `;
 
+/** Native time input + optional AM/PM segment on one row. */
+export const TimeRow = styled.div`
+    display: flex;
+    align-items: flex-start;
+    gap: var(--spacing-s);
+    margin-top: var(--spacing-s);
+    width: 100%;
+`;
+
+export const TimeInputGrow = styled.div`
+    flex: 1 1 auto;
+    min-width: 0;
+`;
+
 export const DayChip = styled.button<{$active: boolean}>`
     min-width: var(--spacing-xxxxl);
     padding: var(--spacing-xs) var(--spacing-s);
