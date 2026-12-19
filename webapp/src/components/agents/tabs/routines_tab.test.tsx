@@ -188,6 +188,62 @@ describe('RoutinesTab', () => {
         );
     });
 
+    test('list mutations stay locked while flush is in flight', async () => {
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning', enabled: true})]);
+
+        let resolveUpdate!: (value: Routine) => void;
+        const pendingUpdate = new Promise<Routine>((resolve) => {
+            resolveUpdate = resolve;
+        });
+        mockUpdate.mockReturnValueOnce(pendingUpdate);
+
+        const ref = renderTab();
+        await screen.findByText('Morning');
+
+        fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
+        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'Evening'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
+        await waitFor(() => expect(screen.getByText('Evening')).not.toBeNull());
+
+        let flushDone = false;
+        await act(async () => {
+            void ref.current!.flush(AGENT).then(() => {
+                flushDone = true;
+            });
+        });
+
+        await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+        await waitFor(() => {
+            expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(true);
+        });
+        expect(flushDone).toBe(false);
+
+        const enableSwitch = screen.getByRole('switch', {name: 'Enabled'});
+        expect((enableSwitch as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', {name: 'Add Routine'}) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', {name: 'Delete'}) as HTMLButtonElement).disabled).toBe(true);
+
+        fireEvent.click(enableSwitch);
+        fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
+
+        expect(enableSwitch).toHaveProperty('checked', true);
+        expect(screen.queryByLabelText('Title')).toBeNull();
+        expect(screen.getByText('Evening')).not.toBeNull();
+        expect(screen.queryByText('Untitled Routine')).toBeNull();
+
+        await act(async () => {
+            resolveUpdate(makeRoutine({
+                id: 'r1',
+                title: 'Evening',
+                enabled: true,
+                update_at: 11,
+            }));
+        });
+        await waitFor(() => expect(flushDone).toBe(true));
+        expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(false);
+    });
+
     test('setEnabled response advances updatedAt before a later flush failure', async () => {
         mockList.mockResolvedValue([
             makeRoutine({id: 'r1', title: 'First', enabled: true}),
