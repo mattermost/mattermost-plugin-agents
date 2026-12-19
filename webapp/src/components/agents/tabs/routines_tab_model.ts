@@ -93,7 +93,9 @@ export const isValidTimezone = (raw: string): boolean => {
         return false;
     }
     try {
-        Intl.DateTimeFormat(undefined, {timeZone: tz});
+        // Locale is irrelevant; constructing with timeZone throws for unknown IANA ids.
+        // eslint-disable-next-line no-new -- side effect is the throw-on-invalid check
+        new Intl.DateTimeFormat('en', {timeZone: tz});
         return true;
     } catch {
         return false;
