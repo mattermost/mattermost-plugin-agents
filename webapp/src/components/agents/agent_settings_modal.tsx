@@ -23,9 +23,9 @@ interface AgentSettingsModalProps {
 
 // An agent's settings over the chat it was opened from: the same editor as the All agents page, in a
 // modal, so the chat (and the draft in its composer) stays where it is. The compass Modal supplies the
-// header (title, version line, close) and the always-visible Cancel/Save footer; the editor supplies
-// what goes in them. Close, backdrop and Escape all ask the editor to close, which confirms first
-// when there are unsaved changes.
+// header (title, version line, close) and the footer (Cancel/Save only while dirty — same as Agents
+// Settings); the editor supplies what goes in them. Close, backdrop and Escape all ask the editor to
+// close, which confirms first when there are unsaved changes.
 const AgentSettingsModal = ({show, agent, services, onClose, onSaved, onRestored}: AgentSettingsModalProps) => {
     const intl = useIntl();
     const closeRequestRef = useRef<(() => void) | null>(null);

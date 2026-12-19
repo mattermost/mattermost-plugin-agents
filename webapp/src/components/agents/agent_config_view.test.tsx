@@ -437,9 +437,10 @@ describe('AgentConfigView', () => {
         expect(within(screen.getByTestId('frame-body')).getByLabelText('Display Name')).not.toBeNull();
         expect(screen.queryByRole('button', {name: 'Back to agents'})).toBeNull();
 
-        // Footer Cancel/Save stay mounted even while the draft is clean.
-        expect(within(screen.getByTestId('frame-footer')).getByRole('button', {name: 'Save'})).not.toBeNull();
+        // Footer (Cancel/Save) matches Agents Settings: only once the draft is dirty.
+        expect(within(screen.getByTestId('frame-footer')).queryByRole('button', {name: 'Save'})).toBeNull();
         fireEvent.change(within(screen.getByTestId('frame-body')).getByLabelText('Display Name'), {target: {value: 'Dirty'}});
+        expect(within(screen.getByTestId('frame-footer')).getByRole('button', {name: 'Save'})).not.toBeNull();
         fireEvent.click(within(screen.getByTestId('frame-footer')).getByRole('button', {name: 'Cancel'}));
         expect(screen.getByRole('dialog', {name: 'Discard changes?'})).not.toBeNull();
         expect(onBack).not.toHaveBeenCalled();
@@ -552,8 +553,9 @@ describe('AgentConfigView', () => {
         fireEvent.click(screen.getByRole('tab', {name: 'MCPs'}));
         fireEvent.click(screen.getByRole('button', {name: /Reconcile/}));
 
-        // Clean draft after reconcile: Cancel leaves without a Discard prompt.
-        fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
+        // Clean draft: Cancel/Save footer is hidden; leave via Back.
+        expect(screen.queryByRole('button', {name: 'Cancel'})).toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Back to agents'}));
 
         expect(screen.queryByRole('dialog', {name: 'Discard changes?'})).toBeNull();
         expect(onBack).toHaveBeenCalledTimes(1);
@@ -1306,8 +1308,8 @@ describe('AgentConfigView', () => {
             </IntlProvider>,
         );
 
+        expect(screen.queryByRole('button', {name: 'Save'})).toBeNull();
         expect(screen.getByText(serviceAccountFieldsBanner)).not.toBeNull();
-        expect((screen.getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(false);
 
         fireEvent.change(screen.getByLabelText('Display Name'), {target: {value: 'SA Agent Updated'}});
         expect((screen.getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(false);

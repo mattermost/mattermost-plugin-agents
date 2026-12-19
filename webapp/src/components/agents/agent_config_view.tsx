@@ -244,7 +244,7 @@ export type AgentConfigFrameParts = {
     /** The active tab's panel; scrolls on its own. */
     body: React.ReactNode;
 
-    /** Always-visible Cancel and Save. */
+    /** Cancel and Save when the draft is dirty (null when clean — same as Agents Settings). */
     footer: React.ReactNode;
 }
 
@@ -927,9 +927,10 @@ const AgentConfigView = (props: Props) => {
         </ViewBody>
     );
 
-    // Always show Cancel/Save: create validation and Cancel-without-edits (MM-69185)
-    // need the controls present even when the draft is still clean.
-    const footerButtons = (
+    // Match Agents Settings: Cancel/Save only while there are unsaved changes (or a
+    // save is in flight / failed so the user can retry or leave).
+    const showFooter = isDirty || saving || Boolean(errors.general);
+    const footerButtons = showFooter ? (
         <>
             <Button
                 emphasis='tertiary'
@@ -947,7 +948,7 @@ const AgentConfigView = (props: Props) => {
                 }
             </Button>
         </>
-    );
+    ) : null;
 
     const frame = renderFrame ? renderFrame({title, subtitle: versionLine, headerAction: headerActions, tabs, body: viewBody, footer: footerButtons}) : (
         <ViewContainer>
@@ -972,9 +973,11 @@ const AgentConfigView = (props: Props) => {
 
             {viewBody}
 
-            <ViewFooter>
-                {footerButtons}
-            </ViewFooter>
+            {showFooter && (
+                <ViewFooter>
+                    {footerButtons}
+                </ViewFooter>
+            )}
         </ViewContainer>
     );
 
