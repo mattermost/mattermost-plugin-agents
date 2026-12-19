@@ -504,8 +504,12 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	audit.AddParam(auditRec, "rejected_tools", rejectedToolNames)
 
 	// A Stop ends the run with the results recorded so far and no follow-up.
+	// Cancellation is final, so halted is read before stopped: a Stop that
+	// lands between the reads takes the stopped path, never the interrupted
+	// one.
+	halted := toolRun.halted()
 	stopped := toolRun.stopped()
-	if toolRun.halted() && !stopped {
+	if halted && !stopped {
 		return c.interruptToolRun(toolRun, pendingTurn.ID, post)
 	}
 	toolRun.stopHeartbeat()
