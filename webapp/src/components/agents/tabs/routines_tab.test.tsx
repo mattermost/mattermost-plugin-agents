@@ -166,6 +166,7 @@ describe('RoutinesTab', () => {
         const dialog = editorDialog();
         expect(within(dialog).queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
         expect(within(dialog).getByRole('checkbox', {name: 'Recurring'})).not.toBeNull();
+        expect(within(dialog).queryByRole('button', {name: 'Save'})).toBeNull();
 
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Draft'}});
         fireEvent.change(within(dialog).getByLabelText('Instructions'), {target: {value: 'Do it'}});

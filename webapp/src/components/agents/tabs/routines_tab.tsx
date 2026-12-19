@@ -575,26 +575,30 @@ const RoutinesTab = ({agentId}: Props) => {
                     onClose={requestCloseEditor}
                     closeOnEscape={false}
                     closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
-                    footer={(
-                        <>
-                            <Button
-                                emphasis='tertiary'
-                                disabled={saving}
-                                onClick={requestCloseEditor}
-                            >
-                                <FormattedMessage defaultMessage='Cancel'/>
-                            </Button>
-                            <Button
-                                emphasis='primary'
-                                disabled={saving}
-                                onClick={() => {
-                                    void saveEditor();
-                                }}
-                            >
-                                <FormattedMessage defaultMessage='Save'/>
-                            </Button>
-                        </>
-                    )}
+                    {...((editorDirty || saving || Boolean(actionError)) ? {
+                        footer: (
+                            <>
+                                <Button
+                                    emphasis='tertiary'
+                                    disabled={saving}
+                                    onClick={requestCloseEditor}
+                                >
+                                    <FormattedMessage defaultMessage='Cancel'/>
+                                </Button>
+                                <Button
+                                    emphasis='primary'
+                                    disabled={saving}
+                                    onClick={() => {
+                                        saveEditor().catch(() => {
+                                            // Error is shown in the modal notice.
+                                        });
+                                    }}
+                                >
+                                    <FormattedMessage defaultMessage='Save'/>
+                                </Button>
+                            </>
+                        ),
+                    } : {})}
                 >
                     {formBody}
                 </Modal>
@@ -608,7 +612,9 @@ const RoutinesTab = ({agentId}: Props) => {
                 isDestructive={true}
                 confirmPending={Boolean(busyId)}
                 onConfirm={() => {
-                    void confirmDelete();
+                    confirmDelete().catch(() => {
+                        // Error is shown on the list notice.
+                    });
                 }}
                 onCancel={() => setPendingDeleteId(null)}
             />
