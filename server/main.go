@@ -78,6 +78,8 @@ type Plugin struct {
 	store                *store.Store
 	autoreplyService     channelAutoReplyRefresher
 	configMigrated       bool
+	routinesService      *routines.Service
+	routinesEnsureStop   chan struct{}
 
 	accessChecker    *accesscontrol.Checker
 	dictationService *dictation.Service
@@ -653,6 +655,11 @@ func (p *Plugin) OnActivate() error {
 		}
 		conversationsService.SetWakeScheduler(wakeJobs, p.API)
 		toolProvider.SetScheduleWake(conversationsService.ScheduleWake)
+		// Re-enqueue after Start so soft-failed ScheduleOnce calls (scheduler
+		// not ready yet) and lost JobOnce KV keys still fire. Past-due
+		// next_run_at values fire immediately via JobOnce.
+		routinesService.EnsureScheduled(context.Background())
+		p.startRoutinesEnsureLoop(routinesService)
 	}
 
 	// Initialize embedded MCP server handlers for plugin endpoints
@@ -723,6 +730,7 @@ func (p *Plugin) OnActivate() error {
 	)
 
 	apiService.SetConversationService(convService)
+	p.routinesService = routinesService
 	apiService.SetRoutinesService(routinesService)
 
 	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)
@@ -757,7 +765,32 @@ func (p *Plugin) OnActivate() error {
 	return nil
 }
 
+func (p *Plugin) startRoutinesEnsureLoop(svc *routines.Service) {
+	if p.routinesEnsureStop != nil {
+		close(p.routinesEnsureStop)
+	}
+	stop := make(chan struct{})
+	p.routinesEnsureStop = stop
+	go func() {
+		// Match JobOnce's poll cadence as a safety net, not the primary path.
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				svc.EnsureScheduled(context.Background())
+			}
+		}
+	}()
+}
+
 func (p *Plugin) OnDeactivate() error {
+	if p.routinesEnsureStop != nil {
+		close(p.routinesEnsureStop)
+		p.routinesEnsureStop = nil
+	}
 	// Must run before bifrost/MCP shutdown so in-flight streams can finalize.
 	p.stopStreamsForShutdown()
 

@@ -5,6 +5,7 @@ package routines
 
 import (
 	"sync"
+	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 )
@@ -232,6 +233,43 @@ func (m *MemStore) ListRuns(routineID string, limit uint64) ([]RoutineRun, error
 	}
 	if out == nil {
 		out = []RoutineRun{}
+	}
+	return out, nil
+}
+
+func (m *MemStore) ListEnabledScheduled(limit uint64) ([]Routine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if limit == 0 {
+		limit = 500
+	}
+	var out []Routine
+	for _, r := range m.byID {
+		if r.Enabled && r.DeleteAt == 0 && r.NextRunAt > 0 {
+			out = append(out, r)
+			if uint64(len(out)) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) GetDueBefore(before time.Time, limit uint64) ([]Routine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if limit == 0 {
+		limit = 100
+	}
+	cutoff := before.UnixMilli()
+	var out []Routine
+	for _, r := range m.byID {
+		if r.Enabled && r.DeleteAt == 0 && r.NextRunAt > 0 && r.NextRunAt <= cutoff {
+			out = append(out, r)
+			if uint64(len(out)) >= limit {
+				break
+			}
+		}
 	}
 	return out, nil
 }

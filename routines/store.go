@@ -364,6 +364,21 @@ func (s *Store) GetDueBefore(before time.Time, limit uint64) ([]Routine, error) 
 		Limit(limit))
 }
 
+// ListEnabledScheduled returns enabled Routines that have a next fire time.
+func (s *Store) ListEnabledScheduled(limit uint64) ([]Routine, error) {
+	if limit == 0 {
+		limit = 500
+	}
+	return s.scanMany(s.db.Builder().
+		Select(routineColumns...).
+		From(tableName).
+		Where(sq.Eq{"Enabled": true}).
+		Where(sq.Eq{"DeleteAt": 0}).
+		Where(sq.Gt{"NextRunAt": 0}).
+		OrderBy("NextRunAt ASC").
+		Limit(limit))
+}
+
 var runColumns = []string{
 	"ID", "RoutineID", "AgentID", "ScheduledFor", "StartedAt", "FinishedAt",
 	"Status", "SkipReason", "ConversationID", "PostID", "CreateAt",

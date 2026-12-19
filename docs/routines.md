@@ -30,11 +30,13 @@ User-owned Routines on the product sidebar (top-level next to Skills) ship in a 
 
 ## How a fire runs
 
-1. JobOnce schedules the next `next_run_at` (cluster-safe).
+1. JobOnce schedules the next `next_run_at` (cluster-safe). On plugin activate (and every few minutes) the plugin re-enqueues enabled Routines so a missed ScheduleOnce still fires; past-due times run immediately.
 2. At fire time the worker re-checks system enable, license, Routine enabled, and agent access (fail closed).
 3. It starts a real conversation turn in the delivery user’s agent DM (not the LLM Bridge).
 4. Tools follow MCP auto-run policy for DMs (`auto_run_in_dm` / `auto_run_everywhere` / exempt). Anything that would need `ask` is filtered out so the run never hangs on approval.
 5. Actor is the agent/bot; set `acting_user_id` only when tools need a user identity. That user is re-checked at fire time.
+
+**Next run** is the next matching weekday + time of day **strictly after** enable/save in the Routine’s timezone. There is no separate start date. If today’s slot has already passed, next run is the following matching day.
 
 ## Related
 

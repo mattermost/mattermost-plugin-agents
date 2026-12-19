@@ -368,13 +368,35 @@ func (s *Service) enqueue(r Routine) error {
 		return nil
 	}
 	key := FireJobKey(r.ID, r.NextRunAt)
-	if err := s.schedule.ScheduleOnce(key, time.UnixMilli(r.NextRunAt), FireJob{
+	runAt := time.UnixMilli(r.NextRunAt)
+	// Past-due jobs fire as soon as the JobOnce timer sees a non-positive wait.
+	if err := s.schedule.ScheduleOnce(key, runAt, FireJob{
 		RoutineID:    r.ID,
 		ScheduledFor: r.NextRunAt,
 	}); err != nil {
 		return fmt.Errorf("schedule routine fire: %w", err)
 	}
 	return nil
+}
+
+// EnsureScheduled re-enqueues JobOnce keys for every enabled Routine that has a
+// next_run_at. Used on activate and by the safety-net ticker so soft-fail
+// enqueues (scheduler not ready) and lost KV keys still fire. Duplicate keys
+// are ignored.
+func (s *Service) EnsureScheduled(_ context.Context) {
+	if s.schedule == nil || s.config == nil || !s.config.EnableRoutines() {
+		return
+	}
+	list, err := s.store.ListEnabledScheduled(500)
+	if err != nil {
+		if s.log != nil {
+			s.log.LogWarn("routines: ensure scheduled list failed", "error", err)
+		}
+		return
+	}
+	for _, r := range list {
+		s.enqueueBestEffort(r)
+	}
 }
 
 func (s *Service) cancelPending(r Routine) {

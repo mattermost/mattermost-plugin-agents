@@ -286,3 +286,19 @@ func TestServiceSetEnabled(t *testing.T) {
 	assert.Zero(t, paused.NextRunAt)
 	require.NotEmpty(t, sched.canceled)
 }
+
+func TestEnsureScheduledReenqueuesEnabled(t *testing.T) {
+	store := NewMemStoreForTest()
+	sched := &recordingScheduler{}
+	svc := NewService(store, stubConfig{enabled: true, settings: Settings{EnforceMinInterval: model.NewPointer(false)}}, stubLicense{allows: true}, sched)
+	svc.now = func() time.Time { return time.Date(2026, 3, 18, 10, 0, 0, 0, time.UTC) }
+
+	created, err := svc.Create(context.Background(), baseCreateInput(model.NewId()))
+	require.NoError(t, err)
+	require.Len(t, sched.scheduled, 1)
+
+	sched.scheduled = nil
+	svc.EnsureScheduled(context.Background())
+	require.Len(t, sched.scheduled, 1)
+	assert.Equal(t, FireJobKey(created.ID, created.NextRunAt), sched.scheduled[0])
+}

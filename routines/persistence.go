@@ -3,6 +3,8 @@
 
 package routines
 
+import "time"
+
 // Persistence is the DB surface used by Service and Worker.
 type Persistence interface {
 	Create(r Routine) (Routine, error)
@@ -18,6 +20,8 @@ type Persistence interface {
 	FinalizeFire(id string, status, skipReason, conversationID, postID string) error
 	InsertRun(run RoutineRun) (RoutineRun, error)
 	ListRuns(routineID string, limit uint64) ([]RoutineRun, error)
+	ListEnabledScheduled(limit uint64) ([]Routine, error)
+	GetDueBefore(before time.Time, limit uint64) ([]Routine, error)
 }
 
 // Ensure the Postgres store implements Persistence.
