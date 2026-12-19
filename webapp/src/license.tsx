@@ -43,7 +43,8 @@ export type Capability =
     | 'shared_skills'
     | 'channel_auto_reply'
     | 'attribute_based_access'
-    | 'dictation';
+    | 'dictation'
+    | 'routines';
 
 // capabilityMinLevel is the tier chart: the minimum level at which each capability is available.
 const capabilityMinLevel: Record<Capability, LicenseLevel> = {
@@ -64,6 +65,7 @@ const capabilityMinLevel: Record<Capability, LicenseLevel> = {
     mcp_service_account: LicenseLevel.Enterprise,
     shared_skills: LicenseLevel.Enterprise,
     dictation: LicenseLevel.Enterprise,
+    routines: LicenseLevel.Enterprise,
 
     channel_auto_reply: LicenseLevel.EnterpriseAdvanced,
     attribute_based_access: LicenseLevel.EnterpriseAdvanced,

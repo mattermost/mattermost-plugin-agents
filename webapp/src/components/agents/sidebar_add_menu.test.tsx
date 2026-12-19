@@ -19,6 +19,10 @@ jest.mock('@/client', () => ({
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
     getAIThreads: jest.fn().mockResolvedValue([]),
     getMySettingsAccess: jest.fn().mockResolvedValue({level: 'none', manageOthersAgents: false}),
+    getPluginConfig: jest.fn().mockResolvedValue({enableRoutines: false}),
+}));
+jest.mock('@/license', () => ({
+    useIsLicensedFor: jest.fn(() => false),
 }));
 jest.mock('@mattermost/shared/components/tooltip', () => ({
     WithTooltip: ({children}: {children: React.ReactNode}) => <>{children}</>,
@@ -204,6 +208,7 @@ describe('ProductSidebar plus menu', () => {
                 activeView='all'
                 onSelectAll={jest.fn()}
                 onSelectPrompts={jest.fn()}
+                onSelectRoutines={jest.fn()}
                 onSelectSettings={jest.fn()}
             />
         );

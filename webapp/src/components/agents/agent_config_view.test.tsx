@@ -55,6 +55,11 @@ jest.mock('@/client', () => ({
     deleteAgentVersions: jest.fn(),
     getProfilesByIds: jest.fn(),
     getMySettingsAccess: jest.fn(),
+    getPluginConfig: jest.fn(() => Promise.resolve({enableRoutines: false})),
+}));
+
+jest.mock('@/hooks/use_routines_feature', () => ({
+    useRoutinesFeature: () => ({loading: false, visible: false}),
 }));
 
 jest.mock('@/utils/agent_export', () => ({
@@ -260,6 +265,20 @@ jest.mock('./tabs/mcps_tab', () => ({
         </>
     ),
 }));
+
+jest.mock('./tabs/routines_tab', () => {
+    const React = require('react');
+    return {
+        __esModule: true,
+        default: React.forwardRef((_props: unknown, ref: React.Ref<{validate: () => boolean; flush: () => Promise<void>}>) => {
+            React.useImperativeHandle(ref, () => ({
+                validate: () => true,
+                flush: async () => undefined,
+            }));
+            return <div data-testid='routines-tab'/>;
+        }),
+    };
+});
 
 jest.mock('./tabs/skills_tab', () => ({
     __esModule: true,

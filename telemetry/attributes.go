@@ -124,6 +124,8 @@ var (
 
 	ConversationID = attribute.Key("agents.conversation.id")
 	UserTurnID     = attribute.Key("agents.conversation.user_turn.id")
+	// RoutineID identifies a scheduled Routine fire (never the prompt).
+	RoutineID = attribute.Key("agents.routine.id")
 	// RunTraceID is set on spans outside an agent run's trace (the message
 	// hook) to name the trace the run was recorded under.
 	RunTraceID = attribute.Key("agents.agent.run.trace_id")

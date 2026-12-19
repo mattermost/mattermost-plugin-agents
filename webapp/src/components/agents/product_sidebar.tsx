@@ -4,6 +4,7 @@
 import React, {ReactNode, useMemo} from 'react';
 import {useIntl} from 'react-intl';
 import styled from 'styled-components';
+import CalendarOutlineIcon from '@mattermost/compass-icons/components/calendar-outline';
 import CodeBracketsIcon from '@mattermost/compass-icons/components/code-brackets';
 import CreationOutlineIcon from '@mattermost/compass-icons/components/creation-outline';
 import SettingsOutlineIcon from '@mattermost/compass-icons/components/settings-outline';
@@ -15,6 +16,7 @@ import {useBotlist, type LLMBot} from '@/bots';
 import {useAgentSidebarExpanded} from '@/hooks/use_agent_sidebar_expanded';
 import {useUnreadThreadRoots} from '@/hooks/use_agent_thread_read';
 import {useAgentThreads} from '@/hooks/use_agent_threads';
+import {useRoutinesFeature} from '@/hooks/use_routines_feature';
 
 import {useGeneratingThreadRoots} from '@/components/agent_chat/use_thread_generating';
 
@@ -29,6 +31,7 @@ interface ProductSidebarProps {
     activeView: AgentsView;
     onSelectAll: () => void;
     onSelectPrompts: () => void;
+    onSelectRoutines: () => void;
     onSelectSettings: () => void;
 }
 
@@ -128,13 +131,14 @@ const YourAgentsSection = () => {
     );
 };
 
-const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectSettings}: ProductSidebarProps) => {
+const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectRoutines, onSelectSettings}: ProductSidebarProps) => {
     const intl = useIntl();
     const title = intl.formatMessage({defaultMessage: 'Agents'});
 
     // System admins and the users they delegate settings access to.
     const settingsAccess = useSettingsAccess();
     const showSettings = settingsAccess.level !== 'none';
+    const routinesFeature = useRoutinesFeature();
 
     return (
         <Aside aria-label={title}>
@@ -160,6 +164,14 @@ const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectSetti
                             active={activeView === 'prompts'}
                             onClick={onSelectPrompts}
                         />
+                        {routinesFeature.visible && (
+                            <NavRow
+                                name={intl.formatMessage({defaultMessage: 'Routines'})}
+                                glyph={<CalendarOutlineIcon/>}
+                                active={activeView === 'routines'}
+                                onClick={onSelectRoutines}
+                            />
+                        )}
                         {showSettings && (
                             <NavRow
                                 name={intl.formatMessage({defaultMessage: 'Settings'})}

@@ -140,6 +140,7 @@ func TestCapabilityMatrix(t *testing.T) {
 		{CapMCPServiceAccount, LevelEnterprise},
 		{CapSharedSkills, LevelEnterprise},
 		{CapDictation, LevelEnterprise},
+		{CapRoutines, LevelEnterprise},
 		{CapChannelAutoReply, LevelEnterpriseAdvanced},
 		{CapAttributeBasedAccess, LevelEnterpriseAdvanced},
 		{Capability("unknown_capability"), LevelEnterpriseAdvanced},

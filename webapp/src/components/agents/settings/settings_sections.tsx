@@ -79,6 +79,7 @@ export const defaultConfig: PluginConfig = {
     enableHTMLArtifacts: false,
     enableChannelMentionToolCalling: false,
     enableAmbientAutoReply: false,
+    enableRoutines: false,
     allowNativeWebSearchInChannels: false,
     embeddingSearchConfig: {
         type: '',
@@ -178,6 +179,7 @@ const SettingsSectionContent = ({section, value, savedConfig, runtimeBots, runti
     const tokenAccountingLicensed = useIsLicensedFor('token_accounting');
     const providerWebSearchLicensed = useIsLicensedFor('provider_web_search');
     const channelAutoReplyLicensed = useIsLicensedFor('channel_auto_reply');
+    const routinesLicensed = useIsLicensedFor('routines');
 
     switch (section) {
     case 'general': {
@@ -287,6 +289,18 @@ const SettingsSectionContent = ({section, value, savedConfig, runtimeBots, runti
                             updateConfig({enableAmbientAutoReply: to});
                         }}
                         helpText={intl.formatMessage({defaultMessage: 'Lets channel managers enable ambient auto-reply; each evaluated message costs an LLM call. Disabling stops ambient replies immediately while @mentions keep working.'})}
+                    />
+                    <BooleanItem
+                        label={<FormattedMessage defaultMessage='Enable Routines'/>}
+                        value={Boolean(value.enableRoutines)}
+                        disableTrue={!routinesLicensed}
+                        extra={!routinesLicensed && (
+                            <LicenseChip capability='routines'/>
+                        )}
+                        onChange={(to) => {
+                            updateConfig({enableRoutines: to});
+                        }}
+                        helpText={intl.formatMessage({defaultMessage: 'Lets agent managers schedule Routines that run an agent on a calendar. Off by default. Turning off stops create and fire; stored Routines are kept.'})}
                     />
                     <BooleanItem
                         label={<FormattedMessage defaultMessage='Allow native web search in channels'/>}

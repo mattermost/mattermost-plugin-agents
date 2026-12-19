@@ -21,6 +21,7 @@ var (
 	KeyConversationID   = string(telemetry.ConversationID)
 	KeyAgentID          = string(telemetry.AgentID)
 	KeyAgentName        = string(telemetry.AgentName)
+	KeyRoutineID        = string(telemetry.RoutineID)
 	KeyServiceID        = string(telemetry.ServiceID)
 	KeyToolName         = string(telemetry.ToolName)
 	KeyToolID           = string(telemetry.ToolID)

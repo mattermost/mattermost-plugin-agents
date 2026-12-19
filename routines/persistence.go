@@ -1,0 +1,22 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package routines
+
+// Persistence is the DB surface used by Service and Worker.
+type Persistence interface {
+	Create(r Routine) (Routine, error)
+	Get(id string) (Routine, error)
+	ListByAgent(agentID string) ([]Routine, error)
+	CountByAgent(agentID string) (int, error)
+	CountFiresSince(deliveryUserID string, sinceMillis int64) (int, error)
+	CountRunning() (int, error)
+	Update(r Routine, expectedUpdatedAt int64) (Routine, error)
+	SoftDelete(id string) error
+	SetEnabled(id string, enabled bool, nextRunAt int64, expectEnabled bool) (Routine, error)
+	ClaimFire(id string, expectedNextRunAt int64, out ClaimFireOutcome) (Routine, error)
+	FinalizeFire(id string, status, skipReason, conversationID, postID string) error
+}
+
+// Ensure the Postgres store implements Persistence.
+var _ Persistence = (*Store)(nil)

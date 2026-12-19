@@ -122,6 +122,14 @@ func (tc *testConfigImpl) EnableAmbientAutoReply() bool {
 	return tc.enableAmbientAutoReply
 }
 
+func (tc *testConfigImpl) EnableRoutines() bool {
+	return false
+}
+
+func (tc *testConfigImpl) RoutineSettings() config.RoutineSettings {
+	return config.RoutineSettings{}
+}
+
 func (tc *testConfigImpl) AllowNativeWebSearchInChannels() bool {
 	return false
 }

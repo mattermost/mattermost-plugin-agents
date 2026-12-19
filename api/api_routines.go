@@ -1,0 +1,339 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
+)
+
+const routineMaxRequestBodyBytes = 512 << 10 // 512 KiB
+
+// SetRoutinesService installs the Routines domain service (admin CRUD).
+func (a *API) SetRoutinesService(svc *routines.Service) {
+	a.routinesService = svc
+}
+
+func (a *API) routines() *routines.Service {
+	return a.routinesService
+}
+
+func abortRoutineError(c *gin.Context, err error) {
+	if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
+		abortNotLicensed(c, err)
+		return
+	}
+	switch {
+	case errors.Is(err, routines.ErrValidation), errors.Is(err, routines.ErrChannelDeferred):
+		c.AbortWithError(http.StatusBadRequest, err)
+	case errors.Is(err, routines.ErrForbidden), errors.Is(err, routines.ErrDisabled):
+		c.AbortWithError(http.StatusForbidden, err)
+	case errors.Is(err, routines.ErrNotFound):
+		c.AbortWithError(http.StatusNotFound, err)
+	case errors.Is(err, routines.ErrStaleUpdate):
+		c.AbortWithError(http.StatusConflict, err)
+	case errors.Is(err, routines.ErrLimitExceeded):
+		c.AbortWithError(http.StatusTooManyRequests, err)
+	default:
+		c.AbortWithError(http.StatusInternalServerError, err)
+	}
+}
+
+func (a *API) requireRoutinesManageableAgent(c *gin.Context) (agentID, userID string, ok bool) {
+	userID = c.GetHeader("Mattermost-User-Id")
+	agentID = c.Param("agentid")
+	if a.routines() == nil {
+		c.AbortWithError(http.StatusServiceUnavailable, errors.New("routines service unavailable"))
+		return "", "", false
+	}
+	if err := a.licenseChecker.Check(enterprise.CapRoutines); err != nil {
+		abortNotLicensed(c, err)
+		return "", "", false
+	}
+	if !a.config.EnableRoutines() {
+		c.AbortWithError(http.StatusForbidden, routines.ErrDisabled)
+		return "", "", false
+	}
+	mgr := a.agents()
+	if _, err := mgr.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to manage routines for this agent", nil); err != nil {
+		abortAgentDomainError(c, err)
+		return "", "", false
+	}
+	return agentID, userID, true
+}
+
+type routineRequest struct {
+	Title              string   `json:"title"`
+	Prompt             string   `json:"prompt"`
+	DaysOfWeek         int      `json:"days_of_week"`
+	TimeOfDay          string   `json:"time_of_day"`
+	Timezone           string   `json:"timezone"`
+	IsRecurring        bool     `json:"is_recurring"`
+	Enabled            bool     `json:"enabled"`
+	DeliveryMode       string   `json:"delivery_mode"`
+	DeliveryUserID     string   `json:"delivery_user_id"`
+	DeliveryChannelID  string   `json:"delivery_channel_id"`
+	DeliveryRootPostID string   `json:"delivery_root_post_id"`
+	ActingUserID       string   `json:"acting_user_id"`
+	SkillIDs           []string `json:"skill_ids"`
+	UpdatedAt          int64    `json:"updated_at"`
+}
+
+type setEnabledRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// validateRoutineActingUser restricts acting_user_id to the caller or the
+// delivery user until a broader "act as" policy exists.
+func (a *API) validateRoutineActingUser(callerID, deliveryUserID, actingUserID string) error {
+	if actingUserID == "" || actingUserID == deliveryUserID || actingUserID == callerID {
+		return nil
+	}
+	return fmt.Errorf("%w: acting_user_id must be the caller or delivery user", routines.ErrForbidden)
+}
+
+func (a *API) validateRoutineSkills(viewerUserID string, skillIDs []string) error {
+	if len(skillIDs) == 0 {
+		return nil
+	}
+	if a.skillsStore == nil {
+		return fmt.Errorf("%w: skills unavailable", routines.ErrValidation)
+	}
+	loader := skills.RoutineTemplateLoader{Store: a.skillsStore}
+	for _, id := range skillIDs {
+		if err := loader.VisibleTo(id, viewerUserID); err != nil {
+			return fmt.Errorf("%w: skill %s is not visible", routines.ErrForbidden, audit.TruncateID(id))
+		}
+	}
+	return nil
+}
+
+// handleListAgentRoutines lists Routines for an agent (managers only).
+func (a *API) handleListAgentRoutines(c *gin.Context) {
+	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	list, err := a.routines().ListByAgent(c.Request.Context(), agentID)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+// handleCreateAgentRoutine creates a Routine on an agent.
+func (a *API) handleCreateAgentRoutine(c *gin.Context) {
+	agentID, userID, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, routineMaxRequestBodyBytes)
+	var req routineRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			c.AbortWithError(http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", err))
+			return
+		}
+		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+	if req.SkillIDs == nil {
+		req.SkillIDs = []string{}
+	}
+	if req.DeliveryMode == "" {
+		req.DeliveryMode = routines.DeliveryModeDM
+	}
+	if req.DeliveryUserID == "" {
+		req.DeliveryUserID = userID
+	}
+	if err := a.validateRoutineActingUser(userID, req.DeliveryUserID, req.ActingUserID); err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if err := a.validateRoutineSkills(userID, req.SkillIDs); err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+
+	created, err := a.routines().Create(c.Request.Context(), routines.CreateInput{
+		Title:              req.Title,
+		Prompt:             req.Prompt,
+		AgentID:            agentID,
+		OwnerUserID:        userID,
+		DaysOfWeek:         req.DaysOfWeek,
+		TimeOfDay:          req.TimeOfDay,
+		Timezone:           req.Timezone,
+		IsRecurring:        req.IsRecurring,
+		Enabled:            req.Enabled,
+		DeliveryMode:       req.DeliveryMode,
+		DeliveryUserID:     req.DeliveryUserID,
+		DeliveryChannelID:  req.DeliveryChannelID,
+		DeliveryRootPostID: req.DeliveryRootPostID,
+		ActingUserID:       req.ActingUserID,
+		SkillIDs:           req.SkillIDs,
+	})
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	audit.AddParam(auditRec(c), audit.KeyRoutineID, audit.TruncateID(created.ID))
+	c.JSON(http.StatusCreated, created)
+}
+
+// handleGetAgentRoutine returns one Routine owned by the agent.
+func (a *API) handleGetAgentRoutine(c *gin.Context) {
+	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	r, err := a.routines().Get(c.Request.Context(), c.Param("routineid"))
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if r.AgentID != agentID {
+		c.AbortWithError(http.StatusNotFound, routines.ErrNotFound)
+		return
+	}
+	c.JSON(http.StatusOK, r)
+}
+
+// handleUpdateAgentRoutine updates a Routine.
+func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
+	agentID, userID, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	routineID := c.Param("routineid")
+	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
+	audit.AddParam(auditRec(c), audit.KeyRoutineID, audit.TruncateID(routineID))
+
+	current, err := a.routines().Get(c.Request.Context(), routineID)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if current.AgentID != agentID {
+		c.AbortWithError(http.StatusNotFound, routines.ErrNotFound)
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, routineMaxRequestBodyBytes)
+	var req routineRequest
+	if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](bindErr); ok {
+			c.AbortWithError(http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", bindErr))
+			return
+		}
+		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", bindErr))
+		return
+	}
+	if req.SkillIDs == nil {
+		req.SkillIDs = []string{}
+	}
+	if req.DeliveryMode == "" {
+		req.DeliveryMode = routines.DeliveryModeDM
+	}
+	if req.DeliveryUserID == "" {
+		req.DeliveryUserID = current.DeliveryUserID
+	}
+	if actingErr := a.validateRoutineActingUser(userID, req.DeliveryUserID, req.ActingUserID); actingErr != nil {
+		abortRoutineError(c, actingErr)
+		return
+	}
+	if skillErr := a.validateRoutineSkills(userID, req.SkillIDs); skillErr != nil {
+		abortRoutineError(c, skillErr)
+		return
+	}
+
+	updated, err := a.routines().Update(c.Request.Context(), routineID, routines.UpdateInput{
+		Title:              req.Title,
+		Prompt:             req.Prompt,
+		DaysOfWeek:         req.DaysOfWeek,
+		TimeOfDay:          req.TimeOfDay,
+		Timezone:           req.Timezone,
+		IsRecurring:        req.IsRecurring,
+		DeliveryMode:       req.DeliveryMode,
+		DeliveryUserID:     req.DeliveryUserID,
+		DeliveryChannelID:  req.DeliveryChannelID,
+		DeliveryRootPostID: req.DeliveryRootPostID,
+		ActingUserID:       req.ActingUserID,
+		SkillIDs:           req.SkillIDs,
+		UpdatedAt:          req.UpdatedAt,
+	})
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}
+
+// handleDeleteAgentRoutine soft-deletes a Routine.
+func (a *API) handleDeleteAgentRoutine(c *gin.Context) {
+	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	routineID := c.Param("routineid")
+	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
+	audit.AddParam(auditRec(c), audit.KeyRoutineID, audit.TruncateID(routineID))
+
+	current, err := a.routines().Get(c.Request.Context(), routineID)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if current.AgentID != agentID {
+		c.AbortWithError(http.StatusNotFound, routines.ErrNotFound)
+		return
+	}
+	if err := a.routines().Delete(c.Request.Context(), routineID); err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// handleSetAgentRoutineEnabled pauses or resumes a Routine.
+func (a *API) handleSetAgentRoutineEnabled(c *gin.Context) {
+	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	routineID := c.Param("routineid")
+	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
+	audit.AddParam(auditRec(c), audit.KeyRoutineID, audit.TruncateID(routineID))
+
+	current, err := a.routines().Get(c.Request.Context(), routineID)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if current.AgentID != agentID {
+		c.AbortWithError(http.StatusNotFound, routines.ErrNotFound)
+		return
+	}
+
+	var req setEnabledRequest
+	if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", bindErr))
+		return
+	}
+	updated, err := a.routines().SetEnabled(c.Request.Context(), routineID, req.Enabled)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}

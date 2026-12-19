@@ -1,0 +1,275 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package routines
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type stubTurns struct {
+	err    error
+	called int
+}
+
+func (s *stubTurns) StartRoutineTurn(_ context.Context, _ Routine) (string, string, error) {
+	s.called++
+	if s.err != nil {
+		return "", "", s.err
+	}
+	return "convid", "postid", nil
+}
+
+func seedDueRoutine(t *testing.T, store *MemStore, mutate func(*Routine)) Routine {
+	t.Helper()
+	next := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC).UnixMilli()
+	r := Routine{
+		ID:             model.NewId(),
+		Title:          "t",
+		Prompt:         "p",
+		AgentID:        model.NewId(),
+		OwnerUserID:    model.NewId(),
+		DaysOfWeek:     EveryDay,
+		TimeOfDay:      "15:00",
+		Timezone:       "UTC",
+		IsRecurring:    true,
+		Enabled:        true,
+		DeliveryMode:   DeliveryModeDM,
+		DeliveryUserID: model.NewId(),
+		SkillIDs:       []string{},
+		NextRunAt:      next,
+	}
+	if mutate != nil {
+		mutate(&r)
+	}
+	created, err := store.Create(r)
+	require.NoError(t, err)
+	return created
+}
+
+func TestDecodeFireJob(t *testing.T) {
+	tests := []struct {
+		name    string
+		props   any
+		wantID  string
+		wantFor int64
+		wantErr bool
+	}{
+		{name: "struct", props: FireJob{RoutineID: "r1", ScheduledFor: 9}, wantID: "r1", wantFor: 9},
+		{name: "pointer", props: &FireJob{RoutineID: "r2", ScheduledFor: 8}, wantID: "r2", wantFor: 8},
+		{name: "map", props: map[string]any{"routine_id": "r3", "scheduled_for": float64(7)}, wantID: "r3", wantFor: 7},
+		{name: "nil pointer", props: (*FireJob)(nil), wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decodeFireJob(tc.props)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantID, got.RoutineID)
+			assert.Equal(t, tc.wantFor, got.ScheduledFor)
+		})
+	}
+}
+
+func TestWorkerFireSkipPaths(t *testing.T) {
+	fixedNow := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name       string
+		cfgEnabled bool
+		licenseOK  bool
+		settings   Settings
+		mutate     func(*Routine)
+		forceRun   *int
+		wantReason string
+		wantTurn   bool
+	}{
+		{
+			name:       "system disabled",
+			cfgEnabled: false,
+			licenseOK:  true,
+			wantReason: SkipReasonSystemDisabled,
+		},
+		{
+			name:       "license denied",
+			cfgEnabled: true,
+			licenseOK:  false,
+			wantReason: SkipReasonLicense,
+		},
+		{
+			name:       "routine disabled",
+			cfgEnabled: true,
+			licenseOK:  true,
+			mutate:     func(r *Routine) { r.Enabled = false },
+			wantReason: SkipReasonDisabled,
+		},
+		{
+			name:       "stale scheduled_for",
+			cfgEnabled: true,
+			licenseOK:  true,
+			mutate:     func(r *Routine) { r.NextRunAt++ },
+			wantReason: SkipReasonDisabled,
+		},
+		{
+			name:       "channel deferred",
+			cfgEnabled: true,
+			licenseOK:  true,
+			mutate: func(r *Routine) {
+				r.DeliveryMode = DeliveryChannel
+				r.DeliveryChannelID = model.NewId()
+			},
+			wantReason: SkipReasonChannelDeferred,
+		},
+		{
+			name:       "cluster capacity",
+			cfgEnabled: true,
+			licenseOK:  true,
+			settings: Settings{
+				DefaultLimits:        &LimitSettings{MaxConcurrentFires: model.NewPointer(1)},
+				EnforceMaxConcurrent: model.NewPointer(true),
+				EnforceFiresPerDay:   model.NewPointer(false),
+				EnforceMinInterval:   model.NewPointer(false),
+			},
+			forceRun:   model.NewPointer(1),
+			wantReason: SkipReasonClusterCapacity,
+		},
+		{
+			name:       "daily limit",
+			cfgEnabled: true,
+			licenseOK:  true,
+			settings: Settings{
+				DefaultLimits:        &LimitSettings{MaxFiresPerDay: model.NewPointer(1)},
+				EnforceFiresPerDay:   model.NewPointer(true),
+				EnforceMaxConcurrent: model.NewPointer(false),
+				EnforceMinInterval:   model.NewPointer(false),
+			},
+			mutate: func(r *Routine) {
+				r.LastRunAt = fixedNow.UnixMilli()
+				r.LastStatus = StatusSuccess
+			},
+			wantReason: SkipReasonDailyLimit,
+		},
+		{
+			name:       "min interval",
+			cfgEnabled: true,
+			licenseOK:  true,
+			settings: Settings{
+				DefaultLimits:        &LimitSettings{MinIntervalMinutes: model.NewPointer(60)},
+				EnforceMinInterval:   model.NewPointer(true),
+				EnforceFiresPerDay:   model.NewPointer(false),
+				EnforceMaxConcurrent: model.NewPointer(false),
+			},
+			mutate: func(r *Routine) {
+				r.LastRunAt = fixedNow.Add(-30 * time.Minute).UnixMilli()
+				r.LastStatus = StatusSuccess
+			},
+			wantReason: SkipReasonMinInterval,
+		},
+		{
+			name:       "success",
+			cfgEnabled: true,
+			licenseOK:  true,
+			settings: Settings{
+				EnforceFiresPerDay:   model.NewPointer(false),
+				EnforceMaxConcurrent: model.NewPointer(false),
+				EnforceMinInterval:   model.NewPointer(false),
+			},
+			wantTurn: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewMemStoreForTest()
+			if tc.forceRun != nil {
+				store.setForceRunning(*tc.forceRun)
+			}
+			r := seedDueRoutine(t, store, tc.mutate)
+			sched := &recordingScheduler{}
+			svc := NewService(store, stubConfig{enabled: tc.cfgEnabled, settings: tc.settings}, stubLicense{allows: tc.licenseOK}, sched)
+			svc.now = func() time.Time { return fixedNow }
+			turns := &stubTurns{}
+			w := NewWorker(store, svc, stubConfig{enabled: tc.cfgEnabled, settings: tc.settings}, stubLicense{allows: tc.licenseOK}, turns, nil)
+			w.now = func() time.Time { return fixedNow }
+
+			job := FireJob{RoutineID: r.ID, ScheduledFor: r.NextRunAt}
+			if tc.name == "stale scheduled_for" {
+				job.ScheduledFor = r.NextRunAt - 1
+			}
+			// Channel delivery fails Validate; seed due with channel mode stored directly.
+			if tc.name == "channel deferred" {
+				job.ScheduledFor = r.NextRunAt
+			}
+			// Disabled routine: ClaimFire requires Enabled=true so skip is a no-op claim miss.
+			err := w.Fire(context.Background(), job)
+			require.NoError(t, err)
+
+			if tc.wantTurn {
+				assert.Equal(t, 1, turns.called)
+				got, getErr := store.Get(r.ID)
+				require.NoError(t, getErr)
+				assert.Equal(t, StatusSuccess, got.LastStatus)
+				assert.Equal(t, "convid", got.LastConversationID)
+				return
+			}
+			assert.Zero(t, turns.called)
+			if tc.wantReason == SkipReasonDisabled && !r.Enabled {
+				// Disabled rows cannot be claimed; nothing is written.
+				return
+			}
+			if tc.wantReason == SkipReasonDisabled && r.Enabled {
+				// Stale job: NextRunAt mismatch — also unclaimed.
+				return
+			}
+			got, getErr := store.Get(r.ID)
+			require.NoError(t, getErr)
+			assert.Equal(t, StatusSkipped, got.LastStatus)
+			assert.Equal(t, tc.wantReason, got.LastSkipReason)
+		})
+	}
+}
+
+func TestWorkerFireTurnErrorMapsSkip(t *testing.T) {
+	store := NewMemStoreForTest()
+	r := seedDueRoutine(t, store, nil)
+	cfg := stubConfig{enabled: true, settings: Settings{
+		EnforceFiresPerDay: model.NewPointer(false), EnforceMaxConcurrent: model.NewPointer(false), EnforceMinInterval: model.NewPointer(false),
+	}}
+	svc := NewService(store, cfg, stubLicense{allows: true}, &recordingScheduler{})
+	fixedNow := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixedNow }
+	turns := &stubTurns{err: ErrChannelDeferred}
+	w := NewWorker(store, svc, cfg, stubLicense{allows: true}, turns, nil)
+	w.now = func() time.Time { return fixedNow }
+
+	require.NoError(t, w.Fire(context.Background(), FireJob{RoutineID: r.ID, ScheduledFor: r.NextRunAt}))
+	got, err := store.Get(r.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StatusSkipped, got.LastStatus)
+	assert.Equal(t, SkipReasonChannelDeferred, got.LastSkipReason)
+}
+
+func TestSkipReasonFrom(t *testing.T) {
+	assert.Equal(t, SkipReasonSystemDisabled, skipReasonFrom(ErrDisabled))
+	assert.Equal(t, SkipReasonAccessDenied, skipReasonFrom(ErrForbidden))
+	assert.Equal(t, SkipReasonToolsNeedAsk, skipReasonFrom(errors.New(SkipReasonToolsNeedAsk)))
+	assert.Empty(t, skipReasonFrom(errors.New("other")))
+	licErr := &enterprise.LicenseError{}
+	assert.Equal(t, SkipReasonLicense, skipReasonFrom(licErr))
+}
+
+func TestHandleJobOncePrefix(t *testing.T) {
+	w := NewWorker(NewMemStoreForTest(), nil, stubConfig{}, stubLicense{}, &stubTurns{}, nil)
+	assert.False(t, w.HandleJobOnce("other_key", nil))
+}

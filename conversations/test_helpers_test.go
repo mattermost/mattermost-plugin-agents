@@ -492,6 +492,7 @@ func (p *testToolProvider) GetTools(_ *bots.Bot, _ *llm.Context) []llm.Tool {
 type testToolCallingConfig struct {
 	enableChannelMentionToolCalling bool
 	enableAmbientAutoReply          bool
+	enableRoutines                  bool
 }
 
 func (c *testToolCallingConfig) EnableChannelMentionToolCalling() bool {
@@ -500,6 +501,10 @@ func (c *testToolCallingConfig) EnableChannelMentionToolCalling() bool {
 
 func (c *testToolCallingConfig) EnableAmbientAutoReply() bool {
 	return c.enableAmbientAutoReply
+}
+
+func (c *testToolCallingConfig) EnableRoutines() bool {
+	return c.enableRoutines
 }
 
 func (c *testToolCallingConfig) AllowNativeWebSearchInChannels() bool {

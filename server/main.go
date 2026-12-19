@@ -37,6 +37,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
+	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -616,18 +617,34 @@ func (p *Plugin) OnActivate() error {
 
 	streamingService.SetTurnStore(p.store)
 
-	// wait_for_async_work wakes ride on the cluster JobOnce scheduler: jobs
-	// persist in KV, survive restarts, and fire exactly once cluster-wide.
+	// wait_for_async_work wakes and Routine fires share the cluster JobOnce
+	// scheduler: jobs persist in KV, survive restarts, and fire exactly once
+	// cluster-wide. Callbacks are multiplexed by key prefix.
+	routinesStore := routines.NewStore(dbClient)
+	routinesJobScheduler := &routines.JobOnceScheduler{}
+	routinesService := routines.NewService(routinesStore, &p.configuration, licenseChecker, routinesJobScheduler)
+	routinesWorker := routines.NewWorker(routinesStore, routinesService, &p.configuration, licenseChecker, conversationsService, routines.PluginLogger{
+		Errorf: pluginAPI.Log.Error,
+		Warnf:  pluginAPI.Log.Warn,
+	})
+	conversationsService.SetSkillTemplateLoader(&skills.RoutineTemplateLoader{Store: skillsStore})
+
 	wakeJobs := cluster.GetJobOnceScheduler(p.API)
-	if wakeErr := wakeJobs.SetCallback(conversationsService.HandleWakeJob); wakeErr != nil {
-		pluginAPI.Log.Error("Failed to set wait_for_async_work wake callback", "error", wakeErr)
+	routinesJobScheduler.Inner = wakeJobs
+	if wakeErr := wakeJobs.SetCallback(func(key string, props any) {
+		if routinesWorker.HandleJobOnce(key, props) {
+			return
+		}
+		conversationsService.HandleWakeJob(key, props)
+	}); wakeErr != nil {
+		pluginAPI.Log.Error("Failed to set JobOnce callback", "error", wakeErr)
 	} else {
 		// The scheduler is a process-wide singleton: on OnActivate re-runs
 		// Start errors with "already been started" while the refreshed
 		// callback above keeps working, so a Start error must not disable
 		// scheduling. ScheduleOnce self-guards if Start genuinely failed.
 		if wakeErr := wakeJobs.Start(); wakeErr != nil {
-			pluginAPI.Log.Warn("wait_for_async_work wake scheduler did not (re)start", "error", wakeErr)
+			pluginAPI.Log.Warn("JobOnce scheduler did not (re)start", "error", wakeErr)
 		}
 		conversationsService.SetWakeScheduler(wakeJobs, p.API)
 		toolProvider.SetScheduleWake(conversationsService.ScheduleWake)
@@ -701,6 +718,7 @@ func (p *Plugin) OnActivate() error {
 	)
 
 	apiService.SetConversationService(convService)
+	apiService.SetRoutinesService(routinesService)
 
 	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)
 	apiService.SetDictationService(p.dictationService)
