@@ -93,6 +93,7 @@ const makeStore = (host: {collapsedThreads?: string; threads?: Record<string, {u
 const renderSidebar = (props: Partial<React.ComponentProps<typeof ProductSidebar>> = {}) => {
     const onSelectAll = jest.fn();
     const onSelectPrompts = jest.fn();
+    const onSelectRoutines = jest.fn();
     const onSelectSettings = jest.fn();
     mockGetAIThreads.mockResolvedValue([]);
     render(
@@ -101,12 +102,13 @@ const renderSidebar = (props: Partial<React.ComponentProps<typeof ProductSidebar
                 activeView='all'
                 onSelectAll={onSelectAll}
                 onSelectPrompts={onSelectPrompts}
+                onSelectRoutines={onSelectRoutines}
                 onSelectSettings={onSelectSettings}
                 {...props}
             />
         </Provider>,
     );
-    return {onSelectAll, onSelectPrompts, onSelectSettings};
+    return {onSelectAll, onSelectPrompts, onSelectRoutines, onSelectSettings};
 };
 
 beforeEach(() => {
@@ -119,14 +121,17 @@ describe('ProductSidebar', () => {
         expect(screen.getAllByRole('navigation', {name: 'Agents'})).toHaveLength(1);
         expect(screen.getByRole('button', {name: /All agents/})).toBeTruthy();
         expect(screen.getByRole('button', {name: /Skills/})).toBeTruthy();
+        expect(screen.getByRole('button', {name: /Routines/})).toBeTruthy();
     });
 
     test('rows invoke their handlers', () => {
-        const {onSelectAll, onSelectPrompts} = renderSidebar({activeView: 'prompts'});
+        const {onSelectAll, onSelectPrompts, onSelectRoutines} = renderSidebar({activeView: 'prompts'});
         fireEvent.click(screen.getByRole('button', {name: /Skills/}));
         fireEvent.click(screen.getByRole('button', {name: /All agents/}));
+        fireEvent.click(screen.getByRole('button', {name: /Routines/}));
         expect(onSelectPrompts).toHaveBeenCalledTimes(1);
         expect(onSelectAll).toHaveBeenCalledTimes(1);
+        expect(onSelectRoutines).toHaveBeenCalledTimes(1);
     });
 
     test('shows Settings to a user with write access', async () => {
@@ -175,6 +180,7 @@ describe('ProductSidebar "Your agents" section', () => {
                         activeView='all'
                         onSelectAll={jest.fn()}
                         onSelectPrompts={jest.fn()}
+                        onSelectRoutines={jest.fn()}
                         onSelectSettings={jest.fn()}
                     />
                 </Provider>

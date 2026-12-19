@@ -44,6 +44,7 @@ Mattermost Server can ship with Agents pre-installed. Check **System Console > P
 | Connect remote MCP servers and let agents use tools | [Connect agents to MCP servers](mcp_integrations.md) |
 | Decide which tool calls need approval | [Tool approval and credentials](tool_approval.md) |
 | Control tools, auto-reply, and web search in channels | [Control agents in channels](channel_settings.md) |
+| Schedule agents with Routines | [Routines](routines.md) |
 | Let external AI clients use Mattermost | [External client endpoint](mcp_integrations.md#external-client-endpoint) |
 | Give agents web search | [Web search](web_search.md) |
 | Let users dictate messages | [Set up dictation](dictation.md) |
@@ -81,6 +82,7 @@ Everything is under **Agents > Settings**, in the **General**, **AI services**, 
 | General | Enable HTML artifacts (experimental) | `enableHTMLArtifacts` | Off | [Secure AI-generated links and HTML](ai_output_security.md#html-artifacts) |
 | General | Enable Channel Mention Tool Calling (experimental) | `enableChannelMentionToolCalling` | Off | [Control agents in channels](channel_settings.md) |
 | General | Enable ambient auto-replies (experimental) | `enableAmbientAutoReply` | Off | [Control agents in channels](channel_settings.md#ambient-limits-and-cost) |
+| General | Enable Routines | `enableRoutines` | Off | [Routines](routines.md) |
 | General | Allow native web search in channels | `allowNativeWebSearchInChannels` | Off | [Control agents in channels](channel_settings.md) |
 | Debug | Trace Output, OpenTelemetry Endpoint, Use TLS for OTLP Export, OTLP Export Headers | `telemetryOutput`, `openTelemetryEndpoint`, `openTelemetryTLS`, `openTelemetryHeaders` | Off | [Monitor Agents](observability.md#opentelemetry-tracing) |
 | Debug | Enable Token Usage Logging | `enableTokenUsageLogging` | Off | [Monitor Agents](observability.md#token-usage-log) |
@@ -114,6 +116,7 @@ The plugin distinguishes four license levels: Free (no license), Professional, E
 | Meeting summaries | No | No | Yes | Yes |
 | Shared skills | No | No | Yes | Yes |
 | Dictation | No | No | Yes | Yes |
+| Routines | No | No | Yes | Yes |
 | Channel auto-reply | No | No | No | Yes |
 | Attribute-based access control | No | No | No | Yes |
 

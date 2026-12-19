@@ -18,3 +18,47 @@ export interface Skill {
     updated_at: number;
     deleted_at: number;
 }
+
+export interface Routine {
+    id: string;
+    title: string;
+    prompt: string;
+    agent_id: string;
+    owner_user_id: string;
+    days_of_week: number;
+    time_of_day: string;
+    timezone: string;
+    is_recurring: boolean;
+    enabled: boolean;
+    delivery_mode: string;
+    delivery_user_id: string;
+    delivery_channel_id?: string;
+    delivery_root_post_id?: string;
+    acting_user_id?: string;
+    skill_ids: string[];
+    next_run_at: number;
+    last_run_at: number;
+    run_count: number;
+    last_status: string;
+    last_skip_reason?: string;
+    last_conversation_id?: string;
+    last_post_id?: string;
+    create_at: number;
+    update_at: number;
+    delete_at: number;
+}
+
+export type RoutineInput = {
+    title: string;
+    prompt: string;
+    days_of_week: number;
+    time_of_day: string;
+    timezone: string;
+    is_recurring: boolean;
+    enabled?: boolean;
+    delivery_mode: string;
+    delivery_user_id: string;
+    acting_user_id?: string;
+    skill_ids: string[];
+    updated_at?: number;
+};

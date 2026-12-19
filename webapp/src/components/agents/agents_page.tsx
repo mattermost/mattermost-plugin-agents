@@ -5,6 +5,7 @@ import React, {useEffect, useRef} from 'react';
 import styled from 'styled-components';
 
 import SkillsPage from '@/components/skills/skills_page';
+import RoutinesPage from '@/components/routines/routines_page';
 
 import AgentChatPage from './agent_chat_page';
 import AgentsLanding from './agents_landing';
@@ -22,6 +23,8 @@ const Content = ({route}: {route: AgentsRoute & AgentsNavigation}) => {
         return <AgentsLanding nav={route}/>;
     case 'prompts':
         return <SkillsPage/>;
+    case 'routines':
+        return <RoutinesPage/>;
     case 'settings':
         return (
             <AgentsSettingsPage
@@ -53,7 +56,7 @@ const Content = ({route}: {route: AgentsRoute & AgentsNavigation}) => {
 const AgentsPage = () => {
     const pageRef = useRef<HTMLDivElement>(null);
     const route = useAgentsRoute();
-    const {toAll, toPrompts, toSettings} = route;
+    const {toAll, toPrompts, toRoutines, toSettings} = route;
 
     useEffect(() => {
         // The host webapp owns `app__body` on document.body (see MM-67913 / Boards #188).
@@ -96,6 +99,7 @@ const AgentsPage = () => {
                 activeView={route.view}
                 onSelectAll={toAll}
                 onSelectPrompts={toPrompts}
+                onSelectRoutines={toRoutines}
                 onSelectSettings={() => toSettings()}
             />
             <ContentOutlet>

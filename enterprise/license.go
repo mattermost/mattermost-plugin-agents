@@ -79,6 +79,7 @@ const (
 	CapChannelAutoReply      Capability = "channel_auto_reply"
 	CapAttributeBasedAccess  Capability = "attribute_based_access"
 	CapDictation             Capability = "dictation"
+	CapRoutines              Capability = "routines"
 	capabilityUnknownDisplay            = "This feature"
 )
 
@@ -107,6 +108,7 @@ var capabilities = map[Capability]capabilitySpec{
 	CapMCPServiceAccount:    {LevelEnterprise, "MCP service-account authentication"},
 	CapSharedSkills:         {LevelEnterprise, "Shared skills"},
 	CapDictation:            {LevelEnterprise, "Live dictation"},
+	CapRoutines:             {LevelEnterprise, "Scheduled Routines"},
 
 	CapChannelAutoReply:     {LevelEnterpriseAdvanced, "Channel agent auto-reply"},
 	CapAttributeBasedAccess: {LevelEnterpriseAdvanced, "Attribute-based access control"},

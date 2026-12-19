@@ -44,11 +44,12 @@ import ConfigTab from './tabs/config_tab';
 import AccessTab from './tabs/access_tab';
 import McpsTab from './tabs/mcps_tab';
 import SkillsTab from './tabs/skills_tab';
+import RoutinesTab from './tabs/routines_tab';
 import AgentVersionHistoryModal from './agent_version_history_modal';
 import {formatRelativeTime} from './agent_version_labels';
 import {hasVersions, useAgentVersionHistory} from './use_agent_version_history';
 
-type Tab = 'config' | 'access' | 'mcps' | 'skills';
+type Tab = 'config' | 'access' | 'mcps' | 'skills' | 'routines';
 
 type Mode = 'create' | 'edit';
 
@@ -781,6 +782,18 @@ const AgentConfigView = (props: Props) => {
             >
                 <FormattedMessage defaultMessage='Skills'/>
             </UnderlineTab>
+            <UnderlineTab
+                type='button'
+                role='tab'
+                id='agent-routines-tab'
+                aria-controls='agent-routines-panel'
+                aria-selected={activeTab === 'routines'}
+                tabIndex={activeTab === 'routines' ? 0 : -1}
+                $active={activeTab === 'routines'}
+                onClick={() => setActiveTab('routines')}
+            >
+                <FormattedMessage defaultMessage='Routines'/>
+            </UnderlineTab>
         </ConfigTabs>
     );
 
@@ -882,6 +895,15 @@ const AgentConfigView = (props: Props) => {
                         currentUserId={currentUserId}
                         sharingLicensed={sharedSkillsLicensed}
                     />
+                </div>
+            )}
+            {activeTab === 'routines' && (
+                <div
+                    role='tabpanel'
+                    id='agent-routines-panel'
+                    aria-labelledby='agent-routines-tab'
+                >
+                    <RoutinesTab agentId={agent?.id}/>
                 </div>
             )}
         </ViewBody>

@@ -62,6 +62,10 @@ type turnPolicy struct {
 	// in a channel (auto_run_everywhere), for runs nobody is present to
 	// approve.
 	autoEverywhereOnly bool
+	// dmAutoRunOnly limits the catalog to tools that may auto-run in a DM
+	// (auto_run_in_dm / auto_run_everywhere / exempt), for unattended Routine
+	// fires so ask never hangs.
+	dmAutoRunOnly bool
 	// scoped runs the turn's tools on a scoped session limited to the channel
 	// content the requester can read, so every tool may run without approval.
 	scoped bool
@@ -353,6 +357,11 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 			return botChannelAutoEverywhereKeepTool(p.c.toolPolicyChecker, tool)
 		}))
 	}
+	if p.dmAutoRunOnly {
+		opts = append(opts, builder.WithLLMContextMCPToolFilter(func(tool llm.Tool) bool {
+			return dmAutoRunKeepTool(p.c.toolPolicyChecker, tool)
+		}))
+	}
 	opts = append(opts, builder.WithLLMContextSkills(p.conv == nil || p.conv.Operation == llm.OperationConversation))
 	opts = append(opts, p.c.conversationToolOptions(p.bot, p.conv)...)
 	opts = append(opts, extraOpts...)
@@ -377,6 +386,12 @@ func (p *turnPolicy) buildContext(ctx context.Context, prefsLogMessage string, e
 		llmContext.DisableTools(llmContext.Tools.GetToolsInfo()...)
 	case p.autoEverywhereOnly:
 		p.c.applyBotChannelAutoEverywhereToolFilter(llmContext)
+	case p.dmAutoRunOnly:
+		if llmContext.Tools != nil {
+			llmContext.Tools.KeepToolsIf(func(tool llm.Tool) bool {
+				return dmAutoRunKeepTool(p.c.toolPolicyChecker, tool)
+			})
+		}
 	}
 	return llmContext, nil
 }

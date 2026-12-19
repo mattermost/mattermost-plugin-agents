@@ -184,6 +184,7 @@ func TestSupportPacketEncodeYAML(t *testing.T) {
 				EnableTokenUsageLogging:         true,
 				EnableChannelMentionToolCalling: true,
 				EnableAmbientAutoReply:          false,
+				EnableRoutines:                  false,
 				AllowNativeWebSearchInChannels:  true,
 				WebSearchEnabled:                true,
 				EmbeddingSearchEnabled:          true,
@@ -202,6 +203,7 @@ enable_call_summary: true
 enable_token_usage_logging: true
 enable_channel_mention_tool_calling: true
 enable_ambient_auto_reply: false
+enable_routines: false
 allow_native_web_search_in_channels: true
 web_search_enabled: true
 embedding_search_enabled: true
@@ -224,6 +226,7 @@ enable_call_summary: false
 enable_token_usage_logging: false
 enable_channel_mention_tool_calling: false
 enable_ambient_auto_reply: false
+enable_routines: false
 allow_native_web_search_in_channels: false
 web_search_enabled: false
 embedding_search_enabled: false
@@ -248,6 +251,7 @@ enable_call_summary: false
 enable_token_usage_logging: false
 enable_channel_mention_tool_calling: false
 enable_ambient_auto_reply: false
+enable_routines: false
 allow_native_web_search_in_channels: false
 web_search_enabled: false
 embedding_search_enabled: false

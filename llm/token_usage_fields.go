@@ -31,6 +31,7 @@ const (
 	OperationBridgeAgent              = "bridge_agent"
 	OperationBridgeService            = "bridge_service"
 	OperationAmbientClassification    = "ambient_classification"
+	OperationRoutine                  = "routine"
 )
 
 // tool_auth_mode identifies which auth mode the request's tool catalog was built with.

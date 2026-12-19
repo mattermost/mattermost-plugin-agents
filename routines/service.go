@@ -1,0 +1,349 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package routines
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost/server/public/model"
+)
+
+// ConfigProvider exposes system-wide Routines settings.
+type ConfigProvider interface {
+	EnableRoutines() bool
+	RoutineSettings() Settings
+}
+
+// LicenseChecker gates Enterprise capability.
+type LicenseChecker interface {
+	Check(enterprise.Capability) error
+	Allows(enterprise.Capability) bool
+}
+
+// Scheduler schedules and cancels JobOnce fires.
+type Scheduler interface {
+	ScheduleOnce(key string, runAt time.Time, props any) error
+	Cancel(key string)
+}
+
+// CreateInput is the create payload (admin editor).
+type CreateInput struct {
+	Title              string
+	Prompt             string
+	AgentID            string
+	OwnerUserID        string
+	DaysOfWeek         int
+	TimeOfDay          string
+	Timezone           string
+	IsRecurring        bool
+	Enabled            bool
+	DeliveryMode       string
+	DeliveryUserID     string
+	DeliveryChannelID  string
+	DeliveryRootPostID string
+	ActingUserID       string
+	SkillIDs           []string
+}
+
+// UpdateInput is the update payload.
+type UpdateInput struct {
+	Title              string
+	Prompt             string
+	DaysOfWeek         int
+	TimeOfDay          string
+	Timezone           string
+	IsRecurring        bool
+	DeliveryMode       string
+	DeliveryUserID     string
+	DeliveryChannelID  string
+	DeliveryRootPostID string
+	ActingUserID       string
+	SkillIDs           []string
+	UpdatedAt          int64
+}
+
+// Service owns CRUD + schedule enqueue for Routines.
+type Service struct {
+	store    *Store
+	config   ConfigProvider
+	license  LicenseChecker
+	schedule Scheduler
+	now      func() time.Time
+}
+
+// NewService wires a Routines service.
+func NewService(store *Store, config ConfigProvider, license LicenseChecker, schedule Scheduler) *Service {
+	return &Service{
+		store:    store,
+		config:   config,
+		license:  license,
+		schedule: schedule,
+		now:      time.Now,
+	}
+}
+
+func (s *Service) requireFeature() error {
+	if s.config == nil || !s.config.EnableRoutines() {
+		return ErrDisabled
+	}
+	if s.license != nil {
+		if err := s.license.Check(enterprise.CapRoutines); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) limits() ResolvedLimits {
+	if s.config == nil {
+		return ResolveLimits(nil)
+	}
+	st := s.config.RoutineSettings()
+	return ResolveLimits(&st)
+}
+
+// Create creates a Routine for an agent and schedules the next fire when enabled.
+func (s *Service) Create(_ context.Context, in CreateInput) (Routine, error) {
+	if err := s.requireFeature(); err != nil {
+		return Routine{}, err
+	}
+	if in.SkillIDs == nil {
+		in.SkillIDs = []string{}
+	}
+	if in.DeliveryMode == "" {
+		in.DeliveryMode = DeliveryModeDM
+	}
+	r := Routine{
+		Title:              in.Title,
+		Prompt:             in.Prompt,
+		AgentID:            in.AgentID,
+		OwnerUserID:        in.OwnerUserID,
+		DaysOfWeek:         in.DaysOfWeek,
+		TimeOfDay:          in.TimeOfDay,
+		Timezone:           in.Timezone,
+		IsRecurring:        in.IsRecurring,
+		Enabled:            in.Enabled,
+		DeliveryMode:       in.DeliveryMode,
+		DeliveryUserID:     in.DeliveryUserID,
+		DeliveryChannelID:  in.DeliveryChannelID,
+		DeliveryRootPostID: in.DeliveryRootPostID,
+		ActingUserID:       in.ActingUserID,
+		SkillIDs:           in.SkillIDs,
+	}
+	if err := r.Validate(); err != nil {
+		return Routine{}, err
+	}
+
+	limits := s.limits()
+	if limits.EnforceScheduled && !IsUnlimited(limits.MaxScheduledPerAgent) {
+		n, err := s.store.CountByAgent(in.AgentID)
+		if err != nil {
+			return Routine{}, err
+		}
+		if n >= limits.MaxScheduledPerAgent {
+			return Routine{}, fmt.Errorf("%w: max %d scheduled routines per agent", ErrLimitExceeded, limits.MaxScheduledPerAgent)
+		}
+	}
+
+	now := s.now()
+	if r.Enabled {
+		next, err := r.ComputeNextRunAt(now)
+		if err != nil {
+			return Routine{}, err
+		}
+		if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 {
+			// First schedule: ensure next is at least min interval from now.
+			minNext := now.Add(time.Duration(limits.MinIntervalMinutes) * time.Minute).UnixMilli()
+			if next < minNext {
+				// Recompute from minNext boundary.
+				next2, err := r.ComputeNextRunAt(time.UnixMilli(minNext))
+				if err != nil {
+					return Routine{}, err
+				}
+				next = next2
+			}
+		}
+		r.NextRunAt = next
+	}
+
+	created, err := s.store.Create(r)
+	if err != nil {
+		return Routine{}, err
+	}
+	if created.Enabled {
+		s.enqueue(created)
+	}
+	return created, nil
+}
+
+// Get returns a Routine by ID.
+func (s *Service) Get(_ context.Context, id string) (Routine, error) {
+	return s.store.Get(id)
+}
+
+// ListByAgent lists Routines for an agent.
+func (s *Service) ListByAgent(_ context.Context, agentID string) ([]Routine, error) {
+	list, err := s.store.ListByAgent(agentID)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []Routine{}
+	}
+	return list, nil
+}
+
+// Update updates a Routine and reschedules when needed.
+func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine, error) {
+	if err := s.requireFeature(); err != nil {
+		return Routine{}, err
+	}
+	current, err := s.store.Get(id)
+	if err != nil {
+		return Routine{}, err
+	}
+	s.cancelPending(current)
+
+	if in.SkillIDs == nil {
+		in.SkillIDs = []string{}
+	}
+	current.Title = in.Title
+	current.Prompt = in.Prompt
+	current.DaysOfWeek = in.DaysOfWeek
+	current.TimeOfDay = in.TimeOfDay
+	current.Timezone = in.Timezone
+	current.IsRecurring = in.IsRecurring
+	current.DeliveryMode = in.DeliveryMode
+	if current.DeliveryMode == "" {
+		current.DeliveryMode = DeliveryModeDM
+	}
+	current.DeliveryUserID = in.DeliveryUserID
+	current.DeliveryChannelID = in.DeliveryChannelID
+	current.DeliveryRootPostID = in.DeliveryRootPostID
+	current.ActingUserID = in.ActingUserID
+	current.SkillIDs = in.SkillIDs
+
+	if valErr := current.Validate(); valErr != nil {
+		return Routine{}, valErr
+	}
+
+	now := s.now()
+	limits := s.limits()
+	if current.Enabled {
+		next, nextErr := current.ComputeNextRunAt(now)
+		if nextErr != nil {
+			return Routine{}, nextErr
+		}
+		if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 && current.LastRunAt > 0 {
+			minNext := time.UnixMilli(current.LastRunAt).Add(time.Duration(limits.MinIntervalMinutes) * time.Minute).UnixMilli()
+			if next < minNext {
+				next2, next2Err := current.ComputeNextRunAt(time.UnixMilli(minNext))
+				if next2Err != nil {
+					return Routine{}, next2Err
+				}
+				next = next2
+			}
+		}
+		current.NextRunAt = next
+	} else {
+		current.NextRunAt = 0
+	}
+
+	updated, err := s.store.Update(current, in.UpdatedAt)
+	if err != nil {
+		return Routine{}, err
+	}
+	if updated.Enabled {
+		s.enqueue(updated)
+	}
+	return updated, nil
+}
+
+// Delete soft-deletes a Routine and cancels its pending job.
+func (s *Service) Delete(_ context.Context, id string) error {
+	if err := s.requireFeature(); err != nil {
+		return err
+	}
+	current, err := s.store.Get(id)
+	if err != nil {
+		return err
+	}
+	s.cancelPending(current)
+	return s.store.SoftDelete(id)
+}
+
+// SetEnabled pauses or resumes a Routine.
+func (s *Service) SetEnabled(_ context.Context, id string, enabled bool) (Routine, error) {
+	if err := s.requireFeature(); err != nil {
+		return Routine{}, err
+	}
+	current, err := s.store.Get(id)
+	if err != nil {
+		return Routine{}, err
+	}
+	if current.Enabled == enabled {
+		return current, nil
+	}
+	s.cancelPending(current)
+
+	next := int64(0)
+	if enabled {
+		n, nextErr := current.ComputeNextRunAt(s.now())
+		if nextErr != nil {
+			return Routine{}, nextErr
+		}
+		next = n
+	}
+	updated, err := s.store.SetEnabled(id, enabled, next, current.Enabled)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Routine{}, ErrStaleUpdate
+		}
+		return Routine{}, err
+	}
+	if updated.Enabled {
+		s.enqueue(updated)
+	}
+	return updated, nil
+}
+
+func (s *Service) enqueue(r Routine) {
+	if s.schedule == nil || !r.Enabled || r.NextRunAt <= 0 {
+		return
+	}
+	key := FireJobKey(r.ID, r.NextRunAt)
+	_ = s.schedule.ScheduleOnce(key, time.UnixMilli(r.NextRunAt), FireJob{
+		RoutineID:    r.ID,
+		ScheduledFor: r.NextRunAt,
+	})
+}
+
+func (s *Service) cancelPending(r Routine) {
+	if s.schedule == nil || r.NextRunAt <= 0 {
+		return
+	}
+	s.schedule.Cancel(FireJobKey(r.ID, r.NextRunAt))
+}
+
+// FireJobKey builds the JobOnce key for a fire.
+func FireJobKey(routineID string, scheduledFor int64) string {
+	return fmt.Sprintf("routine_fire_%s_%d", routineID, scheduledFor)
+}
+
+// MidnightInTimezone returns the start of the calendar day containing t in tz.
+func MidnightInTimezone(t time.Time, tz string) (time.Time, error) {
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.Time{}, err
+	}
+	local := t.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc), nil
+}
+
+// Ensure model.NewId is used — silence unused if compile complains.
+var _ = model.NewId

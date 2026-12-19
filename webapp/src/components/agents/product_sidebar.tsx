@@ -4,6 +4,7 @@
 import React, {ReactNode, useMemo} from 'react';
 import {useIntl} from 'react-intl';
 import styled from 'styled-components';
+import CalendarOutlineIcon from '@mattermost/compass-icons/components/calendar-outline';
 import CodeBracketsIcon from '@mattermost/compass-icons/components/code-brackets';
 import CreationOutlineIcon from '@mattermost/compass-icons/components/creation-outline';
 import SettingsOutlineIcon from '@mattermost/compass-icons/components/settings-outline';
@@ -29,6 +30,7 @@ interface ProductSidebarProps {
     activeView: AgentsView;
     onSelectAll: () => void;
     onSelectPrompts: () => void;
+    onSelectRoutines: () => void;
     onSelectSettings: () => void;
 }
 
@@ -128,7 +130,7 @@ const YourAgentsSection = () => {
     );
 };
 
-const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectSettings}: ProductSidebarProps) => {
+const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectRoutines, onSelectSettings}: ProductSidebarProps) => {
     const intl = useIntl();
     const title = intl.formatMessage({defaultMessage: 'Agents'});
 
@@ -159,6 +161,12 @@ const ProductSidebar = ({activeView, onSelectAll, onSelectPrompts, onSelectSetti
                             glyph={<CodeBracketsIcon/>}
                             active={activeView === 'prompts'}
                             onClick={onSelectPrompts}
+                        />
+                        <NavRow
+                            name={intl.formatMessage({defaultMessage: 'Routines'})}
+                            glyph={<CalendarOutlineIcon/>}
+                            active={activeView === 'routines'}
+                            onClick={onSelectRoutines}
                         />
                         {showSettings && (
                             <NavRow

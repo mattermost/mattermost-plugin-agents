@@ -204,6 +204,7 @@ describe('ProductSidebar plus menu', () => {
                 activeView='all'
                 onSelectAll={jest.fn()}
                 onSelectPrompts={jest.fn()}
+                onSelectRoutines={jest.fn()}
                 onSelectSettings={jest.fn()}
             />
         );

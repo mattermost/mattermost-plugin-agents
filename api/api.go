@@ -43,6 +43,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -71,6 +72,8 @@ type Config interface {
 	EmbeddingSearchConfig() embeddings.EmbeddingSearchConfig
 	EnableChannelMentionToolCalling() bool
 	EnableAmbientAutoReply() bool
+	EnableRoutines() bool
+	RoutineSettings() config.RoutineSettings
 
 	// GetServices returns a snapshot of the stored service configurations, in
 	// configuration order. The bridge service endpoints operate on this
@@ -230,6 +233,7 @@ type API struct {
 	accessChecker         *accesscontrol.Checker
 	mcpRequestLimiter     *mcpRequestLimiter
 	dictationService      *dictation.Service
+	routinesService       *routines.Service
 
 	// artifactSecretCache caches the HTML artifact bridge secret after
 	// its first load from the KV store.
@@ -523,6 +527,14 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	agentRouter.GET("/:agentid/access_policy", a.handleGetAgentPolicy)
 	agentRouter.PUT("/:agentid/access_policy", a.handlePutAgentPolicy)
 	agentRouter.DELETE("/:agentid/access_policy", a.handleDeleteAgentPolicy)
+
+	// Routines — agent managers; gated by CapRoutines + system-wide enable inside handlers.
+	agentRouter.GET("/:agentid/routines", a.handleListAgentRoutines)
+	agentRouter.POST("/:agentid/routines", a.handleCreateAgentRoutine)
+	agentRouter.GET("/:agentid/routines/:routineid", a.handleGetAgentRoutine)
+	agentRouter.PUT("/:agentid/routines/:routineid", a.handleUpdateAgentRoutine)
+	agentRouter.DELETE("/:agentid/routines/:routineid", a.handleDeleteAgentRoutine)
+	agentRouter.PUT("/:agentid/routines/:routineid/enabled", a.handleSetAgentRoutineEnabled)
 
 	router.GET("/services", a.handleListServices)
 

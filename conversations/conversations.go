@@ -41,6 +41,7 @@ type ConfigProvider interface {
 	EnableChannelMentionToolCalling() bool
 	AllowNativeWebSearchInChannels() bool
 	EnableAmbientAutoReply() bool
+	EnableRoutines() bool
 	MCP() mcp.Config
 }
 
@@ -61,6 +62,7 @@ type Conversations struct {
 	autoReplySettings AutoReplySettings
 	meetingSummaries  MeetingSummaryRegenerator
 	ambientLimiter    *ambientLimiter
+	skillTemplates    SkillTemplateLoader
 
 	// rootCtx overrides lifecycle.Context() for approved tool runs. Tests only.
 	rootCtx                  stdcontext.Context

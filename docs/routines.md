@@ -1,0 +1,40 @@
+# Routines
+
+Routines run an agent on a calendar schedule and post the result in Mattermost. Product name: **Routines**. Subtitle: “Run an agent on a schedule.”
+
+Requires **Enterprise**. System-wide enable defaults to **off**.
+
+## System-wide enable
+
+| Setting | Config key | Default |
+|---|---|---|
+| **Enable Routines** | `enableRoutines` | Off |
+
+When off: create and fire are blocked, and the agent-editor Routines tab shows that the feature is off. Stored Routines are kept and resume when you turn it back on. Configure it under **Agents → Settings → General**.
+
+Limits live under `routineSettings.defaultLimits` (Recaps-shaped): max fires per day (10), max scheduled Routines per agent (5), min interval minutes (60), max concurrent fires cluster-wide (10). Over limit, a fire is **Skipped** with a reason and the schedule advances.
+
+## Agent editor
+
+Agent managers use the **Routines** tab (sibling of Configuration, Access, MCPs, and Skills) for full create, read, update, delete, and enable/disable.
+
+Each Routine has a title, instructions, days of week, time of day, IANA timezone, recurring or one-shot, and DM delivery to a user. Channel delivery is deferred. Optional skill IDs may be pinned for the fire.
+
+Disabled Routines do not fire. Enabling recomputes the next run. One-shot Routines disable after a successful fire.
+
+## Product sidebar
+
+**Routines** is a top-level nav item next to Skills. In this release it is a shell for future user-owned Routines. Admin-defined Routines are managed only on the agent editor tab; users cannot pause them from the nav.
+
+## How a fire runs
+
+1. JobOnce schedules the next `next_run_at` (cluster-safe).
+2. At fire time the worker re-checks system enable, license, Routine enabled, and agent access (fail closed).
+3. It starts a real conversation turn in the delivery user’s agent DM (not the LLM Bridge).
+4. Tools follow MCP auto-run policy for DMs (`auto_run_in_dm` / `auto_run_everywhere` / exempt). Anything that would need `ask` is filtered out so the run never hangs on approval.
+5. Actor is the agent/bot; set `acting_user_id` only when tools need a user identity. That user is re-checked at fire time.
+
+## Related
+
+- [Manage agents](managing_agents.md)
+- [Tool approval](tool_approval.md)

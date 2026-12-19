@@ -1,0 +1,287 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package routines
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// JobKeyPrefix namespaces Routine fire JobOnce keys.
+const JobKeyPrefix = "routine_fire_"
+
+// FireJob is the JobOnce props payload. Reload the Routine row at fire time.
+type FireJob struct {
+	RoutineID    string `json:"routine_id"`
+	ScheduledFor int64  `json:"scheduled_for"`
+}
+
+// TurnStarter starts a real conversation turn for a Routine fire.
+type TurnStarter interface {
+	StartRoutineTurn(ctx context.Context, r Routine) (conversationID, postID string, err error)
+}
+
+// Logger is a minimal plugin logger.
+type Logger interface {
+	LogError(msg string, keyValuePairs ...any)
+	LogWarn(msg string, keyValuePairs ...any)
+}
+
+// Worker runs Routine fires from JobOnce callbacks.
+type Worker struct {
+	store   *Store
+	service *Service
+	config  ConfigProvider
+	license LicenseChecker
+	turns   TurnStarter
+	log     Logger
+	now     func() time.Time
+}
+
+// NewWorker creates a fire worker.
+func NewWorker(store *Store, service *Service, config ConfigProvider, license LicenseChecker, turns TurnStarter, log Logger) *Worker {
+	return &Worker{
+		store:   store,
+		service: service,
+		config:  config,
+		license: license,
+		turns:   turns,
+		log:     log,
+		now:     time.Now,
+	}
+}
+
+// HandleJobOnce dispatches JobOnce callbacks whose key is a Routine fire.
+// Returns true when the key was handled (even if the fire was skipped).
+func (w *Worker) HandleJobOnce(key string, props any) bool {
+	if !strings.HasPrefix(key, JobKeyPrefix) {
+		return false
+	}
+	job, err := decodeFireJob(props)
+	if err != nil {
+		if w.log != nil {
+			w.log.LogError("routines: invalid fire job props", "error", err, "key", key)
+		}
+		return true
+	}
+	ctx := context.Background()
+	if err := w.Fire(ctx, job); err != nil && w.log != nil {
+		w.log.LogError("routines: fire failed", "error", err, "routine_id", job.RoutineID)
+	}
+	return true
+}
+
+func decodeFireJob(props any) (FireJob, error) {
+	switch v := props.(type) {
+	case FireJob:
+		return v, nil
+	case *FireJob:
+		if v == nil {
+			return FireJob{}, errors.New("nil fire job")
+		}
+		return *v, nil
+	case map[string]any:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return FireJob{}, err
+		}
+		var job FireJob
+		if err := json.Unmarshal(b, &job); err != nil {
+			return FireJob{}, err
+		}
+		return job, nil
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return FireJob{}, fmt.Errorf("unsupported props type %T", props)
+		}
+		var job FireJob
+		if err := json.Unmarshal(b, &job); err != nil {
+			return FireJob{}, err
+		}
+		return job, nil
+	}
+}
+
+// Fire claims and runs one scheduled fire.
+func (w *Worker) Fire(ctx context.Context, job FireJob) error {
+	ctx, span := telemetry.Tracer().Start(ctx, "routine.fire",
+		trace.WithAttributes(telemetry.RoutineID.String(job.RoutineID)),
+	)
+	defer span.End()
+
+	r, err := w.store.Get(job.RoutineID)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "load routine")
+		return err
+	}
+	span.SetAttributes(telemetry.AgentID.String(r.AgentID))
+
+	if skip, reason := w.precheck(r, job); skip {
+		return w.claimAndSkip(ctx, r, job, reason)
+	}
+
+	limits := w.service.limits()
+	now := w.now()
+
+	if limits.EnforceMaxConcurrent && !IsUnlimited(limits.MaxConcurrentFires) {
+		running, countErr := w.store.CountRunning()
+		if countErr != nil {
+			return countErr
+		}
+		if running >= limits.MaxConcurrentFires {
+			return w.claimAndSkip(ctx, r, job, SkipReasonClusterCapacity)
+		}
+	}
+
+	if limits.EnforceFiresPerDay && !IsUnlimited(limits.MaxFiresPerDay) {
+		midnight, tzErr := MidnightInTimezone(now, r.Timezone)
+		if tzErr != nil {
+			midnight = time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+		}
+		n, fireErr := w.store.CountFiresSince(r.DeliveryUserID, midnight.UnixMilli())
+		if fireErr != nil {
+			return fireErr
+		}
+		if n >= limits.MaxFiresPerDay {
+			return w.claimAndSkip(ctx, r, job, SkipReasonDailyLimit)
+		}
+	}
+
+	if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 && r.LastRunAt > 0 {
+		minNext := time.UnixMilli(r.LastRunAt).Add(time.Duration(limits.MinIntervalMinutes) * time.Minute)
+		if now.Before(minNext) {
+			return w.claimAndSkip(ctx, r, job, SkipReasonMinInterval)
+		}
+	}
+
+	nextRun, enabled := w.nextAfterFire(r, now)
+	claimed, err := w.store.ClaimFire(r.ID, job.ScheduledFor, ClaimFireOutcome{
+		NextRunAt:  nextRun,
+		Enabled:    enabled,
+		LastStatus: StatusRunning,
+		SkipReason: "",
+	})
+	if err != nil {
+		if errors.Is(err, ErrNotClaimed) {
+			return nil
+		}
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "claim")
+		return err
+	}
+
+	if enabled && nextRun > 0 {
+		w.service.enqueue(claimed)
+	}
+
+	convID, postID, turnErr := w.turns.StartRoutineTurn(ctx, claimed)
+	status := StatusSuccess
+	skipReason := ""
+	if turnErr != nil {
+		status = StatusFailed
+		if errors.Is(turnErr, ErrChannelDeferred) {
+			status = StatusSkipped
+			skipReason = SkipReasonChannelDeferred
+		} else if reason := skipReasonFrom(turnErr); reason != "" {
+			status = StatusSkipped
+			skipReason = reason
+		}
+		span.RecordError(turnErr)
+		span.SetStatus(codes.Error, "turn")
+		if w.log != nil {
+			w.log.LogWarn("routines: turn ended with error", "error", turnErr, "routine_id", claimed.ID, "status", status)
+		}
+	}
+	if finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, convID, postID); finErr != nil {
+		return finErr
+	}
+	return nil
+}
+
+func (w *Worker) precheck(r Routine, job FireJob) (bool, string) {
+	if w.config == nil || !w.config.EnableRoutines() {
+		return true, SkipReasonSystemDisabled
+	}
+	if w.license != nil && !w.license.Allows(enterprise.CapRoutines) {
+		return true, SkipReasonLicense
+	}
+	if !r.Enabled {
+		return true, SkipReasonDisabled
+	}
+	if r.NextRunAt != job.ScheduledFor {
+		// Stale job for a rescheduled Routine.
+		return true, SkipReasonDisabled
+	}
+	if r.DeliveryMode == DeliveryChannel {
+		return true, SkipReasonChannelDeferred
+	}
+	return false, ""
+}
+
+func (w *Worker) claimAndSkip(_ context.Context, r Routine, job FireJob, reason string) error {
+	now := w.now()
+	nextRun, enabled := w.nextAfterFire(r, now)
+	claimed, err := w.store.ClaimFire(r.ID, job.ScheduledFor, ClaimFireOutcome{
+		NextRunAt:  nextRun,
+		Enabled:    enabled,
+		LastStatus: StatusSkipped,
+		SkipReason: reason,
+	})
+	if err != nil {
+		if errors.Is(err, ErrNotClaimed) {
+			return nil
+		}
+		return err
+	}
+	if enabled && nextRun > 0 {
+		w.service.enqueue(claimed)
+	}
+	return nil
+}
+
+func (w *Worker) nextAfterFire(r Routine, now time.Time) (nextRunAt int64, enabled bool) {
+	if !r.IsRecurring {
+		return 0, false
+	}
+	next, err := r.ComputeNextRunAt(now)
+	if err != nil {
+		return 0, false
+	}
+	return next, true
+}
+
+func skipReasonFrom(err error) string {
+	switch {
+	case errors.Is(err, ErrDisabled):
+		return SkipReasonSystemDisabled
+	case errors.Is(err, ErrForbidden):
+		return SkipReasonAccessDenied
+	default:
+		if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
+			return SkipReasonLicense
+		}
+		msg := err.Error()
+		if strings.Contains(msg, SkipReasonToolsNeedAsk) {
+			return SkipReasonToolsNeedAsk
+		}
+		if strings.Contains(msg, SkipReasonSkillsMissing) {
+			return SkipReasonSkillsMissing
+		}
+		if strings.Contains(msg, SkipReasonAgentUnavailable) {
+			return SkipReasonAgentUnavailable
+		}
+		return ""
+	}
+}

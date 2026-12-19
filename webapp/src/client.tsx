@@ -24,7 +24,7 @@ import {isValidId} from '@/utils/ids';
 
 import manifest from './manifest';
 
-import {Skill} from './types';
+import {Routine, RoutineInput, Skill} from './types';
 
 export const Client4 = new Client4Class();
 
@@ -1693,6 +1693,79 @@ export async function renderSkill(id: string, channelId?: string, botId?: string
         return response.json();
     }
 
+    throw new ClientError(Client4.url, {
+        message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function listAgentRoutines(agentId: string): Promise<Routine[]> {
+    const url = `${baseRoute()}/agents/${agentId}/routines`;
+    const response = await fetch(url, Client4.getOptions({method: 'GET'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function createAgentRoutine(agentId: string, body: RoutineInput): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'POST',
+        body: JSON.stringify(body),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function updateAgentRoutine(agentId: string, routineId: string, body: RoutineInput): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'PUT',
+        body: JSON.stringify(body),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function deleteAgentRoutine(agentId: string, routineId: string): Promise<void> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}`;
+    const response = await fetch(url, Client4.getOptions({method: 'DELETE'}));
+    if (!response.ok) {
+        throw new ClientError(Client4.url, {
+            message: await readClientErrorMessage(response),
+            status_code: response.status,
+            url,
+        });
+    }
+}
+
+export async function setAgentRoutineEnabled(agentId: string, routineId: string, enabled: boolean): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/enabled`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'PUT',
+        body: JSON.stringify({enabled}),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
     throw new ClientError(Client4.url, {
         message: await readClientErrorMessage(response),
         status_code: response.status,
