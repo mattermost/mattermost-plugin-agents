@@ -269,6 +269,12 @@ describe('RoutinesTab', () => {
         await flushExpectingError(ref, AGENT, 'r2 failed');
         expect(mockSetEnabled).toHaveBeenCalledWith(AGENT, 'r1', false);
 
+        // After setEnabled advanced r1's version to 77, a later edit must send that CAS token.
+        fireEvent.click(screen.getAllByRole('button', {name: 'Edit'})[0]);
+        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'First edited'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
+        await waitFor(() => expect(screen.getByText('First edited')).not.toBeNull());
+
         mockUpdate.mockClear();
         mockUpdate.mockImplementation(async (_agentId, id, input) =>
             makeRoutine({id, title: input.title, prompt: input.prompt, update_at: 99}),
@@ -284,6 +290,11 @@ describe('RoutinesTab', () => {
             AGENT,
             'r2',
             expect.objectContaining({title: 'Second edited', updated_at: 10}),
+        );
+        expect(mockUpdate).toHaveBeenCalledWith(
+            AGENT,
+            'r1',
+            expect.objectContaining({title: 'First edited', updated_at: 77}),
         );
         expect(mockSetEnabled).not.toHaveBeenCalled();
     });
