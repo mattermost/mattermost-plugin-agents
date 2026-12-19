@@ -3,9 +3,9 @@
 
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
-import styled from 'styled-components';
+import styled, {keyframes} from 'styled-components';
 
-import {CheckIcon, CloseIcon, ContentCopyIcon, RefreshIcon, SendIcon} from '@mattermost/compass-icons/components';
+import {CheckIcon, ContentCopyIcon, RefreshIcon, SendIcon} from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
 import {Icon} from '@mattermost/compass-ui/components/icon';
@@ -19,6 +19,8 @@ import {visuallyHidden} from '@/components/visually_hidden';
 import {TooltipTrigger} from '@/components/dropdown';
 
 import {BUBBLE_CONTROLS_ATTRIBUTE, BUBBLE_CONTROLS_BELOW, CONTROLS_BAR_HEIGHT} from '../agent_chat/agent_chat_host_styles';
+
+import {noMotionWhenReduced} from './motion';
 
 interface ControlsBarComponentProps {
     showStopGeneratingButton: boolean;
@@ -67,7 +69,14 @@ export const ControlsBarComponent: React.FC<ControlsBarComponentProps> = ({
                 <Button
                     emphasis='tertiary'
                     size='x-small'
-                    leadingIcon={<Icon glyph={<CloseIcon/>}/>}
+                    leadingIcon={(
+                        <StopIndicator
+                            aria-hidden='true'
+                            data-testid='stop-generating-indicator'
+                        >
+                            <StopSquare/>
+                        </StopIndicator>
+                    )}
                     data-testid='stop-generating-button'
                     onClick={onStopGenerating}
                 >
@@ -191,4 +200,43 @@ const Time = styled.span`
 	font-size: var(--font-size-75);
 	line-height: var(--line-height-75);
 	white-space: nowrap;
+`;
+
+const stopPulse = keyframes`
+	0%, 100% {
+		opacity: 0.08;
+		transform: scale(0.88);
+	}
+	50% {
+		opacity: 0.24;
+		transform: scale(1.12);
+	}
+`;
+
+const StopIndicator = styled.span`
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+
+	&::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		border-radius: 50%;
+		background: currentColor;
+		opacity: 0.16;
+		animation: ${stopPulse} 1.8s ease-in-out infinite;
+		${noMotionWhenReduced}
+	}
+`;
+
+const StopSquare = styled.span`
+	position: relative;
+	width: 6px;
+	height: 6px;
+	border-radius: 1.5px;
+	background: currentColor;
 `;

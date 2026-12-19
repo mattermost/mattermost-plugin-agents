@@ -262,3 +262,29 @@ describe('ControlsBarComponent timestamp', () => {
         expect(time.parentElement?.children.length).toBeGreaterThan(1);
     });
 });
+
+describe('ControlsBarComponent Stop Generating', () => {
+    test('renders the active stop indicator and calls onStopGenerating on click', () => {
+        const onStopGenerating = jest.fn();
+        render(
+            <ControlsBarComponent
+                showStopGeneratingButton={true}
+                showPostbackButton={false}
+                showRegenerate={false}
+                onStopGenerating={onStopGenerating}
+                onPostSummary={jest.fn()}
+                onRegenerate={jest.fn()}
+            />,
+        );
+
+        const button = screen.getByTestId('stop-generating-button');
+        expect(button.textContent).toContain('Stop Generating');
+
+        const indicator = screen.getByTestId('stop-generating-indicator');
+        expect(indicator.getAttribute('aria-hidden')).toBe('true');
+        expect(button.contains(indicator)).toBe(true);
+
+        fireEvent.click(button);
+        expect(onStopGenerating).toHaveBeenCalledTimes(1);
+    });
+});
