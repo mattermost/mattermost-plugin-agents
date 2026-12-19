@@ -46,6 +46,7 @@ function savedItem(id: string, fields: Partial<FormFields> = {}): WorkingItem {
         updatedAt: 10,
         nextRunAt: 1000,
         deleted: false,
+
         // Saved rows default enabled (server state); emptyForm drafts start disabled.
         fields: {...base, title: 'Saved', prompt: 'Prompt', enabled: true, ...fields},
     };
