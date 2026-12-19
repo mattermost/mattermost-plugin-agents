@@ -603,9 +603,20 @@ const AgentConfigView = (props: Props) => {
             if (routinesTabVisible && routinesRef.current) {
                 try {
                     await routinesRef.current.flush(savedAgent.id);
-                } catch {
+                } catch (routinesErr: unknown) {
+                    // Keep a stable title; surface the API/validation detail so Save
+                    // failures are diagnosable (time/timezone/limit/license) instead of
+                    // only a generic retry hint after the agent itself already saved.
+                    const detail = (typeof (routinesErr as {message?: unknown})?.message === 'string' ?
+                        (routinesErr as {message: string}).message :
+                        ''
+                    ).trim();
+                    const validationFailed = detail === 'routine validation failed';
                     setErrors({
-                        general: intl.formatMessage({defaultMessage: 'Agent saved, but Routines could not be saved. Please try again.'}),
+                        general: validationFailed ?
+                            intl.formatMessage({defaultMessage: 'Agent saved, but fix the Routine fields highlighted below before saving again.'}) :
+                            intl.formatMessage({defaultMessage: 'Agent saved, but Routines could not be saved. Please try again.'}),
+                        ...(detail && !validationFailed ? {routinesDetail: detail} : {}),
                     });
                     setActiveTab('routines');
                     setBaselineDraft(cloneDraft(draft));
@@ -844,6 +855,7 @@ const AgentConfigView = (props: Props) => {
                 <Notice
                     type='danger'
                     title={errors.general}
+                    {...(errors.routinesDetail ? {description: errors.routinesDetail} : {})}
                 />
             )}
             {importMissingServers !== null && (

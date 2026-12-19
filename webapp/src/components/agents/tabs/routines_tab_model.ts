@@ -32,6 +32,9 @@ export const WEEKDAYS = [
     {bit: 1, labelId: 'sun'},
 ] as const;
 
+/** Matches routines.Validate / timeOfDayRegex on the server. */
+const TIME_OF_DAY_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
 let draftKeyCounter = 0;
 export const nextDraftKey = () => {
     draftKeyCounter += 1;
@@ -64,19 +67,55 @@ export const routineToFields = (r: Routine, fallbackUserId: string): FormFields 
     skill_ids: r.skill_ids ?? [],
 });
 
-export const toInput = (fields: FormFields, updatedAt?: number): RoutineInput => ({
-    title: fields.title.trim(),
-    prompt: fields.prompt.trim(),
-    days_of_week: fields.days_of_week,
-    time_of_day: fields.time_of_day.trim(),
-    timezone: fields.timezone.trim(),
-    is_recurring: fields.is_recurring,
-    enabled: fields.enabled,
-    delivery_mode: fields.delivery_mode || 'dm',
-    delivery_user_id: fields.delivery_user_id,
-    skill_ids: fields.skill_ids ?? [],
-    ...(typeof updatedAt === 'number' ? {updated_at: updatedAt} : {}),
-});
+/**
+ * Normalize a time string to HH:MM for the server.
+ * Accepts H:MM (pads hour) and HH:MM; rejects 12h suffixes and out-of-range values.
+ */
+export const normalizeTimeOfDay = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    const padded = trimmed.match(/^(\d{1,2}):([0-5]\d)$/);
+    if (!padded) {
+        return null;
+    }
+    const hour = Number(padded[1]);
+    if (hour > 23) {
+        return null;
+    }
+    return `${String(hour).padStart(2, '0')}:${padded[2]}`;
+};
+
+export const isValidTimeOfDay = (raw: string): boolean => TIME_OF_DAY_RE.test(raw.trim()) || normalizeTimeOfDay(raw) !== null;
+
+/** IANA timezone check used by the browser (same acceptance bar as time.LoadLocation for common zones). */
+export const isValidTimezone = (raw: string): boolean => {
+    const tz = raw.trim();
+    if (!tz) {
+        return false;
+    }
+    try {
+        Intl.DateTimeFormat(undefined, {timeZone: tz});
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+export const toInput = (fields: FormFields, updatedAt?: number): RoutineInput => {
+    const normalizedTime = normalizeTimeOfDay(fields.time_of_day) ?? fields.time_of_day.trim();
+    return {
+        title: fields.title.trim(),
+        prompt: fields.prompt.trim(),
+        days_of_week: fields.days_of_week,
+        time_of_day: normalizedTime,
+        timezone: fields.timezone.trim(),
+        is_recurring: fields.is_recurring,
+        enabled: fields.enabled,
+        delivery_mode: fields.delivery_mode || 'dm',
+        delivery_user_id: fields.delivery_user_id,
+        skill_ids: fields.skill_ids ?? [],
+        ...(typeof updatedAt === 'number' ? {updated_at: updatedAt} : {}),
+    };
+};
 
 export const serializeItems = (items: WorkingItem[]): string => JSON.stringify(
     items.
@@ -126,9 +165,13 @@ export const collectFieldErrors = (fields: FormFields, formatMessage: FormatMess
     }
     if (!fields.time_of_day.trim()) {
         errs.time_of_day = formatMessage({defaultMessage: 'Time is required'});
+    } else if (!isValidTimeOfDay(fields.time_of_day)) {
+        errs.time_of_day = formatMessage({defaultMessage: 'Use 24-hour time as HH:MM (for example 09:00 or 17:30)'});
     }
     if (!fields.timezone.trim()) {
         errs.timezone = formatMessage({defaultMessage: 'Timezone is required'});
+    } else if (!isValidTimezone(fields.timezone)) {
+        errs.timezone = formatMessage({defaultMessage: 'Enter a valid IANA timezone (for example America/Toronto)'});
     }
     if (!fields.days_of_week) {
         errs.days_of_week = formatMessage({defaultMessage: 'Select at least one day'});

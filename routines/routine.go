@@ -60,6 +60,23 @@ const (
 
 var timeOfDayRegex = regexp.MustCompile(`^([0-1][0-9]|2[0-3]):([0-5][0-9])$`)
 
+// looseTimeOfDayRegex accepts H:MM or HH:MM so Validate can pad before the strict check.
+var looseTimeOfDayRegex = regexp.MustCompile(`^(\d{1,2}):([0-5][0-9])$`)
+
+// NormalizeTimeOfDay pads H:MM to HH:MM. Returns false when the value is not a 24-hour clock time.
+func NormalizeTimeOfDay(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	parts := looseTimeOfDayRegex.FindStringSubmatch(trimmed)
+	if parts == nil {
+		return "", false
+	}
+	hour, err := strconv.Atoi(parts[1])
+	if err != nil || hour > 23 {
+		return "", false
+	}
+	return fmt.Sprintf("%02d:%s", hour, parts[2]), true
+}
+
 // Routine is a durable schedule that starts an agent turn.
 type Routine struct {
 	ID                 string   `json:"id" db:"id"`
@@ -141,6 +158,10 @@ func (r *Routine) Validate() error {
 	}
 	if r.DaysOfWeek < MinDaysOfWeek || r.DaysOfWeek > MaxDaysOfWeek {
 		return fmt.Errorf("%w: days_of_week must be between %d and %d", ErrValidation, MinDaysOfWeek, MaxDaysOfWeek)
+	}
+	r.Timezone = strings.TrimSpace(r.Timezone)
+	if normalized, ok := NormalizeTimeOfDay(r.TimeOfDay); ok {
+		r.TimeOfDay = normalized
 	}
 	if !timeOfDayRegex.MatchString(r.TimeOfDay) {
 		return fmt.Errorf("%w: time_of_day must be HH:MM", ErrValidation)

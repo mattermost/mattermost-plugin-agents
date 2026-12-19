@@ -85,6 +85,26 @@ func TestRoutineValidateDM(t *testing.T) {
 	require.ErrorIs(t, r.Validate(), ErrValidation)
 }
 
+func TestRoutineValidatePadsTimeOfDay(t *testing.T) {
+	r := Routine{
+		Title:          "Brief",
+		Prompt:         "Go",
+		AgentID:        model.NewId(),
+		OwnerUserID:    model.NewId(),
+		DaysOfWeek:     Weekdays,
+		TimeOfDay:      "9:05",
+		Timezone:       " America/Toronto ",
+		DeliveryMode:   DeliveryModeDM,
+		DeliveryUserID: model.NewId(),
+	}
+	require.NoError(t, r.Validate())
+	assert.Equal(t, "09:05", r.TimeOfDay)
+	assert.Equal(t, "America/Toronto", r.Timezone)
+
+	r.TimeOfDay = "9:00 AM"
+	require.ErrorIs(t, r.Validate(), ErrValidation)
+}
+
 func TestResolveLimitsDefaults(t *testing.T) {
 	got := ResolveLimits(nil)
 	assert.Equal(t, DefaultMaxFiresPerDay, got.MaxFiresPerDay)

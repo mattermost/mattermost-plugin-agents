@@ -58,7 +58,10 @@ import {
     WEEKDAYS,
     collectFieldErrors,
     emptyForm,
+    isValidTimeOfDay,
+    isValidTimezone,
     nextDraftKey,
+    normalizeTimeOfDay,
     routineToFields,
     serializeItems,
     type FieldErrors,
@@ -215,15 +218,50 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     setFieldErrors(errs);
                     throw new Error('routine validation failed');
                 }
+                const normalizedTime = normalizeTimeOfDay(fields.time_of_day) ?? fields.time_of_day.trim();
                 working = working.map((item) => (
                     item.key === openKey ? {
                         ...item,
-                        fields: {...fields, title: fields.title.trim(), prompt: fields.prompt.trim()},
+                        fields: {
+                            ...fields,
+                            title: fields.title.trim(),
+                            prompt: fields.prompt.trim(),
+                            time_of_day: normalizedTime,
+                            timezone: fields.timezone.trim(),
+                        },
                     } : item
                 ));
                 setEditingKey(null);
                 setFieldErrors({});
                 setItems(working);
+            } else {
+                // Same checks as validate(): closed rows must match server HH:MM / IANA rules
+                // or create/update returns 400 and Save looks like a mysterious flush failure.
+                for (const item of working) {
+                    if (item.deleted) {
+                        continue;
+                    }
+                    const errs = collectFieldErrors(item.fields, intl.formatMessage);
+                    if (Object.keys(errs).length > 0) {
+                        setEditingKey(item.key);
+                        setForm(item.fields);
+                        setFieldErrors(errs);
+                        throw new Error('routine validation failed');
+                    }
+                    const normalizedTime = normalizeTimeOfDay(item.fields.time_of_day) ?? item.fields.time_of_day.trim();
+                    working = working.map((row) => (
+                        row.key === item.key ? {
+                            ...row,
+                            fields: {
+                                ...row.fields,
+                                title: row.fields.title.trim(),
+                                prompt: row.fields.prompt.trim(),
+                                time_of_day: normalizedTime,
+                                timezone: row.fields.timezone.trim(),
+                            },
+                        } : row
+                    ));
+                }
             }
 
             flushingRef.current = true;
@@ -332,10 +370,10 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             if (fields.prompt.trim()) {
                 delete next.prompt;
             }
-            if (fields.time_of_day.trim()) {
+            if (isValidTimeOfDay(fields.time_of_day)) {
                 delete next.time_of_day;
             }
-            if (fields.timezone.trim()) {
+            if (isValidTimezone(fields.timezone)) {
                 delete next.timezone;
             }
             if (fields.days_of_week) {
@@ -489,7 +527,8 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     )}
                 </div>
                 <TextInput
-                    label={intl.formatMessage({defaultMessage: 'Time (HH:MM)'})}
+                    type='time'
+                    label={intl.formatMessage({defaultMessage: 'Time'})}
                     value={form.time_of_day}
                     onChange={(e) => updateForm({...form, time_of_day: e.target.value})}
                     disabled={flushing}
