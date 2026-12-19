@@ -820,7 +820,8 @@ describe('AgentConfigView', () => {
         await waitFor(() => expect(mockCreateAgent).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(mockRoutinesFlush).toHaveBeenCalledWith('agent_1'));
         expect(onSaved).not.toHaveBeenCalled();
-        expect(screen.getByText(/Agent saved, but Routines could not be saved/)).not.toBeNull();
+        expect(screen.getByText('Agent saved, but Routines could not be saved. Please try again.')).not.toBeNull();
+        expect(screen.queryByText('Failed to save Routines. Please try again.')).toBeNull();
 
         // Create mode keeps Routines drafts keyed by empty agentId until edit mode;
         // the retained server identity lives in createdAgent and is passed into flush.

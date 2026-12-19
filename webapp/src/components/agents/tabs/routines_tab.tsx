@@ -85,8 +85,9 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     const currentUserId = useSelector((state: GlobalState) => state.entities.users.currentUserId);
     const userTimezone = useSelector((state: GlobalState) => {
         const user = state.entities.users.profiles[state.entities.users.currentUserId];
-        return user?.timezone?.useAutomaticTimezone === 'true' ?
-            (user.timezone?.automaticTimezone || 'UTC') :
+        const useAuto = user?.timezone?.useAutomaticTimezone === true || user?.timezone?.useAutomaticTimezone === 'true';
+        return useAuto ?
+            (user?.timezone?.automaticTimezone || 'UTC') :
             (user?.timezone?.manualTimezone || 'UTC');
     });
 
@@ -94,7 +95,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     const [baseline, setBaseline] = useState(() => serializeItems([]));
     const [loading, setLoading] = useState(Boolean(agentId));
     const [loadFailed, setLoadFailed] = useState(false);
-    const [actionFailed, setActionFailed] = useState(false);
     const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [form, setForm] = useState<FormFields>(() => emptyForm(currentUserId, userTimezone));
@@ -143,7 +143,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         const gen = ++loadGenRef.current;
         setLoading(true);
         setLoadFailed(false);
-        setActionFailed(false);
         try {
             const list = await listAgentRoutines(agentId);
             if (!mountedRef.current || gen !== loadGenRef.current) {
@@ -232,7 +231,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
 
             // Invalidate any in-flight reload so it cannot overwrite post-flush state.
             // Superseded reload skips setLoading(false); clear it here so a failed flush
-            // cannot leave the tab stuck on the spinner (hiding actionFailed).
+            // cannot leave the tab stuck on the spinner.
             const flushLoadGen = ++loadGenRef.current;
             setLoading(false);
             try {
@@ -263,15 +262,19 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     setItems(working);
                 }
 
-                const list = await listAgentRoutines(flushAgentId);
-                if (!mountedRef.current || flushLoadGen !== loadGenRef.current) {
-                    return;
+                // Refresh is best-effort: writes already committed. A list failure must
+                // not surface as "Routines could not be saved" after a successful flush.
+                try {
+                    const list = await listAgentRoutines(flushAgentId);
+                    if (!mountedRef.current || flushLoadGen !== loadGenRef.current) {
+                        return;
+                    }
+                    applyServerList(list);
+                } catch {
+                    // Keep reconciled working state from flush.
                 }
-                applyServerList(list);
-                setActionFailed(false);
             } catch (err) {
                 if (mountedRef.current) {
-                    setActionFailed(true);
                     setItems(working);
                     setBaseline(baselineRef.current);
                 }
@@ -299,7 +302,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         setEditingKey(key);
         setForm(fields);
         setFieldErrors({});
-        setActionFailed(false);
     };
 
     const openEdit = (item: WorkingItem) => {
@@ -309,7 +311,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         setEditingKey(item.key);
         setForm(item.fields);
         setFieldErrors({});
-        setActionFailed(false);
     };
 
     const updateForm = (fields: FormFields) => {
@@ -354,7 +355,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         setItems((prev) => itemsAfterCloseForm(prev, key, form));
         setEditingKey(null);
         setFieldErrors({});
-        setActionFailed(false);
     };
 
     const toggleDay = (bit: number) => {
@@ -395,15 +395,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             setFieldErrors({});
         }
     };
-
-    const actionNotice = actionFailed ? (
-        <div role='alert'>
-            <SectionNotice
-                type='danger'
-                title={intl.formatMessage({defaultMessage: 'Failed to save Routines. Please try again.'})}
-            />
-        </div>
-    ) : null;
 
     if (loading) {
         return (
@@ -454,7 +445,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                         )}
                     </FormTitle>
                 </FormHeader>
-                {actionNotice}
                 <TextInput
                     label={intl.formatMessage({defaultMessage: 'Title'})}
                     value={form.title}
@@ -529,7 +519,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     if (visibleItems.length === 0) {
         return (
             <Stack $fill={true}>
-                {actionNotice}
                 <EmptyFill>
                     <EmptyState
                         title={intl.formatMessage({defaultMessage: 'No Routines yet'})}
@@ -550,7 +539,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
 
     return (
         <Stack>
-            {actionNotice}
             <Header>
                 <Subtitle>
                     <FormattedMessage defaultMessage='Run an agent on a schedule.'/>

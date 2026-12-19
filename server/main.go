@@ -623,13 +623,17 @@ func (p *Plugin) OnActivate() error {
 	routinesStore := routines.NewStore(dbClient)
 	routinesJobScheduler := &routines.JobOnceScheduler{}
 	routinesService := routines.NewService(routinesStore, &p.configuration, licenseChecker, routinesJobScheduler)
-	routinesWorker := routines.NewWorker(routinesStore, routinesService, &p.configuration, licenseChecker, conversationsService, routines.PluginLogger{
+	routinesLogger := routines.PluginLogger{
 		Errorf: pluginAPI.Log.Error,
 		Warnf:  pluginAPI.Log.Warn,
-	})
+	}
+	routinesService.SetLogger(routinesLogger)
+	routinesWorker := routines.NewWorker(routinesStore, routinesService, &p.configuration, licenseChecker, conversationsService, routinesLogger)
 	conversationsService.SetSkillTemplateLoader(&skills.RoutineTemplateLoader{Store: skillsStore})
 
 	wakeJobs := cluster.GetJobOnceScheduler(p.API)
+	// Assign Inner before Start so Create/SetEnabled can enqueue once the
+	// scheduler is running; enqueue is best-effort if Start has not finished.
 	routinesJobScheduler.Inner = wakeJobs
 	if wakeErr := wakeJobs.SetCallback(func(key string, props any) {
 		if routinesWorker.HandleJobOnce(key, props) {
@@ -642,7 +646,8 @@ func (p *Plugin) OnActivate() error {
 		// The scheduler is a process-wide singleton: on OnActivate re-runs
 		// Start errors with "already been started" while the refreshed
 		// callback above keeps working, so a Start error must not disable
-		// scheduling. ScheduleOnce self-guards if Start genuinely failed.
+		// scheduling. Routine CRUD treats ScheduleOnce failures as warnings
+		// after persist so agent Save does not fail when Start lagged.
 		if wakeErr := wakeJobs.Start(); wakeErr != nil {
 			pluginAPI.Log.Warn("JobOnce scheduler did not (re)start", "error", wakeErr)
 		}

@@ -230,7 +230,7 @@ describe('RoutinesTab', () => {
         expect(mockSetEnabled).not.toHaveBeenCalled();
     });
 
-    test('failed flush while reload is in flight clears loading and shows the save error', async () => {
+    test('failed flush while reload is in flight clears loading and keeps the draft', async () => {
         let resolveList!: (value: Routine[]) => void;
         const pendingList = new Promise<Routine[]>((resolve) => {
             resolveList = resolve;
@@ -273,17 +273,15 @@ describe('RoutinesTab', () => {
 
         await flushExpectingError(ref, AGENT, 'network');
 
-        await waitFor(() => {
-            expect(screen.getByText('Failed to save Routines. Please try again.')).not.toBeNull();
-        });
+        // Save errors are owned by AgentConfigView; the tab must not stack a second notice.
+        expect(screen.queryByText('Failed to save Routines. Please try again.')).toBeNull();
         expect(screen.queryByRole('status', {name: 'Loading'})).toBeNull();
         expect(screen.getByText('Draft')).not.toBeNull();
 
-        // Late reload response must not wipe the draft / clear the error.
+        // Late reload response must not wipe the draft.
         await act(async () => {
             resolveList([makeRoutine({id: 'r1', title: 'Server row'})]);
         });
-        expect(screen.getByText('Failed to save Routines. Please try again.')).not.toBeNull();
         expect(screen.queryByText('Server row')).toBeNull();
         expect(screen.getByText('Draft')).not.toBeNull();
     });

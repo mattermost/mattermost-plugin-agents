@@ -73,6 +73,7 @@ type Service struct {
 	config   ConfigProvider
 	license  LicenseChecker
 	schedule Scheduler
+	log      Logger
 	now      func() time.Time
 }
 
@@ -85,6 +86,14 @@ func NewService(store Persistence, config ConfigProvider, license LicenseChecker
 		schedule: schedule,
 		now:      time.Now,
 	}
+}
+
+// SetLogger installs an optional logger for best-effort schedule enqueue warnings.
+func (s *Service) SetLogger(log Logger) {
+	if s == nil {
+		return
+	}
+	s.log = log
 }
 
 func (s *Service) requireFeature() error {
@@ -175,11 +184,10 @@ func (s *Service) Create(_ context.Context, in CreateInput) (Routine, error) {
 	if err != nil {
 		return Routine{}, err
 	}
-	if created.Enabled {
-		if enqErr := s.enqueue(created); enqErr != nil {
-			return Routine{}, enqErr
-		}
-	}
+	// Persist succeeded: schedule is best-effort. Failing the request after insert
+	// left orphan rows and made agent Save report "Routines could not be saved"
+	// when JobOnce was not started yet (or ScheduleOnce otherwise failed).
+	s.enqueueBestEffort(created)
 	return created, nil
 }
 
@@ -264,9 +272,7 @@ func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine,
 		s.cancelPending(previous)
 	}
 	if updated.Enabled && updated.NextRunAt != previous.NextRunAt {
-		if enqErr := s.enqueue(updated); enqErr != nil {
-			return Routine{}, enqErr
-		}
+		s.enqueueBestEffort(updated)
 	}
 	return updated, nil
 }
@@ -320,11 +326,19 @@ func (s *Service) SetEnabled(_ context.Context, id string, enabled bool) (Routin
 		s.cancelPending(previous)
 	}
 	if updated.Enabled && updated.NextRunAt != previous.NextRunAt {
-		if enqErr := s.enqueue(updated); enqErr != nil {
-			return Routine{}, enqErr
-		}
+		s.enqueueBestEffort(updated)
 	}
 	return updated, nil
+}
+
+func (s *Service) enqueueBestEffort(r Routine) {
+	if err := s.enqueue(r); err != nil && s.log != nil {
+		s.log.LogWarn("routines: schedule enqueue failed after persist",
+			"error", err,
+			"routine_id", r.ID,
+			"next_run_at", r.NextRunAt,
+		)
+	}
 }
 
 func (s *Service) enqueue(r Routine) error {

@@ -5,6 +5,7 @@ package routines
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -214,6 +215,47 @@ func TestServiceDeleteCancelsPending(t *testing.T) {
 	require.NotEmpty(t, sched.canceled)
 	_, err = store.Get(created.ID)
 	require.ErrorIs(t, err, ErrNotFound)
+}
+
+type failingScheduler struct {
+	recordingScheduler
+	err error
+}
+
+func (s *failingScheduler) ScheduleOnce(key string, runAt time.Time, props any) error {
+	if s.err != nil {
+		return s.err
+	}
+	return s.recordingScheduler.ScheduleOnce(key, runAt, props)
+}
+
+type warnLog struct {
+	warns []string
+}
+
+func (l *warnLog) LogError(string, ...any) {}
+func (l *warnLog) LogWarn(msg string, _ ...any) {
+	l.warns = append(l.warns, msg)
+}
+
+func TestServiceCreateEnqueueFailureStillReturnsRow(t *testing.T) {
+	store := NewMemStoreForTest()
+	sched := &failingScheduler{err: errors.New("start the scheduler before adding jobs")}
+	log := &warnLog{}
+	svc := NewService(store, stubConfig{enabled: true, settings: Settings{EnforceMinInterval: model.NewPointer(false)}}, stubLicense{allows: true}, sched)
+	svc.SetLogger(log)
+	svc.now = func() time.Time { return time.Date(2026, 3, 18, 10, 0, 0, 0, time.UTC) }
+
+	created, err := svc.Create(context.Background(), baseCreateInput(model.NewId()))
+	require.NoError(t, err)
+	require.NotEmpty(t, created.ID)
+	assert.True(t, created.Enabled)
+	assert.Positive(t, created.NextRunAt)
+	require.Len(t, log.warns, 1)
+
+	got, err := store.Get(created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, got.ID)
 }
 
 func TestServiceSetEnabled(t *testing.T) {

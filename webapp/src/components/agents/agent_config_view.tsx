@@ -605,7 +605,7 @@ const AgentConfigView = (props: Props) => {
                     await routinesRef.current.flush(savedAgent.id);
                 } catch {
                     setErrors({
-                        general: intl.formatMessage({defaultMessage: 'Agent saved, but Routines could not be saved. Open the Routines tab and try again.'}),
+                        general: intl.formatMessage({defaultMessage: 'Agent saved, but Routines could not be saved. Please try again.'}),
                     });
                     setActiveTab('routines');
                     setBaselineDraft(cloneDraft(draft));
