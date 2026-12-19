@@ -1,8 +1,8 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {createRef} from 'react';
-import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import React from 'react';
+import {act, cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {IntlProvider} from 'react-intl';
 
 import {
@@ -14,7 +14,7 @@ import {
 } from '@/client';
 import {Routine} from '@/types';
 
-import RoutinesTab, {type RoutinesTabHandle} from './routines_tab';
+import RoutinesTab from './routines_tab';
 
 jest.mock('react-intl', () => {
     const actual = jest.requireActual('react-intl');
@@ -96,36 +96,25 @@ function makeRoutine(overrides: Partial<Routine> & Pick<Routine, 'id' | 'title'>
     };
 }
 
-async function flushExpectingError(ref: React.RefObject<RoutinesTabHandle | null>, agentId: string, message: string) {
-    let caught: unknown;
-    await act(async () => {
-        try {
-            await ref.current!.flush(agentId);
-        } catch (err) {
-            caught = err;
-        }
-    });
-    expect(caught).toEqual(expect.objectContaining({message}));
-}
-
-function renderTab(agentId: string = AGENT) {
-    const ref = createRef<RoutinesTabHandle>();
-    render(
+function renderTab(agentId: string | undefined = AGENT) {
+    return render(
         <IntlProvider locale='en'>
-            <RoutinesTab
-                ref={ref}
-                agentId={agentId}
-                onDirtyChange={jest.fn()}
-            />
+            <RoutinesTab agentId={agentId}/>
         </IntlProvider>,
     );
-    return ref;
+}
+
+function editorDialog() {
+    return screen.getByRole('dialog', {name: /Routine/});
 }
 
 describe('RoutinesTab', () => {
     beforeEach(() => {
-        jest.clearAllMocks();
-        mockCreate.mockResolvedValue(makeRoutine({id: 'created1', title: 'Created'}));
+        cleanup();
+        // resetAllMocks clears Once queues left by prior tests; clearAllMocks does not.
+        jest.resetAllMocks();
+        mockList.mockResolvedValue([]);
+        mockCreate.mockResolvedValue(makeRoutine({id: 'created1', title: 'Created', enabled: false}));
         mockRemove.mockResolvedValue();
         mockSetEnabled.mockImplementation(async (_agentId, id, enabled) =>
             makeRoutine({id, title: 'Saved', enabled, update_at: 30}),
@@ -140,55 +129,82 @@ describe('RoutinesTab', () => {
         );
     });
 
-    test('enable is list Switch only; create persists disabled without form Enabled', async () => {
-        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning', enabled: true})]);
-        mockCreate.mockResolvedValue(makeRoutine({id: 'created1', title: 'Draft', enabled: false}));
-        const ref = renderTab();
+    afterEach(() => {
+        cleanup();
+    });
+
+    test('Add Routine is disabled until the agent has an id', async () => {
+        mockList.mockResolvedValue([]);
+        render(
+            <IntlProvider locale='en'>
+                <RoutinesTab agentId={undefined}/>
+            </IntlProvider>,
+        );
+
+        await screen.findByText('No Routines yet');
+        expect(screen.getByText('Save the agent first, then add Routines from this tab.')).not.toBeNull();
+        expect((screen.getByRole('button', {name: 'Add Routine'}) as HTMLButtonElement).disabled).toBe(true);
+        expect(mockList).not.toHaveBeenCalled();
+    });
+
+    test('enable is list Switch only; modal Save creates disabled without form Enabled', async () => {
+        mockList.mockImplementation(async () => {
+            if (mockCreate.mock.calls.length > 0) {
+                return [
+                    makeRoutine({id: 'r1', title: 'Morning', enabled: true}),
+                    makeRoutine({id: 'created1', title: 'Draft', enabled: false}),
+                ];
+            }
+            return [makeRoutine({id: 'r1', title: 'Morning', enabled: true})];
+        });
+        renderTab();
 
         await screen.findByText('Morning');
         expect(screen.getAllByRole('switch')).toHaveLength(1);
 
         fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
-        expect(screen.queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
-        expect(screen.getByRole('checkbox', {name: 'Recurring'})).not.toBeNull();
+        const dialog = editorDialog();
+        expect(within(dialog).queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
+        expect(within(dialog).getByRole('checkbox', {name: 'Recurring'})).not.toBeNull();
 
-        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'Draft'}});
-        fireEvent.change(screen.getByLabelText('Instructions'), {target: {value: 'Do it'}});
-        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
+        fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Draft'}});
+        fireEvent.change(within(dialog).getByLabelText('Instructions'), {target: {value: 'Do it'}});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
-        await act(async () => {
-            await ref.current!.flush(AGENT);
-        });
-
-        expect(mockCreate).toHaveBeenCalledWith(
+        await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(
             AGENT,
             expect.objectContaining({title: 'Draft', enabled: false}),
-        );
+        ));
         expect(mockSetEnabled).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull());
+        await screen.findByText('Draft');
     });
 
-    test('edit, Back, then flush persists the title change (sticky Save path)', async () => {
-        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning'})]);
-        const ref = renderTab();
+    test('edit modal Save persists the title change', async () => {
+        mockList.mockImplementation(async () => {
+            if (mockUpdate.mock.calls.length > 0) {
+                return [makeRoutine({id: 'r1', title: 'Evening', update_at: 11})];
+            }
+            return [makeRoutine({id: 'r1', title: 'Morning'})];
+        });
+        renderTab();
 
         await screen.findByText('Morning');
         fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
-        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'Evening'}});
-        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
+        const dialog = editorDialog();
+        fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Evening'}});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
-        await waitFor(() => expect(screen.getByText('Evening')).not.toBeNull());
-        await act(async () => {
-            await ref.current!.flush(AGENT);
-        });
-
-        expect(mockUpdate).toHaveBeenCalledWith(
+        await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
             AGENT,
             'r1',
             expect.objectContaining({title: 'Evening', updated_at: 10}),
-        );
+        ));
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull());
+        await screen.findByText('Evening');
     });
 
-    test('list mutations stay locked while flush is in flight', async () => {
+    test('list mutations stay locked while modal Save is in flight', async () => {
         mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning', enabled: true})]);
 
         let resolveUpdate!: (value: Routine) => void;
@@ -197,161 +213,72 @@ describe('RoutinesTab', () => {
         });
         mockUpdate.mockReturnValueOnce(pendingUpdate);
 
-        const ref = renderTab();
+        renderTab();
         await screen.findByText('Morning');
 
         fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
-        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'Evening'}});
-        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
-        await waitFor(() => expect(screen.getByText('Evening')).not.toBeNull());
-
-        let flushDone = false;
-        let flushPromise!: Promise<void>;
-        await act(async () => {
-            flushPromise = ref.current!.flush(AGENT).then(() => {
-                flushDone = true;
-            });
-        });
+        const dialog = editorDialog();
+        fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Evening'}});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
         await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
         await waitFor(() => {
             expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(true);
         });
-        expect(flushDone).toBe(false);
-
-        const enableSwitch = screen.getByRole('switch', {name: 'Enabled'});
-        expect((enableSwitch as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('switch', {name: 'Enabled'}) as HTMLButtonElement).disabled).toBe(true);
         expect((screen.getByRole('button', {name: 'Add Routine'}) as HTMLButtonElement).disabled).toBe(true);
         expect((screen.getByRole('button', {name: 'Delete'}) as HTMLButtonElement).disabled).toBe(true);
 
-        fireEvent.click(enableSwitch);
-        fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
-        fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
-
-        expect(enableSwitch).toHaveProperty('checked', true);
-        expect(screen.queryByLabelText('Title')).toBeNull();
-        expect(screen.getByText('Evening')).not.toBeNull();
-        expect(screen.queryByText('Untitled Routine')).toBeNull();
-
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Evening', enabled: true, update_at: 11})]);
         await act(async () => {
-            resolveUpdate(makeRoutine({
-                id: 'r1',
-                title: 'Evening',
-                enabled: true,
-                update_at: 11,
-            }));
-            await flushPromise;
+            resolveUpdate(makeRoutine({id: 'r1', title: 'Evening', enabled: true, update_at: 11}));
         });
-        expect(flushDone).toBe(true);
-        expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(false);
+
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull());
+        await waitFor(() => {
+            expect((screen.getByRole('button', {name: 'Edit'}) as HTMLButtonElement).disabled).toBe(false);
+        });
     });
 
-    test('setEnabled response advances updatedAt before a later flush failure', async () => {
-        mockList.mockResolvedValue([
-            makeRoutine({id: 'r1', title: 'First', enabled: true}),
-            makeRoutine({id: 'r2', title: 'Second', enabled: true}),
-        ]);
-        mockSetEnabled.mockResolvedValueOnce(
+    test('setEnabled response advances updatedAt for a later edit Save', async () => {
+        // Persistent list mock — React Strict Mode remounts and would burn Once stubs.
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'First', enabled: true})]);
+        mockSetEnabled.mockResolvedValue(
             makeRoutine({id: 'r1', title: 'First', enabled: false, update_at: 77, next_run_at: 0}),
         );
-        mockUpdate.mockRejectedValueOnce(new Error('r2 failed'));
 
-        const ref = renderTab();
+        renderTab();
         await screen.findByText('First');
 
-        const toggles = screen.getAllByRole('switch');
-        fireEvent.click(toggles[0]);
+        fireEvent.click(screen.getByRole('switch', {name: 'Enabled'}));
+        await waitFor(() => expect(mockSetEnabled).toHaveBeenCalledWith(AGENT, 'r1', false));
 
-        fireEvent.click(screen.getAllByRole('button', {name: 'Edit'})[1]);
-        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'Second edited'}});
-        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Edit'}));
+        const dialog = editorDialog();
+        fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'First edited'}});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
-        await flushExpectingError(ref, AGENT, 'r2 failed');
-        expect(mockSetEnabled).toHaveBeenCalledWith(AGENT, 'r1', false);
-
-        // After setEnabled advanced r1's version to 77, a later edit must send that CAS token.
-        fireEvent.click(screen.getAllByRole('button', {name: 'Edit'})[0]);
-        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'First edited'}});
-        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
-        await waitFor(() => expect(screen.getByText('First edited')).not.toBeNull());
-
-        mockUpdate.mockClear();
-        mockUpdate.mockImplementation(async (_agentId, id, input) =>
-            makeRoutine({id, title: input.title, prompt: input.prompt, update_at: 99}),
-        );
-        mockSetEnabled.mockClear();
-
-        await act(async () => {
-            await ref.current!.flush(AGENT);
-        });
-
-        // r2 still needs the title update; r1 enable is already reconciled after setEnabled.
-        expect(mockUpdate).toHaveBeenCalledWith(
-            AGENT,
-            'r2',
-            expect.objectContaining({title: 'Second edited', updated_at: 10}),
-        );
-        expect(mockUpdate).toHaveBeenCalledWith(
+        await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
             AGENT,
             'r1',
             expect.objectContaining({title: 'First edited', updated_at: 77}),
-        );
-        expect(mockSetEnabled).not.toHaveBeenCalled();
+        ));
     });
 
-    test('failed flush while reload is in flight clears loading and keeps the draft', async () => {
-        let resolveList!: (value: Routine[]) => void;
-        const pendingList = new Promise<Routine[]>((resolve) => {
-            resolveList = resolve;
-        });
+    test('modal Save failure keeps the dialog open with an error', async () => {
+        mockList.mockResolvedValue([]);
+        mockCreate.mockRejectedValue(new Error('network'));
+        renderTab();
 
-        // First list call (initial reload) hangs; later flush create fails.
-        mockList.mockReturnValueOnce(pendingList);
-        mockCreate.mockRejectedValueOnce(new Error('network'));
-
-        const ref = createRef<RoutinesTabHandle>();
-        const dirty = jest.fn();
-        const {rerender} = render(
-            <IntlProvider locale='en'>
-                <RoutinesTab
-                    ref={ref}
-                    agentId={''}
-                    onDirtyChange={dirty}
-                />
-            </IntlProvider>,
-        );
-
+        await screen.findByText('No Routines yet');
         fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
-        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'Draft'}});
-        fireEvent.change(screen.getByLabelText('Instructions'), {target: {value: 'Go'}});
-        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
-        await waitFor(() => expect(screen.getByText('Draft')).not.toBeNull());
+        const dialog = await screen.findByRole('dialog', {name: 'New Routine'});
+        fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Draft'}});
+        fireEvent.change(within(dialog).getByLabelText('Instructions'), {target: {value: 'Go'}});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
-        // Empty string is create-mode (no list); switching to a real id starts reload.
-        rerender(
-            <IntlProvider locale='en'>
-                <RoutinesTab
-                    ref={ref}
-                    agentId={AGENT}
-                    onDirtyChange={dirty}
-                />
-            </IntlProvider>,
-        );
-        await waitFor(() => expect(mockList).toHaveBeenCalledTimes(1));
-        expect(screen.getByRole('status', {name: 'Loading'})).not.toBeNull();
-
-        await flushExpectingError(ref, AGENT, 'network');
-
-        // Save errors are owned by AgentConfigView; the tab must not stack a second notice.
-        expect(screen.queryByText('Failed to save Routines. Please try again.')).toBeNull();
-        expect(screen.queryByRole('status', {name: 'Loading'})).toBeNull();
-        expect(screen.getByText('Draft')).not.toBeNull();
-
-        // Late reload response must not wipe the draft.
-        await act(async () => {
-            resolveList([makeRoutine({id: 'r1', title: 'Server row'})]);
-        });
-        expect(screen.queryByText('Server row')).toBeNull();
-        expect(screen.getByText('Draft')).not.toBeNull();
+        await waitFor(() => expect(within(dialog).getByText('network')).not.toBeNull());
+        expect(screen.getByRole('dialog', {name: 'New Routine'})).not.toBeNull();
+        expect(within(dialog).getByLabelText('Title')).toHaveProperty('value', 'Draft');
     });
 });

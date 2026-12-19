@@ -37,8 +37,8 @@ A user sees an agent only if they can use it. System Admins also see agents whos
 
 1. On the **Agents** page, select **Create agent**.
 2. Fill in the **Configuration**, **Access**, **MCPs**, and **Skills** tabs.
-3. Optionally open the **Routines** tab and draft scheduled tasks (they are created with the agent on Save).
-4. Select **Save**. You can also reopen the agent later to add or edit Routines.
+3. Select **Save** to create the agent.
+4. Optionally reopen the agent, open the **Routines** tab, and add scheduled tasks (each Routine has its own Save in a dialog).
 
 Saving creates the Mattermost bot account, stores the agent, and updates every node in a high availability cluster within seconds.
 
@@ -119,7 +119,7 @@ Built-in skills aren't listed. They're offered whenever the tools they need are 
 
 ### Routines tab
 
-Schedule this agent to run on a calendar and deliver the result in a DM. Requires Enterprise and **Enable Routines** in Agents settings (off by default). When that setting is off, the tab is omitted. On a new agent, you can draft Routines before the first Save; they are created with the agent when you save. Enable or pause each Routine with the Switch on the list (new Routines start disabled). See [Routines](routines.md).
+Schedule this agent to run on a calendar and deliver the result in a DM. Requires Enterprise and **Enable Routines** in Agents settings (off by default). When that setting is off, the tab is omitted. Save the agent first, then add Routines from this tab—create/edit opens a dialog with its own Save. Enable or pause each Routine with the Switch on the list (new Routines start disabled). See [Routines](routines.md).
 
 ## Edit an agent
 

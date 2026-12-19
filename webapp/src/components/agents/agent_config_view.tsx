@@ -45,7 +45,7 @@ import ConfigTab from './tabs/config_tab';
 import AccessTab from './tabs/access_tab';
 import McpsTab from './tabs/mcps_tab';
 import SkillsTab from './tabs/skills_tab';
-import RoutinesTab, {type RoutinesTabHandle} from './tabs/routines_tab';
+import RoutinesTab from './tabs/routines_tab';
 import AgentVersionHistoryModal from './agent_version_history_modal';
 import {formatRelativeTime} from './agent_version_labels';
 import {hasVersions, useAgentVersionHistory} from './use_agent_version_history';
@@ -347,13 +347,12 @@ const AgentConfigView = (props: Props) => {
 
     const routinesFeature = useRoutinesFeature();
     const routinesTabVisible = routinesFeature.visible;
-    const routinesRef = useRef<RoutinesTabHandle>(null);
-    const [routinesDirty, setRoutinesDirty] = useState(false);
 
-    // After createAgent succeeds, keep the server identity even if Routines flush fails so a
-    // later Save updates that agent instead of creating another. Do not pass this id to
-    // RoutinesTab until the parent switches to edit mode (avoids wiping local drafts).
+    // After createAgent succeeds on a create-mode Save, keep the server identity so a
+    // later Save updates that agent instead of creating another. Routines create/edit
+    // uses its own modal Save and needs a real agent id (gate Add until one exists).
     const [createdAgent, setCreatedAgent] = useState<UserAgent | null>(null);
+    const routinesAgentId = agent?.id ?? createdAgent?.id;
 
     // Leave the MCPs, Skills, or Routines tab when that surface is unavailable
     useEffect(() => {
@@ -363,8 +362,8 @@ const AgentConfigView = (props: Props) => {
     }, [mcpsTabDisabled, skillsTabDisabled, routinesTabVisible, activeTab]);
 
     const isDirty = useMemo(
-        () => avatarFile !== null || !draftsEqual(draft, baselineDraft) || routinesDirty,
-        [draft, baselineDraft, avatarFile, routinesDirty],
+        () => avatarFile !== null || !draftsEqual(draft, baselineDraft),
+        [draft, baselineDraft, avatarFile],
     );
 
     const requestBack = useCallback(() => {
@@ -600,40 +599,10 @@ const AgentConfigView = (props: Props) => {
                 }
             }
 
-            if (routinesTabVisible && routinesRef.current) {
-                try {
-                    await routinesRef.current.flush(savedAgent.id);
-                } catch (routinesErr: unknown) {
-                    // Keep a stable title; surface the API/validation detail so Save
-                    // failures are diagnosable (time/timezone/limit/license) instead of
-                    // only a generic retry hint after the agent itself already saved.
-                    const detail = (typeof (routinesErr as {message?: unknown})?.message === 'string' ?
-                        (routinesErr as {message: string}).message :
-                        ''
-                    ).trim();
-                    const validationFailed = detail === 'routine validation failed';
-                    setErrors({
-                        general: validationFailed ?
-                            intl.formatMessage({defaultMessage: 'Agent saved, but fix the Routine fields highlighted below before saving again.'}) :
-                            intl.formatMessage({defaultMessage: 'Agent saved, but Routines could not be saved. Please try again.'}),
-                        ...(detail && !validationFailed ? {routinesDetail: detail} : {}),
-                    });
-                    setActiveTab('routines');
-                    setBaselineDraft(cloneDraft(draft));
-                    setExpectedUpdateAt(savedAgent.updateAt ?? null);
-                    setAvatarFile(null);
-                    if (mode === 'edit') {
-                        refreshHistory();
-                    }
-                    return;
-                }
-            }
-
             // Clear dirty state so onSaved -> onBack flow doesn't trigger discard prompt
             setBaselineDraft(cloneDraft(draft));
             setExpectedUpdateAt(savedAgent.updateAt ?? null);
             setAvatarFile(null);
-            setRoutinesDirty(false);
             if (mode === 'edit') {
                 refreshHistory();
             }
@@ -663,7 +632,7 @@ const AgentConfigView = (props: Props) => {
         } finally {
             setSaving(false);
         }
-    }, [mode, agent, createdAgent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory, routinesTabVisible]);
+    }, [mode, agent, createdAgent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory]);
 
     const handleSave = useCallback(() => {
         const validationErrors = validate();
@@ -672,17 +641,13 @@ const AgentConfigView = (props: Props) => {
             setActiveTab('config');
             return;
         }
-        if (routinesTabVisible && routinesRef.current && !routinesRef.current.validate()) {
-            setActiveTab('routines');
-            return;
-        }
         setErrors({});
         if (isRenaming) {
             setShowRenameDialog(true);
             return;
         }
         save();
-    }, [validate, isRenaming, save, routinesTabVisible]);
+    }, [validate, isRenaming, save]);
 
     const handleRenameConfirm = useCallback(() => {
         setShowRenameDialog(false);
@@ -855,7 +820,6 @@ const AgentConfigView = (props: Props) => {
                 <Notice
                     type='danger'
                     title={errors.general}
-                    {...(errors.routinesDetail ? {description: errors.routinesDetail} : {})}
                 />
             )}
             {importMissingServers !== null && (
@@ -957,11 +921,7 @@ const AgentConfigView = (props: Props) => {
                     aria-labelledby='agent-routines-tab'
                     hidden={activeTab !== 'routines'}
                 >
-                    <RoutinesTab
-                        ref={routinesRef}
-                        agentId={agent?.id}
-                        onDirtyChange={setRoutinesDirty}
-                    />
+                    <RoutinesTab agentId={routinesAgentId}/>
                 </RoutinesPanel>
             )}
         </ViewBody>

@@ -1,17 +1,17 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
-import {ArrowLeftIcon, CalendarOutlineIcon} from '@mattermost/compass-icons/components';
+import {CalendarOutlineIcon} from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
 import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
-import {IconButton} from '@mattermost/compass-ui/components/icon-button';
+import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {TextArea} from '@mattermost/compass-ui/components/text-area';
@@ -25,8 +25,8 @@ import {
     setAgentRoutineEnabled,
     updateAgentRoutine,
 } from '@/client';
+import {AnimatedModalShell} from '@/components/animated_modal_shell';
 import ConfirmationDialog from '@/components/confirmation_dialog';
-import {TooltipAboveModals} from '@/components/dropdown';
 import {ToggleSwitch} from '@/components/toggle_switch';
 import {Routine} from '@/types';
 
@@ -36,9 +36,7 @@ import {
     DaysRow,
     EmptyFill,
     FieldLabel,
-    FormHeader,
     FormStack,
-    FormTitle,
     Header,
     List,
     Row,
@@ -50,40 +48,41 @@ import {
     Subtitle,
 } from './routines_tab_styles';
 import {
-    flushWorkingItems,
-    itemsAfterCloseForm,
-    parseBaseline,
-} from './routines_tab_flush';
-import {
     WEEKDAYS,
     collectFieldErrors,
     emptyForm,
     isValidTimeOfDay,
     isValidTimezone,
-    nextDraftKey,
     normalizeTimeOfDay,
     routineToFields,
-    serializeItems,
+    toInput,
     type FieldErrors,
     type FormFields,
-    type WorkingItem,
 } from './routines_tab_model';
 
-export type RoutinesTabHandle = {
-
-    // Persist local draft creates/updates/deletes for the given agent ID.
-    flush: (agentId: string) => Promise<void>;
-
-    // Validate open form / pending drafts. Sets field messages; returns false when invalid.
-    validate: () => boolean;
+type ListItem = {
+    id: string;
+    updatedAt: number;
+    nextRunAt: number;
+    fields: FormFields;
 };
+
+type EditorState =
+    | {mode: 'create'; form: FormFields; baseline: FormFields}
+    | {mode: 'edit'; id: string; updatedAt: number; form: FormFields; baseline: FormFields};
 
 type Props = {
     agentId: string | undefined;
-    onDirtyChange: (dirty: boolean) => void;
 };
 
-const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChange}, ref) => {
+/**
+ * Agent-editor Routines list + create/edit dialog.
+ *
+ * Create/edit uses a Compass Modal stacked with `--z-confirm-modal` so it sits
+ * above the agent settings modal when the editor was opened from chat
+ * (known nested-modal; ConfirmationDialog uses the same stack).
+ */
+const RoutinesTab = ({agentId}: Props) => {
     const intl = useIntl();
     const currentUserId = useSelector((state: GlobalState) => state.entities.users.currentUserId);
     const userTimezone = useSelector((state: GlobalState) => {
@@ -94,51 +93,42 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             (user?.timezone?.manualTimezone || 'UTC');
     });
 
-    const [items, setItems] = useState<WorkingItem[]>([]);
-    const [baseline, setBaseline] = useState(() => serializeItems([]));
+    const [items, setItems] = useState<ListItem[]>([]);
     const [loading, setLoading] = useState(Boolean(agentId));
     const [loadFailed, setLoadFailed] = useState(false);
+    const [actionError, setActionError] = useState<string | null>(null);
+    const [editor, setEditor] = useState<EditorState | null>(null);
     const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-    const [editingKey, setEditingKey] = useState<string | null>(null);
-    const [form, setForm] = useState<FormFields>(() => emptyForm(currentUserId, userTimezone));
-    const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
-    const [flushing, setFlushing] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [busyId, setBusyId] = useState<string | null>(null);
+    const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+    const [discardOpen, setDiscardOpen] = useState(false);
     const mountedRef = useRef(true);
-    const flushingRef = useRef(false);
     const loadGenRef = useRef(0);
-    const baselineRef = useRef(baseline);
-    baselineRef.current = baseline;
-    const itemsRef = useRef(items);
-    itemsRef.current = items;
-    const formRef = useRef(form);
-    formRef.current = form;
-    const editingKeyRef = useRef(editingKey);
-    editingKeyRef.current = editingKey;
 
-    const visibleItems = useMemo(() => items.filter((item) => !item.deleted), [items]);
-    const dirty = serializeItems(items) !== baseline;
-
-    useEffect(() => {
-        onDirtyChange(dirty);
-    }, [dirty, onDirtyChange]);
+    const canManage = Boolean(agentId);
+    const dayLabels: Record<string, string> = useMemo(() => ({
+        mon: intl.formatMessage({defaultMessage: 'Mon'}),
+        tue: intl.formatMessage({defaultMessage: 'Tue'}),
+        wed: intl.formatMessage({defaultMessage: 'Wed'}),
+        thu: intl.formatMessage({defaultMessage: 'Thu'}),
+        fri: intl.formatMessage({defaultMessage: 'Fri'}),
+        sat: intl.formatMessage({defaultMessage: 'Sat'}),
+        sun: intl.formatMessage({defaultMessage: 'Sun'}),
+    }), [intl]);
 
     const applyServerList = useCallback((list: Routine[]) => {
-        const next: WorkingItem[] = (list ?? []).map((r) => ({
-            key: r.id,
-            serverId: r.id,
+        setItems((list ?? []).map((r) => ({
+            id: r.id,
             updatedAt: r.update_at,
             nextRunAt: r.next_run_at,
-            deleted: false,
             fields: routineToFields(r, currentUserId),
-        }));
-        setItems(next);
-        setBaseline(serializeItems(next));
-        setEditingKey(null);
-        setFieldErrors({});
+        })));
     }, [currentUserId]);
 
     const reload = useCallback(async () => {
         if (!agentId) {
+            setItems([]);
             setLoading(false);
             setLoadFailed(false);
             return;
@@ -165,200 +155,69 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
 
     useEffect(() => {
         mountedRef.current = true;
-        if (!agentId) {
-            // Create-agent: keep local drafts; never call list/create without a real ID.
-            setLoading(false);
-            setLoadFailed(false);
-            return () => {
-                mountedRef.current = false;
-            };
-        }
         reload();
         return () => {
             mountedRef.current = false;
         };
-    }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps -- reload when agent identity appears
+    }, [reload]);
 
-    useImperativeHandle(ref, () => ({
-        validate: () => {
-            if (editingKeyRef.current) {
-                const errs = collectFieldErrors(formRef.current, intl.formatMessage);
-                setFieldErrors(errs);
-                return Object.keys(errs).length === 0;
-            }
-            for (const item of itemsRef.current) {
-                if (item.deleted) {
-                    continue;
-                }
-                const errs = collectFieldErrors(item.fields, intl.formatMessage);
-                if (Object.keys(errs).length > 0) {
-                    setEditingKey(item.key);
-                    setForm(item.fields);
-                    setFieldErrors(errs);
-                    return false;
-                }
-            }
-            setFieldErrors({});
-            return true;
-        },
-        flush: async (flushAgentId: string) => {
-            if (!flushAgentId) {
-                throw new Error('agent id required to save Routines');
-            }
-            if (flushingRef.current) {
-                throw new Error('Routines save already in progress');
-            }
-
-            let working = itemsRef.current.map((item) => ({...item, fields: {...item.fields}}));
-            const openKey = editingKeyRef.current;
-            if (openKey) {
-                const fields = formRef.current;
-                const errs = collectFieldErrors(fields, intl.formatMessage);
-                if (Object.keys(errs).length > 0) {
-                    setFieldErrors(errs);
-                    throw new Error('routine validation failed');
-                }
-                const normalizedTime = normalizeTimeOfDay(fields.time_of_day) ?? fields.time_of_day.trim();
-                working = working.map((item) => (
-                    item.key === openKey ? {
-                        ...item,
-                        fields: {
-                            ...fields,
-                            title: fields.title.trim(),
-                            prompt: fields.prompt.trim(),
-                            time_of_day: normalizedTime,
-                            timezone: fields.timezone.trim(),
-                        },
-                    } : item
-                ));
-                setEditingKey(null);
-                setFieldErrors({});
-                setItems(working);
-            } else {
-                // Same checks as validate(): closed rows must match server HH:MM / IANA rules
-                // or create/update returns 400 and Save looks like a mysterious flush failure.
-                for (const item of working) {
-                    if (item.deleted) {
-                        continue;
-                    }
-                    const errs = collectFieldErrors(item.fields, intl.formatMessage);
-                    if (Object.keys(errs).length > 0) {
-                        setEditingKey(item.key);
-                        setForm(item.fields);
-                        setFieldErrors(errs);
-                        throw new Error('routine validation failed');
-                    }
-                    const normalizedTime = normalizeTimeOfDay(item.fields.time_of_day) ?? item.fields.time_of_day.trim();
-                    working = working.map((row) => (
-                        row.key === item.key ? {
-                            ...row,
-                            fields: {
-                                ...row.fields,
-                                title: row.fields.title.trim(),
-                                prompt: row.fields.prompt.trim(),
-                                time_of_day: normalizedTime,
-                                timezone: row.fields.timezone.trim(),
-                            },
-                        } : row
-                    ));
-                }
-            }
-
-            flushingRef.current = true;
-            setFlushing(true);
-
-            // Invalidate any in-flight reload so it cannot overwrite post-flush state.
-            // Superseded reload skips setLoading(false); clear it here so a failed flush
-            // cannot leave the tab stuck on the spinner.
-            const flushLoadGen = ++loadGenRef.current;
-            setLoading(false);
-            try {
-                const result = await flushWorkingItems({
-                    agentId: flushAgentId,
-                    working,
-                    baseline: parseBaseline(baselineRef.current),
-                    currentUserId,
-                    api: {
-                        create: createAgentRoutine,
-                        update: updateAgentRoutine,
-                        remove: deleteAgentRoutine,
-                        setEnabled: setAgentRoutineEnabled,
-                    },
-                    onProgress: ({working: next, baselineSerialized}) => {
-                        working = next;
-                        baselineRef.current = baselineSerialized;
-                        if (mountedRef.current) {
-                            setItems(next);
-                            setBaseline(baselineSerialized);
-                        }
-                    },
-                });
-                working = result.working;
-                baselineRef.current = result.baselineSerialized;
-                if (mountedRef.current) {
-                    setBaseline(result.baselineSerialized);
-                    setItems(working);
-                }
-
-                // Refresh is best-effort: writes already committed. A list failure must
-                // not surface as "Routines could not be saved" after a successful flush.
-                try {
-                    const list = await listAgentRoutines(flushAgentId);
-                    if (!mountedRef.current || flushLoadGen !== loadGenRef.current) {
-                        return;
-                    }
-                    applyServerList(list);
-                } catch {
-                    // Keep reconciled working state from flush.
-                }
-            } catch (err) {
-                if (mountedRef.current) {
-                    setItems(working);
-                    setBaseline(baselineRef.current);
-                }
-                throw err;
-            } finally {
-                flushingRef.current = false;
-                if (mountedRef.current) {
-                    setFlushing(false);
-                }
-            }
-        },
-    }), [applyServerList, currentUserId, intl]);
-
-    const syncFormToItems = (key: string, fields: FormFields) => {
-        setItems((prev) => prev.map((item) => (item.key === key ? {...item, fields} : item)));
-    };
+    const editorDirty = Boolean(
+        editor && JSON.stringify(toInput(editor.form)) !== JSON.stringify(toInput(editor.baseline)),
+    );
 
     const openCreate = () => {
-        if (flushingRef.current) {
+        if (!canManage || saving || busyId) {
             return;
         }
-        const key = nextDraftKey();
         const fields = emptyForm(currentUserId, userTimezone);
-        setItems((prev) => [...prev, {key, deleted: false, fields}]);
-        setEditingKey(key);
-        setForm(fields);
+        setActionError(null);
         setFieldErrors({});
+        setDiscardOpen(false);
+        setEditor({mode: 'create', form: fields, baseline: {...fields, skill_ids: [...fields.skill_ids]}});
     };
 
-    const openEdit = (item: WorkingItem) => {
-        if (flushingRef.current) {
+    const openEdit = (item: ListItem) => {
+        if (saving || busyId) {
             return;
         }
-        setEditingKey(item.key);
-        setForm(item.fields);
+        const fields = {...item.fields, skill_ids: [...(item.fields.skill_ids ?? [])]};
+        setActionError(null);
         setFieldErrors({});
+        setDiscardOpen(false);
+        setEditor({
+            mode: 'edit',
+            id: item.id,
+            updatedAt: item.updatedAt,
+            form: fields,
+            baseline: {...fields, skill_ids: [...fields.skill_ids]},
+        });
+    };
+
+    const requestCloseEditor = () => {
+        if (saving) {
+            return;
+        }
+        if (editorDirty) {
+            setDiscardOpen(true);
+            return;
+        }
+        setEditor(null);
+        setFieldErrors({});
+        setActionError(null);
+    };
+
+    const confirmDiscard = () => {
+        setDiscardOpen(false);
+        setEditor(null);
+        setFieldErrors({});
+        setActionError(null);
     };
 
     const updateForm = (fields: FormFields) => {
-        if (flushingRef.current) {
+        if (saving) {
             return;
         }
-        setForm(fields);
-        if (editingKey) {
-            syncFormToItems(editingKey, fields);
-        }
+        setEditor((prev) => (prev ? {...prev, form: fields} : prev));
         setFieldErrors((prev) => {
             if (Object.keys(prev).length === 0) {
                 return prev;
@@ -383,54 +242,126 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         });
     };
 
-    const closeForm = () => {
-        const key = editingKey;
-        if (!key || flushingRef.current) {
-            return;
-        }
-
-        // Drop an empty new draft; keep edits already synced into items (no in-tab Cancel).
-        setItems((prev) => itemsAfterCloseForm(prev, key, form));
-        setEditingKey(null);
-        setFieldErrors({});
-    };
-
     const toggleDay = (bit: number) => {
-        if (flushingRef.current) {
+        if (!editor || saving) {
             return;
         }
-        const next = form.days_of_week & bit ? form.days_of_week & ~bit : form.days_of_week | bit;
-        updateForm({...form, days_of_week: next || bit});
+        const next = editor.form.days_of_week & bit ? editor.form.days_of_week & ~bit : editor.form.days_of_week | bit;
+        updateForm({...editor.form, days_of_week: next || bit});
     };
 
-    const onToggleEnabled = (item: WorkingItem, enabled: boolean) => {
-        if (flushingRef.current) {
+    const saveEditor = async () => {
+        if (!editor || !agentId || saving) {
             return;
         }
-        setItems((prev) => prev.map((i) => (
-            i.key === item.key ? {...i, fields: {...i.fields, enabled}} : i
-        )));
-    };
-
-    const confirmDelete = () => {
-        if (!pendingDeleteKey || flushingRef.current) {
+        const errs = collectFieldErrors(editor.form, intl.formatMessage);
+        setFieldErrors(errs);
+        if (Object.keys(errs).length > 0) {
             return;
         }
-        const key = pendingDeleteKey;
-        setPendingDeleteKey(null);
-        setItems((prev) => {
-            const item = prev.find((i) => i.key === key);
-            if (!item) {
-                return prev;
+        const normalizedTime = normalizeTimeOfDay(editor.form.time_of_day) ?? editor.form.time_of_day.trim();
+        const fields: FormFields = {
+            ...editor.form,
+            title: editor.form.title.trim(),
+            prompt: editor.form.prompt.trim(),
+            time_of_day: normalizedTime,
+            timezone: editor.form.timezone.trim(),
+        };
+        setSaving(true);
+        setActionError(null);
+        try {
+            if (editor.mode === 'create') {
+                await createAgentRoutine(agentId, toInput(fields));
+            } else {
+                await updateAgentRoutine(agentId, editor.id, toInput(fields, editor.updatedAt));
             }
-            if (!item.serverId) {
-                return prev.filter((i) => i.key !== key);
+            if (!mountedRef.current) {
+                return;
             }
-            return prev.map((i) => (i.key === key ? {...i, deleted: true} : i));
-        });
-        if (editingKey === key) {
-            setEditingKey(null);
+            setEditor(null);
             setFieldErrors({});
+            await reload();
+        } catch (err: unknown) {
+            const message = (typeof (err as {message?: unknown})?.message === 'string' ?
+                (err as {message: string}).message :
+                ''
+            ).trim();
+            if (mountedRef.current) {
+                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to save Routine. Please try again.'}));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setSaving(false);
+            }
+        }
+    };
+
+    const onToggleEnabled = async (item: ListItem, enabled: boolean) => {
+        if (!agentId || saving || busyId) {
+            return;
+        }
+        setBusyId(item.id);
+        setActionError(null);
+        const previous = item.fields.enabled;
+        setItems((prev) => prev.map((row) => (
+            row.id === item.id ? {...row, fields: {...row.fields, enabled}} : row
+        )));
+        try {
+            const updated = await setAgentRoutineEnabled(agentId, item.id, enabled);
+            if (!mountedRef.current) {
+                return;
+            }
+            setItems((prev) => prev.map((row) => (
+                row.id === item.id ? {
+                    id: updated.id,
+                    updatedAt: updated.update_at,
+                    nextRunAt: updated.next_run_at,
+                    fields: routineToFields(updated, currentUserId),
+                } : row
+            )));
+        } catch (err: unknown) {
+            if (mountedRef.current) {
+                setItems((prev) => prev.map((row) => (
+                    row.id === item.id ? {...row, fields: {...row.fields, enabled: previous}} : row
+                )));
+                const message = (typeof (err as {message?: unknown})?.message === 'string' ?
+                    (err as {message: string}).message :
+                    ''
+                ).trim();
+                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to update Routine. Please try again.'}));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setBusyId(null);
+            }
+        }
+    };
+
+    const confirmDelete = async () => {
+        if (!pendingDeleteId || !agentId || saving || busyId) {
+            return;
+        }
+        const id = pendingDeleteId;
+        setPendingDeleteId(null);
+        setBusyId(id);
+        setActionError(null);
+        try {
+            await deleteAgentRoutine(agentId, id);
+            if (mountedRef.current) {
+                setItems((prev) => prev.filter((row) => row.id !== id));
+            }
+        } catch (err: unknown) {
+            if (mountedRef.current) {
+                const message = (typeof (err as {message?: unknown})?.message === 'string' ?
+                    (err as {message: string}).message :
+                    ''
+                ).trim();
+                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to delete Routine. Please try again.'}));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setBusyId(null);
+            }
         }
     };
 
@@ -451,207 +382,248 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         );
     }
 
-    if (editingKey) {
-        const dayLabels: Record<string, string> = {
-            mon: intl.formatMessage({defaultMessage: 'Mon'}),
-            tue: intl.formatMessage({defaultMessage: 'Tue'}),
-            wed: intl.formatMessage({defaultMessage: 'Wed'}),
-            thu: intl.formatMessage({defaultMessage: 'Thu'}),
-            fri: intl.formatMessage({defaultMessage: 'Fri'}),
-            sat: intl.formatMessage({defaultMessage: 'Sat'}),
-            sun: intl.formatMessage({defaultMessage: 'Sun'}),
-        };
-        const editingItem = items.find((i) => i.key === editingKey);
-        const isNew = Boolean(editingItem && !editingItem.serverId);
-        return (
-            <FormStack>
-                <FormHeader>
-                    <TooltipAboveModals title={intl.formatMessage({defaultMessage: 'Back to Routines list'})}>
-                        <IconButton
-                            icon={<Icon glyph={<ArrowLeftIcon/>}/>}
-                            size='small'
-                            onClick={closeForm}
-                            disabled={flushing}
-                            aria-label={intl.formatMessage({defaultMessage: 'Back to Routines list'})}
-                        />
-                    </TooltipAboveModals>
-                    <FormTitle>
-                        {isNew ? (
-                            <FormattedMessage defaultMessage='New Routine'/>
-                        ) : (
-                            <FormattedMessage defaultMessage='Edit Routine'/>
-                        )}
-                    </FormTitle>
-                </FormHeader>
-                <TextInput
-                    label={intl.formatMessage({defaultMessage: 'Title'})}
-                    value={form.title}
-                    onChange={(e) => updateForm({...form, title: e.target.value})}
-                    disabled={flushing}
-                    message={fieldErrors.title}
-                    {...(fieldErrors.title ? {messageTone: 'error' as const} : {})}
-                />
-                <TextArea
-                    label={intl.formatMessage({defaultMessage: 'Instructions'})}
-                    value={form.prompt}
-                    onChange={(e) => updateForm({...form, prompt: e.target.value})}
-                    disabled={flushing}
-                    rows={6}
-                    message={fieldErrors.prompt}
-                    {...(fieldErrors.prompt ? {messageTone: 'error' as const} : {})}
-                />
-                <div>
-                    <FieldLabel><FormattedMessage defaultMessage='Days'/></FieldLabel>
-                    <DaysRow
-                        role='group'
-                        aria-label={intl.formatMessage({defaultMessage: 'Days'})}
-                    >
-                        {WEEKDAYS.map((d) => (
-                            <DayChip
-                                key={d.labelId}
-                                type='button'
-                                $active={(form.days_of_week & d.bit) !== 0}
-                                onClick={() => toggleDay(d.bit)}
-                                disabled={flushing}
-                                aria-pressed={(form.days_of_week & d.bit) !== 0}
-                            >
-                                {dayLabels[d.labelId]}
-                            </DayChip>
-                        ))}
-                    </DaysRow>
-                    {fieldErrors.days_of_week && (
-                        <FieldMessage
-                            tone='error'
-                            message={fieldErrors.days_of_week}
-                        />
-                    )}
-                </div>
-                <TextInput
-                    type='time'
-                    label={intl.formatMessage({defaultMessage: 'Time'})}
-                    value={form.time_of_day}
-                    onChange={(e) => updateForm({...form, time_of_day: e.target.value})}
-                    disabled={flushing}
-                    message={fieldErrors.time_of_day}
-                    {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
-                />
-                <TextInput
-                    label={intl.formatMessage({defaultMessage: 'Timezone'})}
-                    value={form.timezone}
-                    onChange={(e) => updateForm({...form, timezone: e.target.value})}
-                    disabled={flushing}
-                    message={fieldErrors.timezone}
-                    {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
-                />
-                <Checkbox
-                    id='routine-recurring'
-                    checked={form.is_recurring}
-                    onChange={(e) => updateForm({...form, is_recurring: e.target.checked})}
-                    disabled={flushing}
-                >
-                    <FormattedMessage defaultMessage='Recurring'/>
-                </Checkbox>
-            </FormStack>
-        );
-    }
+    const listLocked = saving || Boolean(busyId);
+    const addDisabled = !canManage || listLocked;
 
-    if (visibleItems.length === 0) {
-        return (
-            <Stack $fill={true}>
+    const emptyDescription = canManage ?
+        intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule and deliver the result in a DM.'}) :
+        intl.formatMessage({defaultMessage: 'Save the agent first, then add Routines from this tab.'});
+
+    const formBody = editor && (
+        <FormStack>
+            {actionError && editor && (
+                <div role='alert'>
+                    <SectionNotice
+                        type='danger'
+                        title={actionError}
+                    />
+                </div>
+            )}
+            <TextInput
+                label={intl.formatMessage({defaultMessage: 'Title'})}
+                value={editor.form.title}
+                onChange={(e) => updateForm({...editor.form, title: e.target.value})}
+                disabled={saving}
+                message={fieldErrors.title}
+                {...(fieldErrors.title ? {messageTone: 'error' as const} : {})}
+            />
+            <TextArea
+                label={intl.formatMessage({defaultMessage: 'Instructions'})}
+                value={editor.form.prompt}
+                onChange={(e) => updateForm({...editor.form, prompt: e.target.value})}
+                disabled={saving}
+                rows={6}
+                message={fieldErrors.prompt}
+                {...(fieldErrors.prompt ? {messageTone: 'error' as const} : {})}
+            />
+            <div>
+                <FieldLabel><FormattedMessage defaultMessage='Days'/></FieldLabel>
+                <DaysRow
+                    role='group'
+                    aria-label={intl.formatMessage({defaultMessage: 'Days'})}
+                >
+                    {WEEKDAYS.map((d) => (
+                        <DayChip
+                            key={d.labelId}
+                            type='button'
+                            $active={(editor.form.days_of_week & d.bit) !== 0}
+                            onClick={() => toggleDay(d.bit)}
+                            disabled={saving}
+                            aria-pressed={(editor.form.days_of_week & d.bit) !== 0}
+                        >
+                            {dayLabels[d.labelId]}
+                        </DayChip>
+                    ))}
+                </DaysRow>
+                {fieldErrors.days_of_week && (
+                    <FieldMessage
+                        tone='error'
+                        message={fieldErrors.days_of_week}
+                    />
+                )}
+            </div>
+            <TextInput
+                type='time'
+                label={intl.formatMessage({defaultMessage: 'Time'})}
+                value={editor.form.time_of_day}
+                onChange={(e) => updateForm({...editor.form, time_of_day: e.target.value})}
+                disabled={saving}
+                message={fieldErrors.time_of_day}
+                {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
+            />
+            <TextInput
+                label={intl.formatMessage({defaultMessage: 'Timezone'})}
+                value={editor.form.timezone}
+                onChange={(e) => updateForm({...editor.form, timezone: e.target.value})}
+                disabled={saving}
+                message={fieldErrors.timezone}
+                {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
+            />
+            <Checkbox
+                id='routine-recurring'
+                checked={editor.form.is_recurring}
+                onChange={(e) => updateForm({...editor.form, is_recurring: e.target.checked})}
+                disabled={saving}
+            >
+                <FormattedMessage defaultMessage='Recurring'/>
+            </Checkbox>
+        </FormStack>
+    );
+
+    return (
+        <Stack $fill={items.length === 0}>
+            {actionError && !editor && (
+                <div role='alert'>
+                    <SectionNotice
+                        type='danger'
+                        title={actionError}
+                    />
+                </div>
+            )}
+            {items.length === 0 ? (
                 <EmptyFill>
                     <EmptyState
                         title={intl.formatMessage({defaultMessage: 'No Routines yet'})}
-                        description={intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule and deliver the result in a DM.'})}
+                        description={emptyDescription}
                         titleLevel={3}
                         action={{
                             children: <FormattedMessage defaultMessage='Add Routine'/>,
                             emphasis: 'primary',
                             leadingIcon: <Icon glyph={<CalendarOutlineIcon/>}/>,
                             onClick: openCreate,
-                            disabled: flushing,
+                            disabled: addDisabled,
                         }}
                     />
                 </EmptyFill>
-            </Stack>
-        );
-    }
-
-    return (
-        <Stack>
-            <Header>
-                <Subtitle>
-                    <FormattedMessage defaultMessage='Run an agent on a schedule.'/>
-                </Subtitle>
-                <Button
-                    emphasis='tertiary'
-                    size='small'
-                    onClick={openCreate}
-                    disabled={flushing}
-                >
-                    <FormattedMessage defaultMessage='Add Routine'/>
-                </Button>
-            </Header>
-            <List>
-                {visibleItems.map((item) => (
-                    <Row key={item.key}>
-                        <RowMain>
-                            <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
-                            <RowMeta>
-                                <FormattedMessage
-                                    defaultMessage='{time} · {tz}{next}'
-                                    values={{
-                                        time: item.fields.time_of_day,
-                                        tz: item.fields.timezone,
-                                        next: item.nextRunAt ? intl.formatMessage(
-                                            {defaultMessage: ' · next {when}'},
-                                            {when: new Date(item.nextRunAt).toLocaleString()},
-                                        ) : '',
-                                    }}
-                                />
-                            </RowMeta>
-                        </RowMain>
-                        <RowActions>
-                            <ToggleSwitch
-                                checked={item.fields.enabled}
-                                onChange={(to) => onToggleEnabled(item, to)}
-                                disabled={flushing}
-                                ariaLabel={intl.formatMessage({defaultMessage: 'Enabled'})}
-                                size='small'
-                            />
-                            <Button
-                                emphasis='tertiary'
-                                size='small'
-                                onClick={() => openEdit(item)}
-                                disabled={flushing}
-                            >
-                                <FormattedMessage defaultMessage='Edit'/>
-                            </Button>
-                            <Button
-                                emphasis='tertiary'
-                                size='small'
-                                onClick={() => setPendingDeleteKey(item.key)}
-                                disabled={flushing}
-                            >
-                                <FormattedMessage defaultMessage='Delete'/>
-                            </Button>
-                        </RowActions>
-                    </Row>
-                ))}
-            </List>
-            {pendingDeleteKey && (
-                <ConfirmationDialog
-                    title={<FormattedMessage defaultMessage='Delete Routine'/>}
-                    message={<FormattedMessage defaultMessage='Delete this Routine? This cannot be undone.'/>}
-                    confirmButtonText={<FormattedMessage defaultMessage='Delete'/>}
-                    isDestructive={true}
-                    onConfirm={confirmDelete}
-                    onCancel={() => setPendingDeleteKey(null)}
-                />
+            ) : (
+                <>
+                    <Header>
+                        <Subtitle>
+                            <FormattedMessage defaultMessage='Run an agent on a schedule.'/>
+                        </Subtitle>
+                        <Button
+                            emphasis='tertiary'
+                            size='small'
+                            onClick={openCreate}
+                            disabled={addDisabled}
+                        >
+                            <FormattedMessage defaultMessage='Add Routine'/>
+                        </Button>
+                    </Header>
+                    <List>
+                        {items.map((item) => (
+                            <Row key={item.id}>
+                                <RowMain>
+                                    <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
+                                    <RowMeta>
+                                        <FormattedMessage
+                                            defaultMessage='{time} · {tz}{next}'
+                                            values={{
+                                                time: item.fields.time_of_day,
+                                                tz: item.fields.timezone,
+                                                next: item.nextRunAt ? intl.formatMessage(
+                                                    {defaultMessage: ' · next {when}'},
+                                                    {when: new Date(item.nextRunAt).toLocaleString()},
+                                                ) : '',
+                                            }}
+                                        />
+                                    </RowMeta>
+                                </RowMain>
+                                <RowActions>
+                                    <ToggleSwitch
+                                        checked={item.fields.enabled}
+                                        onChange={(to) => onToggleEnabled(item, to)}
+                                        disabled={listLocked}
+                                        ariaLabel={intl.formatMessage({defaultMessage: 'Enabled'})}
+                                        size='small'
+                                    />
+                                    <Button
+                                        emphasis='tertiary'
+                                        size='small'
+                                        onClick={() => openEdit(item)}
+                                        disabled={listLocked}
+                                    >
+                                        <FormattedMessage defaultMessage='Edit'/>
+                                    </Button>
+                                    <Button
+                                        emphasis='tertiary'
+                                        size='small'
+                                        onClick={() => setPendingDeleteId(item.id)}
+                                        disabled={listLocked}
+                                    >
+                                        <FormattedMessage defaultMessage='Delete'/>
+                                    </Button>
+                                </RowActions>
+                            </Row>
+                        ))}
+                    </List>
+                </>
             )}
+
+            <AnimatedModalShell
+                show={Boolean(editor)}
+                zIndex='var(--z-confirm-modal)'
+                onBackdropClick={requestCloseEditor}
+            >
+                <Modal
+                    open={Boolean(editor)}
+                    size='medium'
+                    title={editor?.mode === 'edit' ?
+                        intl.formatMessage({defaultMessage: 'Edit Routine'}) :
+                        intl.formatMessage({defaultMessage: 'New Routine'})
+                    }
+                    onClose={requestCloseEditor}
+                    closeOnEscape={false}
+                    closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
+                    footer={(
+                        <>
+                            <Button
+                                emphasis='tertiary'
+                                disabled={saving}
+                                onClick={requestCloseEditor}
+                            >
+                                <FormattedMessage defaultMessage='Cancel'/>
+                            </Button>
+                            <Button
+                                emphasis='primary'
+                                disabled={saving}
+                                onClick={() => {
+                                    void saveEditor();
+                                }}
+                            >
+                                <FormattedMessage defaultMessage='Save'/>
+                            </Button>
+                        </>
+                    )}
+                >
+                    {formBody}
+                </Modal>
+            </AnimatedModalShell>
+
+            <ConfirmationDialog
+                show={Boolean(pendingDeleteId)}
+                title={<FormattedMessage defaultMessage='Delete Routine'/>}
+                message={<FormattedMessage defaultMessage='Delete this Routine? This cannot be undone.'/>}
+                confirmButtonText={<FormattedMessage defaultMessage='Delete'/>}
+                isDestructive={true}
+                confirmPending={Boolean(busyId)}
+                onConfirm={() => {
+                    void confirmDelete();
+                }}
+                onCancel={() => setPendingDeleteId(null)}
+            />
+
+            <ConfirmationDialog
+                show={discardOpen}
+                title={<FormattedMessage defaultMessage='Discard changes?'/>}
+                message={<FormattedMessage defaultMessage='You have unsaved Routine changes. If you close now, those changes will be lost.'/>}
+                confirmButtonText={<FormattedMessage defaultMessage='Discard'/>}
+                isDestructive={true}
+                onConfirm={confirmDiscard}
+                onCancel={() => setDiscardOpen(false)}
+            />
         </Stack>
     );
-});
-
-RoutinesTab.displayName = 'RoutinesTab';
+};
 
 export default RoutinesTab;

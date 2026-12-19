@@ -20,7 +20,9 @@ Agent managers use the **Routines** tab (sibling of Configuration, Access, MCPs,
 
 Each Routine has a title, instructions, days of week, time of day, IANA timezone, recurring or one-shot, and DM delivery to a user. Channel delivery is deferred. Optional skill IDs may be pinned for the fire.
 
-Enable/disable is a Switch on the Routines list (not on the create/edit form). New Routines are created disabled until you enable them from the list. Disabled Routines do not fire. Enabling recomputes the next run. One-shot Routines disable after a successful fire. Agent Save owns Routines persist errors (one shell notice); the tab does not stack a second danger banner.
+Enable/disable is a Switch on the Routines list (not on the create/edit form). New Routines are created disabled until you enable them from the list. Disabled Routines do not fire. Enabling recomputes the next run. One-shot Routines disable after a successful fire.
+
+Create and edit open a dialog with its own **Save** (separate from the agent editor footer). When the agent editor was opened as a modal from chat, that dialog stacks above it (nested modal). Add Routine stays disabled until the agent has been saved and has an id. List enable/disable and delete apply immediately.
 
 ## Product sidebar
 

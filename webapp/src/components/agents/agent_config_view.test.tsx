@@ -67,8 +67,6 @@ jest.mock('@/hooks/use_routines_feature', () => ({
     }),
 }));
 
-const mockRoutinesFlush = jest.fn() as jest.MockedFunction<(agentId: string) => Promise<void>>;
-
 jest.mock('@/utils/agent_export', () => ({
     ...jest.requireActual('@/utils/agent_export'),
     downloadAgentExport: jest.fn(),
@@ -273,24 +271,15 @@ jest.mock('./tabs/mcps_tab', () => ({
     ),
 }));
 
-jest.mock('./tabs/routines_tab', () => {
-    const React = jest.requireActual('react');
-    return {
-        __esModule: true,
-        default: React.forwardRef((props: {agentId?: string}, ref: React.Ref<{validate: () => boolean; flush: (agentId: string) => Promise<void>}>) => {
-            React.useImperativeHandle(ref, () => ({
-                validate: () => true,
-                flush: (agentId: string) => mockRoutinesFlush(agentId),
-            }));
-            return (
-                <div
-                    data-testid='routines-tab'
-                    data-agent-id={props.agentId ?? ''}
-                />
-            );
-        }),
-    };
-});
+jest.mock('./tabs/routines_tab', () => ({
+    __esModule: true,
+    default: (props: {agentId?: string}) => (
+        <div
+            data-testid='routines-tab'
+            data-agent-id={props.agentId ?? ''}
+        />
+    ),
+}));
 
 jest.mock('./tabs/skills_tab', () => ({
     __esModule: true,
@@ -792,14 +781,9 @@ describe('AgentConfigView', () => {
         }));
     });
 
-    test('create keeps agent id after Routines flush fails and retries flush on next Save', async () => {
+    test('create passes retained agent id into Routines tab after first Save', async () => {
         mockRoutinesFeatureState.visible = true;
-        mockRoutinesFlush.mockReset();
-        mockRoutinesFlush.
-            mockRejectedValueOnce(new Error('flush failed')).
-            mockResolvedValueOnce();
         mockCreateAgent.mockResolvedValue(savedAgent);
-        mockUpdateAgent.mockResolvedValue({...savedAgent, updateAt: 2});
         const onSaved = jest.fn();
 
         render(
@@ -813,32 +797,17 @@ describe('AgentConfigView', () => {
             </IntlProvider>,
         );
 
+        expect(screen.getByTestId('routines-tab').getAttribute('data-agent-id')).toBe('');
+
         fireEvent.change(screen.getByLabelText('Display Name'), {target: {value: 'My Agent'}});
         fireEvent.change(screen.getByLabelText('Username'), {target: {value: 'myagent'}});
         fireEvent.click(screen.getByRole('button', {name: 'Save'}));
 
         await waitFor(() => expect(mockCreateAgent).toHaveBeenCalledTimes(1));
-        await waitFor(() => expect(mockRoutinesFlush).toHaveBeenCalledWith('agent_1'));
-        expect(onSaved).not.toHaveBeenCalled();
-        expect(screen.getByText('Agent saved, but Routines could not be saved. Please try again.')).not.toBeNull();
-        expect(screen.getByText('flush failed')).not.toBeNull();
-        expect(screen.queryByText('Failed to save Routines. Please try again.')).toBeNull();
-
-        // Create mode keeps Routines drafts keyed by empty agentId until edit mode;
-        // the retained server identity lives in createdAgent and is passed into flush.
-        expect(screen.getByTestId('routines-tab').getAttribute('data-agent-id')).toBe('');
-
-        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
-
-        await waitFor(() => expect(mockUpdateAgent).toHaveBeenCalledWith('agent_1', expect.any(Object)));
-        await waitFor(() => expect(mockRoutinesFlush).toHaveBeenCalledTimes(2));
-        expect(mockRoutinesFlush).toHaveBeenNthCalledWith(2, 'agent_1');
         await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-        expect(mockCreateAgent).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('routines-tab').getAttribute('data-agent-id')).toBe('agent_1');
 
         mockRoutinesFeatureState.visible = false;
-        mockRoutinesFlush.mockReset();
-        mockRoutinesFlush.mockResolvedValue();
     });
 
     test.each([
