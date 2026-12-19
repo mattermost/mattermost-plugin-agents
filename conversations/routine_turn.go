@@ -14,6 +14,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
+	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -23,8 +24,10 @@ import (
 )
 
 // SkillTemplateLoader loads skill templates by ID for Routine fires.
+// viewerUserID is the Routine owner (or delivery user fallback) used for
+// private-skill visibility.
 type SkillTemplateLoader interface {
-	GetTemplate(id string) (name, template string, err error)
+	GetTemplate(id, viewerUserID string) (name, template string, err error)
 }
 
 // ErrRoutineToolsNeedApproval is returned when a Routine turn would hang on ask.
@@ -80,28 +83,45 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		return "", "", err
 	}
 
-	requestingUserID := r.DeliveryUserID
-	if r.ActingUserID != "" {
-		requestingUserID = r.ActingUserID
-	}
-	if requestingUserID == "" {
+	if r.DeliveryUserID == "" {
 		err = fmt.Errorf("%w: delivery user required", routines.ErrValidation)
 		span.RecordError(err)
 		return "", "", err
 	}
 
-	user, err := c.mmClient.GetUser(requestingUserID)
-	if err != nil || user == nil || user.DeleteAt != 0 {
-		err = fmt.Errorf("%w: acting/delivery user unavailable", routines.ErrForbidden)
+	// Delivery always targets DeliveryUserID. ActingUserID (when set) is only
+	// the tool/permission principal and must still be able to use the agent.
+	deliveryUser, err := c.mmClient.GetUser(r.DeliveryUserID)
+	if err != nil || deliveryUser == nil || deliveryUser.DeleteAt != 0 {
+		err = fmt.Errorf("%w: delivery user unavailable", routines.ErrForbidden)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "user")
 		return "", "", err
 	}
 
-	if accessErr := c.bots.CheckUsageRestrictionsForUser(ctx, bot, user.Id); accessErr != nil {
+	policyUser := deliveryUser
+	if r.ActingUserID != "" && r.ActingUserID != r.DeliveryUserID {
+		actingUser, actingErr := c.mmClient.GetUser(r.ActingUserID)
+		if actingErr != nil || actingUser == nil || actingUser.DeleteAt != 0 {
+			err = fmt.Errorf("%w: acting user unavailable", routines.ErrForbidden)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "user")
+			return "", "", err
+		}
+		policyUser = actingUser
+	}
+
+	if accessErr := c.bots.CheckUsageRestrictionsForUser(ctx, bot, policyUser.Id); accessErr != nil {
 		span.RecordError(accessErr)
 		span.SetStatus(codes.Error, "access")
 		return "", "", fmt.Errorf("%w: %v", routines.ErrForbidden, accessErr)
+	}
+	if policyUser.Id != deliveryUser.Id {
+		if accessErr := c.bots.CheckUsageRestrictionsForUser(ctx, bot, deliveryUser.Id); accessErr != nil {
+			span.RecordError(accessErr)
+			span.SetStatus(codes.Error, "access")
+			return "", "", fmt.Errorf("%w: %v", routines.ErrForbidden, accessErr)
+		}
 	}
 
 	prompt, err := c.expandRoutinePrompt(r)
@@ -111,20 +131,20 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		return "", "", err
 	}
 
-	channel, err := c.mmClient.GetDirectChannel(user.Id, bot.GetMMBot().UserId)
+	channel, err := c.mmClient.GetDirectChannel(deliveryUser.Id, bot.GetMMBot().UserId)
 	if err != nil {
 		span.RecordError(err)
 		return "", "", fmt.Errorf("failed to get DM channel: %w", err)
 	}
 
 	questionPost := &model.Post{
-		UserId:  user.Id,
+		UserId:  deliveryUser.Id,
 		Message: prompt,
 	}
 	questionPost.AddProp(FromPluginProp, "true")
 	questionPost.AddProp("agents_routine_id", r.ID)
 
-	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: user, channel: channel, trigger: questionPost})
+	policy, err := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: policyUser, channel: channel, trigger: questionPost})
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "policy")
@@ -133,7 +153,7 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	policy.interactive = false
 	policy.dmAutoRunOnly = true
 
-	if dmErr := c.mmClient.DM(user.Id, bot.GetMMBot().UserId, questionPost); dmErr != nil {
+	if dmErr := c.mmClient.DM(deliveryUser.Id, bot.GetMMBot().UserId, questionPost); dmErr != nil {
 		span.RecordError(dmErr)
 		return "", "", fmt.Errorf("failed to create routine prompt post: %w", dmErr)
 	}
@@ -150,7 +170,7 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	progress.Advance(responseProgressCheckingMCP)
 	defer func() {
 		if err != nil {
-			c.failResponsePlaceholder(responsePost, user.Locale)
+			c.failResponsePlaceholder(responsePost, deliveryUser.Locale)
 		}
 	}()
 
@@ -161,17 +181,21 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	}
 	progress.Advance(responseProgressLoadingConversation)
 
-	systemPrompt := "Scheduled Routine run. No human is present to approve tools. Use only tools that auto-run in DMs."
+	systemPrompt := ""
 	if c.prompts != nil {
-		if sp, fmtErr := c.prompts.FormatString(systemPrompt, llmContext); fmtErr == nil && sp != "" {
-			systemPrompt = sp
+		sp, fmtErr := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmContext)
+		if fmtErr != nil {
+			span.RecordError(fmtErr)
+			return "", "", fmt.Errorf("failed to format routine system prompt: %w", fmtErr)
 		}
+		systemPrompt = sp
 	}
+	systemPrompt = strings.TrimSpace(systemPrompt + "\n\nScheduled Routine run. No human is present to approve tools. Use only tools that auto-run in DMs.")
 
 	channelID := channel.Id
 	questionPostID := questionPost.Id
 	created, err := c.convService.CreateConversation(conversation.CreateConversationParams{
-		UserID:       user.Id,
+		UserID:       deliveryUser.Id,
 		SessionID:    auth.SessionIDFromContext(ctx),
 		BotID:        bot.GetMMBot().UserId,
 		ChannelID:    &channelID,
@@ -209,9 +233,13 @@ func (c *Conversations) expandRoutinePrompt(r routines.Routine) (string, error) 
 	if c.skillTemplates == nil {
 		return "", ErrRoutineSkillsMissing
 	}
+	viewerID := r.OwnerUserID
+	if viewerID == "" {
+		viewerID = r.DeliveryUserID
+	}
 	var b strings.Builder
 	for _, id := range r.SkillIDs {
-		name, template, err := c.skillTemplates.GetTemplate(id)
+		name, template, err := c.skillTemplates.GetTemplate(id, viewerID)
 		if err != nil {
 			return "", fmt.Errorf("%w: %v", ErrRoutineSkillsMissing, err)
 		}

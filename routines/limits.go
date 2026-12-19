@@ -141,6 +141,10 @@ func ResolveLimits(s *Settings) ResolvedLimits {
 	cfg := Settings{}
 	if s != nil {
 		cfg = *s
+		if s.DefaultLimits != nil {
+			copied := *s.DefaultLimits
+			cfg.DefaultLimits = &copied
+		}
 	}
 	cfg.SetDefaults()
 	return ResolvedLimits{

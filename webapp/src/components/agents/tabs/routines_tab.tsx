@@ -136,21 +136,30 @@ const RoutinesTab = ({agentId}: Props) => {
         );
     }
 
+    if (!agentId) {
+        return (
+            <SectionNotice
+                type='info'
+                title={<FormattedMessage defaultMessage='Save the agent first to add Routines.'/>}
+            />
+        );
+    }
+
+    if (error && !systemEnabled && !loading) {
+        return (
+            <SectionNotice
+                type='danger'
+                title={error}
+            />
+        );
+    }
+
     if (!systemEnabled && !loading) {
         return (
             <SectionNotice
                 type='info'
                 title={<FormattedMessage defaultMessage='Routines are turned off'/>}
                 description={<FormattedMessage defaultMessage='Enable Routines in Agents settings to create and run scheduled agent tasks. Stored Routines are kept while the setting is off.'/>}
-            />
-        );
-    }
-
-    if (!agentId) {
-        return (
-            <SectionNotice
-                type='info'
-                title={<FormattedMessage defaultMessage='Save the agent first to add Routines.'/>}
             />
         );
     }

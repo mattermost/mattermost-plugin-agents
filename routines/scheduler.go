@@ -74,10 +74,12 @@ func (w *Worker) HandleJobOnce(key string, props any) bool {
 		}
 		return true
 	}
-	ctx := context.Background()
-	if err := w.Fire(ctx, job); err != nil && w.log != nil {
-		w.log.LogError("routines: fire failed", "error", err, "routine_id", job.RoutineID)
-	}
+	go func() {
+		ctx := context.Background()
+		if err := w.Fire(ctx, job); err != nil && w.log != nil {
+			w.log.LogError("routines: fire failed", "error", err, "routine_id", job.RoutineID)
+		}
+	}()
 	return true
 }
 
@@ -183,7 +185,9 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 	}
 
 	if enabled && nextRun > 0 {
-		w.service.enqueue(claimed)
+		if enqErr := w.service.enqueue(claimed); enqErr != nil && w.log != nil {
+			w.log.LogWarn("routines: failed to schedule next fire", "error", enqErr, "routine_id", claimed.ID)
+		}
 	}
 
 	convID, postID, turnErr := w.turns.StartRoutineTurn(ctx, claimed)
@@ -246,7 +250,9 @@ func (w *Worker) claimAndSkip(_ context.Context, r Routine, job FireJob, reason 
 		return err
 	}
 	if enabled && nextRun > 0 {
-		w.service.enqueue(claimed)
+		if enqErr := w.service.enqueue(claimed); enqErr != nil && w.log != nil {
+			w.log.LogWarn("routines: failed to schedule next fire after skip", "error", enqErr, "routine_id", claimed.ID)
+		}
 	}
 	return nil
 }

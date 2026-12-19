@@ -188,9 +188,11 @@ func (r *Routine) ComputeNextRunAt(fromTime time.Time) (int64, error) {
 	minute, _ := strconv.Atoi(parts[1])
 
 	localNow := fromTime.In(loc)
-	candidate := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), hour, minute, 0, 0, loc)
+	day := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	candidate := time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
 	if !candidate.After(localNow) {
-		candidate = candidate.AddDate(0, 0, 1)
+		day = day.AddDate(0, 0, 1)
+		candidate = time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
 	}
 
 	for range 7 {
@@ -199,7 +201,8 @@ func (r *Routine) ComputeNextRunAt(fromTime time.Time) (int64, error) {
 		if r.DaysOfWeek&dayBit != 0 {
 			return candidate.UnixMilli(), nil
 		}
-		candidate = candidate.AddDate(0, 0, 1)
+		day = day.AddDate(0, 0, 1)
+		candidate = time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
 	}
 	return 0, errors.New("no valid day of week")
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
+	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 )
 
 const routineMaxRequestBodyBytes = 512 << 10 // 512 KiB
@@ -90,6 +91,31 @@ type setEnabledRequest struct {
 	Enabled bool `json:"enabled"`
 }
 
+// validateRoutineActingUser restricts acting_user_id to the caller or the
+// delivery user until a broader "act as" policy exists.
+func (a *API) validateRoutineActingUser(callerID, deliveryUserID, actingUserID string) error {
+	if actingUserID == "" || actingUserID == deliveryUserID || actingUserID == callerID {
+		return nil
+	}
+	return fmt.Errorf("%w: acting_user_id must be the caller or delivery user", routines.ErrForbidden)
+}
+
+func (a *API) validateRoutineSkills(viewerUserID string, skillIDs []string) error {
+	if len(skillIDs) == 0 {
+		return nil
+	}
+	if a.skillsStore == nil {
+		return fmt.Errorf("%w: skills unavailable", routines.ErrValidation)
+	}
+	loader := skills.RoutineTemplateLoader{Store: a.skillsStore}
+	for _, id := range skillIDs {
+		if err := loader.VisibleTo(id, viewerUserID); err != nil {
+			return fmt.Errorf("%w: skill %s is not visible", routines.ErrForbidden, audit.TruncateID(id))
+		}
+	}
+	return nil
+}
+
 // handleListAgentRoutines lists Routines for an agent (managers only).
 func (a *API) handleListAgentRoutines(c *gin.Context) {
 	agentID, _, ok := a.requireRoutinesManageableAgent(c)
@@ -130,6 +156,14 @@ func (a *API) handleCreateAgentRoutine(c *gin.Context) {
 	}
 	if req.DeliveryUserID == "" {
 		req.DeliveryUserID = userID
+	}
+	if err := a.validateRoutineActingUser(userID, req.DeliveryUserID, req.ActingUserID); err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if err := a.validateRoutineSkills(userID, req.SkillIDs); err != nil {
+		abortRoutineError(c, err)
+		return
 	}
 
 	created, err := a.routines().Create(c.Request.Context(), routines.CreateInput{
@@ -177,7 +211,7 @@ func (a *API) handleGetAgentRoutine(c *gin.Context) {
 
 // handleUpdateAgentRoutine updates a Routine.
 func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
-	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	agentID, userID, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -213,6 +247,14 @@ func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
 	}
 	if req.DeliveryUserID == "" {
 		req.DeliveryUserID = current.DeliveryUserID
+	}
+	if actingErr := a.validateRoutineActingUser(userID, req.DeliveryUserID, req.ActingUserID); actingErr != nil {
+		abortRoutineError(c, actingErr)
+		return
+	}
+	if skillErr := a.validateRoutineSkills(userID, req.SkillIDs); skillErr != nil {
+		abortRoutineError(c, skillErr)
+		return
 	}
 
 	updated, err := a.routines().Update(c.Request.Context(), routineID, routines.UpdateInput{

@@ -34,7 +34,7 @@ func (c routineTestConfig) MCP() mcp.Config                       { return mcp.C
 
 type mapSkillLoader map[string]struct{ name, template string }
 
-func (m mapSkillLoader) GetTemplate(id string) (string, string, error) {
+func (m mapSkillLoader) GetTemplate(id, _ string) (string, string, error) {
 	s, ok := m[id]
 	if !ok {
 		return "", "", errors.New("missing")

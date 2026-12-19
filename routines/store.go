@@ -178,16 +178,23 @@ func (s *Store) CountFiresSince(deliveryUserID string, sinceMillis int64) (int, 
 	return counts[0].Count, nil
 }
 
-// CountRunning returns how many Routines are currently marked running.
+// MaxRunningAge is how long a LastStatus=running row still counts toward
+// cluster capacity. Older rows are treated as abandoned (e.g. plugin restart).
+const MaxRunningAge = 2 * time.Hour
+
+// CountRunning returns how many Routines are currently marked running and
+// were claimed recently enough to still be active.
 func (s *Store) CountRunning() (int, error) {
 	var counts []struct {
 		Count int `db:"count"`
 	}
+	cutoff := model.GetMillis() - MaxRunningAge.Milliseconds()
 	if err := s.db.DoQuery(&counts, s.db.Builder().
 		Select("COUNT(*) AS count").
 		From(tableName).
 		Where(sq.Eq{"LastStatus": StatusRunning}).
-		Where(sq.Eq{"DeleteAt": 0})); err != nil {
+		Where(sq.Eq{"DeleteAt": 0}).
+		Where(sq.GtOrEq{"LastRunAt": cutoff})); err != nil {
 		return 0, fmt.Errorf("count running routines: %w", err)
 	}
 	if len(counts) == 0 {

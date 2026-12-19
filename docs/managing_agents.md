@@ -36,8 +36,9 @@ A user sees an agent only if they can use it. System Admins also see agents whos
 ## Create an agent
 
 1. On the **Agents** page, select **Create agent**.
-2. Fill in the **Configuration**, **Access**, **MCPs**, **Skills**, and **Routines** tabs.
+2. Fill in the **Configuration**, **Access**, **MCPs**, and **Skills** tabs.
 3. Select **Save**.
+4. Open the agent again and use the **Routines** tab to create scheduled tasks (the agent must be saved first).
 
 Saving creates the Mattermost bot account, stores the agent, and updates every node in a high availability cluster within seconds.
 

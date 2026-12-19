@@ -176,7 +176,9 @@ func (s *Service) Create(_ context.Context, in CreateInput) (Routine, error) {
 		return Routine{}, err
 	}
 	if created.Enabled {
-		s.enqueue(created)
+		if enqErr := s.enqueue(created); enqErr != nil {
+			return Routine{}, enqErr
+		}
 	}
 	return created, nil
 }
@@ -207,7 +209,7 @@ func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine,
 	if err != nil {
 		return Routine{}, err
 	}
-	s.cancelPending(current)
+	previous := current
 
 	if in.SkillIDs == nil {
 		in.SkillIDs = []string{}
@@ -258,8 +260,13 @@ func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine,
 	if err != nil {
 		return Routine{}, err
 	}
-	if updated.Enabled {
-		s.enqueue(updated)
+	if !updated.Enabled || updated.NextRunAt != previous.NextRunAt {
+		s.cancelPending(previous)
+	}
+	if updated.Enabled && updated.NextRunAt != previous.NextRunAt {
+		if enqErr := s.enqueue(updated); enqErr != nil {
+			return Routine{}, enqErr
+		}
 	}
 	return updated, nil
 }
@@ -273,8 +280,11 @@ func (s *Service) Delete(_ context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.store.SoftDelete(id); err != nil {
+		return err
+	}
 	s.cancelPending(current)
-	return s.store.SoftDelete(id)
+	return nil
 }
 
 // SetEnabled pauses or resumes a Routine.
@@ -289,7 +299,7 @@ func (s *Service) SetEnabled(_ context.Context, id string, enabled bool) (Routin
 	if current.Enabled == enabled {
 		return current, nil
 	}
-	s.cancelPending(current)
+	previous := current
 
 	next := int64(0)
 	if enabled {
@@ -306,21 +316,29 @@ func (s *Service) SetEnabled(_ context.Context, id string, enabled bool) (Routin
 		}
 		return Routine{}, err
 	}
-	if updated.Enabled {
-		s.enqueue(updated)
+	if !updated.Enabled || updated.NextRunAt != previous.NextRunAt {
+		s.cancelPending(previous)
+	}
+	if updated.Enabled && updated.NextRunAt != previous.NextRunAt {
+		if enqErr := s.enqueue(updated); enqErr != nil {
+			return Routine{}, enqErr
+		}
 	}
 	return updated, nil
 }
 
-func (s *Service) enqueue(r Routine) {
+func (s *Service) enqueue(r Routine) error {
 	if s.schedule == nil || !r.Enabled || r.NextRunAt <= 0 {
-		return
+		return nil
 	}
 	key := FireJobKey(r.ID, r.NextRunAt)
-	_ = s.schedule.ScheduleOnce(key, time.UnixMilli(r.NextRunAt), FireJob{
+	if err := s.schedule.ScheduleOnce(key, time.UnixMilli(r.NextRunAt), FireJob{
 		RoutineID:    r.ID,
 		ScheduledFor: r.NextRunAt,
-	})
+	}); err != nil {
+		return fmt.Errorf("schedule routine fire: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) cancelPending(r Routine) {

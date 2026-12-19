@@ -1707,7 +1707,7 @@ export async function listAgentRoutines(agentId: string): Promise<Routine[]> {
         return response.json();
     }
     throw new ClientError(Client4.url, {
-        message: await readClientErrorMessage(response),
+        message: await readAgentErrorMessage(response),
         status_code: response.status,
         url,
     });
@@ -1723,7 +1723,7 @@ export async function createAgentRoutine(agentId: string, body: RoutineInput): P
         return response.json();
     }
     throw new ClientError(Client4.url, {
-        message: await readClientErrorMessage(response),
+        message: await readAgentErrorMessage(response),
         status_code: response.status,
         url,
     });
@@ -1739,7 +1739,7 @@ export async function updateAgentRoutine(agentId: string, routineId: string, bod
         return response.json();
     }
     throw new ClientError(Client4.url, {
-        message: await readClientErrorMessage(response),
+        message: await readAgentErrorMessage(response),
         status_code: response.status,
         url,
     });
@@ -1750,7 +1750,7 @@ export async function deleteAgentRoutine(agentId: string, routineId: string): Pr
     const response = await fetch(url, Client4.getOptions({method: 'DELETE'}));
     if (!response.ok) {
         throw new ClientError(Client4.url, {
-            message: await readClientErrorMessage(response),
+            message: await readAgentErrorMessage(response),
             status_code: response.status,
             url,
         });
@@ -1767,7 +1767,7 @@ export async function setAgentRoutineEnabled(agentId: string, routineId: string,
         return response.json();
     }
     throw new ClientError(Client4.url, {
-        message: await readClientErrorMessage(response),
+        message: await readAgentErrorMessage(response),
         status_code: response.status,
         url,
     });

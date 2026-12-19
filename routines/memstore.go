@@ -88,9 +88,10 @@ func (m *MemStore) CountRunning() (int, error) {
 	if m.forceRun != nil {
 		return *m.forceRun, nil
 	}
+	cutoff := model.GetMillis() - MaxRunningAge.Milliseconds()
 	n := 0
 	for _, r := range m.byID {
-		if r.LastStatus == StatusRunning && r.DeleteAt == 0 {
+		if r.LastStatus == StatusRunning && r.DeleteAt == 0 && r.LastRunAt >= cutoff {
 			n++
 		}
 	}
@@ -108,6 +109,12 @@ func (m *MemStore) Update(r Routine, expectedUpdatedAt int64) (Routine, error) {
 		return Routine{}, ErrStaleUpdate
 	}
 	r.CreateAt = cur.CreateAt
+	r.LastRunAt = cur.LastRunAt
+	r.RunCount = cur.RunCount
+	r.LastStatus = cur.LastStatus
+	r.LastSkipReason = cur.LastSkipReason
+	r.LastConversationID = cur.LastConversationID
+	r.LastPostID = cur.LastPostID
 	now := model.GetMillis()
 	if now <= cur.UpdateAt {
 		now = cur.UpdateAt + 1
