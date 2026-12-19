@@ -233,12 +233,12 @@ func TestRoutinesAPIGates(t *testing.T) {
 	})
 
 	t.Run("run now fires enabled routine", func(t *testing.T) {
-		e, svc, agentID := setupRoutinesAPI(t, true)
+		e, _, agentID := setupRoutinesAPI(t, true)
 		defer e.Cleanup(t)
 
 		store := routines.NewMemStoreForTest()
 		cfg := &routinesTestConfig{testConfigImpl: &testConfigImpl{}, enableRoutines: true}
-		svc = routines.NewService(store, cfg, nil, routinesMemScheduler{})
+		svc := routines.NewService(store, cfg, nil, routinesMemScheduler{})
 		w := routines.NewWorker(store, svc, cfg, nil, &apiRoutineTurns{}, nil)
 		svc.SetImmediateRunner(w)
 		e.api.SetRoutinesService(svc)

@@ -4,6 +4,7 @@
 package routines
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -244,11 +245,11 @@ func (m *MemStore) ListRuns(routineID string, limit uint64) ([]RoutineRun, error
 		limit = DefaultListRunsLimit
 	}
 	var out []RoutineRun
-	for i := len(m.runs) - 1; i >= 0; i-- {
-		if m.runs[i].RoutineID != routineID {
+	for _, run := range slices.Backward(m.runs) {
+		if run.RoutineID != routineID {
 			continue
 		}
-		out = append(out, m.runs[i])
+		out = append(out, run)
 		if uint64(len(out)) >= limit {
 			break
 		}
