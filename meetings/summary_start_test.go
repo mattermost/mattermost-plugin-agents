@@ -103,6 +103,11 @@ func TestHandleSummarizeTranscriptionStartsTheSummary(t *testing.T) {
 
 			var mu sync.Mutex
 			var requestUpdates, summaryUpdates []string
+			// runReleased is set once the summary's run releases its post;
+			// heldUpdates records, per summary update, whether it was made
+			// before that.
+			runReleased := false
+			var heldUpdates []bool
 			chunksAtSummaryPost := -1
 			var summaryRootID string
 			workerDone := make(chan struct{})
@@ -154,11 +159,16 @@ func TestHandleSummarizeTranscriptionStartsTheSummary(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				summaryUpdates = append(summaryUpdates, post.Message)
+				heldUpdates = append(heldUpdates, !runReleased)
 				return nil
 			}).Maybe()
 			mm.EXPECT().GetConfig().Return(&model.Config{}).Maybe()
 			mm.On("KVCompareAndSetWithExpiry", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Maybe()
-			mm.On("KVCompareAndSet", mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+			mm.On("KVCompareAndSet", mock.Anything, mock.Anything, nil).Run(func(mock.Arguments) {
+				mu.Lock()
+				defer mu.Unlock()
+				runReleased = true
+			}).Return(true, nil).Maybe()
 			mm.On("PublishWebSocketEvent", conversation.WebsocketEventConversationUpdated, mock.Anything, mock.Anything).Return().Maybe()
 			for args := []any{mock.Anything}; len(args) <= 7; args = append(args, mock.Anything) {
 				mm.On("LogError", args...).Maybe()
@@ -217,6 +227,7 @@ func TestHandleSummarizeTranscriptionStartsTheSummary(t *testing.T) {
 				assert.Empty(t, requestUpdates, "the request post is left as is")
 				require.NotEmpty(t, summaryUpdates)
 				assert.Equal(t, es("agents.stream_to_post_access_llm_error", ""), summaryUpdates[len(summaryUpdates)-1])
+				assert.True(t, heldUpdates[len(heldUpdates)-1], "the error is shown while the summary's run holds its post")
 			default:
 				assert.Empty(t, requestUpdates)
 				assert.Equal(t, []string{"es"}, streams.locales, "the summary is in the requester's language")

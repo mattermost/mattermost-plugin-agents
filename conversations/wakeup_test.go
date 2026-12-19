@@ -23,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -967,8 +968,15 @@ func TestFailedWakeShowsTheErrorOnItsReply(t *testing.T) {
 			thread := &model.PostList{Order: []string{rootPostID, replyPostID}, Posts: map[string]*model.Post{rootPostID: mention, replyPostID: post}}
 
 			var messages []string
+			heldWhileFailing := false
 			env.mmClient.On("UpdatePost", mock.Anything).Run(func(args mock.Arguments) {
-				messages = append(messages, args.Get(0).(*model.Post).Message)
+				updated := args.Get(0).(*model.Post)
+				messages = append(messages, updated.Message)
+				if updated.Message == tt.wantMessage {
+					env.kv.mu.Lock()
+					_, heldWhileFailing = env.kv.data[postrun.KeyPrefix+updated.Id]
+					env.kv.mu.Unlock()
+				}
 			}).Return(nil)
 			env.mmClient.On("GetUser", wakeUserID).Return(&model.User{Id: wakeUserID, Username: "user", Locale: "es"}, nil)
 			env.mmClient.On("GetUser", "bot-id").Return(&model.User{Id: "bot-id", Username: "matty", IsBot: true}, nil).Maybe()
@@ -984,6 +992,7 @@ func TestFailedWakeShowsTheErrorOnItsReply(t *testing.T) {
 			require.NotNil(t, env.wakePost)
 			require.NotEmpty(t, messages)
 			require.Equal(t, tt.wantMessage, messages[len(messages)-1])
+			require.True(t, heldWhileFailing, "the error is shown while the run holds the post")
 			require.Zero(t, env.kv.len(), "the failed wake consumes its marker and releases its post")
 		})
 	}

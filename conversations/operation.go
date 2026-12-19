@@ -10,6 +10,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 )
@@ -49,7 +50,8 @@ type StartedOperation struct {
 // created and linked to it, so no regenerate or tool decision reaches it
 // before its run does, and Stop reaches the run from its first model call.
 // The run outlives ctx but keeps its values. On error after the post was
-// created, the post shows the generic error and the run is ended.
+// created, the post shows the generic error, while the run still holds it,
+// and the run is ended.
 func (c *Conversations) StartOperation(ctx context.Context, op Operation) (*model.Post, error) {
 	if c.convService == nil {
 		return nil, errors.New("conversation service not available")
@@ -62,21 +64,22 @@ func (c *Conversations) StartOperation(ctx context.Context, op Operation) (*mode
 	}
 
 	locale := c.dmLocale(op.User)
-	if err := c.runOperation(ctx, op, locale); err != nil {
+	run, err := c.postRuns().Acquire(context.WithoutCancel(ctx), post.Id)
+	if err != nil {
 		c.failResponsePlaceholder(post, locale)
+		return nil, fmt.Errorf("failed to reserve the answer post: %w", err)
+	}
+	if err = c.runOperation(run, op, locale); err != nil {
+		c.failOnRun(run, post, locale)
 		return nil, err
 	}
 	return post, nil
 }
 
-func (c *Conversations) runOperation(ctx context.Context, op Operation, locale string) (err error) {
+// runOperation starts op on run and streams its answer onto op.Post in the
+// background; the stream ends the run. On error the caller still holds run.
+func (c *Conversations) runOperation(run *postrun.Run, op Operation, locale string) error {
 	post := op.Post
-	run, err := c.postRuns().Acquire(context.WithoutCancel(ctx), post.Id)
-	if err != nil {
-		return fmt.Errorf("failed to reserve the answer post: %w", err)
-	}
-	defer closeOnError(run, &err)
-
 	started, err := op.Start(run.Ctx)
 	if err != nil {
 		return err

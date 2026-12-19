@@ -561,16 +561,14 @@ func (c *Conversations) ResumeConversation(ctx context.Context, job WakeJob) (er
 	}
 
 	if err = c.convService.AppendSyntheticUserTurn(conv.ID, conversation.SyntheticKindWake, mmtools.WakeUserMessage); err != nil {
-		run.Close()
-		c.failResponsePlaceholder(wakePost, locale)
+		c.failOnRun(run, wakePost, locale)
 		return err
 	}
 
 	// A scheduled wake runs with nobody present; check-now runs for the
 	// requester who clicked it.
 	if err = c.streamToolFollowUp(run, policy, wakePost, conv, followUpOptions{Unattended: !job.checkNow}); err != nil {
-		run.Close()
-		c.failResponsePlaceholder(wakePost, locale)
+		c.failOnRun(run, wakePost, locale)
 		return err
 	}
 	return nil

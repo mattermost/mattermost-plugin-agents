@@ -5,6 +5,7 @@ package conversations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -21,6 +22,10 @@ import (
 type reply struct {
 	post     *model.Post
 	progress *responseProgressReporter
+	// run is the run of a turn that failed holding the post. endReply ends
+	// it once the post shows why, so a run that takes the post next never
+	// gets the error.
+	run *postrun.Run
 }
 
 // startReply creates bot's response placeholder answering respondingToID in
@@ -37,12 +42,36 @@ func (c *Conversations) startReply(ctx context.Context, bot *bots.Bot, channelID
 }
 
 // endReply shows the generic error on the reply's placeholder when err is set
-// and the caller has not explained it there, then flushes its progress.
+// and the caller has not explained it there, ends the reply's failed run,
+// then flushes its progress.
 func (c *Conversations) endReply(r *reply, err error, explained bool, locale string) {
-	if err != nil && !explained {
+	if err != nil && !explained && !r.lostPost() {
 		c.failResponsePlaceholder(r.post, locale)
 	}
+	if r.run != nil {
+		r.run.Close()
+	}
 	r.progress.Flush()
+}
+
+// lostPost reports whether the reply's failed run lost its post: another
+// run may own it now, so nothing more is written to it.
+func (r *reply) lostPost() bool {
+	return r.run != nil && runLostPost(r.run)
+}
+
+// runLostPost reports whether run was canceled because it lost its post.
+func runLostPost(run *postrun.Run) bool {
+	return errors.Is(context.Cause(run.Ctx), streaming.ErrRunOwnershipLost)
+}
+
+// failOnRun shows the generic error on post while run still holds it, then
+// ends run. A run that lost the post writes nothing to it.
+func (c *Conversations) failOnRun(run *postrun.Run, post *model.Post, locale string) {
+	if !runLostPost(run) {
+		c.failResponsePlaceholder(post, locale)
+	}
+	run.Close()
 }
 
 // turnConversation is the conversation a new turn continues or starts.
@@ -71,16 +100,21 @@ type newTurn struct {
 
 // answer runs t on a run of its reply post and streams the answer onto it in
 // the background. The run owns the turn's scoped session, its span and its
-// tool runner, and the stream ends it; on error it is ended before returning.
-// The post is acquired before its conversation is linked to it, so no
-// regenerate or tool decision, which reach a post through that link, can
-// start on it meanwhile, while Stop reaches the run from the start.
+// tool runner, and the stream ends it; on error it is left to the reply, and
+// the caller's endReply ends it once the post shows the error. The post is
+// acquired before its conversation is linked to it, so no regenerate or tool
+// decision, which reach a post through that link, can start on it meanwhile,
+// while Stop reaches the run from the start.
 func (c *Conversations) answer(ctx context.Context, t newTurn) (err error) {
 	run, err := c.postRuns().Acquire(ctx, t.reply.post.Id)
 	if err != nil {
 		return fmt.Errorf("failed to reserve response post: %w", err)
 	}
-	defer closeOnError(run, &err)
+	defer func() {
+		if err != nil {
+			t.reply.run = run
+		}
+	}()
 
 	llmContext, err := t.policy.buildContext(run.Ctx, t.prefsLogMessage, t.contextOpts...)
 	if err != nil {

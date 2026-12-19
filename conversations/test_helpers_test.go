@@ -20,6 +20,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
@@ -219,6 +220,14 @@ func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue 
 		c.onKVReserveRefused(key)
 	}
 	return ok, err
+}
+
+// holdsRunReservation reports whether a run holds postID's reservation.
+func (c *fakeMMClient) holdsRunReservation(postID string) bool {
+	c.kvMu.Lock()
+	defer c.kvMu.Unlock()
+	_, held := c.kv[postrun.KeyPrefix+postID]
+	return held
 }
 
 func (c *fakeMMClient) KVDelete(key string) error {
