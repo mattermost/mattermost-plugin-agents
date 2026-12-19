@@ -602,6 +602,7 @@ const RoutinesTab = ({agentId}: Props) => {
                         <Button
                             emphasis='tertiary'
                             size='small'
+                            leadingIcon={<Icon glyph={<CalendarOutlineIcon/>}/>}
                             onClick={openCreate}
                             disabled={addDisabled}
                         >
@@ -632,11 +633,15 @@ const RoutinesTab = ({agentId}: Props) => {
                                                 last: item.lastRunAt > 0 ? (
                                                     <>
                                                         {new Date(item.lastRunAt).toLocaleString()}
-                                                        {' · '}
-                                                        <RoutineStatusLabel
-                                                            status={item.lastStatus}
-                                                            skipReason={item.lastSkipReason}
-                                                        />
+                                                        {(item.lastStatus === 'failed' || item.lastStatus === 'skipped') && (
+                                                            <>
+                                                                {' · '}
+                                                                <RoutineStatusLabel
+                                                                    status={item.lastStatus}
+                                                                    skipReason={item.lastSkipReason}
+                                                                />
+                                                            </>
+                                                        )}
                                                     </>
                                                 ) : intl.formatMessage({defaultMessage: 'Never'}),
                                                 next: item.nextRunAt > 0 ?
@@ -709,30 +714,28 @@ const RoutinesTab = ({agentId}: Props) => {
                     onClose={requestCloseEditor}
                     closeOnEscape={false}
                     closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
-                    {...((editorDirty || saving || Boolean(actionError)) ? {
-                        footer: (
-                            <>
-                                <Button
-                                    emphasis='tertiary'
-                                    disabled={saving}
-                                    onClick={requestCloseEditor}
-                                >
-                                    <FormattedMessage defaultMessage='Cancel'/>
-                                </Button>
-                                <Button
-                                    emphasis='primary'
-                                    disabled={saving}
-                                    onClick={() => {
-                                        saveEditor().catch(() => {
-                                            // Error is shown in the modal notice.
-                                        });
-                                    }}
-                                >
-                                    <FormattedMessage defaultMessage='Save'/>
-                                </Button>
-                            </>
-                        ),
-                    } : {})}
+                    footer={(
+                        <>
+                            <Button
+                                emphasis='tertiary'
+                                disabled={saving}
+                                onClick={requestCloseEditor}
+                            >
+                                <FormattedMessage defaultMessage='Cancel'/>
+                            </Button>
+                            <Button
+                                emphasis='primary'
+                                disabled={saving || !editorDirty}
+                                onClick={() => {
+                                    saveEditor().catch(() => {
+                                        // Error is shown in the modal notice.
+                                    });
+                                }}
+                            >
+                                <FormattedMessage defaultMessage='Save'/>
+                            </Button>
+                        </>
+                    )}
                 >
                     {formBody}
                 </Modal>

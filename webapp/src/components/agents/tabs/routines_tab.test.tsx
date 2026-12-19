@@ -209,6 +209,21 @@ describe('RoutinesTab', () => {
         expect(screen.queryByText(/Skipped · Agent unavailable/)).toBeNull();
     });
 
+    test('successful last run omits Succeeded from the row meta', async () => {
+        mockList.mockResolvedValue([makeRoutine({
+            id: 'r1',
+            title: 'Morning',
+            enabled: true,
+            last_run_at: 1_700_000_000_000,
+            last_status: 'success',
+        })]);
+        renderTab();
+
+        await screen.findByText('Morning');
+        expect(screen.getByText(/Last run:/)).not.toBeNull();
+        expect(screen.queryByText('Succeeded')).toBeNull();
+    });
+
     test('enable is list Switch only; modal Save creates disabled without form Enabled', async () => {
         mockList.mockImplementation(async () => {
             if (mockCreate.mock.calls.length > 0) {
@@ -229,10 +244,15 @@ describe('RoutinesTab', () => {
         const dialog = editorDialog();
         expect(within(dialog).queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
         expect(within(dialog).getByRole('checkbox', {name: 'Recurring'})).not.toBeNull();
-        expect(within(dialog).queryByRole('button', {name: 'Save'})).toBeNull();
+        // Footer stays mounted so modal height does not jump when the form becomes dirty.
+        expect((within(dialog).getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(true);
+        expect((within(dialog).getByRole('button', {name: 'Cancel'}) as HTMLButtonElement).disabled).toBe(false);
 
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Draft'}});
         fireEvent.change(within(dialog).getByLabelText('Instructions'), {target: {value: 'Do it'}});
+        await waitFor(() => {
+            expect((within(dialog).getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(false);
+        });
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
         await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(
