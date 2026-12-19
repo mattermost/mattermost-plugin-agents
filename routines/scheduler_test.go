@@ -95,8 +95,8 @@ func TestWorkerFireSkipPaths(t *testing.T) {
 	fixedNow := time.Date(2026, 3, 18, 15, 0, 0, 0, time.UTC)
 
 	tests := []struct {
-		name       string
-		cfgEnabled bool
+		name        string
+		cfgEnabled  bool
 		licenseOK   bool
 		development bool
 		settings    Settings

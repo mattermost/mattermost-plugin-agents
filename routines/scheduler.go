@@ -239,9 +239,10 @@ func (w *Worker) FireNow(ctx context.Context, routineID string) (Routine, error)
 
 	// Run the turn in the background (same as JobOnce). Blocking the HTTP
 	// request on the LLM turn times out proxies and returns "Failed to run
-	// Routine" to the client without writing run history.
+	// Routine" to the client without writing run history. Detach from the
+	// request so cancellation of the HTTP context does not abort the turn.
+	bg := context.WithoutCancel(ctx)
 	go func() {
-		bg := context.Background()
 		if runErr := w.runClaimed(bg, claimed, scheduledFor); runErr != nil && w.log != nil {
 			w.log.LogError("routines: run-now fire failed", "error", runErr, "routine_id", claimed.ID)
 		}
