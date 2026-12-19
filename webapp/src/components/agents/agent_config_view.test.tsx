@@ -63,7 +63,7 @@ jest.mock('@/hooks/use_routines_feature', () => ({
     useRoutinesFeature: () => ({loading: false, visible: mockRoutinesFeatureState.visible}),
 }));
 
-const mockRoutinesFlush = jest.fn(async () => {
+const mockRoutinesFlush = jest.fn(async (_agentId: string) => {
     // no-op by default
 });
 
