@@ -4,7 +4,7 @@
 import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
-import {ArrowLeftIcon} from '@mattermost/compass-icons/components';
+import {ArrowLeftIcon, CalendarOutlineIcon} from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
 import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
@@ -546,7 +546,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                         action={{
                             children: <FormattedMessage defaultMessage='Add Routine'/>,
                             emphasis: 'primary',
-                            size: 'small',
+                            leadingIcon: <Icon glyph={<CalendarOutlineIcon/>}/>,
                             onClick: openCreate,
                             disabled: flushing,
                         }}
