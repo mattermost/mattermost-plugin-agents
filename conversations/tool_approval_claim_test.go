@@ -192,46 +192,83 @@ func (s *failingCASStore) CompareAndSwapTurnContent(id string, expected, content
 	return s.loadedStateFlowStore.CompareAndSwapTurnContent(id, expected, content)
 }
 
+// failFirstCallsLLM fails its first failures model calls, as an unavailable
+// provider does, then answers like loadedStateLLM.
+type failFirstCallsLLM struct {
+	*loadedStateLLM
+	failures int
+}
+
+func (l *failFirstCallsLLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+	if l.failures > 0 {
+		l.failures--
+		return nil, errors.New("provider unavailable")
+	}
+	return l.loadedStateLLM.ChatCompletion(ctx, request, opts...)
+}
+
 // A share that fails after recording its decision must stay retryable: the
 // retry applies the share and streams the follow-up.
-func TestHandleToolResultRetriesAfterPartialWriteFailure(t *testing.T) {
-	convStore, conv := loadedStateConversationStore()
-	postID := "approval-post-id"
-	seedClaimTestTurns(t, convStore, conv.ID, postID,
-		[]conversation.ContentBlock{{
-			Type: conversation.BlockTypeToolUse, ID: "tool-use-1", Name: "jira__get_issue",
-			Input: json.RawMessage(`{}`), Status: conversation.StatusSuccess, Shared: new(false),
-		}},
-		[]conversation.ContentBlock{{
-			Type: conversation.BlockTypeToolResult, ToolUseID: "tool-use-1",
-			Content: "result", Status: conversation.StatusSuccess, Shared: new(false),
-		}},
-	)
+func TestHandleToolResultStaysRetryableAfterAFailedShare(t *testing.T) {
+	tests := []struct {
+		name string
+		// fail makes the first click fail once it has recorded the decision.
+		fail func(c *Conversations, convStore *loadedStateFlowStore, lm *loadedStateLLM)
+	}{
+		{
+			name: "a share write fails",
+			fail: func(c *Conversations, convStore *loadedStateFlowStore, _ *loadedStateLLM) {
+				c.convService = conversation.NewService(&failingCASStore{loadedStateFlowStore: convStore, failAt: 2}, nil, nil, nil)
+			},
+		},
+		{
+			name: "the follow-up fails to start",
+			fail: func(c *Conversations, _ *loadedStateFlowStore, lm *loadedStateLLM) {
+				c.bots.SetBotsForTesting([]*bots.Bot{loadedStateBot(&failFirstCallsLLM{loadedStateLLM: lm, failures: 1})})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			convStore, conv := loadedStateConversationStore()
+			postID := "approval-post-id"
+			seedClaimTestTurns(t, convStore, conv.ID, postID,
+				[]conversation.ContentBlock{{
+					Type: conversation.BlockTypeToolUse, ID: "tool-use-1", Name: "jira__get_issue",
+					Input: json.RawMessage(`{}`), Status: conversation.StatusSuccess, Shared: new(false),
+				}},
+				[]conversation.ContentBlock{{
+					Type: conversation.BlockTypeToolResult, ToolUseID: "tool-use-1",
+					Content: "result", Status: conversation.StatusSuccess, Shared: new(false),
+				}},
+			)
 
-	post := &model.Post{Id: postID, UserId: "bot-id"}
-	post.AddProp(streaming.ConversationIDProp, conv.ID)
-	channel := &model.Channel{Id: "channel-id", TeamId: "team-id", Type: model.ChannelTypeOpen}
+			post := &model.Post{Id: postID, UserId: "bot-id"}
+			post.AddProp(streaming.ConversationIDProp, conv.ID)
+			channel := &model.Channel{Id: "channel-id", TeamId: "team-id", Type: model.ChannelTypeOpen}
 
-	lm := &loadedStateLLM{}
-	streamingService := &loadedStateStreamingService{}
-	c := newClaimTestConversations(t, convStore, lm, streamingService, nil)
-	c.convService = conversation.NewService(&failingCASStore{loadedStateFlowStore: convStore, failAt: 2}, nil, nil, nil)
+			lm := &loadedStateLLM{}
+			streamingService := &loadedStateStreamingService{}
+			c := newClaimTestConversations(t, convStore, lm, streamingService, nil)
+			tt.fail(c, convStore, lm)
 
-	require.Error(t, c.HandleToolResult(context.Background(), testRequesterID, post, channel, []string{"tool-use-1"}))
-	require.NoError(t, c.HandleToolResult(context.Background(), testRequesterID, post, channel, []string{"tool-use-1"}))
-	streamingService.waitForStreaming()
+			require.Error(t, c.HandleToolResult(context.Background(), testRequesterID, post, channel, []string{"tool-use-1"}))
+			require.NoError(t, c.HandleToolResult(context.Background(), testRequesterID, post, channel, []string{"tool-use-1"}))
+			streamingService.waitForStreaming()
 
-	assert.Len(t, lm.requests, 1, "the retry must stream the follow-up")
-	turns, err := convStore.GetTurnsForConversation(conv.ID)
-	require.NoError(t, err)
-	for _, turn := range turns {
-		if turn.ID != "assistant-turn" && turn.ID != "result-turn" {
-			continue
-		}
-		blocks, err := conversation.UnmarshalBlocks(turn.Content)
-		require.NoError(t, err)
-		require.NotNil(t, blocks[0].Shared)
-		assert.True(t, *blocks[0].Shared, "turn %s must carry the share", turn.ID)
+			assert.Len(t, lm.requests, 1, "the retry must stream the follow-up")
+			turns, err := convStore.GetTurnsForConversation(conv.ID)
+			require.NoError(t, err)
+			for _, turn := range turns {
+				if turn.ID != "assistant-turn" && turn.ID != "result-turn" {
+					continue
+				}
+				blocks, err := conversation.UnmarshalBlocks(turn.Content)
+				require.NoError(t, err)
+				require.NotNil(t, blocks[0].Shared)
+				assert.True(t, *blocks[0].Shared, "turn %s must carry the share", turn.ID)
+			}
+		})
 	}
 }
 

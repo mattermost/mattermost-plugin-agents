@@ -880,8 +880,14 @@ func (c *Conversations) HandleToolResult(ctx context.Context, userID string, pos
 	// The share follow-up builds its own context; it cites the web search
 	// results the requester shared, from the saved turns.
 	err = c.streamToolFollowUp(d.run, policy, post, d.conv, followUpOptions{UserRejected: clickedPostUserRejected})
-	followUpStarted = err == nil
-	return err
+	if err != nil {
+		// Nothing ran, and the post is still held: undo the decision so a
+		// retry is not taken for a repeat click and streams the follow-up.
+		c.undoTurnUpdates(updates)
+		return err
+	}
+	followUpStarted = true
+	return nil
 }
 
 // followUpOptions are the per-caller knobs of streamToolFollowUp.
