@@ -14,10 +14,7 @@ import {listAgentRoutineRuns} from '@/client';
 import {AnimatedModalShell} from '@/components/animated_modal_shell';
 import {RoutineRun} from '@/types';
 
-import {
-    formatSkipReason,
-    formatStatusLabel,
-} from './routines_tab_model';
+import RoutineStatusLabel from './routine_status_label';
 
 type Props = {
     show: boolean;
@@ -120,7 +117,10 @@ const RoutineHistoryModal = ({show, agentId, routineId, routineTitle, onClose}: 
                 {runs.map((run) => (
                     <HistoryRow key={run.id}>
                         <HistoryStatus>
-                            {formatStatusLabel(run.status, intl.formatMessage)}
+                            <RoutineStatusLabel
+                                status={run.status}
+                                skipReason={run.skip_reason}
+                            />
                         </HistoryStatus>
                         <HistoryMeta>
                             {intl.formatDate(run.started_at, {
@@ -130,7 +130,6 @@ const RoutineHistoryModal = ({show, agentId, routineId, routineTitle, onClose}: 
                                 hour: 'numeric',
                                 minute: '2-digit',
                             })}
-                            {run.skip_reason ? ` · ${formatSkipReason(run.skip_reason, intl.formatMessage)}` : ''}
                         </HistoryMeta>
                     </HistoryRow>
                 ))}

@@ -39,6 +39,7 @@ import {ToggleSwitch} from '@/components/toggle_switch';
 import {Routine} from '@/types';
 
 import RoutineHistoryModal from './routine_history_modal';
+import RoutineStatusLabel from './routine_status_label';
 
 import {
     Centered,
@@ -68,8 +69,6 @@ import {
     collectFieldErrors,
     emptyForm,
     formatScheduleSummary,
-    formatSkipReason,
-    formatStatusLabel,
     getMeridiem,
     isValidTimeOfDay,
     isValidTimezone,
@@ -595,21 +594,16 @@ const RoutinesTab = ({agentId}: Props) => {
                                         <FormattedMessage
                                             defaultMessage='Last run: {last} · Next: {next}'
                                             values={{
-                                                last: item.lastRunAt > 0 ?
-                                                    intl.formatMessage(
-                                                        {defaultMessage: '{when} · {status}{reason}'},
-                                                        {
-                                                            when: new Date(item.lastRunAt).toLocaleString(),
-                                                            status: formatStatusLabel(item.lastStatus, intl.formatMessage),
-                                                            reason: item.lastSkipReason ?
-                                                                intl.formatMessage(
-                                                                    {defaultMessage: ' · {reason}'},
-                                                                    {reason: formatSkipReason(item.lastSkipReason, intl.formatMessage)},
-                                                                ) :
-                                                                '',
-                                                        },
-                                                    ) :
-                                                    intl.formatMessage({defaultMessage: 'Never'}),
+                                                last: item.lastRunAt > 0 ? (
+                                                    <>
+                                                        {new Date(item.lastRunAt).toLocaleString()}
+                                                        {' · '}
+                                                        <RoutineStatusLabel
+                                                            status={item.lastStatus}
+                                                            skipReason={item.lastSkipReason}
+                                                        />
+                                                    </>
+                                                ) : intl.formatMessage({defaultMessage: 'Never'}),
                                                 next: item.nextRunAt > 0 ?
                                                     new Date(item.nextRunAt).toLocaleString() :
                                                     intl.formatMessage({defaultMessage: '—'}),

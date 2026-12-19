@@ -36,8 +36,18 @@ jest.mock('react-intl', () => {
             values,
         }: {
             defaultMessage: string;
-            values?: Record<string, string>;
-        }) => formatMessage({defaultMessage}, values),
+            values?: Record<string, React.ReactNode>;
+        }) => {
+            if (!values) {
+                return defaultMessage;
+            }
+            const parts = defaultMessage.split(/\{(\w+)\}/);
+            return (
+                <>
+                    {parts.map((part, i) => (i % 2 === 0 ? part : (values[part] ?? `{${part}}`)))}
+                </>
+            );
+        },
     };
 });
 
@@ -177,6 +187,23 @@ describe('RoutinesTab', () => {
         expect(screen.getByText('Save the agent first, then add Routines from this tab.')).not.toBeNull();
         expect((screen.getByRole('button', {name: 'Add Routine'}) as HTMLButtonElement).disabled).toBe(true);
         expect(mockList).not.toHaveBeenCalled();
+    });
+
+    test('skipped status shows reason on the alert icon tooltip', async () => {
+        mockList.mockResolvedValue([makeRoutine({
+            id: 'r1',
+            title: 'Morning',
+            enabled: true,
+            last_run_at: 1_700_000_000_000,
+            last_status: 'skipped',
+            last_skip_reason: 'agent_unavailable',
+        })]);
+        renderTab();
+
+        await screen.findByText('Morning');
+        expect(screen.getByText('Skipped')).not.toBeNull();
+        expect(screen.getByText('Agent unavailable')).not.toBeNull();
+        expect(screen.queryByText(/Skipped · Agent unavailable/)).toBeNull();
     });
 
     test('enable is list Switch only; modal Save creates disabled without form Enabled', async () => {
