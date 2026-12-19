@@ -22,13 +22,18 @@ type kv struct {
 	mu       sync.Mutex
 	data     map[string]any
 	renewErr error
-	log      *eventLog
+	// renewHang, when set, blocks renewals until it is closed.
+	renewHang chan struct{}
+	log       *eventLog
 }
 
 func (k *kv) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
 	k.mu.Lock()
-	renewErr := k.renewErr
+	renewErr, renewHang := k.renewErr, k.renewHang
 	k.mu.Unlock()
+	if oldValue != nil && renewHang != nil {
+		<-renewHang
+	}
 	if oldValue != nil && renewErr != nil {
 		return false, renewErr
 	}
@@ -186,13 +191,22 @@ func TestStopReachesTheRun(t *testing.T) {
 func TestRunStopsWhenItsLeaseIsLost(t *testing.T) {
 	tests := []struct {
 		name string
-		lose func(store *kv)
+		lose func(t *testing.T, store *kv)
 	}{
-		{name: "another run took the lease", lose: func(store *kv) { store.set(postrun.KeyPrefix+postID, "other-run") }},
-		{name: "the lease cannot be renewed", lose: func(store *kv) {
+		{name: "another run took the lease", lose: func(_ *testing.T, store *kv) { store.set(postrun.KeyPrefix+postID, "other-run") }},
+		{name: "the lease cannot be renewed", lose: func(_ *testing.T, store *kv) {
 			store.mu.Lock()
 			store.renewErr = errors.New("KV store unavailable")
 			store.mu.Unlock()
+		}},
+		{name: "a renewal call hangs", lose: func(t *testing.T, store *kv) {
+			hang := make(chan struct{})
+			store.mu.Lock()
+			store.renewHang = hang
+			store.mu.Unlock()
+			// The run waits for its renewal to return before it releases
+			// the post.
+			t.Cleanup(func() { close(hang) })
 		}},
 	}
 	for _, tt := range tests {
@@ -202,19 +216,23 @@ func TestRunStopsWhenItsLeaseIsLost(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				leases, store, _, _ := newLeases()
 				leases = leases.WithTiming(200*time.Millisecond, 20*time.Millisecond)
+				acquiredAt := time.Now()
 				run, err := leases.Acquire(t.Context(), postID)
 				require.NoError(t, err)
-				defer run.Close()
+				t.Cleanup(run.Close)
 
-				lostAt := time.Now()
-				tt.lose(store)
+				tt.lose(t, store)
 
 				select {
 				case <-run.Ctx.Done():
 				case <-time.After(2 * time.Second):
 					require.FailNow(t, "a run that lost its lease must stop")
 				}
-				assert.Less(t, time.Since(lostAt), 200*time.Millisecond, "the run stops before its lease could expire")
+				// The lease holds for its TTL from its last renewal; a run
+				// stopped by half of it leaves a write it checked its context
+				// for the other half to finish before a peer can take the post.
+				assert.LessOrEqual(t, time.Since(acquiredAt), 100*time.Millisecond, "the run stops by half its lease TTL")
+				assert.ErrorIs(t, context.Cause(run.Ctx), streaming.ErrRunOwnershipLost)
 			})
 		})
 	}

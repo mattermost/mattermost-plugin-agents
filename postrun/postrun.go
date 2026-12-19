@@ -99,6 +99,7 @@ type Run struct {
 func (l *Leases) Acquire(ctx context.Context, postID string) (*Run, error) {
 	key := KeyPrefix + postID
 	token := model.NewId()
+	attempt := time.Now()
 	claimed, err := l.kv.KVCompareAndSetWithExpiry(key, nil, token, l.ttl)
 	if err != nil {
 		return nil, fmt.Errorf("failed to reserve post for a run: %w", err)
@@ -127,7 +128,7 @@ func (l *Leases) Acquire(ctx context.Context, postID string) (*Run, error) {
 		stopRenew: make(chan struct{}),
 		renewDone: make(chan struct{}),
 	}
-	go r.renew(key, l.ttl, l.renewEvery)
+	go r.renew(key, attempt, l.ttl, l.renewEvery)
 	return r, nil
 }
 
@@ -161,33 +162,38 @@ func (l *Leases) AcquireWhenReleased(ctx context.Context, postID string, wait ti
 	}
 }
 
-// renew extends the lease until the run closes. A run whose lease was taken
-// over, or that could not renew it for half its TTL, is canceled before the
-// key can expire and another node can take the post.
-func (r *Run) renew(key string, ttl, renewEvery time.Duration) {
+// renew extends the lease until the run closes. The lease holds for ttl from
+// the start of the call that last set it, so the run is canceled half a TTL
+// after that start, by a timer that fires even while a renewal call hangs: a
+// live Ctx leaves the run at least half a TTL before another run can take the
+// post. A run whose lease was taken over is canceled at once.
+func (r *Run) renew(key string, setAt time.Time, ttl, renewEvery time.Duration) {
 	defer close(r.renewDone)
+	maxAge := ttl / 2
+	expire := time.AfterFunc(maxAge-time.Since(setAt), func() {
+		r.leases.kv.LogWarn("Post run reservation could not be renewed; stopping the run", "post_id", r.postID)
+		r.cancel(streaming.ErrRunOwnershipLost)
+	})
+	defer expire.Stop()
 	ticker := time.NewTicker(renewEvery)
 	defer ticker.Stop()
-	maxAge := ttl / 2
-	lastRenewed := time.Now()
 	for {
 		select {
 		case <-r.stopRenew:
 			return
 		case <-ticker.C:
+			attempt := time.Now()
 			renewed, err := r.leases.kv.KVCompareAndSetWithExpiry(key, r.token, r.token, ttl)
-			if err != nil {
+			switch {
+			case err != nil:
 				r.leases.kv.LogWarn("Failed to renew post run reservation", "error", err, "post_id", r.postID)
-				if time.Since(lastRenewed) < maxAge {
-					continue
-				}
-			} else if renewed {
-				lastRenewed = time.Now()
-				continue
+			case renewed:
+				expire.Reset(maxAge - time.Since(attempt))
+			default:
+				r.leases.kv.LogWarn("Post run reservation was lost; stopping the run", "post_id", r.postID)
+				r.cancel(streaming.ErrRunOwnershipLost)
+				return
 			}
-			r.leases.kv.LogWarn("Post run reservation was lost; stopping the run", "post_id", r.postID)
-			r.cancel(streaming.ErrRunOwnershipLost)
-			return
 		}
 	}
 }
