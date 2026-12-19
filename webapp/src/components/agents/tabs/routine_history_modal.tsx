@@ -2,10 +2,9 @@
 // See LICENSE.txt for license information.
 
 import React, {useEffect, useRef, useState} from 'react';
-import {FormattedMessage, useIntl} from 'react-intl';
+import {useIntl} from 'react-intl';
 import styled from 'styled-components';
 
-import {Button} from '@mattermost/compass-ui/components/button';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
@@ -154,14 +153,6 @@ const RoutineHistoryModal = ({show, agentId, routineId, routineTitle, onClose}: 
                 )}
                 onClose={onClose}
                 closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
-                footer={(
-                    <Button
-                        emphasis='tertiary'
-                        onClick={onClose}
-                    >
-                        <FormattedMessage defaultMessage='Close'/>
-                    </Button>
-                )}
             >
                 {error && (
                     <div role='alert'>
