@@ -244,6 +244,7 @@ describe('RoutinesTab', () => {
         const dialog = editorDialog();
         expect(within(dialog).queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
         expect(within(dialog).getByRole('checkbox', {name: 'Recurring'})).not.toBeNull();
+
         // Footer stays mounted so modal height does not jump when the form becomes dirty.
         expect((within(dialog).getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(true);
         expect((within(dialog).getByRole('button', {name: 'Cancel'}) as HTMLButtonElement).disabled).toBe(false);
