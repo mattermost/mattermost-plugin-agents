@@ -554,6 +554,7 @@ const RoutinesTab = ({agentId}: Props) => {
                         <TimeFieldControl
                             $invalid={Boolean(fieldErrors.time_of_day)}
                             $disabled={saving}
+                            $withMeridiem={!useMilitaryTime}
                         >
                             <TimeFieldIcon aria-hidden={true}>
                                 <Icon

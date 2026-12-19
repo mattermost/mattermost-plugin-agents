@@ -148,7 +148,7 @@ export const TimeField = styled.div`
     width: 100%;
 `;
 
-export const TimeFieldControl = styled.div<{$invalid?: boolean; $disabled?: boolean}>`
+export const TimeFieldControl = styled.div<{$invalid?: boolean; $disabled?: boolean; $withMeridiem?: boolean}>`
     display: flex;
     align-items: center;
     gap: var(--spacing-xs);
@@ -157,8 +157,14 @@ export const TimeFieldControl = styled.div<{$invalid?: boolean; $disabled?: bool
     height: 40px;
     min-height: 40px;
     box-sizing: border-box;
-    /* Match Compass medium TextInput control padding. */
-    padding: var(--spacing-s) var(--spacing-l);
+    /*
+     * Without AM/PM: match medium TextInput padding.
+     * With AM/PM: drop block/end padding so TimeFieldMeridiem can inset the
+     * SegmentedControl equally from the top, right, and bottom edges.
+     */
+    padding-block: ${({$withMeridiem}) => ($withMeridiem ? 0 : 'var(--spacing-s)')};
+    padding-inline-start: var(--spacing-l);
+    padding-inline-end: ${({$withMeridiem}) => ($withMeridiem ? 0 : 'var(--spacing-l)')};
     border-radius: var(--radius-s);
     background-color: var(--center-channel-bg);
     box-shadow: inset 0 0 0 1px ${({$invalid}) => (
@@ -209,8 +215,15 @@ export const TimeFieldIcon = styled.span`
     color: rgba(var(--center-channel-color-rgb), 0.64);
 `;
 
+/** Equal inset around nested AM/PM from the control’s top, right, and bottom. */
 export const TimeFieldMeridiem = styled.div`
+    display: flex;
     flex-shrink: 0;
+    align-items: center;
+    align-self: stretch;
+    box-sizing: border-box;
+    padding-block: var(--spacing-xxxs);
+    padding-inline-end: var(--spacing-xxxs);
 `;
 
 export const Centered = styled.div`
