@@ -7,6 +7,7 @@ import {getPluginConfig} from '@/client';
 import {useIsLicensedFor} from '@/license';
 
 export type RoutinesFeatureState = {
+
     /** True until the plugin config read settles. */
     loading: boolean;
 

@@ -267,13 +267,15 @@ jest.mock('./tabs/mcps_tab', () => ({
 }));
 
 jest.mock('./tabs/routines_tab', () => {
-    const React = require('react');
+    const React = jest.requireActual('react');
     return {
         __esModule: true,
         default: React.forwardRef((_props: unknown, ref: React.Ref<{validate: () => boolean; flush: () => Promise<void>}>) => {
             React.useImperativeHandle(ref, () => ({
                 validate: () => true,
-                flush: async () => undefined,
+                flush: async () => {
+                    // no-op
+                },
             }));
             return <div data-testid='routines-tab'/>;
         }),
