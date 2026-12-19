@@ -250,15 +250,16 @@ describe('RoutinesTab', () => {
         expect(within(dialog).queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
         expect(within(dialog).getByLabelText('Repeat')).not.toBeNull();
 
-        // Footer stays mounted so modal height does not jump when the form becomes dirty.
-        expect((within(dialog).getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(true);
-        expect((within(dialog).getByRole('button', {name: 'Cancel'}) as HTMLButtonElement).disabled).toBe(false);
+        // Clean draft: no Cancel/Save yet (floating footer mounts only when dirty).
+        expect(within(dialog).queryByRole('button', {name: 'Save'})).toBeNull();
+        expect(within(dialog).queryByRole('button', {name: 'Cancel'})).toBeNull();
 
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Draft'}});
         fireEvent.change(within(dialog).getByLabelText('Instructions'), {target: {value: 'Do it'}});
         await waitFor(() => {
             expect((within(dialog).getByRole('button', {name: 'Save'}) as HTMLButtonElement).disabled).toBe(false);
         });
+        expect((within(dialog).getByRole('button', {name: 'Cancel'}) as HTMLButtonElement).disabled).toBe(false);
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
         await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(

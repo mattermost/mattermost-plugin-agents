@@ -18,7 +18,6 @@ import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
-import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {SegmentedControl} from '@mattermost/compass-ui/components/segmented-control';
 import {Select} from '@mattermost/compass-ui/components/select';
@@ -54,6 +53,7 @@ import {
     FormStack,
     Header,
     List,
+    RoutineEditorModal,
     Row,
     RowActions,
     RowMain,
@@ -518,8 +518,11 @@ const RoutinesTab = ({agentId}: Props) => {
         intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule. Successful runs stay silent; failures and skips notify the delivery user by DM.'}) :
         intl.formatMessage({defaultMessage: 'Save the agent first, then add Routines from this tab.'});
 
+    // Match Agents Settings: Cancel/Save only while dirty (or save in flight / failed).
+    const showEditorFooter = Boolean(editor) && (editorDirty || saving || Boolean(actionError));
+
     const formBody = editor && (
-        <FormStack>
+        <FormStack $footerPad={showEditorFooter}>
             {actionError && editor && (
                 <div role='alert'>
                     <SectionNotice
@@ -834,7 +837,7 @@ const RoutinesTab = ({agentId}: Props) => {
                 zIndex='var(--z-confirm-modal)'
                 onBackdropClick={requestCloseEditor}
             >
-                <Modal
+                <RoutineEditorModal
                     open={Boolean(editor)}
                     size='medium'
                     title={editor?.mode === 'edit' ?
@@ -844,31 +847,33 @@ const RoutinesTab = ({agentId}: Props) => {
                     onClose={requestCloseEditor}
                     closeOnEscape={false}
                     closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
-                    footer={(
-                        <>
-                            <Button
-                                emphasis='tertiary'
-                                disabled={saving}
-                                onClick={requestCloseEditor}
-                            >
-                                <FormattedMessage defaultMessage='Cancel'/>
-                            </Button>
-                            <Button
-                                emphasis='primary'
-                                disabled={saving || !editorDirty}
-                                onClick={() => {
-                                    saveEditor().catch(() => {
-                                        // Error is shown in the modal notice.
-                                    });
-                                }}
-                            >
-                                <FormattedMessage defaultMessage='Save'/>
-                            </Button>
-                        </>
-                    )}
+                    {...(showEditorFooter ? {
+                        footer: (
+                            <>
+                                <Button
+                                    emphasis='tertiary'
+                                    disabled={saving}
+                                    onClick={requestCloseEditor}
+                                >
+                                    <FormattedMessage defaultMessage='Cancel'/>
+                                </Button>
+                                <Button
+                                    emphasis='primary'
+                                    disabled={saving || !editorDirty}
+                                    onClick={() => {
+                                        saveEditor().catch(() => {
+                                            // Error is shown in the modal notice.
+                                        });
+                                    }}
+                                >
+                                    <FormattedMessage defaultMessage='Save'/>
+                                </Button>
+                            </>
+                        ),
+                    } : {})}
                 >
                     {formBody}
-                </Modal>
+                </RoutineEditorModal>
             </AnimatedModalShell>
 
             <ConfirmationDialog
