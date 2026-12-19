@@ -276,18 +276,42 @@ func TestWebSearchAnnotations(t *testing.T) {
 		{Index: 1, Title: "Earlier", URL: "https://example.com/earlier"},
 		{Index: 1, Title: "Later", URL: "https://example.com/later"},
 	}
-
-	event, ok := WebSearchAnnotations("See !!CITE1!!.", results)
-	require.True(t, ok)
-	require.Equal(t, llm.EventTypeAnnotations, event.Type)
-	payload := event.Value.(map[string]any)
-	annotations := payload["annotations"].([]llm.Annotation)
-	require.Len(t, annotations, 1)
-	assert.Equal(t, "https://example.com/later", annotations[0].URL, "a later result with the same index replaces an earlier one")
-	assert.Equal(t, "See .", payload["cleanedMessage"])
-
-	_, ok = WebSearchAnnotations("See !!CITE2!!.", results)
-	assert.False(t, ok, "a marker citing no known result adds no annotations")
+	tests := []struct {
+		name    string
+		message string
+		// wantURLs are the cited URLs; none means no annotations event.
+		wantURLs    []string
+		wantCleaned string
+	}{
+		{
+			name:        "a later result with the same index replaces an earlier one",
+			message:     "See !!CITE1!!.",
+			wantURLs:    []string{"https://example.com/later"},
+			wantCleaned: "See .",
+		},
+		{
+			name:    "a marker citing no known result adds no annotations",
+			message: "See !!CITE2!!.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			event, ok := WebSearchAnnotations(tt.message, results)
+			if tt.wantURLs == nil {
+				assert.False(t, ok)
+				return
+			}
+			require.True(t, ok)
+			require.Equal(t, llm.EventTypeAnnotations, event.Type)
+			payload := event.Value.(map[string]any)
+			var urls []string
+			for _, annotation := range payload["annotations"].([]llm.Annotation) {
+				urls = append(urls, annotation.URL)
+			}
+			assert.Equal(t, tt.wantURLs, urls)
+			assert.Equal(t, tt.wantCleaned, payload["cleanedMessage"])
+		})
+	}
 }
 
 func jsUTF16Length(s string) int {
