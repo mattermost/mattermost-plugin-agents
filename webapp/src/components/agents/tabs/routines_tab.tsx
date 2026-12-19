@@ -14,7 +14,6 @@ import {
 } from '@mattermost/compass-icons/components';
 
 import {Button} from '@mattermost/compass-ui/components/button';
-import {Checkbox} from '@mattermost/compass-ui/components/checkbox';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {FieldMessage} from '@mattermost/compass-ui/components/field-message';
 import {Icon} from '@mattermost/compass-ui/components/icon';
@@ -48,6 +47,7 @@ import RoutineStatusLabel from './routine_status_label';
 import {
     Centered,
     CustomRecurrence,
+    DayChip,
     DaysRow,
     EmptyFill,
     FieldLabel,
@@ -667,17 +667,23 @@ const RoutinesTab = ({agentId}: Props) => {
                             role='group'
                             aria-label={intl.formatMessage({defaultMessage: 'Days'})}
                         >
-                            {WEEKDAYS.map((d) => (
-                                <Checkbox
-                                    key={d.labelId}
-                                    checked={(editor.form.days_of_week & d.bit) !== 0}
-                                    onChange={() => toggleDay(d.bit)}
-                                    disabled={saving}
-                                    invalid={Boolean(fieldErrors.days_of_week)}
-                                >
-                                    {dayLabelsLong[d.labelId]}
-                                </Checkbox>
-                            ))}
+                            {WEEKDAYS.map((d) => {
+                                const active = (editor.form.days_of_week & d.bit) !== 0;
+                                return (
+                                    <DayChip
+                                        key={d.labelId}
+                                        type='button'
+                                        $active={active}
+                                        $invalid={Boolean(fieldErrors.days_of_week)}
+                                        aria-pressed={active}
+                                        aria-label={dayLabelsLong[d.labelId]}
+                                        disabled={saving}
+                                        onClick={() => toggleDay(d.bit)}
+                                    >
+                                        {dayLabels[d.labelId]}
+                                    </DayChip>
+                                );
+                            })}
                         </DaysRow>
                         {fieldErrors.days_of_week && (
                             <FieldMessage

@@ -162,8 +162,58 @@ export const DaysRow = styled.div`
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--spacing-m);
-    margin-top: var(--spacing-m);
+    gap: var(--spacing-xs);
+    margin-top: var(--spacing-s);
+`;
+
+/**
+ * Compact Mon–Sun multi-select toggles (tokenized to match Compass Button/SegmentedControl density).
+ * Interim until compass-ui ships a day-toggle / multi-select chip pattern — do not grow into a parallel DS.
+ */
+export const DayChip = styled.button<{$active: boolean; $invalid?: boolean}>`
+    box-sizing: border-box;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--spacing-xxxxl);
+    min-height: calc(var(--spacing-l) + var(--spacing-xl));
+    margin: 0;
+    padding: var(--spacing-xxs) var(--spacing-s);
+    border: 1px solid ${({$active, $invalid}) => {
+        if ($invalid) {
+            return 'var(--error-text)';
+        }
+        return $active ? 'var(--button-bg)' : 'rgba(var(--center-channel-color-rgb), var(--opacity-16))';
+    }};
+    border-radius: var(--radius-s);
+    background: ${({$active}) => (
+        $active ? 'rgba(var(--button-bg-rgb), var(--opacity-8))' : 'var(--center-channel-bg)'
+    )};
+    color: ${({$active}) => (
+        $active ? 'var(--button-bg)' : 'var(--center-channel-color)'
+    )};
+    font-family: var(--font-family-body);
+    font-size: var(--font-size-75);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--line-height-75);
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+        background: ${({$active}) => (
+        $active ? 'rgba(var(--button-bg-rgb), var(--opacity-12))' : 'rgba(var(--center-channel-color-rgb), var(--opacity-4))'
+    )};
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--focus-ring-color);
+        outline-offset: 2px;
+    }
+
+    &:disabled {
+        opacity: var(--opacity-56);
+        cursor: not-allowed;
+    }
 `;
 
 /** Single bordered control: leading clock + time value, optional AM/PM. */
