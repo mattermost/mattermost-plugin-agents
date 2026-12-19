@@ -5,7 +5,6 @@ package conversations
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -57,18 +56,13 @@ func (c *Conversations) endReply(r *reply, err error, explained bool, locale str
 // lostPost reports whether the reply's failed run lost its post: another
 // run may own it now, so nothing more is written to it.
 func (r *reply) lostPost() bool {
-	return r.run != nil && runLostPost(r.run)
-}
-
-// runLostPost reports whether run was canceled because it lost its post.
-func runLostPost(run *postrun.Run) bool {
-	return errors.Is(context.Cause(run.Ctx), streaming.ErrRunOwnershipLost)
+	return r.run != nil && r.run.Lost()
 }
 
 // failOnRun shows the generic error on post while run still holds it, then
 // ends run. A run that lost the post writes nothing to it.
 func (c *Conversations) failOnRun(run *postrun.Run, post *model.Post, locale string) {
-	if !runLostPost(run) {
+	if !run.Lost() {
 		c.failResponsePlaceholder(post, locale)
 	}
 	run.Close()

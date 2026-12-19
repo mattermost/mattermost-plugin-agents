@@ -6,6 +6,7 @@ package conversations_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -127,5 +129,64 @@ func TestRegenerateRightAfterStopWaitsForTheStoppedRun(t *testing.T) {
 		require.NoError(t, err, "the regenerate must wait for the stopped run, not fail")
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "the regenerate never finished")
+	}
+}
+
+// TestStoppedRunThatLostItsPostWritesNoError pins that a reply stopped while a
+// call it cannot cancel runs, and that loses its post reservation before that
+// call fails, leaves the post to the run that took it: the Stop that canceled
+// it first must not hide the loss from the error write.
+func TestStoppedRunThatLostItsPostWritesNoError(t *testing.T) {
+	defer conversations.SetPostRunReservationTiming(5*time.Second, 10*time.Millisecond)()
+
+	// No response is configured, so the model call fails once it returns.
+	env := setupInvariantEnv(t, policyBotConfig())
+	reserved := make(chan string, 1)
+	env.mmClient.onKVReserve = func(key string) {
+		if postID, ok := strings.CutPrefix(key, postrun.KeyPrefix); ok {
+			select {
+			case reserved <- postID:
+			default:
+			}
+		}
+	}
+	inCall := make(chan struct{})
+	finishCall := make(chan struct{})
+	env.fakeLLM.onChat = func() {
+		close(inCall)
+		<-finishCall
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		env.conversations.MessageHasBeenPosted(nil, dmMessage(env, "what is the weather"))
+	}()
+	select {
+	case <-inCall:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the turn sent no model request")
+	}
+	replyID := <-reserved
+
+	env.streaming.StopStreaming(replyID)
+	// Another run takes the post, and this run's next renewal finds it gone.
+	env.mmClient.kvMu.Lock()
+	env.mmClient.kv[postrun.KeyPrefix+replyID] = "other-run"
+	env.mmClient.kvMu.Unlock()
+	require.Eventually(t, func() bool {
+		return slices.ContainsFunc(env.mmClient.loggedWarnings(), func(line string) bool {
+			return strings.HasPrefix(line, "Post run reservation was lost")
+		})
+	}, 5*time.Second, 5*time.Millisecond, "the run never found its reservation taken")
+
+	close(finishCall)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the turn never ended")
+	}
+	for _, post := range env.mmClient.updatedPosts {
+		assert.NotContains(t, post.Message, "An error occurred", "a run that lost its post must not write its error there")
 	}
 }

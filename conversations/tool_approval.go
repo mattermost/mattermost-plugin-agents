@@ -340,7 +340,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 		c.undoToolDecisionClaim(pendingTurn, claimedContent)
 		return err
 	}
-	toolRun := c.startToolRun(ctx, pendingTurn.ID, post)
+	toolRun := c.startToolRun(ctx, d.run, pendingTurn.ID, post)
 	defer func() { c.endToolRun(toolRun, post, followUpStarted) }()
 
 	// Execute approved tools and build results. Blocks resolved in a prior

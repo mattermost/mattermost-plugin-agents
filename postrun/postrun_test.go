@@ -186,6 +186,7 @@ func TestStopReachesTheRun(t *testing.T) {
 	registry.stop(postID)
 
 	assert.Error(t, run.Ctx.Err(), "a Stop cancels the run as soon as it holds the post")
+	assert.False(t, run.Lost(), "a stopped run still holds its post")
 }
 
 func TestRunStopsWhenItsLeaseIsLost(t *testing.T) {
@@ -233,6 +234,7 @@ func TestRunStopsWhenItsLeaseIsLost(t *testing.T) {
 				// for the other half to finish before a peer can take the post.
 				assert.LessOrEqual(t, time.Since(acquiredAt), 100*time.Millisecond, "the run stops by half its lease TTL")
 				assert.ErrorIs(t, context.Cause(run.Ctx), streaming.ErrRunOwnershipLost)
+				assert.True(t, run.Lost())
 			})
 		})
 	}

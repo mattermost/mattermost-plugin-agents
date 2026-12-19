@@ -18,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -668,6 +669,55 @@ func TestHandleToolCallStopEndsTheRun(t *testing.T) {
 			assert.Equal(t, []string{streaming.PostStreamingControlCancel, streaming.PostStreamingControlEnd}, f.postControls())
 		})
 	}
+}
+
+// A run stopped while a tool that ignores the Stop runs, and that loses its
+// post before the tool returns, does not tell clients the run ended: another
+// run may own the post by then. The Stop that canceled it first must not hide
+// the loss.
+func TestStoppedToolRunThatLostItsPostPublishesNoEnd(t *testing.T) {
+	postRunReservationRenewInterval = time.Millisecond
+	t.Cleanup(func() { postRunReservationRenewInterval = streaming.StaleStreamThreshold / 3 })
+	f := newToolRunFixture(t, true, false, "tool-use-1")
+	posts := streaming.NewMMPostStreamService(f.mmClient, nil)
+	f.c.streamingService = &stoppableStreamingService{followUpStatusStreamingService: f.streaming, posts: posts}
+	// Once taken, the reservation is another run's: renewals find it gone.
+	var taken atomic.Bool
+	isTaken := mock.MatchedBy(func(key string) bool { return taken.Load() && strings.HasPrefix(key, postrun.KeyPrefix) })
+	lost := make(chan struct{})
+	var lostOnce sync.Once
+	f.mmClient.On("KVCompareAndSetWithExpiry", isTaken, mock.Anything, mock.Anything, mock.Anything).Return(false, nil).Maybe()
+	f.mmClient.On("LogWarn", "Post run reservation was lost; stopping the run", mock.Anything, mock.Anything).
+		Run(func(mock.Arguments) { lostOnce.Do(func() { close(lost) }) }).Maybe()
+	// The first matching expectation wins, so these go ahead of the
+	// fixture's catch-alls.
+	calls := f.mmClient.ExpectedCalls
+	f.mmClient.ExpectedCalls = slices.Concat(calls[len(calls)-2:], calls[:len(calls)-2])
+
+	errCh := f.click("tool-use-1")
+	f.waitRunning(t)
+	f.mu.Lock()
+	toolCtx := f.toolCtx
+	f.mu.Unlock()
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		posts.StopStreaming(toolRunPostID)
+	}()
+	<-toolCtx.Done()
+	taken.Store(true)
+	select {
+	case <-lost:
+	case <-time.After(5 * time.Second):
+		close(f.release)
+		require.FailNow(t, "the run never found its reservation taken")
+	}
+	close(f.release)
+
+	require.NoError(t, f.waitResult(t, errCh))
+	<-stopped
+	assert.Equal(t, []string{streaming.PostStreamingControlCancel}, f.postControls(), "a run that lost its post must not end it for clients")
 }
 
 // Regenerate must not start a second run over a live approval run, and must be

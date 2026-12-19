@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
@@ -89,6 +90,7 @@ type Run struct {
 	stopRenew chan struct{}
 	renewDone chan struct{}
 	closeOnce sync.Once
+	lost      atomic.Bool
 
 	mu       sync.Mutex
 	deferred []func()
@@ -171,8 +173,7 @@ func (r *Run) renew(key string, setAt time.Time, ttl, renewEvery time.Duration) 
 	defer close(r.renewDone)
 	maxAge := ttl / 2
 	expire := time.AfterFunc(maxAge-time.Since(setAt), func() {
-		r.leases.kv.LogWarn("Post run reservation could not be renewed; stopping the run", "post_id", r.postID)
-		r.cancel(streaming.ErrRunOwnershipLost)
+		r.lose("Post run reservation could not be renewed; stopping the run")
 	})
 	defer expire.Stop()
 	ticker := time.NewTicker(renewEvery)
@@ -190,12 +191,26 @@ func (r *Run) renew(key string, setAt time.Time, ttl, renewEvery time.Duration) 
 			case renewed:
 				expire.Reset(maxAge - time.Since(attempt))
 			default:
-				r.leases.kv.LogWarn("Post run reservation was lost; stopping the run", "post_id", r.postID)
-				r.cancel(streaming.ErrRunOwnershipLost)
+				r.lose("Post run reservation was lost; stopping the run")
 				return
 			}
 		}
 	}
+}
+
+// lose records that the run lost its post, then logs why and cancels it.
+func (r *Run) lose(why string) {
+	r.lost.Store(true)
+	r.leases.kv.LogWarn(why, "post_id", r.postID)
+	r.cancel(streaming.ErrRunOwnershipLost)
+}
+
+// Lost reports whether the run lost its post: its lease was taken over, or
+// could not be renewed for half its TTL. Another run may own the post then, so
+// the run writes nothing more to it. Unlike Ctx's cancellation cause, a Stop
+// or shutdown that canceled the run first does not hide the loss.
+func (r *Run) Lost() bool {
+	return r.lost.Load()
 }
 
 // Defer registers f to run when the run closes, after Ctx is canceled and

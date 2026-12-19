@@ -13,6 +13,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -44,6 +45,7 @@ var toolRunHeartbeatMaxAge = streaming.StaleStreamThreshold / 2
 // plugin shutdown cancels ctx with lifecycle.ErrShutdown.
 type toolRun struct {
 	ctx           context.Context
+	run           *postrun.Run
 	root          context.Context
 	cancel        context.CancelCauseFunc
 	stopRootWatch func() bool
@@ -92,12 +94,13 @@ func (c *Conversations) WaitForToolRuns(timeout time.Duration) bool {
 
 // startToolRun begins the run for turnID, whose claim already moved it to the
 // streaming state. The caller must call endToolRun.
-func (c *Conversations) startToolRun(ctx context.Context, turnID string, post *model.Post) *toolRun {
+func (c *Conversations) startToolRun(ctx context.Context, run *postrun.Run, turnID string, post *model.Post) *toolRun {
 	c.activeToolRuns.Add(1)
 	root := c.root()
 	runCtx, cancel := context.WithCancelCause(ctx)
 	r := &toolRun{
 		ctx:           runCtx,
+		run:           run,
 		root:          root,
 		cancel:        cancel,
 		stopRootWatch: context.AfterFunc(root, func() { cancel(context.Cause(root)) }),
@@ -192,7 +195,7 @@ func (r *toolRun) stopped() bool {
 func (c *Conversations) endToolRun(r *toolRun, post *model.Post, handedOff bool) {
 	r.endOnce.Do(func() {
 		r.stopHeartbeat()
-		if !handedOff && !errors.Is(context.Cause(r.ctx), streaming.ErrRunOwnershipLost) {
+		if !handedOff && !r.run.Lost() {
 			c.publishPostControl(post, streaming.PostStreamingControlEnd)
 		}
 		r.stopRootWatch()
