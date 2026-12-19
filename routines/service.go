@@ -271,7 +271,11 @@ func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine,
 		if nextErr != nil {
 			return Routine{}, nextErr
 		}
-		if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 && current.LastRunAt > 0 {
+		// Only successful fires enforce the min gap. Skipped/failed attempts
+		// (e.g. agent unavailable) must not push an edited soon-slot to the
+		// next calendar day.
+		if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 &&
+			current.LastRunAt > 0 && current.LastStatus == StatusSuccess {
 			minNext := time.UnixMilli(current.LastRunAt).Add(time.Duration(limits.MinIntervalMinutes) * time.Minute).UnixMilli()
 			if next < minNext {
 				next2, next2Err := current.ComputeNextRunAt(time.UnixMilli(minNext))

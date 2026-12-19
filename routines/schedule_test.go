@@ -30,12 +30,28 @@ func TestComputeNextRunAt(t *testing.T) {
 			wantLocal: "2026-03-18T15:00:00Z",
 		},
 		{
+			name:      "same day later after earlier fire",
+			days:      EveryDay,
+			timeOfDay: "14:56",
+			timezone:  "UTC",
+			from:      "2026-03-18T14:15:00Z",
+			wantLocal: "2026-03-18T14:56:00Z",
+		},
+		{
 			name:      "tomorrow when time passed",
 			days:      EveryDay,
 			timeOfDay: "09:00",
 			timezone:  "UTC",
 			from:      "2026-03-18T10:00:00Z",
 			wantLocal: "2026-03-19T09:00:00Z",
+		},
+		{
+			name:      "tomorrow at exact scheduled time",
+			days:      EveryDay,
+			timeOfDay: "14:15",
+			timezone:  "UTC",
+			from:      "2026-03-18T14:15:00Z",
+			wantLocal: "2026-03-19T14:15:00Z",
 		},
 		{
 			name:      "next weekday",

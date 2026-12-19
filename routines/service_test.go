@@ -203,6 +203,66 @@ func TestServiceUpdateStaleAndReschedule(t *testing.T) {
 	require.Len(t, sched.scheduled, 1)
 }
 
+func TestServiceUpdateMinIntervalIgnoresSkippedLastRun(t *testing.T) {
+	store := NewMemStoreForTest()
+	sched := &recordingScheduler{}
+	svc := NewService(store, stubConfig{enabled: true, settings: Settings{
+		DefaultLimits:      &LimitSettings{MinIntervalMinutes: model.NewPointer(60)},
+		EnforceMinInterval: model.NewPointer(true),
+	}}, stubLicense{allows: true}, sched)
+	// Wednesday 14:15 — a skipped fire just happened; user edits time to 14:56.
+	fixedNow := time.Date(2026, 3, 18, 14, 15, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixedNow }
+
+	seeded, err := store.Create(Routine{
+		Title: "t", Prompt: "p", AgentID: model.NewId(), OwnerUserID: model.NewId(),
+		DaysOfWeek: EveryDay, TimeOfDay: "14:15", Timezone: "UTC", IsRecurring: true,
+		Enabled: true, DeliveryMode: DeliveryModeDM, DeliveryUserID: model.NewId(),
+		SkillIDs: []string{}, LastRunAt: fixedNow.UnixMilli(), LastStatus: StatusSkipped,
+		LastSkipReason: SkipReasonAgentUnavailable,
+	})
+	require.NoError(t, err)
+
+	updated, err := svc.Update(context.Background(), seeded.ID, UpdateInput{
+		Title: seeded.Title, Prompt: seeded.Prompt, DaysOfWeek: EveryDay,
+		TimeOfDay: "14:56", Timezone: seeded.Timezone, IsRecurring: true,
+		DeliveryMode: DeliveryModeDM, DeliveryUserID: seeded.DeliveryUserID,
+		SkillIDs: []string{}, UpdatedAt: seeded.UpdateAt,
+	})
+	require.NoError(t, err)
+	want := time.Date(2026, 3, 18, 14, 56, 0, 0, time.UTC).UnixMilli()
+	assert.Equal(t, want, updated.NextRunAt, "skipped last run must not bump a same-day edit past min interval")
+}
+
+func TestServiceUpdateMinIntervalHonorsSuccessfulLastRun(t *testing.T) {
+	store := NewMemStoreForTest()
+	sched := &recordingScheduler{}
+	svc := NewService(store, stubConfig{enabled: true, settings: Settings{
+		DefaultLimits:      &LimitSettings{MinIntervalMinutes: model.NewPointer(60)},
+		EnforceMinInterval: model.NewPointer(true),
+	}}, stubLicense{allows: true}, sched)
+	fixedNow := time.Date(2026, 3, 18, 14, 15, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fixedNow }
+
+	seeded, err := store.Create(Routine{
+		Title: "t", Prompt: "p", AgentID: model.NewId(), OwnerUserID: model.NewId(),
+		DaysOfWeek: EveryDay, TimeOfDay: "14:15", Timezone: "UTC", IsRecurring: true,
+		Enabled: true, DeliveryMode: DeliveryModeDM, DeliveryUserID: model.NewId(),
+		SkillIDs: []string{}, LastRunAt: fixedNow.UnixMilli(), LastStatus: StatusSuccess,
+	})
+	require.NoError(t, err)
+
+	updated, err := svc.Update(context.Background(), seeded.ID, UpdateInput{
+		Title: seeded.Title, Prompt: seeded.Prompt, DaysOfWeek: EveryDay,
+		TimeOfDay: "14:56", Timezone: seeded.Timezone, IsRecurring: true,
+		DeliveryMode: DeliveryModeDM, DeliveryUserID: seeded.DeliveryUserID,
+		SkillIDs: []string{}, UpdatedAt: seeded.UpdateAt,
+	})
+	require.NoError(t, err)
+	want := time.Date(2026, 3, 19, 14, 56, 0, 0, time.UTC).UnixMilli()
+	assert.Equal(t, want, updated.NextRunAt, "successful last run still enforces min interval")
+}
+
 func TestServiceDeleteCancelsPending(t *testing.T) {
 	store := NewMemStoreForTest()
 	sched := &recordingScheduler{}

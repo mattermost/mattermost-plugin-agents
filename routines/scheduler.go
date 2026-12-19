@@ -162,7 +162,11 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 		}
 	}
 
-	if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 && r.LastRunAt > 0 {
+	// Min interval only after a successful fire. Skips/failures do not start
+	// the gap — otherwise a bad agent ID would burn today's slot and block
+	// a same-day retry for an hour.
+	if limits.EnforceMinInterval && limits.MinIntervalMinutes > 0 &&
+		r.LastRunAt > 0 && r.LastStatus == StatusSuccess {
 		minNext := time.UnixMilli(r.LastRunAt).Add(time.Duration(limits.MinIntervalMinutes) * time.Minute)
 		if now.Before(minNext) {
 			return w.claimAndSkip(ctx, r, job, SkipReasonMinInterval)

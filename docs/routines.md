@@ -36,7 +36,9 @@ User-owned Routines on the product sidebar (top-level next to Skills) ship in a 
 4. Tools follow MCP auto-run policy for DMs (`auto_run_in_dm` / `auto_run_everywhere` / exempt). Anything that would need `ask` is filtered out so the run never hangs on approval.
 5. Actor is the agent/bot; set `acting_user_id` only when tools need a user identity. That user is re-checked at fire time.
 
-**Next run** is the next matching weekday + time of day **strictly after** enable/save in the Routine’s timezone. There is no separate start date. If today’s slot has already passed, next run is the following matching day.
+**Next run** is the next matching weekday + time of day **strictly after** enable/save (or after a fire) in the Routine’s timezone. There is no separate start date. If today’s slot has already passed or was just consumed by a fire, next run is the following matching day. The default day mask is Mon–Fri; a Saturday enable therefore lands on Monday unless you include weekend days.
+
+The **min interval** (default 60 minutes) only applies after a **successful** fire. Skipped or failed attempts (for example agent unavailable) do not push an edited soon-slot to the next calendar day.
 
 ## Related
 

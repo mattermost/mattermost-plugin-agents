@@ -177,6 +177,23 @@ func TestWorkerFireSkipPaths(t *testing.T) {
 			wantReason: SkipReasonMinInterval,
 		},
 		{
+			name:       "min interval ignores skipped last run",
+			cfgEnabled: true,
+			licenseOK:  true,
+			settings: Settings{
+				DefaultLimits:        &LimitSettings{MinIntervalMinutes: model.NewPointer(60)},
+				EnforceMinInterval:   model.NewPointer(true),
+				EnforceFiresPerDay:   model.NewPointer(false),
+				EnforceMaxConcurrent: model.NewPointer(false),
+			},
+			mutate: func(r *Routine) {
+				r.LastRunAt = fixedNow.Add(-30 * time.Minute).UnixMilli()
+				r.LastStatus = StatusSkipped
+				r.LastSkipReason = SkipReasonAgentUnavailable
+			},
+			wantTurn: true,
+		},
+		{
 			name:       "success",
 			cfgEnabled: true,
 			licenseOK:  true,
