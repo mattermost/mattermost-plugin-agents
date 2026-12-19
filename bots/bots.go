@@ -1093,10 +1093,21 @@ func (b *MMBots) GetBotByUsernameOrFirst(botUsername string) *Bot {
 	return nil
 }
 
-// GetBotByID retrieves the bot associated with the given bot ID
+// GetBotByID retrieves the bot associated with the given Mattermost bot user ID.
 func (b *MMBots) GetBotByID(botID string) *Bot {
 	return b.findBot(func(bot *Bot) bool {
 		return bot.mmBot.UserId == botID
+	})
+}
+
+// GetBotByAgentID retrieves the bot for a persisted agent config ID
+// (llm.BotConfig.ID), which is distinct from the Mattermost bot user ID.
+func (b *MMBots) GetBotByAgentID(agentID string) *Bot {
+	if agentID == "" {
+		return nil
+	}
+	return b.findBot(func(bot *Bot) bool {
+		return bot.cfg.ID == agentID
 	})
 }
 

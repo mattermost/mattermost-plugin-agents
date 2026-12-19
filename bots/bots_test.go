@@ -1255,6 +1255,32 @@ func TestGetBotByUsernameFindsRenamedBotAccount(t *testing.T) {
 	}
 }
 
+func TestGetBotByAgentID(t *testing.T) {
+	agentID := model.NewId()
+	botUserID := model.NewId()
+	bot := NewBot(
+		llm.BotConfig{ID: agentID, Name: "scheduled", BotUserID: botUserID},
+		llm.ServiceConfig{},
+		&model.Bot{UserId: botUserID, Username: "scheduled"},
+		nil,
+	)
+	other := NewBot(
+		llm.BotConfig{ID: model.NewId(), Name: "other", BotUserID: "bot-other"},
+		llm.ServiceConfig{},
+		&model.Bot{UserId: "bot-other", Username: "other"},
+		nil,
+	)
+
+	mmBots := newTestMMBots(t, &mockConfig{})
+	mmBots.SetBotsForTesting([]*Bot{bot, other})
+
+	assert.Same(t, bot, mmBots.GetBotByAgentID(agentID))
+	assert.Nil(t, mmBots.GetBotByAgentID(botUserID), "Mattermost bot user IDs are not agent config IDs")
+	assert.Nil(t, mmBots.GetBotByAgentID(""))
+	assert.Nil(t, mmBots.GetBotByAgentID(model.NewId()))
+	assert.Same(t, bot, mmBots.GetBotByID(botUserID), "GetBotByID still resolves the bot user ID")
+}
+
 func TestGetBotByIDOrUsername(t *testing.T) {
 	alpha := NewBot(llm.BotConfig{Name: "alpha"}, llm.ServiceConfig{}, &model.Bot{UserId: "bot-a", Username: "alpha"}, nil)
 	beta := NewBot(llm.BotConfig{Name: "beta"}, llm.ServiceConfig{}, &model.Bot{UserId: "bot-b", Username: "beta"}, nil)

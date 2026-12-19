@@ -13,6 +13,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -141,5 +142,34 @@ func TestStartRoutineTurnEarlyReturns(t *testing.T) {
 		}
 		_, _, err := c.StartRoutineTurn(t.Context(), base)
 		require.ErrorIs(t, err, ErrRoutineAgentUnavailable)
+	})
+
+	t.Run("resolves agent config id not bot user id", func(t *testing.T) {
+		agentID := model.NewId()
+		botUserID := model.NewId()
+		botsService := bots.New(mockAPI, client, license, nil, nil, newPassthroughAccessChecker(), &http.Client{}, nil)
+		botsService.SetBotsForTesting([]*bots.Bot{
+			bots.NewBot(
+				llm.BotConfig{ID: agentID, Name: "matty", BotUserID: botUserID},
+				llm.ServiceConfig{},
+				&model.Bot{UserId: botUserID, Username: "matty"},
+				nil,
+			),
+		})
+		mmClient := mocks.NewMockClient(t)
+		mmClient.EXPECT().GetUser(base.DeliveryUserID).Return(nil, errors.New("missing")).Maybe()
+		c := &Conversations{
+			configProvider: routineTestConfig{enabled: true},
+			licenseChecker: license,
+			bots:           botsService,
+			mmClient:       mmClient,
+		}
+		r := base
+		r.AgentID = agentID
+		// Agent resolves; fail later on missing delivery user.
+		_, _, err := c.StartRoutineTurn(t.Context(), r)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrRoutineAgentUnavailable)
+		require.ErrorIs(t, err, routines.ErrForbidden)
 	})
 }
