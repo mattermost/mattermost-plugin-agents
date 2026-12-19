@@ -104,7 +104,7 @@ const RoutineHistoryModal = ({show, agentId, routineId, routineTitle, onClose}: 
     if (loading) {
         body = (
             <Centered>
-                <Spinner size='large'/>
+                <Spinner size='20'/>
             </Centered>
         );
     } else if (!error && runs.length === 0) {
