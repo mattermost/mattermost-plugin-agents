@@ -9,9 +9,19 @@ export const Stack = styled.div<{$fill?: boolean}>`
     gap: var(--spacing-l);
     width: 100%;
     ${({$fill}) => ($fill ? `
+        flex: 1 1 0;
         height: 100%;
         min-height: 0;
     ` : '')}
+`;
+
+/** Grows inside a $fill Stack so Compass EmptyState can vertically center. */
+export const EmptyFill = styled.div`
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+    width: 100%;
 `;
 
 export const FormStack = styled.div`

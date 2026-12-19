@@ -26,13 +26,15 @@ import {
     updateAgentRoutine,
 } from '@/client';
 import ConfirmationDialog from '@/components/confirmation_dialog';
+import {TooltipAboveModals} from '@/components/dropdown';
 import {ToggleSwitch} from '@/components/toggle_switch';
-import {Routine, RoutineInput} from '@/types';
+import {Routine} from '@/types';
 
 import {
     Centered,
     DayChip,
     DaysRow,
+    EmptyFill,
     FieldLabel,
     FormHeader,
     FormStack,
@@ -47,149 +49,32 @@ import {
     Stack,
     Subtitle,
 } from './routines_tab_styles';
+import {
+    WEEKDAYS,
+    collectFieldErrors,
+    emptyForm,
+    fieldsEqual,
+    nextDraftKey,
+    routineToFields,
+    serializeItems,
+    toInput,
+    type FieldErrors,
+    type FormFields,
+    type WorkingItem,
+} from './routines_tab_model';
 
 export type RoutinesTabHandle = {
-    /** Persist local draft creates/updates/deletes for the given agent ID. */
+
+    // Persist local draft creates/updates/deletes for the given agent ID.
     flush: (agentId: string) => Promise<void>;
 
-    /** Validate open form / pending drafts. Sets field messages; returns false when invalid. */
+    // Validate open form / pending drafts. Sets field messages; returns false when invalid.
     validate: () => boolean;
 };
 
 type Props = {
     agentId: string | undefined;
     onDirtyChange: (dirty: boolean) => void;
-};
-
-type FormFields = RoutineInput & {enabled: boolean};
-
-type FieldErrors = {
-    title?: string;
-    prompt?: string;
-    time_of_day?: string;
-    timezone?: string;
-    days_of_week?: string;
-};
-
-type WorkingItem = {
-    key: string;
-    serverId?: string;
-    updatedAt?: number;
-    nextRunAt?: number;
-    deleted: boolean;
-    fields: FormFields;
-};
-
-const WEEKDAYS = [
-    {bit: 2, labelId: 'mon'},
-    {bit: 4, labelId: 'tue'},
-    {bit: 8, labelId: 'wed'},
-    {bit: 16, labelId: 'thu'},
-    {bit: 32, labelId: 'fri'},
-    {bit: 64, labelId: 'sat'},
-    {bit: 1, labelId: 'sun'},
-] as const;
-
-let draftKeyCounter = 0;
-const nextDraftKey = () => {
-    draftKeyCounter += 1;
-    return `draft-${Date.now()}-${draftKeyCounter}`;
-};
-
-const emptyForm = (deliveryUserId: string, timezone: string): FormFields => ({
-    title: '',
-    prompt: '',
-    days_of_week: 62,
-    time_of_day: '09:00',
-    timezone: timezone || 'UTC',
-    is_recurring: true,
-    enabled: true,
-    delivery_mode: 'dm',
-    delivery_user_id: deliveryUserId,
-    skill_ids: [],
-});
-
-const routineToFields = (r: Routine, fallbackUserId: string): FormFields => ({
-    title: r.title,
-    prompt: r.prompt,
-    days_of_week: r.days_of_week,
-    time_of_day: r.time_of_day,
-    timezone: r.timezone,
-    is_recurring: r.is_recurring,
-    enabled: r.enabled,
-    delivery_mode: r.delivery_mode || 'dm',
-    delivery_user_id: r.delivery_user_id || fallbackUserId,
-    skill_ids: r.skill_ids ?? [],
-});
-
-const toInput = (fields: FormFields, updatedAt?: number): RoutineInput => ({
-    title: fields.title.trim(),
-    prompt: fields.prompt.trim(),
-    days_of_week: fields.days_of_week,
-    time_of_day: fields.time_of_day.trim(),
-    timezone: fields.timezone.trim(),
-    is_recurring: fields.is_recurring,
-    enabled: fields.enabled,
-    delivery_mode: fields.delivery_mode || 'dm',
-    delivery_user_id: fields.delivery_user_id,
-    skill_ids: fields.skill_ids ?? [],
-    ...(updatedAt !== undefined ? {updated_at: updatedAt} : {}),
-});
-
-const serializeItems = (items: WorkingItem[]): string => JSON.stringify(
-    items.
-        filter((item) => !item.deleted || Boolean(item.serverId)).
-        map((item) => ({
-            key: item.key,
-            serverId: item.serverId ?? null,
-            deleted: item.deleted,
-            fields: {
-                title: item.fields.title,
-                prompt: item.fields.prompt,
-                days_of_week: item.fields.days_of_week,
-                time_of_day: item.fields.time_of_day,
-                timezone: item.fields.timezone,
-                is_recurring: item.fields.is_recurring,
-                enabled: item.fields.enabled,
-                delivery_mode: item.fields.delivery_mode,
-                delivery_user_id: item.fields.delivery_user_id,
-                skill_ids: item.fields.skill_ids ?? [],
-            },
-        })).
-        sort((a, b) => a.key.localeCompare(b.key)),
-);
-
-const fieldsEqual = (a: FormFields, b: FormFields): boolean => (
-    a.title === b.title &&
-    a.prompt === b.prompt &&
-    a.days_of_week === b.days_of_week &&
-    a.time_of_day === b.time_of_day &&
-    a.timezone === b.timezone &&
-    a.is_recurring === b.is_recurring &&
-    a.enabled === b.enabled &&
-    a.delivery_mode === b.delivery_mode &&
-    a.delivery_user_id === b.delivery_user_id &&
-    JSON.stringify(a.skill_ids ?? []) === JSON.stringify(b.skill_ids ?? [])
-);
-
-const collectFieldErrors = (fields: FormFields, intl: ReturnType<typeof useIntl>): FieldErrors => {
-    const errs: FieldErrors = {};
-    if (!fields.title.trim()) {
-        errs.title = intl.formatMessage({defaultMessage: 'Title is required'});
-    }
-    if (!fields.prompt.trim()) {
-        errs.prompt = intl.formatMessage({defaultMessage: 'Instructions are required'});
-    }
-    if (!fields.time_of_day.trim()) {
-        errs.time_of_day = intl.formatMessage({defaultMessage: 'Time is required'});
-    }
-    if (!fields.timezone.trim()) {
-        errs.timezone = intl.formatMessage({defaultMessage: 'Timezone is required'});
-    }
-    if (!fields.days_of_week) {
-        errs.days_of_week = intl.formatMessage({defaultMessage: 'Select at least one day'});
-    }
-    return errs;
 };
 
 const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChange}, ref) => {
@@ -288,7 +173,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
     useImperativeHandle(ref, () => ({
         validate: () => {
             if (editingKeyRef.current) {
-                const errs = collectFieldErrors(formRef.current, intl);
+                const errs = collectFieldErrors(formRef.current, intl.formatMessage);
                 setFieldErrors(errs);
                 return Object.keys(errs).length === 0;
             }
@@ -296,7 +181,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                 if (item.deleted) {
                     continue;
                 }
-                const errs = collectFieldErrors(item.fields, intl);
+                const errs = collectFieldErrors(item.fields, intl.formatMessage);
                 if (Object.keys(errs).length > 0) {
                     setEditingKey(item.key);
                     setForm(item.fields);
@@ -317,7 +202,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             const openKey = editingKeyRef.current;
             if (openKey) {
                 const fields = formRef.current;
-                const errs = collectFieldErrors(fields, intl);
+                const errs = collectFieldErrors(fields, intl.formatMessage);
                 if (Object.keys(errs).length > 0) {
                     setFieldErrors(errs);
                     throw new Error('routine validation failed');
@@ -345,14 +230,17 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             );
 
             try {
+                // Sequential: each Routine row must finish before the next (HA-safe order + stop on first failure).
                 for (const item of working) {
                     if (item.deleted) {
                         if (item.serverId) {
+                            // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
                             await deleteAgentRoutine(flushAgentId, item.serverId);
                         }
                         continue;
                     }
                     if (!item.serverId) {
+                        // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
                         await createAgentRoutine(flushAgentId, toInput(item.fields));
                         continue;
                     }
@@ -364,9 +252,11 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                         item.fields,
                     );
                     if (scheduleChanged) {
+                        // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
                         await updateAgentRoutine(flushAgentId, item.serverId, toInput(item.fields, item.updatedAt));
                     }
                     if (!priorFields || priorFields.enabled !== item.fields.enabled) {
+                        // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
                         await setAgentRoutineEnabled(flushAgentId, item.serverId, Boolean(item.fields.enabled));
                     }
                 }
@@ -530,12 +420,14 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         return (
             <FormStack>
                 <FormHeader>
-                    <IconButton
-                        icon={<Icon glyph={<ArrowLeftIcon/>}/>}
-                        size='small'
-                        onClick={closeForm}
-                        aria-label={intl.formatMessage({defaultMessage: 'Back to Routines list'})}
-                    />
+                    <TooltipAboveModals title={intl.formatMessage({defaultMessage: 'Back to Routines list'})}>
+                        <IconButton
+                            icon={<Icon glyph={<ArrowLeftIcon/>}/>}
+                            size='small'
+                            onClick={closeForm}
+                            aria-label={intl.formatMessage({defaultMessage: 'Back to Routines list'})}
+                        />
+                    </TooltipAboveModals>
                     <FormTitle>
                         {isNew ? (
                             <FormattedMessage defaultMessage='New Routine'/>
@@ -550,7 +442,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     value={form.title}
                     onChange={(e) => updateForm({...form, title: e.target.value})}
                     message={fieldErrors.title}
-                    messageTone={fieldErrors.title ? 'error' : undefined}
+                    {...(fieldErrors.title ? {messageTone: 'error' as const} : {})}
                 />
                 <TextArea
                     label={intl.formatMessage({defaultMessage: 'Instructions'})}
@@ -558,14 +450,13 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     onChange={(e) => updateForm({...form, prompt: e.target.value})}
                     rows={6}
                     message={fieldErrors.prompt}
-                    messageTone={fieldErrors.prompt ? 'error' : undefined}
+                    {...(fieldErrors.prompt ? {messageTone: 'error' as const} : {})}
                 />
                 <div>
                     <FieldLabel><FormattedMessage defaultMessage='Days'/></FieldLabel>
                     <DaysRow
                         role='group'
                         aria-label={intl.formatMessage({defaultMessage: 'Days'})}
-                        aria-invalid={Boolean(fieldErrors.days_of_week)}
                     >
                         {WEEKDAYS.map((d) => (
                             <DayChip
@@ -591,14 +482,14 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     value={form.time_of_day}
                     onChange={(e) => updateForm({...form, time_of_day: e.target.value})}
                     message={fieldErrors.time_of_day}
-                    messageTone={fieldErrors.time_of_day ? 'error' : undefined}
+                    {...(fieldErrors.time_of_day ? {messageTone: 'error' as const} : {})}
                 />
                 <TextInput
                     label={intl.formatMessage({defaultMessage: 'Timezone'})}
                     value={form.timezone}
                     onChange={(e) => updateForm({...form, timezone: e.target.value})}
                     message={fieldErrors.timezone}
-                    messageTone={fieldErrors.timezone ? 'error' : undefined}
+                    {...(fieldErrors.timezone ? {messageTone: 'error' as const} : {})}
                 />
                 <Checkbox
                     id='routine-recurring'
@@ -622,17 +513,19 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
         return (
             <Stack $fill={true}>
                 {actionNotice}
-                <EmptyState
-                    title={intl.formatMessage({defaultMessage: 'No Routines yet'})}
-                    description={intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule and deliver the result in a DM.'})}
-                    titleLevel={3}
-                    action={{
-                        children: <FormattedMessage defaultMessage='Add Routine'/>,
-                        emphasis: 'primary',
-                        size: 'small',
-                        onClick: openCreate,
-                    }}
-                />
+                <EmptyFill>
+                    <EmptyState
+                        title={intl.formatMessage({defaultMessage: 'No Routines yet'})}
+                        description={intl.formatMessage({defaultMessage: 'Create a Routine to run this agent on a schedule and deliver the result in a DM.'})}
+                        titleLevel={3}
+                        action={{
+                            children: <FormattedMessage defaultMessage='Add Routine'/>,
+                            emphasis: 'primary',
+                            size: 'small',
+                            onClick: openCreate,
+                        }}
+                    />
+                </EmptyFill>
             </Stack>
         );
     }
@@ -645,7 +538,7 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                     <FormattedMessage defaultMessage='Run an agent on a schedule.'/>
                 </Subtitle>
                 <Button
-                    emphasis='primary'
+                    emphasis='tertiary'
                     size='small'
                     onClick={openCreate}
                 >
