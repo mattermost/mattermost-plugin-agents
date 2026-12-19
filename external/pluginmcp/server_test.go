@@ -383,3 +383,48 @@ func TestServeHTTPEnforcesRequestBodyLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 }
+
+func TestServeHTTP_ExtractsConversationHeadersIntoContext(t *testing.T) {
+	ctx := context.Background()
+
+	type ctxOut struct {
+		RootPostID     string `json:"root_post_id"`
+		ResponsePostID string `json:"response_post_id"`
+	}
+
+	s := NewServer(nil, Config{
+		PluginID: "com.mattermost.weave",
+		Name:     "Weave",
+		Path:     "/mcp",
+	})
+	AddTool[struct{}, ctxOut](s, &mcp.Tool{
+		Name:        "inspect_ctx",
+		Description: "Returns conversation context values",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, ctxOut, error) {
+		return &mcp.CallToolResult{}, ctxOut{
+			RootPostID:     RootPostIDFromContext(ctx),
+			ResponsePostID: ResponsePostIDFromContext(ctx),
+		}, nil
+	})
+
+	headers := http.Header{}
+	headers.Set("X-Mattermost-Root-Post-ID", "root_123")
+	headers.Set("X-Mattermost-Response-Post-ID", "resp_012")
+	ts := newTestServerWithAuthInjection(t, s, headers)
+	session := connectClient(ctx, t, ts.URL)
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "com_mattermost_weave__inspect_ctx",
+		Arguments: map[string]any{},
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	structured, ok := res.StructuredContent.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "root_123", structured["root_post_id"])
+	assert.Equal(t, "resp_012", structured["response_post_id"])
+
+	// Getters return "" on a plain context.
+	assert.Empty(t, RootPostIDFromContext(context.Background()))
+	assert.Empty(t, ResponsePostIDFromContext(context.Background()))
+}

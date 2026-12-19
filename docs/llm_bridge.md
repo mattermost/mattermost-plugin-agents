@@ -40,3 +40,11 @@ A plugin can expose its own tools to Agents by calling `POST /bridge/v1/mcp/regi
 For Go plugins, use the [`external/pluginmcp`](https://github.com/mattermost/mattermost-plugin-agents/blob/master/external/pluginmcp/README.md) helper package (`github.com/mattermost/mattermost-plugin-agents/v2/external/pluginmcp`). It wraps the Go MCP SDK with tool-name sanitization, inter-plugin authentication, user ID propagation, and automatic registration retries.
 
 An admin then enables the server and sets per-tool approval on the **Tools** tab. Setting `expose_external` lets an admin offer the plugin's tools on the HTTP endpoint for external clients. Tool calls carry the requesting user's identity, so your plugin enforces its own permissions. See [Connect agents to MCP servers](mcp_integrations.md#plugin-registered-mcp-servers).
+
+## Start a chat from a plugin
+
+Use `supports_plugin_mcp` on `GET /ai_bots` or `GET /bridge/v1/agents` to filter agents by license and tool settings. A `true` value doesn't guarantee that your server is enabled or that the user can access it.
+
+Have the browser send the user's first DM as a normal root post so the user can approve tool calls. Set `props.agents_embed_context` to an object with `plugin_id`, `resource_type`, `resource_id`, and an optional `label`. Agents adds the reference to the system prompt only for a registered, enabled plugin MCP server. It strips control characters and truncates the label to 100 Unicode code points.
+
+Plugin MCP tool calls can include `X-Mattermost-Root-Post-ID` and `X-Mattermost-Response-Post-ID`. In Go, read them with `pluginmcp.RootPostIDFromContext` and `pluginmcp.ResponsePostIDFromContext`. Use these IDs to identify the conversation, not to authorize access to the resource.

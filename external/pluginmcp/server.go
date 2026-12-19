@@ -27,6 +27,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.Header.Get("X-Mattermost-Session-ID")
 	ctx := withUserID(r.Context(), userID)
 	ctx = withSessionID(ctx, sessionID)
+	ctx = withRootPostID(ctx, r.Header.Get("X-Mattermost-Root-Post-ID"))
+	ctx = withResponsePostID(ctx, r.Header.Get("X-Mattermost-Response-Post-ID"))
 	r = r.WithContext(ctx)
 
 	s.streamableHandler().ServeHTTP(w, r)

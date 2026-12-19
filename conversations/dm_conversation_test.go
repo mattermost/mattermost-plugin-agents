@@ -737,6 +737,23 @@ type testMCPClientManager struct {
 	dmOnly []llm.DMOnlyMCPServer
 	// dmOnlyOrigins maps each dmOnly server name to its origin.
 	dmOnlyOrigins map[string]string
+	// pluginServers holds live-registered plugin MCP servers for tests.
+	pluginServers map[string]mcp.PluginServerConfig
+	// unregisteredPlugins marks pluginServers entries that are known but not live.
+	unregisteredPlugins map[string]bool
+}
+
+func (m *testMCPClientManager) GetPluginServer(pluginID string) (mcp.PluginServerConfig, bool) {
+	cfg, ok := m.pluginServers[pluginID]
+	return cfg, ok
+}
+
+func (m *testMCPClientManager) IsPluginRegistered(pluginID string) bool {
+	if m.unregisteredPlugins[pluginID] {
+		return false
+	}
+	_, ok := m.pluginServers[pluginID]
+	return ok
 }
 
 func (m *testMCPClientManager) isDMOnlyOrigin(origin string) bool {

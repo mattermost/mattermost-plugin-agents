@@ -301,6 +301,8 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 	run := c.startToolRun(ctx, pendingTurn.ID, post)
 	defer c.endToolRun(run)
 
+	toolCtx := mcp.WithConversationHeaders(run.ctx, d.policy.conversationHeaders(llmContext))
+
 	// Execute approved tools and build results. Blocks resolved in a prior
 	// call keep their status and are not part of this decision, so they enter
 	// neither audit list; anything auto-executed this call counts as accepted.
@@ -338,7 +340,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 			})
 		case slices.Contains(acceptedToolIDs, block.ID):
 			acceptedToolNames = append(acceptedToolNames, block.Name)
-			result, resolveErr := resolveApprovedToolUseBlock(run.ctx, llmContext, *block, telemetry.ToolExecutionApproved)
+			result, resolveErr := resolveApprovedToolUseBlock(toolCtx, llmContext, *block, telemetry.ToolExecutionApproved)
 			if resolveErr != nil {
 				block.Status = conversation.StatusError
 				toolResults = append(toolResults, toolrunner.ToolResult{
@@ -378,7 +380,7 @@ func (c *Conversations) HandleToolCall(ctx context.Context, userID string, post 
 			// auto-run a tool the user was asked to approve (or rejected) nor
 			// run one whose policy was since revoked. Shared and terminal, like
 			// any auto-run round.
-			result, resolveErr := resolveApprovedToolUseBlock(run.ctx, llmContext, *block, telemetry.ToolExecutionAuto)
+			result, resolveErr := resolveApprovedToolUseBlock(toolCtx, llmContext, *block, telemetry.ToolExecutionAuto)
 			autoExecutedNow[block.ID] = true
 			block.Shared = new(true)
 			if resolveErr != nil {

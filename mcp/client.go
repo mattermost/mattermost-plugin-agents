@@ -24,10 +24,12 @@ import (
 )
 
 const (
-	MMUserIDHeader     = "X-Mattermost-UserID"
-	MMSessionIDHeader  = "X-Mattermost-Session-ID"
-	EmbeddedServerName = "Mattermost"
-	EmbeddedClientKey  = config.MCPEmbeddedServerOrigin
+	MMUserIDHeader         = "X-Mattermost-UserID"
+	MMSessionIDHeader      = "X-Mattermost-Session-ID"
+	MMRootPostIDHeader     = "X-Mattermost-Root-Post-ID"
+	MMResponsePostIDHeader = "X-Mattermost-Response-Post-ID"
+	EmbeddedServerName     = "Mattermost"
+	EmbeddedClientKey      = config.MCPEmbeddedServerOrigin
 
 	listToolsMethod = "tools/list"
 

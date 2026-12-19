@@ -5,16 +5,20 @@ package pluginmcp
 
 import "context"
 
-// userIDKeyType and sessionIDKeyType are unexported context key types so
-// external packages cannot inject fake caller identity under the same keys.
+// userIDKeyType and related unexported key types prevent external packages
+// from injecting fake caller or conversation context under the same keys.
 type (
-	userIDKeyType    struct{}
-	sessionIDKeyType struct{}
+	userIDKeyType         struct{}
+	sessionIDKeyType      struct{}
+	rootPostIDKeyType     struct{}
+	responsePostIDKeyType struct{}
 )
 
 var (
-	userIDKey    = userIDKeyType{}
-	sessionIDKey = sessionIDKeyType{}
+	userIDKey         = userIDKeyType{}
+	sessionIDKey      = sessionIDKeyType{}
+	rootPostIDKey     = rootPostIDKeyType{}
+	responsePostIDKey = responsePostIDKeyType{}
 )
 
 // GetUserID returns the Mattermost user ID extracted from X-Mattermost-UserID
@@ -44,4 +48,30 @@ func GetSessionID(ctx context.Context) string {
 
 func withSessionID(ctx context.Context, sessionID string) context.Context {
 	return context.WithValue(ctx, sessionIDKey, sessionID)
+}
+
+// RootPostIDFromContext returns the Mattermost thread root post ID extracted
+// from X-Mattermost-Root-Post-ID by ServeHTTP, or "" if none was set.
+func RootPostIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(rootPostIDKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func withRootPostID(ctx context.Context, rootPostID string) context.Context {
+	return context.WithValue(ctx, rootPostIDKey, rootPostID)
+}
+
+// ResponsePostIDFromContext returns the bot response post ID extracted from
+// X-Mattermost-Response-Post-ID by ServeHTTP, or "" if none was set.
+func ResponsePostIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(responsePostIDKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func withResponsePostID(ctx context.Context, responsePostID string) context.Context {
+	return context.WithValue(ctx, responsePostIDKey, responsePostID)
 }

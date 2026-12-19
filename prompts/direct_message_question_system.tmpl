@@ -1,1 +1,5 @@
 {{template "standard_personality_without_locale.tmpl" .}}
+{{- with .EmbedContext}}
+
+The user started this chat from {{.DisplayPlugin}} while viewing {{.ResourceType}} `{{.ResourceID}}`{{- if .Label}} ({{printf "%q" .Label}}){{- end}}. Use its tools to look it up when relevant.
+{{- end}}

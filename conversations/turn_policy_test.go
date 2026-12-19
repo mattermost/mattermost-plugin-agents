@@ -214,6 +214,31 @@ func requireNothingRan(t *testing.T, env *policyEnv, before policyEnvState) {
 	assert.Equal(t, before, env.state(), "a denied turn must not change any conversation")
 }
 
+func TestInteractiveDMPluginToolConversationHeaders(t *testing.T) {
+	const origin = "plugin://example"
+	call := policyWeatherCall
+	call.ServerOrigin = origin
+	env := setupPolicyEnv(t, []llm.BotConfig{policyBotConfig()},
+		dmMakeToolCallStream([]llm.ToolCall{call}), dmMakeTextStream("Sunny"))
+	env.mmClient.onCreatePost = func(post *model.Post) { post.Id = model.NewId() }
+	env.checker.setPolicy(origin, policyToolName, mcp.ToolPolicyAutoRunInDM)
+	headers := make(chan mcp.ConversationHeaders, 1)
+	env.mcpMgr.tools[0].ServerOrigin = origin
+	env.mcpMgr.tools[0].Resolver = func(ctx context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
+		headers <- mcp.ConversationHeadersFromContext(ctx)
+		return "Sunny", nil
+	}
+
+	root := dmMessage(env, "What is the weather?")
+	env.conversations.MessageHasBeenPosted(nil, root)
+	env.waitForStream(t)
+	require.Len(t, env.mmClient.createdPosts, 1)
+	response := env.mmClient.createdPosts[0]
+	require.NotEmpty(t, response.Id)
+	require.Len(t, headers, 1)
+	assert.Equal(t, mcp.ConversationHeaders{RootPostID: root.Id, ResponsePostID: response.Id}, <-headers)
+}
+
 // TestDMMentionOfTheDMAgentIsADMTurn pins that @-mentioning an agent inside
 // its own DM runs a DM turn with DM tool rules, while mentioning a different
 // agent in that DM still runs a channel-style mention turn.
