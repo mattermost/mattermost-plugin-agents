@@ -95,23 +95,25 @@ func (c *Conversations) decorateRunStream(ctx context.Context, stream *llm.TextS
 }
 
 // citeWebSearch returns the citations event for answer when it cites web
-// search results the run knows: those its live context holds, then those
-// saved in the turns of the post's run, which replace a live result with the
-// same index since they are what the model was shown. Citations are
-// best-effort: when the saved turns cannot be read, the answer still streams
-// with the live results' citations only.
+// search results the run knows: those saved in the turns of the post's run,
+// then those its live context holds. Each request numbers its searches from
+// [1], so a live result replaces a saved one with the same index: it is this
+// request's, which the answer was just shown, even when saving it failed.
+// Citations are best-effort: when the saved turns cannot be read, the answer
+// still streams with the live results' citations only.
 func (c *Conversations) citeWebSearch(answer string, d runDecoration) (llm.TextStreamEvent, bool) {
 	if !mmtools.CitesWebSearch(answer) {
 		return llm.TextStreamEvent{}, false
 	}
-	results := mmtools.FlattenWebSearchResults(mmtools.ConsumeWebSearchContexts(d.llmContext))
+	var results []mmtools.WebSearchResult
 	if d.convID != "" && c.convService != nil {
 		turns, err := c.convService.GetTurns(d.convID)
 		if err != nil {
 			c.mmClient.LogError("Failed to get turns for web search citations", "error", err, "conversation_id", d.convID)
 		} else {
-			results = append(results, webSearchResultsFromTurns(turns, d.post.Id, d.unshared)...)
+			results = webSearchResultsFromTurns(turns, d.post.Id, d.unshared)
 		}
 	}
+	results = append(results, mmtools.FlattenWebSearchResults(mmtools.ConsumeWebSearchContexts(d.llmContext))...)
 	return mmtools.WebSearchAnnotations(answer, results)
 }

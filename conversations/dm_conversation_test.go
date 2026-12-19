@@ -6,6 +6,7 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -42,6 +43,9 @@ type fakeConvStore struct {
 	lookupErr     error
 	// titleSet, when set, receives the result of each SetConversationTitleIfUnset.
 	titleSet chan bool
+	// failAutoSequence, when set, fails CreateTurnAutoSequence for the turns
+	// it matches.
+	failAutoSequence func(*store.Turn) bool
 }
 
 func newFakeConvStore() *fakeConvStore {
@@ -211,6 +215,9 @@ func (s *fakeConvStore) CreateTurn(turn *store.Turn) error {
 }
 
 func (s *fakeConvStore) CreateTurnAutoSequence(turn *store.Turn) error {
+	if s.failAutoSequence != nil && s.failAutoSequence(turn) {
+		return errors.New("database unavailable")
+	}
 	maxSeq, _ := s.GetMaxSequenceForConversation(turn.ConversationID)
 	turn.Sequence = maxSeq + 1
 	return s.CreateTurn(turn)

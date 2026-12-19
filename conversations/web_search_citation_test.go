@@ -270,3 +270,38 @@ func (env *policyEnv) waitForStreamedPost(t *testing.T) string {
 		return ""
 	}
 }
+
+// A follow-up's own search is numbered from [1] again, like the earlier
+// request's. Its answer cites the results it was just shown, so a citation
+// of [1] must link its own source even when its search was not saved.
+func TestFollowUpCitesItsOwnSearchOverAnEarlierRequests(t *testing.T) {
+	const liveCallID = "ws-live"
+	env := setupPolicyEnv(t, []llm.BotConfig{policyBotConfig()},
+		dmMakeToolCallStream([]llm.ToolCall{{ID: liveCallID, Name: mmtools.WebSearchToolName, Arguments: json.RawMessage(webSearchCallArgs)}}),
+		dmMakeTextStream(citingAnswer),
+	)
+	env.config.enableChannelMentionToolCalling = true
+	liveSearch := webSearchTool()
+	liveSearch.Resolver = func(_ context.Context, llmContext *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
+		// Like the WebSearch tool, keep the results in the request's context.
+		if llmContext.Parameters == nil {
+			llmContext.Parameters = map[string]any{}
+		}
+		llmContext.Parameters[mmtools.WebSearchContextKey] = []mmtools.WebSearchContextValue{{
+			Query:   "weather tomorrow",
+			Results: []mmtools.WebSearchResult{{Index: 1, Title: "NYC tomorrow", URL: laterSearchURL}},
+		}}
+		return strings.Replace(citedSearchResult, citedSearchURL, laterSearchURL, 1), nil
+	}
+	env.toolProvider.tools = []llm.Tool{liveSearch}
+	env.convStore.failAutoSequence = func(turn *store.Turn) bool {
+		return strings.Contains(string(turn.Content), liveCallID)
+	}
+
+	toolUse, toolResults := savedWebSearch(conversation.StatusSuccess, false)
+	botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), toolUse, toolResults)
+	require.NoError(t, env.conversations.HandleToolResult(context.Background(), autoReplyUserID, botPost, env.channel, []string{webSearchCallID}))
+	require.Equal(t, botPost.Id, env.waitForStreamedPost(t))
+
+	assert.Equal(t, []string{laterSearchURL}, citedURLs(env.streaming.streamedEvents(botPost.Id)))
+}
