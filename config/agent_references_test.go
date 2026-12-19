@@ -43,13 +43,10 @@ func TestAgentReferenceFieldsRoundTrip(t *testing.T) {
 	container := &Container{}
 	container.Update(cfg)
 	assert.Equal(t, agentAID, container.GetDefaultBotUserID())
-	assert.Equal(t, agentBID, container.GetTranscriptBotUserID())
 	assert.Equal(t, "legacy-default", container.GetDefaultBotName())
-	assert.Equal(t, "legacy-transcript", container.GetTranscriptGenerator())
 
 	empty := &Container{}
 	assert.Empty(t, empty.GetDefaultBotUserID())
-	assert.Empty(t, empty.GetTranscriptBotUserID())
 }
 
 func TestValidateAgentReferences(t *testing.T) {

@@ -16,6 +16,8 @@ Summarize a thread, channel, or unread messages with an agent, and search Matter
 
 To summarize only what's new, scroll to the **New Messages** line in a channel with unread messages, select **Ask AI**, and choose **Summarize new messages**, **Find action items**, or **Find open questions**.
 
+Summaries of new messages and `/summarize-channel` read at most the last 14 days and the 500 most recent messages in that time. Older unread messages aren't included.
+
 If **Ask Agents about this channel** fails with an error about MCP tools, ask your admin.
 
 ### Summarize from the message box

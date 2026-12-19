@@ -31,6 +31,7 @@ var ErrPostNotFound = errors.New("post not found")
 type RecoveryClient interface {
 	GetPost(postID string) (*model.Post, error)
 	UpdatePost(post *model.Post) error
+	PublishWebSocketEvent(event string, payload map[string]any, broadcast *model.WebsocketBroadcast)
 	LogWarn(msg string, keyValuePairs ...any)
 	LogInfo(msg string, keyValuePairs ...any)
 }
@@ -102,6 +103,8 @@ const (
 
 // recoverTurn claims one stale turn and marks its post interrupted. When the
 // post cannot be updated the claim is released so a later sweep retries it.
+// Clients that saw the dead run's events still show the post as generating,
+// so they are told it ended.
 func recoverTurn(rs RecoveryStore, client RecoveryClient, turn store.Turn, staleMillis int64) (RecoveredStream, recoveryOutcome) {
 	claimed, claimErr := rs.ClaimStaleStreamingTurn(turn.ID, staleMillis)
 	if claimErr != nil {
@@ -138,6 +141,10 @@ func recoverTurn(rs RecoveryStore, client RecoveryClient, turn store.Turn, stale
 		release()
 		return RecoveredStream{}, recoveryRetry
 	}
+	client.PublishWebSocketEvent("postupdate", map[string]any{
+		"post_id": post.Id,
+		"control": PostStreamingControlEnd,
+	}, &model.WebsocketBroadcast{ChannelId: post.ChannelId, ReliableClusterSend: true})
 	return RecoveredStream{PostID: post.Id, ChannelID: post.ChannelId, TurnID: turn.ID}, recoveryRepaired
 }
 

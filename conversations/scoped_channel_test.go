@@ -171,10 +171,11 @@ func (env *scopedTestEnv) auditRecords(event string) []*model.AuditRecord {
 	return out
 }
 
-// scopedEnvOpts adjusts setupScopedTestEnv. streamingErr fails the run after
-// its session is minted and before streaming starts.
+// scopedEnvOpts adjusts setupScopedTestEnv. threadErr fails reading the
+// mention's thread, after the run's session is minted and before streaming
+// starts.
 type scopedEnvOpts struct {
-	streamingErr error
+	threadErr error
 	// guestRequester makes the user who mentions the agent a guest.
 	guestRequester bool
 	// botRequester makes the mention a bot post that sets activate_ai.
@@ -204,7 +205,7 @@ type scopedEnvOpts struct {
 
 func setupScopedTestEnv(t *testing.T, channel *model.Channel, opts scopedEnvOpts, llmResponses ...*llm.TextStreamResult) *scopedTestEnv {
 	t.Helper()
-	env := &scopedTestEnv{minter: &scopedTestMinter{}, streaming: &fakeStreamingService{finished: make(chan string, 4), contextErr: opts.streamingErr}}
+	env := &scopedTestEnv{minter: &scopedTestMinter{}, streaming: &fakeStreamingService{finished: make(chan string, 4)}}
 
 	mockAPI := &plugintest.API{}
 	defaultLocale := "en"
@@ -348,10 +349,13 @@ func setupScopedTestEnv(t *testing.T, channel *model.Channel, opts scopedEnvOpts
 		post.AddProp(conversations.ActivateAIProp, true)
 	}
 	mmClient.postThreads = map[string]*model.PostList{post.Id: {Order: []string{post.Id}, Posts: map[string]*model.Post{post.Id: post}}}
+	if opts.threadErr != nil {
+		mmClient.postThreadErrors = map[string]error{post.Id: opts.threadErr}
+	}
 	mmClient.posts = map[string]*model.Post{post.Id: post}
 	env.channel, env.trigger = channel, post
 	env.conversations.MessageHasBeenPosted(nil, post)
-	if opts.streamingErr != nil || opts.skillErr != nil || ((opts.guestRequester || opts.noTeamRead) && !opts.expectRun && llmcontext.ScopedChannelModeAppliesTo(channel)) {
+	if opts.threadErr != nil || opts.skillErr != nil || ((opts.guestRequester || opts.noTeamRead) && !opts.expectRun && llmcontext.ScopedChannelModeAppliesTo(channel)) {
 		return env
 	}
 
@@ -518,7 +522,6 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 	channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "town-square"}
 	env := setupScopedTestEnv(t, channel, scopedEnvOpts{},
 		dmMakeToolCallStream(toolCall), dmMakeTextStream("first"),
-		dmMakeToolCallStream(toolCall), dmMakeTextStream("regenerated"),
 		dmMakeTextStream("resumed"),
 	)
 	require.Equal(t, 1, env.runs())
@@ -533,7 +536,7 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 	}
 	requireAllRevoked(t, 1)
 
-	t.Run("regenerate", func(t *testing.T) {
+	t.Run("regenerate is refused in a channel", func(t *testing.T) {
 		regenPost := &model.Post{Id: model.NewId(), UserId: scopedBotUserID, ChannelId: channel.Id, RootId: env.trigger.Id}
 		regenPost.AddProp(streaming.ConversationIDProp, conv.ID)
 		regenPost.AddProp(streaming.RespondingToProp, env.trigger.Id)
@@ -545,11 +548,11 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 			Content:        json.RawMessage(`[{"type":"text","text":"first"}]`),
 		}))
 
-		require.NoError(t, env.conversations.HandleRegenerate(context.Background(), scopedUserID, regenPost, channel))
-		<-env.streaming.finished
+		err := env.conversations.HandleRegenerate(context.Background(), scopedUserID, regenPost, channel)
+		require.ErrorIs(t, err, conversations.ErrNotRegenerable)
 
-		assert.Equal(t, 2, env.runs(), "the regenerated run auto-runs the tool too")
-		requireAllRevoked(t, 2)
+		assert.Equal(t, 1, env.runs(), "nothing runs")
+		requireAllRevoked(t, 1)
 	})
 
 	t.Run("tool approval resume", func(t *testing.T) {
@@ -577,10 +580,10 @@ func TestScopedChannelTurnResumes(t *testing.T) {
 		require.NoError(t, env.conversations.HandleToolCall(context.Background(), scopedUserID, approvalPost, channel, nil, nil))
 		<-env.streaming.finished
 
-		assert.Equal(t, 3, env.runs(), "the resumed call runs on the re-derived scoped catalog")
-		// One session executes the decision, one streams the follow-up.
-		requireAllRevoked(t, 4)
-		assert.Len(t, env.auditRecords(audit.EventAgentScopedToolCall), 3)
+		assert.Equal(t, 2, env.runs(), "the resumed call runs on the re-derived scoped catalog")
+		// The decision and its follow-up share one session.
+		requireAllRevoked(t, 2)
+		assert.Len(t, env.auditRecords(audit.EventAgentScopedToolCall), 2)
 		assert.Equal(t, 0, env.catalog.unscoped)
 	})
 }
@@ -611,7 +614,8 @@ func TestScopedChannelTurnStopsAutoRunningWhenRevoked(t *testing.T) {
 }
 
 // A guest cannot browse the public channels a scoped session reads, so the
-// agent refuses their mention outright rather than falling back to approvals.
+// agent refuses their mention outright rather than falling back to approvals,
+// and tells only them why.
 func TestScopedChannelTurnRefusesGuestRequester(t *testing.T) {
 	toolCall := []llm.ToolCall{{ID: "call-1", Name: scopedToolName, ServerOrigin: scopedEmbedded, Arguments: json.RawMessage(`{}`)}}
 
@@ -640,6 +644,12 @@ func TestScopedChannelTurnRefusesGuestRequester(t *testing.T) {
 					require.Fail(t, "a refused turn must not stream a response")
 				default:
 				}
+				require.Len(t, env.mm.ephemeralPosts, 1, "the requester learns why the agent did not answer")
+				assert.Equal(t, []string{scopedUserID}, env.mm.ephemeralPostUserIDs, "only the requester sees the refusal")
+				refusal := env.mm.ephemeralPosts[0]
+				assert.Equal(t, scopedBotUserID, refusal.UserId)
+				assert.Equal(t, env.trigger.Id, refusal.RootId, "the refusal answers in the mention's thread")
+				assert.Empty(t, env.mm.createdPosts, "the channel sees no reply")
 			})
 		}
 	}
@@ -731,7 +741,7 @@ func TestScopedChannelTurnSkillErrorRevokesSession(t *testing.T) {
 // A run that fails after its session was minted still revokes it.
 func TestScopedChannelTurnErrorRevokesSession(t *testing.T) {
 	channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "town-square"}
-	env := setupScopedTestEnv(t, channel, scopedEnvOpts{streamingErr: errors.New("streaming unavailable")})
+	env := setupScopedTestEnv(t, channel, scopedEnvOpts{threadErr: errors.New("thread unavailable")})
 
 	minted, revoked := env.minter.snapshot()
 	require.Len(t, minted, 1)
@@ -780,6 +790,41 @@ func TestScopedChannelTurnStopsAutoRunningRemovedTool(t *testing.T) {
 			toolUse, _ := scopedToolBlocks(t, env)
 			require.Len(t, toolUse, 1, "the call after the removal waits for approval")
 			assert.Equal(t, "call-1", toolUse[0].ID)
+		})
+	}
+}
+
+// A guest replying in a thread a scoped agent answered is not offered to loop
+// the agent in, since the turn it would start refuses them.
+func TestScopedAgentMentionReminderSkipsRefusedRequester(t *testing.T) {
+	tests := []struct {
+		name         string
+		opts         scopedEnvOpts
+		wantReminder bool
+	}{
+		{name: "member who can read the team's channels", opts: scopedEnvOpts{expectRun: true}, wantReminder: true},
+		{name: "guest", opts: scopedEnvOpts{guestRequester: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := &model.Channel{Id: scopedChannelID, TeamId: scopedTeamID, Type: model.ChannelTypeOpen, Name: "town-square"}
+			env := setupScopedTestEnv(t, channel, tt.opts, dmMakeTextStream("done"))
+			env.mm.ephemeralPosts, env.mm.ephemeralPostUserIDs = nil, nil
+
+			agentReply := &model.Post{Id: model.NewId(), ChannelId: channel.Id, RootId: env.trigger.Id, UserId: scopedBotUserID, CreateAt: 200, Message: "done"}
+			reply := &model.Post{Id: model.NewId(), ChannelId: channel.Id, RootId: env.trigger.Id, UserId: scopedUserID, CreateAt: 300, Message: "and the other one?"}
+			env.mm.postThreads[env.trigger.Id] = &model.PostList{
+				Order: []string{env.trigger.Id, agentReply.Id, reply.Id},
+				Posts: map[string]*model.Post{env.trigger.Id: env.trigger, agentReply.Id: agentReply, reply.Id: reply},
+			}
+			env.mm.posts[reply.Id] = reply
+
+			env.conversations.MessageHasBeenPosted(nil, reply)
+
+			reminded := slices.ContainsFunc(env.mm.ephemeralPosts, func(post *model.Post) bool {
+				return post.GetProp("type") == conversations.AgentMentionReminderPostType
+			})
+			assert.Equal(t, tt.wantReminder, reminded)
 		})
 	}
 }

@@ -6,7 +6,6 @@ package conversations
 import (
 	stdcontext "context"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,14 +16,10 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
-	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
-	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
-	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
-	"go.opentelemetry.io/otel/trace"
 )
 
 const ThreadIDProp = "referenced_thread"
@@ -120,9 +115,7 @@ type DMConversationResult struct {
 }
 
 // createOrGetDMConversation creates or retrieves a conversation for a DM.
-// This is separated from processDMRequest so the conversation_id can be
-// set on the response post before it is created. Callers without a session
-// fail closed on attachments.
+// Callers without a session fail closed on attachments.
 func (c *Conversations) createOrGetDMConversation(
 	sessionID string,
 	botID string,
@@ -191,146 +184,6 @@ func (c *Conversations) createOrGetDMConversation(
 		return nil, fmt.Errorf("failed to get or create conversation: %w", err)
 	}
 	return &DMConversationResult{ConversationID: result.Conversation.ID, IsNew: result.IsNew, UserTurnID: result.UserTurnID}, nil
-}
-
-// DMStreamResult is the return value of processDMRequest.
-type DMStreamResult struct {
-	Stream *llm.TextStreamResult
-	// release ends the request's span, stops forwarding Stream and cancels
-	// the tool loop. Call it once the consumer stops reading, including when
-	// it never starts.
-	release func()
-	// runnerDone is closed once the tool runner has exited.
-	runnerDone <-chan struct{}
-}
-
-// processDMRequest builds a completion request from the DM conversation and
-// runs the tool loop under policy, returning the final stream. The
-// conversation must already exist.
-func (c *Conversations) processDMRequest(
-	ctx stdcontext.Context,
-	convID string,
-	policy *turnPolicy,
-	llmCtx *llm.Context,
-	beforeProvider func(),
-) (*DMStreamResult, error) {
-	ctx, span := telemetry.Tracer().Start(ctx, "process dm request",
-		trace.WithAttributes(telemetry.ConversationID.String(convID)),
-	)
-	// The tool loop keeps running after this returns; on success the span
-	// ends when the returned stream closes so it covers that work.
-	// The tool loop gets its own cancel so a reply that stops reading (a
-	// stopped stream) also stops the loop and its in-flight LLM call,
-	// instead of leaving it blocked on a send nobody will receive.
-	loopCtx, cancelLoop := stdcontext.WithCancel(ctx)
-	spanHandedOff := false
-	defer func() {
-		if !spanHandedOff {
-			cancelLoop()
-			span.End()
-		}
-	}()
-
-	if c.convService == nil {
-		return nil, fmt.Errorf("conversation service not configured")
-	}
-	if llmCtx == nil {
-		llmCtx = &llm.Context{}
-	}
-
-	// The turn was accepted, and its conversation activated, before this
-	// runs. If the owner archives it in the meantime the reply still
-	// completes on the archived row; it is not restored.
-	conv, err := c.convService.GetConversationIncludingArchived(convID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get conversation: %w", err)
-	}
-	completionReq, err := c.convService.BuildCompletionRequest(
-		conv,
-		llmCtx,
-		conversation.BuildOptions{
-			SessionID:      auth.SessionIDFromContext(ctx),
-			ResponsePostID: llmCtx.ResponsePostID,
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build completion request: %w", err)
-	}
-
-	if beforeProvider != nil {
-		beforeProvider()
-	}
-	runResult, err := policy.runToolLoop(loopCtx, llmCtx, convID, *completionReq, "Failed to write tool turns", "conversation_id", convID)
-	if err != nil {
-		return nil, fmt.Errorf("tool runner failed: %w", err)
-	}
-
-	stream := runResult.Stream
-	if webSearchData := mmtools.ConsumeWebSearchContexts(llmCtx); len(webSearchData) > 0 {
-		stream = mmtools.DecorateStreamWithAnnotations(stream, webSearchData, nil)
-	}
-
-	spanHandedOff = true
-	wrapped, releaseSpan := endSpanOnStreamClose(stream, span)
-	release := func() {
-		releaseSpan()
-		cancelLoop()
-	}
-	return &DMStreamResult{Stream: wrapped, release: release, runnerDone: runResult.Done}, nil
-}
-
-// endSpanOnStreamClose forwards every event of stream and ends span when the
-// stream ends (an end or error event, or the channel closing), so a span
-// around lazily-produced work lasts as long as it. The span ends before the
-// terminal event is forwarded: consumers stop reading at that event, and
-// must not observe the span still open afterwards.
-//
-// The returned release ends the span at once and stops forwarding; the rest
-// of upstream is drained so earlier stages can finish. A consumer that stops
-// reading early (a canceled reply) or never starts must call it, or the span
-// stays open while the tool loop runs on.
-func endSpanOnStreamClose(stream *llm.TextStreamResult, span trace.Span) (*llm.TextStreamResult, func()) {
-	out := make(chan llm.TextStreamEvent)
-	done := make(chan struct{})
-	var once sync.Once
-	// release ends the span itself: the forwarder may be blocked reading
-	// upstream (mid tool call) and not notice done until the next event.
-	release := func() {
-		once.Do(func() {
-			close(done)
-			span.End()
-		})
-	}
-	go func() {
-		defer close(out)
-		defer span.End() // idempotent; covers a close without a terminal event
-		// After release, keep reading upstream and drop the events instead of
-		// returning: an upstream stage such as the citation decorator sends
-		// with a plain blocking send and would hang forever if nobody read.
-		// Release also cancels the tool loop, so upstream closes soon after.
-		released := false
-		for event := range stream.Stream {
-			if !released {
-				select {
-				case <-done:
-					released = true
-				default:
-				}
-			}
-			if released {
-				continue
-			}
-			if event.Type == llm.EventTypeEnd || event.Type == llm.EventTypeError {
-				span.End()
-			}
-			select {
-			case out <- event:
-			case <-done:
-				released = true
-			}
-		}
-	}()
-	return &llm.TextStreamResult{Stream: out}, release
 }
 
 // withProviderWebSearchLicense omits the provider-native web search tool below

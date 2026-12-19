@@ -7,12 +7,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -55,24 +58,41 @@ func (p *noToolsTestContextConfigProvider) GetServiceByID(string) (llm.ServiceCo
 	return llm.ServiceConfig{}, false
 }
 
+// noToolsStreamingService records the posts streamed to.
 type noToolsStreamingService struct {
-	newDMCalls int
-	dmPosts    []*model.Post
+	mu       sync.Mutex
+	streamed []*model.Post
+	ended    chan struct{}
 }
 
-func (s *noToolsStreamingService) StreamToNewPost(context.Context, string, string, *llm.TextStreamResult, *model.Post, string) error {
-	return nil
+func newNoToolsStreamingService() *noToolsStreamingService {
+	return &noToolsStreamingService{ended: make(chan struct{}, 8)}
 }
 
-func (s *noToolsStreamingService) StreamToNewDM(_ context.Context, botID string, _ *llm.TextStreamResult, _ string, post *model.Post, _ string) error {
-	s.newDMCalls++
-	s.dmPosts = append(s.dmPosts, post)
-	post.Id = "response-post-id"
-	post.ChannelId = model.GetDMNameFromIds("user12345678901234567890ab", botID)
-	return nil
+func (s *noToolsStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, post *model.Post, _ string, _ string) {
+	if stream != nil {
+		_, _ = stream.ReadAll()
+	}
+	s.mu.Lock()
+	s.streamed = append(s.streamed, post)
+	s.mu.Unlock()
+	s.ended <- struct{}{}
 }
 
-func (s *noToolsStreamingService) StreamToPost(context.Context, *llm.TextStreamResult, *model.Post, string, string) {
+// waitForStreams waits for n streams to end and returns the posts streamed
+// to.
+func (s *noToolsStreamingService) waitForStreams(t *testing.T, n int) []*model.Post {
+	t.Helper()
+	for range n {
+		select {
+		case <-s.ended:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the answer was never streamed")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*model.Post(nil), s.streamed...)
 }
 
 func (s *noToolsStreamingService) StreamContinuationToPost(context.Context, *llm.TextStreamResult, *model.Post, string, string) {
@@ -91,6 +111,8 @@ func (s *noToolsStreamingService) FinishStreaming(string) {}
 type mockConvServiceStore struct {
 	conversations map[string]*store.Conversation
 	turns         map[string][]store.Turn
+	// renameErr, when set, fails every title change.
+	renameErr error
 }
 
 func newMockConvServiceStore() *mockConvServiceStore {
@@ -130,6 +152,9 @@ func (m *mockConvServiceStore) GetConversationByThreadBotUser(_, _, _ string) (*
 }
 
 func (m *mockConvServiceStore) RenameConversation(id, title string) (bool, error) {
+	if m.renameErr != nil {
+		return false, m.renameErr
+	}
 	conv, ok := m.conversations[id]
 	if !ok || conv.DeleteAt != 0 {
 		return false, nil
@@ -231,11 +256,26 @@ func (m *mockConvServiceStore) UpdateTurnTokens(_ string, _, _ int64) error {
 	return nil
 }
 
-func (m *mockConvServiceStore) GetTurnByPostID(_ string) (*store.Turn, error) {
+func (m *mockConvServiceStore) GetTurnByPostID(postID string) (*store.Turn, error) {
+	for _, turns := range m.turns {
+		for i := range turns {
+			if turns[i].PostID != nil && *turns[i].PostID == postID {
+				turn := turns[i]
+				return &turn, nil
+			}
+		}
+	}
 	return nil, nil
 }
 
-func (m *mockConvServiceStore) UpdateTurnPostID(_ string, _ *string) error {
+func (m *mockConvServiceStore) UpdateTurnPostID(id string, postID *string) error {
+	for convID, turns := range m.turns {
+		for i := range turns {
+			if turns[i].ID == id {
+				m.turns[convID][i].PostID = postID
+			}
+		}
+	}
 	return nil
 }
 
@@ -251,6 +291,17 @@ func (m *mockConvServiceStore) GetMaxSequenceForConversation(conversationID stri
 // setting an analysis conversation's fixed title sends to its owner.
 func expectConversationTitleEvents(mmClient *mmapimocks.MockClient) {
 	mmClient.On("PublishWebSocketEvent", conversation.WebsocketEventConversationUpdated, mock.Anything, mock.Anything).Return().Maybe()
+}
+
+// expectAnswerPosts lets the agent create its answer posts in the
+// requester's DM and update them.
+func expectAnswerPosts(mmClient *mmapimocks.MockClient) {
+	mmClient.On("DM", testBotUserID, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		post := args.Get(2).(*model.Post)
+		post.Id = "response-post-id"
+		post.ChannelId = model.GetDMNameFromIds(args.String(1), testBotUserID)
+	}).Return(nil).Maybe()
+	mmClient.On("UpdatePost", mock.Anything).Return(nil).Maybe()
 }
 
 func setupNoToolsAPI(t *testing.T, mcpProvider *noToolsTestMCPProvider, mmClient *mmapimocks.MockClient) (*TestEnvironment, *noToolsStreamingService, *mockConvServiceStore) {
@@ -278,7 +329,7 @@ func setupNoToolsAPI(t *testing.T, mcpProvider *noToolsTestMCPProvider, mmClient
 		&noToolsTestContextConfigProvider{},
 	)
 
-	streamingService := &noToolsStreamingService{}
+	streamingService := newNoToolsStreamingService()
 	e.api.streamingService = streamingService
 
 	// Wire up a conversation service with an in-memory store so that
@@ -287,6 +338,10 @@ func setupNoToolsAPI(t *testing.T, mcpProvider *noToolsTestMCPProvider, mmClient
 	convService := conversation.NewService(convStore, promptsObj, mmClient, e.bots)
 	e.api.SetConversationService(convService)
 	expectConversationTitleEvents(mmClient)
+	expectAnswerPosts(mmClient)
+	e.leases = &postRunLeases{}
+	e.leases.expect(mmClient)
+	e.useConversationsWith(mmClient, streamingService, convService)
 
 	fakeLLM := NewFakeLLM("summary response")
 	bot := bots.NewBot(
@@ -336,7 +391,7 @@ func TestHandleThreadAnalysisDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) 
 	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
-	require.Equal(t, 1, streamingService.newDMCalls)
+	require.Len(t, streamingService.waitForStreams(t, 1), 1)
 	require.Equal(t, 0, mcpProvider.calls, "thread analysis should not build MCP tools when the LLM call disables tools")
 }
 
@@ -351,7 +406,7 @@ func TestHandleIntervalDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) {
 
 	requestingUser := &model.User{Id: testUserID, Username: "requester", Locale: "en"}
 	channel := &model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen, TeamId: "teamid"}
-	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
+	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
 
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
@@ -362,7 +417,7 @@ func TestHandleIntervalDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) {
 		Order: []string{"post-1"},
 		Posts: map[string]*model.Post{"post-1": channelPost},
 	}
-	mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(postList, nil)
+	mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(postList, nil)
 	mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)
 
 	request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/interval", strings.NewReader(`{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`))
@@ -372,7 +427,7 @@ func TestHandleIntervalDoesNotLoadToolsWhenToolsAreDisabled(t *testing.T) {
 	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
-	require.Equal(t, 1, streamingService.newDMCalls)
+	require.Len(t, streamingService.waitForStreams(t, 1), 1)
 	require.Equal(t, 0, mcpProvider.calls, "channel interval should not build MCP tools when the LLM call disables tools")
 }
 
@@ -405,7 +460,7 @@ func TestHandleChannelAnalysisAcceptsNamespacedEmbeddedTools(t *testing.T) {
 	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Result().StatusCode, recorder.Body.String())
-	require.Equal(t, 1, streamingService.newDMCalls)
+	require.Len(t, streamingService.waitForStreams(t, 1), 1)
 	require.Equal(t, 1, mcpProvider.calls)
 }
 
@@ -425,7 +480,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 
 	requestingUser := &model.User{Id: testUserID, Username: "requester", Locale: "en"}
 	channel := &model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen, TeamId: "teamid"}
-	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
+	channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
 
 	e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
 	e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
@@ -436,7 +491,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 		Order: []string{"post-1"},
 		Posts: map[string]*model.Post{"post-1": channelPost},
 	}
-	mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(postList, nil)
+	mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(postList, nil)
 	mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)
 
 	request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/interval", strings.NewReader(`{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`))
@@ -446,7 +501,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 	e.api.ServeHTTP(&plugin.Context{}, recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Result().StatusCode)
-	require.Equal(t, 1, streamingService.newDMCalls, "interval summary should have streamed a response post")
+	require.Len(t, streamingService.waitForStreams(t, 1), 1, "interval summary should have streamed a response post")
 
 	// Locate the conversation that was created by the interval summary and
 	// assert its RootPostID points at the streamed response post.
@@ -459,7 +514,7 @@ func TestHandleIntervalSetsConversationRootPostID(t *testing.T) {
 	require.NotNil(t, conv.RootPostID,
 		"interval summary must set RootPostID so the RHS history can navigate to it; without this, the RHS filter drops the entry")
 	assert.Equal(t, "response-post-id", *conv.RootPostID,
-		"RootPostID should match the post ID assigned by the streaming service")
+		"RootPostID should match the answer post's ID")
 }
 
 // TestChannelAnalysisPostsRecordTheAnalyzedChannel pins that the posts
@@ -493,8 +548,8 @@ func TestChannelAnalysisPostsRecordTheAnalyzedChannel(t *testing.T) {
 			noRegen: true,
 			body:    `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 			setup: func(mmClient *mmapimocks.MockClient) {
-				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-				mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(&model.PostList{
+				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
+				mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(&model.PostList{
 					Order: []string{"post-1"},
 					Posts: map[string]*model.Post{"post-1": channelPost},
 				}, nil)
@@ -523,8 +578,9 @@ func TestChannelAnalysisPostsRecordTheAnalyzedChannel(t *testing.T) {
 			e.api.ServeHTTP(&plugin.Context{}, recorder, request)
 
 			require.Equal(t, http.StatusOK, recorder.Result().StatusCode, recorder.Body.String())
-			require.Len(t, streamingService.dmPosts, 1)
-			post := streamingService.dmPosts[0]
+			posts := streamingService.waitForStreams(t, 1)
+			require.Len(t, posts, 1)
+			post := posts[0]
 			assert.Equal(t, testChannelID, post.GetProp(conversations.AnalyzedChannelIDProp))
 			assert.Nil(t, post.GetProp(conversations.ThreadIDProp), "a channel analysis analyzed no thread")
 			assert.Equal(t, tc.noRegen, post.GetProp(streaming.NoRegen) != nil, "only interval summaries are non-regenerable")
@@ -564,8 +620,8 @@ func TestAnalysisFixedTitlesAreSentToTheRequester(t *testing.T) {
 			body:      `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
 			wantTitle: TitleSummarizeChannel,
 			setup: func(_ *TestEnvironment, mmClient *mmapimocks.MockClient) {
-				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: 2}
-				mmClient.On("GetPostsSince", testChannelID, int64(1)).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
+				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
+				mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
 			},
 		},
 	}
@@ -612,6 +668,75 @@ func TestAnalysisFixedTitlesAreSentToTheRequester(t *testing.T) {
 			require.Len(t, payloads, 1)
 			assert.Equal(t, map[string]any{"conversation_id": convID, "title": tt.wantTitle}, payloads[0])
 			assert.Equal(t, &model.WebsocketBroadcast{UserId: testUserID}, broadcasts[0])
+		})
+	}
+}
+
+// An analysis whose conversation cannot be titled still answers: the title
+// is cosmetic, so its failure is logged and the answer streams, linked to a
+// conversation rooted at it.
+func TestAnalysisStartsWhenItsTitleCannotBeSet(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+
+	tests := []struct {
+		name  string
+		path  string
+		body  string
+		setup func(e *TestEnvironment, mmClient *mmapimocks.MockClient)
+	}{
+		{
+			name: "thread summary",
+			path: "/post/postid/analyze",
+			body: `{"analysis_type":"summarize_thread"}`,
+			setup: func(e *TestEnvironment, mmClient *mmapimocks.MockClient) {
+				threadPost := &model.Post{Id: "postid", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello"}
+				e.mockAPI.On("GetPost", "postid").Return(threadPost, nil)
+				mmClient.On("GetPostThread", "postid").Return(&model.PostList{Order: []string{"postid"}, Posts: map[string]*model.Post{"postid": threadPost}}, nil)
+			},
+		},
+		{
+			name: "channel summary",
+			path: "/channel/" + testChannelID + "/interval",
+			body: `{"start_time":1,"end_time":0,"preset_prompt":"summarize_range"}`,
+			setup: func(_ *TestEnvironment, mmClient *mmapimocks.MockClient) {
+				channelPost := &model.Post{Id: "post-1", ChannelId: testChannelID, UserId: testOtherUserID, Message: "hello", CreateAt: model.GetMillis()}
+				mmClient.On("GetPostsForChannel", testChannelID, 0, mock.AnythingOfType("int")).Return(&model.PostList{Order: []string{"post-1"}, Posts: map[string]*model.Post{"post-1": channelPost}}, nil)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mmClient := mmapimocks.NewMockClient(t)
+			e, streamingService, convStore := setupNoToolsAPI(t, &noToolsTestMCPProvider{}, mmClient)
+			defer e.Cleanup(t)
+			convStore.renameErr = errors.New("database unavailable")
+
+			channel := &model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen, TeamId: "teamid"}
+			e.mockAPI.On("GetChannel", testChannelID).Return(channel, nil)
+			e.mockAPI.On("GetTeam", "teamid").Return(&model.Team{Id: "teamid", Name: "team"}, nil)
+			e.mockAPI.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannelContent).Return(true)
+			e.mockAPI.On("GetUser", testUserID).Return(&model.User{Id: testUserID, Username: "requester", Locale: "en"}, nil)
+			e.mockAPI.On("LogError", mock.Anything, mock.Anything, mock.Anything).Maybe()
+			mmClient.On("GetUser", testOtherUserID).Return(&model.User{Id: testOtherUserID, Username: "author"}, nil)
+			titleFailureLogged := false
+			mmClient.On("LogError", "Failed to title the conversation", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				Run(func(mock.Arguments) { titleFailureLogged = true }).Return().Maybe()
+			tt.setup(e, mmClient)
+
+			request := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			request.Header.Add("Mattermost-User-ID", testUserID)
+			recorder := httptest.NewRecorder()
+			e.api.ServeHTTP(&plugin.Context{}, recorder, request)
+
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Len(t, streamingService.waitForStreams(t, 1), 1, "the analysis answers")
+			require.Len(t, convStore.conversations, 1)
+			for _, conv := range convStore.conversations {
+				require.NotNil(t, conv.RootPostID)
+				assert.Equal(t, "response-post-id", *conv.RootPostID, "the conversation is rooted at its answer")
+			}
+			assert.True(t, titleFailureLogged, "the title failure is logged")
 		})
 	}
 }

@@ -13,20 +13,31 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // ErrToolRunInterrupted is returned when approved tool calls did not finish
-// because the plugin shut down, or because stream recovery declared the run
-// lost while they ran. The post carries the interruption notice instead of
+// because the plugin shut down, because stream recovery declared the run lost,
+// or because the run lost its post while they ran. The post carries the interruption notice instead of
 // results; the HTTP layer maps this to 503 Service Unavailable.
 var ErrToolRunInterrupted = errors.New("approved tool calls were interrupted")
 
 // errToolRunTakenOver cancels a run whose claimed turn left the streaming
 // state while its tools ran (a recovery sweep marked it interrupted).
 var errToolRunTakenOver = errors.New("approval tool run was marked interrupted by stream recovery")
+
+// errToolRunHeartbeatLost cancels a run that could not heartbeat its claimed
+// turn for toolRunHeartbeatMaxAge: a recovery sweep would soon treat it as
+// abandoned, so it must not keep running tools.
+var errToolRunHeartbeatLost = errors.New("approval tool run could not heartbeat its turn")
+
+// toolRunHeartbeatMaxAge is how long an approved tool run goes on without a
+// successful heartbeat, half the age at which a sweep treats its turn as
+// abandoned.
+var toolRunHeartbeatMaxAge = streaming.StaleStreamThreshold / 2
 
 // toolRun covers approved tool calls from the claim until their results are
 // saved. The claimed turn stays in the streaming state and heartbeats, so a
@@ -99,7 +110,7 @@ func (c *Conversations) startToolRun(ctx context.Context, turnID string, post *m
 	if interval <= 0 {
 		interval = streaming.DefaultHeartbeatInterval
 	}
-	go c.heartbeatToolRun(r, turnID, post, interval)
+	go c.heartbeatToolRun(r, turnID, post, interval, toolRunHeartbeatMaxAge)
 	return r
 }
 
@@ -107,10 +118,11 @@ func (c *Conversations) startToolRun(ctx context.Context, turnID string, post *m
 // tells clients the post is still being worked on. It stops on shutdown so
 // that a run which cannot record its interruption in time is left stale for
 // the next activation's sweep.
-func (c *Conversations) heartbeatToolRun(r *toolRun, turnID string, post *model.Post, interval time.Duration) {
+func (c *Conversations) heartbeatToolRun(r *toolRun, turnID string, post *model.Post, interval, maxAge time.Duration) {
 	defer close(r.done)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	lastBeat := time.Now()
 	for {
 		select {
 		case <-r.stop:
@@ -121,18 +133,29 @@ func (c *Conversations) heartbeatToolRun(r *toolRun, turnID string, post *model.
 			still, err := c.convService.TouchStreamingTurn(turnID)
 			if err != nil {
 				c.mmClient.LogWarn("Failed to heartbeat approved tool run", "error", err, "post_id", post.Id, "turn_id", turnID)
-				continue
+				if time.Since(lastBeat) < maxAge {
+					continue
+				}
+				r.cancel(errToolRunHeartbeatLost)
+				return
 			}
+			lastBeat = time.Now()
 			if !still {
 				r.cancel(errToolRunTakenOver)
 				return
 			}
-			c.mmClient.PublishWebSocketEvent("postupdate", map[string]any{
-				"post_id": post.Id,
-				"control": streaming.PostStreamingControlHeartbeat,
-			}, &model.WebsocketBroadcast{ChannelId: post.ChannelId, ReliableClusterSend: true})
+			c.publishPostControl(post, streaming.PostStreamingControlHeartbeat)
 		}
 	}
+}
+
+// publishPostControl tells the clients in post's channel that its run reached
+// control (one of the streaming.PostStreamingControl values).
+func (c *Conversations) publishPostControl(post *model.Post, control string) {
+	c.mmClient.PublishWebSocketEvent("postupdate", map[string]any{
+		"post_id": post.Id,
+		"control": control,
+	}, &model.WebsocketBroadcast{ChannelId: post.ChannelId, ReliableClusterSend: true})
 }
 
 // stopHeartbeat stops the heartbeat and waits for it to exit.
@@ -149,16 +172,30 @@ func (r *toolRun) shuttingDown() bool {
 	return lifecycle.IsShutdown(r.ctx) || lifecycle.IsShutdown(r.root)
 }
 
-// halted reports whether no further approved tool may start.
+// halted reports whether no further approved tool may start: the run was
+// stopped, shut down, taken over by recovery, or lost its turn or its post.
 func (r *toolRun) halted() bool {
-	return r.shuttingDown() || errors.Is(context.Cause(r.ctx), errToolRunTakenOver)
+	return r.ctx.Err() != nil || r.shuttingDown()
+}
+
+// stopped reports whether the requester stopped the run (and the plugin is
+// not shutting down, which takes precedence).
+func (r *toolRun) stopped() bool {
+	return streaming.StoppedByUser(r.ctx) && !r.shuttingDown()
 }
 
 // endToolRun releases the run. It runs after the run's final turn and post
-// writes so that the shutdown wait covers them.
-func (c *Conversations) endToolRun(r *toolRun) {
+// writes so that the shutdown wait covers them, and while the run still holds
+// the post. The run's heartbeats told clients the post was being worked on,
+// so unless a follow-up stream took the post over (handedOff), every exit
+// tells them the run ended. A run that lost its post publishes nothing:
+// another run may own the post now.
+func (c *Conversations) endToolRun(r *toolRun, post *model.Post, handedOff bool) {
 	r.endOnce.Do(func() {
 		r.stopHeartbeat()
+		if !handedOff && !postrun.LostPost(r.ctx) {
+			c.publishPostControl(post, streaming.PostStreamingControlEnd)
+		}
 		r.stopRootWatch()
 		r.cancel(nil)
 		c.activeToolRuns.Add(-1)
@@ -169,12 +206,30 @@ func (c *Conversations) endToolRun(r *toolRun) {
 // interrupted and its post carries the shutdown notice, so the user is offered
 // Regenerate instead of approving calls that may already have had side
 // effects. The claimed tool_use blocks stay accepted (never pending again).
+// A run that lost its post records nothing, whatever else ended it.
 func (c *Conversations) interruptToolRun(r *toolRun, turnID string, post *model.Post) error {
 	r.stopHeartbeat()
 
-	if !r.shuttingDown() {
+	switch cause := context.Cause(r.ctx); {
+	case postrun.LostPost(r.ctx):
+		// Another run may own the post now, so this one writes nothing
+		// more; the turn stays streaming without a heartbeat and the
+		// recovery sweep marks the post.
+		c.mmClient.LogError("Approved tool run lost its post while its tools ran; results discarded", "error", cause, "post_id", post.Id, "turn_id", turnID)
+		return fmt.Errorf("run on post %s lost the post while its tool calls ran: %w", post.Id, ErrToolRunInterrupted)
+	case r.shuttingDown():
+		// Recorded below.
+	case errors.Is(cause, errToolRunTakenOver):
 		c.mmClient.LogError("Approved tool run was marked interrupted by stream recovery while its tools ran; results discarded", "post_id", post.Id, "turn_id", turnID)
 		return fmt.Errorf("turn %s left the streaming state while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
+	case errors.Is(cause, errToolRunHeartbeatLost):
+		// The turn stays streaming without a heartbeat; the recovery
+		// sweep marks the post.
+		c.mmClient.LogError("Approved tool run stopped after its turn could not be kept fresh; results discarded", "post_id", post.Id, "turn_id", turnID)
+		return fmt.Errorf("turn %s could not be kept fresh while its tool calls ran: %w", turnID, ErrToolRunInterrupted)
+	default:
+		c.mmClient.LogError("Approved tool run ended while its tools ran; results discarded", "error", cause, "post_id", post.Id, "turn_id", turnID)
+		return fmt.Errorf("run on post %s ended while its tool calls ran: %w: %w", post.Id, cause, ErrToolRunInterrupted)
 	}
 
 	moved, err := c.convService.TransitionTurnStatus(turnID, store.TurnStatusStreaming, store.TurnStatusInterrupted)
@@ -196,12 +251,23 @@ func (c *Conversations) interruptToolRun(r *toolRun, turnID string, post *model.
 		}
 		return fmt.Errorf("failed to mark post %s interrupted: %w: %w", post.Id, err, ErrToolRunInterrupted)
 	}
-
-	c.mmClient.PublishWebSocketEvent("postupdate", map[string]any{
-		"post_id": post.Id,
-		"control": streaming.PostStreamingControlEnd,
-	}, &model.WebsocketBroadcast{ChannelId: post.ChannelId, ReliableClusterSend: true})
 	return fmt.Errorf("tool calls on post %s were interrupted by plugin shutdown: %w", post.Id, ErrToolRunInterrupted)
+}
+
+// markToolRunStopped marks the post of a run the requester stopped, as a
+// stopped stream marks its post, and tells clients the run was canceled. It
+// re-reads the post so only the stopped prop changes.
+func (c *Conversations) markToolRunStopped(post *model.Post) error {
+	current, err := c.mmClient.GetPost(post.Id)
+	if err != nil {
+		return fmt.Errorf("failed to get stopped post: %w", err)
+	}
+	current.AddProp(streaming.GenerationStoppedProp, true)
+	if err := c.mmClient.UpdatePost(current); err != nil {
+		return fmt.Errorf("failed to mark post stopped: %w", err)
+	}
+	c.publishPostControl(post, streaming.PostStreamingControlCancel)
+	return nil
 }
 
 // markPostInterrupted re-reads the post so only the interruption props change.

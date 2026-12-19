@@ -214,6 +214,20 @@ func requireNothingRan(t *testing.T, env *policyEnv, before policyEnvState) {
 	assert.Equal(t, before, env.state(), "a denied turn must not change any conversation")
 }
 
+// Replies are regenerated only in the requester's DM with the agent: a
+// channel reply is refused before anything runs or changes.
+func TestRegenerateRefusesChannelReplies(t *testing.T) {
+	env := setupInvariantEnv(t, policyBotConfig(), dmMakeTextStream("answer"))
+	botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), earlierAnswer(), nil)
+	before := env.state()
+
+	err := env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.channel)
+
+	require.ErrorIs(t, err, conversations.ErrNotRegenerable)
+	requireNothingRan(t, env, before)
+	assert.Empty(t, env.mmClient.updatedPosts, "the reply keeps its answer")
+}
+
 // TestDMMentionOfTheDMAgentIsADMTurn pins that @-mentioning an agent inside
 // its own DM runs a DM turn with DM tool rules, while mentioning a different
 // agent in that DM still runs a channel-style mention turn.
@@ -779,16 +793,6 @@ var turnEntryPoints = []turnEntryPoint{
 		},
 	},
 	{
-		name:       "regenerate in a channel",
-		returnsErr: true,
-		seed: func(t *testing.T, env *policyEnv) func() error {
-			botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), earlierAnswer(), nil)
-			return func() error {
-				return env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.channel)
-			}
-		},
-	},
-	{
 		name:         "tool approve in a DM",
 		dm:           true,
 		returnsErr:   true,
@@ -873,6 +877,24 @@ var turnEntryPoints = []turnEntryPoint{
 			require.Len(t, scheduler.jobs, 1)
 			return func() error {
 				return env.conversations.ResumeConversation(context.Background(), scheduler.jobs[0])
+			}
+		},
+	},
+	{
+		// The requester ends a pending wait early, resuming at once.
+		name:              "wake check-now",
+		dropsWhenArchived: true,
+		seed: func(t *testing.T, env *policyEnv) func() error {
+			botPost := env.seedRun(t, env.channel, nil, humanPost("what is the weather"), earlierAnswer(), nil)
+			env.conversations.SetWakeScheduler(&capturingWakeScheduler{}, nil)
+			require.NoError(t, env.conversations.ScheduleWake(botPost.Id, autoReplyUserID, time.Minute))
+			var resumeErr error
+			env.conversations.ResumeWakesInline(&resumeErr)
+			return func() error {
+				if err := env.conversations.HandleWaitCheckNow(context.Background(), autoReplyUserID, botPost); err != nil {
+					return err
+				}
+				return resumeErr
 			}
 		},
 	},
@@ -1211,6 +1233,72 @@ func TestTurnEntryPointStreamEndStopsTools(t *testing.T) {
 	}
 }
 
+// stopEveryPost stops every post a run of env could be writing to, as the
+// requester's Stop does for the post they see streaming.
+func stopEveryPost(env *policyEnv) {
+	ids := map[string]bool{}
+	for id := range env.mmClient.posts {
+		ids[id] = true
+	}
+	for _, post := range env.mmClient.createdPosts {
+		ids[post.Id] = true
+	}
+	for id := range ids {
+		env.streaming.StopStreaming(id)
+	}
+}
+
+// TestTurnEntryPointStopEndsTheRun pins that Stop reaches a run as soon as
+// the run holds its post: a Stop that arrives while the first model call is
+// still pending cancels that call rather than being dropped.
+func TestTurnEntryPointStopEndsTheRun(t *testing.T) {
+	for _, entry := range turnEntryPoints {
+		t.Run(entry.name, func(t *testing.T) {
+			if entry.noAnswer {
+				t.Skip("this entry point sends no model request")
+			}
+			env := setupInvariantEnv(t, policyBotConfig(), dmMakeTextStream("answer"))
+			calls := make(chan context.Context, 1)
+			release := make(chan struct{})
+			env.fakeLLM.blockCalls = calls
+			env.fakeLLM.releaseBlocked = release
+			start := entry.seed(t, env)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = start()
+			}()
+
+			// Some entry points answer in the background after they return.
+			var callCtx context.Context
+			select {
+			case callCtx = <-calls:
+			case <-time.After(5 * time.Second):
+				close(release)
+				<-done
+				require.FailNow(t, "the entry point never sent its model request")
+			}
+
+			stopEveryPost(env)
+
+			stopped := false
+			select {
+			case <-callCtx.Done():
+				stopped = true
+			case <-time.After(time.Second):
+			}
+			assert.True(t, stopped, "Stop must cancel the run's pending model call")
+			close(release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				assert.Fail(t, "the run never returned")
+			}
+		})
+	}
+}
+
 // TestToolDecisionHoldsThePostRunReservation pins that a tool decision and a
 // regenerate on the same post exclude each other across nodes: the decision
 // runs the approved tools and its follow-up under the post's run reservation,
@@ -1259,6 +1347,9 @@ func TestToolDecisionHoldsThePostRunReservation(t *testing.T) {
 func TestTurnEntryPointHoldsThePostRunReservation(t *testing.T) {
 	for _, entry := range turnEntryPoints {
 		t.Run(entry.name, func(t *testing.T) {
+			if entry.noAnswer {
+				t.Skip("this entry point waits on the requester and sends no model request")
+			}
 			events := make(chan llm.TextStreamEvent)
 			env := setupInvariantEnv(t, policyBotConfig(), &llm.TextStreamResult{Stream: events})
 			start := entry.seed(t, env)
@@ -1279,14 +1370,11 @@ func TestTurnEntryPointHoldsThePostRunReservation(t *testing.T) {
 				}
 				return false
 			}
-			deadline := time.Now().Add(2 * time.Second)
-			for len(env.llmRequests()) == 0 && time.Now().Before(deadline) {
-				time.Sleep(5 * time.Millisecond)
-			}
-			if len(env.llmRequests()) == 0 {
+			if !assert.Eventually(t, func() bool { return len(env.llmRequests()) > 0 }, 5*time.Second, 5*time.Millisecond,
+				"the entry point never sent its model request") {
 				close(events)
 				<-done
-				t.Skip("this entry point sends no model request")
+				return
 			}
 			assert.True(t, reserved(), "the post must be reserved while the first model call is pending")
 

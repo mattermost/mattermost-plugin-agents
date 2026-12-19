@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,10 +16,12 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
 	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/react"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
@@ -139,7 +142,7 @@ func (a *API) handleReact(c *gin.Context) {
 	)
 
 	emojiName, err := react.New(
-		bot.LLM(),
+		conversations.LicensedModel(bot.LLM(), a.licenseChecker),
 		a.prompts,
 	).Resolve(c.Request.Context(), post.Message, context)
 	if err != nil {
@@ -204,79 +207,41 @@ func (a *API) handleThreadAnalysis(c *gin.Context) {
 		a.contextBuilder.WithLLMContextNoTools(),
 	)
 
-	// Create thread analyzer with conversation service
 	botUserID := bot.GetMMBot().UserId
-	analyzer := threads.New(bot.LLM(), a.prompts, a.mmClient, a.convService)
-	var analyzeResult *threads.AnalyzeResult
-	var title string
+	analyzer := threads.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), a.prompts, a.mmClient, a.convService)
+	var promptName, title string
 	switch data.AnalysisType {
 	case "summarize_thread":
-		title = TitleThreadSummary
-		analyzeResult, err = analyzer.Summarize(c.Request.Context(), post.Id, llmContext, botUserID, userID)
+		promptName, title = prompts.PromptSummarizeThreadSystem, TitleThreadSummary
 	case "action_items":
-		title = TitleFindActionItems
-		analyzeResult, err = analyzer.FindActionItems(c.Request.Context(), post.Id, llmContext, botUserID, userID)
+		promptName, title = prompts.PromptFindActionItemsSystem, TitleFindActionItems
 	case "open_questions":
-		title = TitleFindOpenQuestions
-		analyzeResult, err = analyzer.FindOpenQuestions(c.Request.Context(), post.Id, llmContext, botUserID, userID)
+		promptName, title = prompts.PromptFindOpenQuestionsSystem, TitleFindOpenQuestions
 	}
+	analysisPost, err := a.conversationsService.StartOperation(c.Request.Context(), conversations.Operation{
+		Bot:          bot,
+		User:         user,
+		Post:         makeAnalysisPost(post.Id, data.AnalysisType),
+		RespondingTo: post.Id,
+		RootedAtPost: true,
+		Title:        title,
+		Start: func(ctx context.Context) (*conversations.StartedOperation, error) {
+			result, analyzeErr := analyzer.Analyze(ctx, post.Id, llmContext, promptName, botUserID, userID)
+			if analyzeErr != nil {
+				return nil, fmt.Errorf("failed to analyze thread: %w", analyzeErr)
+			}
+			return &conversations.StartedOperation{ConversationID: result.ConversationID, Stream: result.Stream}, nil
+		},
+	})
 	if err != nil {
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to analyze thread: %w", err))
-		return
-	}
-
-	// Create analysis post with conversation ID
-	analysisPost := makeAnalysisPost(post.Id, data.AnalysisType, analyzeResult.ConversationID)
-	if err := a.streamingService.StreamToNewDM(telemetry.DetachContext(c.Request.Context()), botUserID, analyzeResult.Stream, user.Id, analysisPost, post.Id); err != nil {
 		c.AbortWithError(http.StatusInternalServerError, err)
 		return
-	}
-
-	// Update conversation's RootPostID to the analysis DM post (now that it's been created)
-	if a.convService != nil {
-		if updateErr := a.convService.UpdateConversationRootPostID(analyzeResult.ConversationID, analysisPost.Id); updateErr != nil {
-			// Log the error but don't fail the request -- the analysis was already streamed
-			a.mmClient.LogError("Failed to update conversation root post ID", "error", updateErr.Error())
-		}
-		// Set title directly (no LLM call needed for fixed analysis titles)
-		if titleErr := a.convService.UpdateConversationTitle(analyzeResult.ConversationID, title); titleErr != nil {
-			a.mmClient.LogError("Failed to set conversation title", "error", titleErr.Error())
-		}
 	}
 
 	c.JSON(http.StatusOK, map[string]string{
 		"postid":    analysisPost.Id,
 		"channelid": analysisPost.ChannelId,
 	})
-}
-
-func (a *API) handleTranscribeFile(c *gin.Context) {
-	userID := c.GetHeader("Mattermost-User-Id")
-	post := c.MustGet(ContextPostKey).(*model.Post)
-	channel := c.MustGet(ContextChannelKey).(*model.Channel)
-	fileID := c.Param("fileid")
-	bot := c.MustGet(ContextBotKey).(*bots.Bot)
-
-	if err := a.enforceEmptyBody(c); err != nil {
-		c.AbortWithError(http.StatusBadRequest, err)
-		return
-	}
-
-	result, err := a.meetingsService.HandleTranscribeFile(userID, bot, post, channel, fileID, auth.SessionIDFromContext(c.Request.Context()))
-	if err != nil {
-		if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
-			abortNotLicensed(c, err)
-			return
-		}
-		if errors.Is(err, mmapi.ErrFileActionForbidden) {
-			c.AbortWithError(http.StatusForbidden, err)
-			return
-		}
-		c.AbortWithError(http.StatusInternalServerError, err)
-		return
-	}
-
-	c.Render(http.StatusOK, render.JSON{Data: result})
 }
 
 func (a *API) handleSummarizeTranscription(c *gin.Context) {
@@ -356,8 +321,21 @@ func (a *API) handleRegenerate(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
+// isTurnRefusal reports the refusals every route that starts or resumes a
+// turn answers with 403: the requester may not use the agent, may not use it
+// here in scoped channel mode, or can no longer read what an analysis
+// analyzed.
+func isTurnRefusal(err error) bool {
+	return errors.Is(err, bots.ErrUsageRestriction) ||
+		errors.Is(err, llmcontext.ErrScopedRequesterCannotReadTeamChannels) ||
+		errors.Is(err, conversations.ErrAnalysisSourceUnavailable)
+}
+
 // regenerateHTTPStatus maps errors from HandleRegenerate to HTTP statuses.
 func regenerateHTTPStatus(err error) int {
+	if isTurnRefusal(err) {
+		return http.StatusForbidden
+	}
 	switch {
 	case errors.Is(err, conversations.ErrNotRegenerable):
 		return http.StatusBadRequest
@@ -368,9 +346,7 @@ func regenerateHTTPStatus(err error) int {
 		errors.Is(err, conversation.ErrConversationArchived):
 		return http.StatusConflict
 	case errors.Is(err, conversations.ErrNotRequester),
-		errors.Is(err, mmapi.ErrFileActionForbidden),
-		errors.Is(err, bots.ErrUsageRestriction),
-		errors.Is(err, conversations.ErrAnalysisSourceUnavailable):
+		errors.Is(err, mmapi.ErrFileActionForbidden):
 		return http.StatusForbidden
 	default:
 		return http.StatusInternalServerError
@@ -409,10 +385,13 @@ func (a *API) handleToolCall(c *gin.Context) {
 
 // toolApprovalHTTPStatus maps errors from HandleToolCall/HandleToolResult to
 // HTTP statuses. Stale-click and missing-conversation cases are client-side
-// issues (400); requester-mismatch, lost agent or source access, disabled
-// tool calling, and unlicensed remote MCP use are permission denials (403);
-// everything else falls through to 500.
+// issues (400); turn refusals, requester-mismatch, disabled tool calling, and
+// unlicensed remote MCP use are permission denials (403); everything else
+// falls through to 500.
 func toolApprovalHTTPStatus(err error) int {
+	if isTurnRefusal(err) {
+		return http.StatusForbidden
+	}
 	switch {
 	case errors.Is(err, conversations.ErrStaleToolClick),
 		errors.Is(err, conversations.ErrPostMissingConversationID),
@@ -425,9 +404,7 @@ func toolApprovalHTTPStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, conversations.ErrNotRequester),
 		errors.Is(err, conversations.ErrRemoteMCPNotLicensed),
-		errors.Is(err, conversations.ErrToolCallingDisabled),
-		errors.Is(err, conversations.ErrAnalysisSourceUnavailable),
-		errors.Is(err, bots.ErrUsageRestriction):
+		errors.Is(err, conversations.ErrToolCallingDisabled):
 		return http.StatusForbidden
 	case errors.Is(err, conversations.ErrToolRunInterrupted):
 		return http.StatusServiceUnavailable
@@ -470,7 +447,7 @@ func (a *API) handleWaitCheckNow(c *gin.Context) {
 		return
 	}
 
-	if err := a.conversationsService.HandleWaitCheckNow(userID, post); err != nil {
+	if err := a.conversationsService.HandleWaitCheckNow(c.Request.Context(), userID, post); err != nil {
 		c.AbortWithError(waitControlHTTPStatus(err), err)
 		return
 	}
@@ -594,6 +571,9 @@ func (a *API) handleLoopInAgent(c *gin.Context) {
 }
 
 func loopInAgentHTTPStatus(err error) int {
+	if isTurnRefusal(err) {
+		return http.StatusForbidden
+	}
 	switch {
 	case errors.Is(err, conversations.ErrLoopInNotPostOwner),
 		errors.Is(err, conversations.ErrLoopInWrongAgent):
@@ -609,25 +589,17 @@ func loopInAgentHTTPStatus(err error) int {
 }
 
 // makeAnalysisPost creates a post for thread analysis results
-func makeAnalysisPost(postIDToAnalyze string, analysisType string, conversationID string) *model.Post {
+func makeAnalysisPost(postIDToAnalyze string, analysisType string) *model.Post {
 	post := &model.Post{}
 	post.AddProp(conversations.ThreadIDProp, postIDToAnalyze)
 	post.AddProp(conversations.AnalysisTypeProp, analysisType)
-	if conversationID != "" {
-		post.AddProp(streaming.ConversationIDProp, conversationID)
-	}
-
 	return post
 }
 
 // makeChannelAnalysisPost creates a post for channel analysis results.
-func makeChannelAnalysisPost(channelID string, analysisType string, conversationID string) *model.Post {
+func makeChannelAnalysisPost(channelID string, analysisType string) *model.Post {
 	post := &model.Post{}
 	post.AddProp(conversations.AnalyzedChannelIDProp, channelID)
 	post.AddProp(conversations.AnalysisTypeProp, analysisType)
-	if conversationID != "" {
-		post.AddProp(streaming.ConversationIDProp, conversationID)
-	}
-
 	return post
 }

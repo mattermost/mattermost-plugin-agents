@@ -4,9 +4,11 @@
 package channels
 
 import (
+	"cmp"
 	stdcontext "context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
@@ -14,6 +16,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner"
@@ -46,29 +49,33 @@ func ToolBot(bot *bots.Bot) *bots.Bot {
 type AnalysisResult struct {
 	ConversationID string
 	Stream         *llm.TextStreamResult
+	// Done, when set, closes once the analysis' tool runner has exited.
+	Done <-chan struct{}
 }
 
 type Channels struct {
-	llm      llm.LanguageModel
-	prompts  *llm.Prompts
-	client   mmapi.Client
-	dbClient *mmapi.DBClient
-	convSvc  *conversation.Service
+	llm        llm.LanguageModel
+	toolLimits toolrunner.Limits
+	prompts    *llm.Prompts
+	client     mmapi.Client
+	convSvc    *conversation.Service
 }
 
+// New creates a channel analyzer that calls llm and runs its tool loop within
+// toolLimits, the agent's.
 func New(
 	llm llm.LanguageModel,
+	toolLimits toolrunner.Limits,
 	prompts *llm.Prompts,
 	client mmapi.Client,
-	dbClient *mmapi.DBClient,
 	convSvc *conversation.Service,
 ) *Channels {
 	return &Channels{
-		llm:      llm,
-		prompts:  prompts,
-		client:   client,
-		dbClient: dbClient,
-		convSvc:  convSvc,
+		llm:        llm,
+		toolLimits: toolLimits,
+		prompts:    prompts,
+		client:     client,
+		convSvc:    convSvc,
 	}
 }
 
@@ -195,7 +202,7 @@ func (c *Channels) AnalyzeChannelWithRequest(
 	}
 	completionRequest.OperationSubType = operationSubType
 
-	stream, _, err := c.runAnalysis(ctx, *completionRequest, convResult.ConversationID, "")
+	stream, done, err := c.RunAnalysis(ctx, *completionRequest, convResult.ConversationID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -203,44 +210,45 @@ func (c *Channels) AnalyzeChannelWithRequest(
 	return &AnalysisResult{
 		ConversationID: convResult.ConversationID,
 		Stream:         stream,
+		Done:           done,
 	}, nil
 }
 
-// RegenerateAnalysis re-runs a channel analysis inside its existing
-// conversation: the stored system prompt and user turn are reused, the prior
-// response turns anchored to postID are scrubbed, and the tools are re-bound
-// to channelID. The context must carry the unscoped tool store. The returned
-// channel closes once the tool runner has exited.
-func (c *Channels) RegenerateAnalysis(
-	ctx stdcontext.Context,
+// BuildRegenerateRequest builds the request that re-runs a channel analysis
+// inside its existing conversation from its stored system prompt and user
+// turn, with the tools re-bound to channelID. The context must carry the
+// unscoped tool store. The conversation is left unchanged; the caller scrubs
+// the prior response turns anchored to postID before RunAnalysis.
+func (c *Channels) BuildRegenerateRequest(
 	context *llm.Context,
 	conv *store.Conversation,
 	channelID string,
 	postID string,
 	sessionID string,
-) (*llm.TextStreamResult, <-chan struct{}, error) {
+) (*llm.CompletionRequest, error) {
 	if err := bindChannelTools(context, channelID); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-
-	completionRequest, err := c.convSvc.BuildRegenerateRequest(conv, context, postID, conversation.BuildOptions{SessionID: sessionID})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	stream, done, err := c.runAnalysis(ctx, *completionRequest, conv.ID, postID)
-	return stream, done, err
+	return c.convSvc.BuildRegenerateRequest(conv, context, postID, conversation.BuildOptions{SessionID: sessionID})
 }
 
-// runAnalysis runs the ToolRunner loop, always approving the bound tools and
-// persisting tool turns to the conversation.
-func (c *Channels) runAnalysis(ctx stdcontext.Context, request llm.CompletionRequest, conversationID, runPostID string) (*llm.TextStreamResult, <-chan struct{}, error) {
-	runner := toolrunner.New(c.llm)
+// RunAnalysis runs a channel analysis request in conversationID through the
+// ToolRunner loop, always approving the bound tools and persisting its tool
+// turns, anchored to runPostID, unless the run lost its post. The returned
+// channel closes once the tool runner has exited.
+func (c *Channels) RunAnalysis(ctx stdcontext.Context, request llm.CompletionRequest, conversationID, runPostID string) (*llm.TextStreamResult, <-chan struct{}, error) {
+	runner := toolrunner.New(c.llm, c.toolLimits)
 	runResult, err := runner.Run(
 		ctx,
 		request,
 		func(_ llm.ToolCall) bool { return true },
 		func(turns []toolrunner.ToolTurn) {
+			// The loop saves its rounds when it ends, which a tool that
+			// ignores cancellation can delay past the run's loss of its post.
+			if postrun.LostPost(ctx) {
+				c.client.LogWarn("Run lost its post; its tool rounds were not saved", "conversation_id", conversationID)
+				return
+			}
 			if writeErr := c.convSvc.WriteToolTurns(conversationID, turns, true, runPostID); writeErr != nil {
 				c.client.LogError("Failed to write tool turns", "error", writeErr, "conversation_id", conversationID)
 			}
@@ -253,8 +261,25 @@ func (c *Channels) runAnalysis(ctx stdcontext.Context, request llm.CompletionReq
 	return runResult.Stream, runResult.Done, nil
 }
 
-// Interval fetches posts for a time range and creates a conversation entity
-// for the analysis. No tools are used.
+// IntervalMaxAge bounds how far back an interval summary reads: an older
+// start is moved up to this age.
+const IntervalMaxAge = 14 * 24 * time.Hour
+
+// IntervalMaxPosts caps the posts an interval summary sends to the model.
+// The most recent posts are kept.
+const IntervalMaxPosts = 500
+
+// intervalPageSize is how many posts an interval summary reads at a time,
+// and intervalMaxPages how many reads it makes at most, so a channel flooded
+// with posts it skips (like join/leave messages) ends the read.
+const (
+	intervalPageSize = 200
+	intervalMaxPages = 10
+)
+
+// Interval summarizes the channel's posts created since startTime, at most
+// IntervalMaxAge back and at most IntervalMaxPosts of them, in a new
+// conversation. No tools are used.
 func (c *Channels) Interval(
 	ctx stdcontext.Context,
 	context *llm.Context,
@@ -262,16 +287,10 @@ func (c *Channels) Interval(
 	userID string,
 	botID string,
 	startTime int64,
-	endTime int64,
 	promptName string,
 ) (*AnalysisResult, error) {
-	var posts *model.PostList
-	var err error
-	if endTime == 0 {
-		posts, err = c.client.GetPostsSince(channelID, startTime)
-	} else {
-		posts, err = c.getPostsByChannelBetween(channelID, startTime, endTime)
-	}
+	startTime = max(startTime, time.Now().Add(-IntervalMaxAge).UnixMilli())
+	posts, err := c.intervalPosts(channelID, startTime)
 	if err != nil {
 		return nil, err
 	}
@@ -280,11 +299,6 @@ func (c *Channels) Interval(
 	if err != nil {
 		return nil, err
 	}
-
-	// Remove deleted posts and system posts (like join/leave messages)
-	threadData.Posts = slices.DeleteFunc(threadData.Posts, func(post *model.Post) bool {
-		return post.DeleteAt != 0 || post.Type != ""
-	})
 
 	formattedThread := format.ThreadData(threadData)
 
@@ -302,6 +316,50 @@ func (c *Channels) Interval(
 	}
 
 	return c.IntervalWithRequest(ctx, context, userID, botID, systemPrompt, userPrompt, promptName)
+}
+
+// intervalPosts returns, oldest first, the posts of channelID an interval
+// summary reads: the IntervalMaxPosts most recent ones created since
+// startTime, without deleted posts or system posts (like join/leave
+// messages). It reads the channel newest first, since a post edited after
+// startTime was not necessarily created after it.
+func (c *Channels) intervalPosts(channelID string, startTime int64) (*model.PostList, error) {
+	var kept []*model.Post
+	seen := make(map[string]bool)
+read:
+	for page := range intervalMaxPages {
+		list, err := c.client.GetPostsForChannel(channelID, page, intervalPageSize)
+		if err != nil {
+			return nil, err
+		}
+		posts := list.ToSlice()
+		slices.SortFunc(posts, func(a, b *model.Post) int { return cmp.Compare(b.CreateAt, a.CreateAt) })
+		for _, post := range posts {
+			if post.CreateAt < startTime {
+				break read
+			}
+			// A post created while the channel is read can shift a page.
+			if seen[post.Id] || post.DeleteAt != 0 || post.Type != "" {
+				continue
+			}
+			seen[post.Id] = true
+			kept = append(kept, post)
+			if len(kept) == IntervalMaxPosts {
+				break read
+			}
+		}
+		if len(posts) < intervalPageSize {
+			break
+		}
+	}
+
+	slices.Reverse(kept)
+	result := model.NewPostList()
+	for _, post := range kept {
+		result.AddPost(post)
+		result.AddOrder(post.Id)
+	}
+	return result, nil
 }
 
 // IntervalWithRequest creates a conversation and runs the LLM with pre-formatted
@@ -349,60 +407,4 @@ func (c *Channels) IntervalWithRequest(
 		ConversationID: convResult.ConversationID,
 		Stream:         resultStream,
 	}, nil
-}
-
-const (
-	postsPerPage = 60
-	maxPosts     = 200
-)
-
-func (c *Channels) getPostsByChannelBetween(channelID string, startTime, endTime int64) (*model.PostList, error) {
-	// Find the ID of first post in our time range
-	firstPostID, err := c.dbClient.GetFirstPostBeforeTimeRangeID(channelID, startTime, endTime)
-	if err != nil {
-		return nil, err
-	}
-
-	// Initialize result list
-	result := &model.PostList{
-		Posts: make(map[string]*model.Post),
-		Order: []string{},
-	}
-
-	// Keep fetching previous pages until we either:
-	// 1. Reach the endTime
-	// 2. Hit the maxPosts limit
-	// 3. Run out of posts
-	totalPosts := 0
-	page := 0
-
-	for totalPosts < maxPosts {
-		morePosts, err := c.client.GetPostsBefore(channelID, firstPostID, page, postsPerPage)
-		if err != nil {
-			return nil, err
-		}
-
-		if len(morePosts.Posts) == 0 {
-			break // No more posts
-		}
-
-		// Add posts that fall within our time range
-		for _, post := range morePosts.Posts {
-			if post.CreateAt >= startTime && post.CreateAt <= endTime {
-				result.Posts[post.Id] = post
-				result.Order = append([]string{post.Id}, result.Order...)
-				totalPosts++
-				if totalPosts >= maxPosts {
-					break
-				}
-			}
-			if post.CreateAt < startTime {
-				break // We've gone too far back
-			}
-		}
-
-		page++
-	}
-
-	return result, nil
 }

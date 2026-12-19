@@ -39,11 +39,9 @@ func (failingAgentStore) ListAgents() ([]*llm.BotConfig, error) {
 }
 
 type mockConfig struct {
-	bots                []llm.BotConfig
-	services            []llm.ServiceConfig
-	enableTokenLogging  bool
-	transcriptBotName   string
-	transcriptBotUserID string
+	bots               []llm.BotConfig
+	services           []llm.ServiceConfig
+	enableTokenLogging bool
 }
 
 func (m *mockConfig) GetBots() []llm.BotConfig {
@@ -77,14 +75,6 @@ func (m *mockConfig) EnableTokenUsageLogToPlugin() bool {
 
 func (m *mockConfig) EnableTokenUsageLogToFile() bool {
 	return false
-}
-
-func (m *mockConfig) GetTranscriptGenerator() string {
-	return m.transcriptBotName
-}
-
-func (m *mockConfig) GetTranscriptBotUserID() string {
-	return m.transcriptBotUserID
 }
 
 func newTestMMBots(t *testing.T, cfg *mockConfig) *MMBots {
@@ -1279,8 +1269,7 @@ func TestGetBotByIDOrUsername(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &mockConfig{transcriptBotUserID: tc.botUserID, transcriptBotName: tc.legacyUsername}
-			mmBots := newTestMMBots(t, cfg)
+			mmBots := newTestMMBots(t, &mockConfig{})
 			mockAPI := mmBots.ensureBotsClusterMutex.(*plugintest.API)
 			mockAPI.On("GetUser", "bot-a").Return(&model.User{Id: "bot-a", Username: cmp.Or(tc.alphaHolds, "alpha"), IsBot: true}, nil).Maybe()
 			mockAPI.On("GetUser", "bot-b").Return(&model.User{Id: "bot-b", Username: "beta", IsBot: true}, nil).Maybe()
@@ -1288,7 +1277,6 @@ func TestGetBotByIDOrUsername(t *testing.T) {
 			mmBots.SetBotsForTesting([]*Bot{alpha, beta})
 
 			assert.Same(t, tc.expected, mmBots.GetBotByIDOrUsername(tc.botUserID, tc.legacyUsername))
-			assert.Same(t, tc.expected, mmBots.getTranscriberBot(), "the transcript agent setting must resolve the same way")
 		})
 	}
 }

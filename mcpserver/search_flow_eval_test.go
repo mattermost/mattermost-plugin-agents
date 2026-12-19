@@ -44,7 +44,7 @@ func runSearchFlowEval(e *evals.EvalT, suite *TestSuite, data *evalChannelData, 
 	systemPrompt, err := conversations.FormatSearchSystemPrompt(promptsObj, setup.llmContext, scope)
 	require.NoError(e, err)
 
-	runResult, err := toolrunner.New(setup.llm).Run(context.Background(), llm.CompletionRequest{
+	runResult, err := toolrunner.New(setup.llm, toolrunner.Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts: []llm.Post{
 			{Role: llm.PostRoleSystem, Message: systemPrompt},
 			{Role: llm.PostRoleUser, Message: query},

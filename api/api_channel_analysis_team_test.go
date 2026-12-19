@@ -66,11 +66,15 @@ func setupChannelAnalysisAPIForChannel(t *testing.T, channel *model.Channel) (*T
 
 	mmClient := mmapimocks.NewMockClient(t)
 	e.api.mmClient = mmClient
-	streamingService := &noToolsStreamingService{}
+	streamingService := newNoToolsStreamingService()
 	e.api.streamingService = streamingService
 	convStore := newMockConvServiceStore()
-	e.api.SetConversationService(conversation.NewService(convStore, promptsObj, mmClient, e.bots))
+	convService := conversation.NewService(convStore, promptsObj, mmClient, e.bots)
+	e.api.SetConversationService(convService)
 	expectConversationTitleEvents(mmClient)
+	expectAnswerPosts(mmClient)
+	(&postRunLeases{}).expect(mmClient)
+	e.useConversationsWith(mmClient, streamingService, convService)
 
 	fakeLLM := &channelAnalysisSequenceLLM{
 		calls: [][]llm.TextStreamEvent{
@@ -206,7 +210,7 @@ func TestChannelAnalysisTeamScoping(t *testing.T) {
 			resp := recorder.Result()
 
 			require.Equal(t, http.StatusOK, resp.StatusCode, recorder.Body.String())
-			require.Equal(t, 1, streamingService.newDMCalls)
+			require.Len(t, streamingService.waitForStreams(t, 1), 1)
 			require.NotEmpty(t, fakeLLM.requests)
 
 			completion := fakeLLM.requests[0]

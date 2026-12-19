@@ -18,16 +18,19 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
+	"github.com/mattermost/mattermost-plugin-agents/v2/i18n"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -299,6 +302,42 @@ func TestResumeConversationWritesWakeTurnAndFollowsUp(t *testing.T) {
 	require.Len(t, env.lm.requests, 1)
 	// Nobody is present to answer user-interaction tools on a wake.
 	require.False(t, env.lm.requests[0].Context.ToolCatalog.InteractiveUserPresent)
+}
+
+// A scheduled wake runs with nobody present, while "check now" runs for the
+// requester who clicked it.
+func TestWakeInteractivityFollowsWhoResumedIt(t *testing.T) {
+	tests := []struct {
+		name            string
+		checkNow        bool
+		wantInteractive bool
+	}{
+		{name: "scheduled wake"},
+		{name: "check now", checkNow: true, wantInteractive: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newWakeEnv(t, nil)
+			// The requester's own message started the run that waited.
+			rootID := "root-post-id"
+			waitPostID := "bot-post-id"
+			env.seedTurn(t, "user-1", "user", "please watch the job", &rootID, 1, 0)
+			env.seedTurn(t, "assistant-1", "assistant", "waiting on the job", &waitPostID, 2, 0)
+			channel := &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: "bot-id__user-id"}
+			env.mmClient.On("GetPost", rootID).Return(&model.Post{Id: rootID, UserId: wakeUserID, ChannelId: channel.Id}, nil).Maybe()
+			post := &model.Post{Id: waitPostID, UserId: "bot-id", ChannelId: channel.Id, RootId: rootID}
+			env.expectLiveWake(post, channel, wakeUserID)
+
+			job := newWakeJob(post.Id, env.conv.ID, wakeUserID, wakeScheduledAt)
+			job.checkNow = tt.checkNow
+			env.setMarker(t, post, job)
+			require.NoError(t, env.c.ResumeConversation(context.Background(), job))
+			env.streaming.waitForStreaming()
+
+			require.Len(t, env.lm.requests, 1)
+			assert.Equal(t, tt.wantInteractive, env.lm.requests[0].Context.ToolCatalog.InteractiveUserPresent)
+		})
+	}
 }
 
 func TestResumeConversationInChannelOnlySeesPostsVettedBeforeSleeping(t *testing.T) {
@@ -868,9 +907,8 @@ func TestRegenerationCancelsThreadWakeWithoutNote(t *testing.T) {
 		post:    post,
 	})
 	require.NoError(t, err)
-	streamResult, _, release, err := c.regenerateViaConversation(context.Background(), policy, post)
+	streamResult, err := c.regenerateConversation(context.Background(), policy, post)
 	require.NoError(t, err)
-	defer release()
 	_, err = streamResult.ReadAll()
 	require.NoError(t, err)
 
@@ -884,5 +922,78 @@ func TestRegenerationCancelsThreadWakeWithoutNote(t *testing.T) {
 		for _, block := range blocks {
 			require.NotEqual(t, mmtools.WakeCanceledUserMessage, block.Text)
 		}
+	}
+}
+
+// failingLLM is a provider whose every streaming call fails.
+type failingLLM struct{ loadedStateLLM }
+
+func (*failingLLM) ChatCompletion(context.Context, llm.CompletionRequest, ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+	return nil, errors.New("provider unavailable")
+}
+
+// A wake whose model call fails shows the error on its reply post, in the
+// language the reply would have been in.
+func TestFailedWakeShowsTheErrorOnItsReply(t *testing.T) {
+	tests := []struct {
+		name        string
+		channel     *model.Channel
+		wantMessage string
+	}{
+		{
+			name:        "channel wake in the server's language",
+			channel:     &model.Channel{Id: "open-channel", Type: model.ChannelTypeOpen, TeamId: "team-id"},
+			wantMessage: "Sorry! An error occurred while accessing the LLM. See server logs for details.",
+		},
+		{
+			name:        "DM wake in the requester's language",
+			channel:     &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: "bot-id__user-id"},
+			wantMessage: "Lo siento, ha ocurrido un error mientras se accedía al LLM. Vea los logs del servidor para más detalles.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newWakeEnv(t, loadedStateBot(&failingLLM{}))
+			env.c.licenseChecker = enterprisetest.CheckerAt(enterprise.LevelProfessional)
+			env.c.i18n = i18n.Init()
+			rootPostID := "mention-post-id"
+			env.conv.RootPostID = &rootPostID
+			require.NoError(t, env.convStore.CreateConversation(env.conv))
+			replyPostID := "bot-post-id"
+			env.seedTurn(t, "user-1", "user", "@matty watch the job", &rootPostID, 1, 0)
+			env.seedTurn(t, "assistant-1", "assistant", "waiting on the job", &replyPostID, 2, 0)
+
+			mention := &model.Post{Id: rootPostID, UserId: wakeUserID, ChannelId: tt.channel.Id, Message: "@matty watch the job"}
+			post := &model.Post{Id: replyPostID, UserId: "bot-id", ChannelId: tt.channel.Id, RootId: rootPostID}
+			thread := &model.PostList{Order: []string{rootPostID, replyPostID}, Posts: map[string]*model.Post{rootPostID: mention, replyPostID: post}}
+
+			var messages []string
+			heldWhileFailing := false
+			env.mmClient.On("UpdatePost", mock.Anything).Run(func(args mock.Arguments) {
+				updated := args.Get(0).(*model.Post)
+				messages = append(messages, updated.Message)
+				if updated.Message == tt.wantMessage {
+					env.kv.mu.Lock()
+					_, heldWhileFailing = env.kv.data[postrun.KeyPrefix+updated.Id]
+					env.kv.mu.Unlock()
+				}
+			}).Return(nil)
+			env.mmClient.On("GetUser", wakeUserID).Return(&model.User{Id: wakeUserID, Username: "user", Locale: "es"}, nil)
+			env.mmClient.On("GetUser", "bot-id").Return(&model.User{Id: "bot-id", Username: "matty", IsBot: true}, nil).Maybe()
+			env.mmClient.On("GetPost", rootPostID).Return(mention, nil).Maybe()
+			env.mmClient.On("GetPostThread", rootPostID).Return(thread, nil).Maybe()
+			env.expectLiveWake(post, tt.channel, wakeUserID)
+
+			job := newWakeJob(post.Id, env.conv.ID, wakeUserID, wakeScheduledAt)
+			job.checkNow = true
+			env.setMarker(t, post, job)
+			require.ErrorContains(t, env.c.ResumeConversation(t.Context(), job), "provider unavailable")
+
+			require.NotNil(t, env.wakePost)
+			require.NotEmpty(t, messages)
+			require.Equal(t, tt.wantMessage, messages[len(messages)-1])
+			require.True(t, heldWhileFailing, "the error is shown while the run holds the post")
+			require.Zero(t, env.kv.len(), "the failed wake consumes its marker and releases its post")
+		})
 	}
 }

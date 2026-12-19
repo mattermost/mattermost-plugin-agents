@@ -13,6 +13,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
@@ -145,7 +146,7 @@ func TestArchiveDuringAcceptedDMTurn(t *testing.T) {
 	env := setupPolicyEnv(t, []llm.BotConfig{policyBotConfig()}, dmMakeTextStream("answer"))
 	var archivedConvID string
 	// The response placeholder is tagged with its conversation after the turn
-	// is accepted and before processDMRequest loads the conversation.
+	// is accepted and before its request is built from the conversation.
 	env.mmClient.onUpdatePost = func(post *model.Post) {
 		convID, _ := post.GetProp(streaming.ConversationIDProp).(string)
 		if convID != "" && archivedConvID == "" {
@@ -465,7 +466,7 @@ func TestRegenerateDeletedRootHandling(t *testing.T) {
 			rootID := *convs[0].RootPostID
 			before := env.state()
 
-			// Fail the root lookup once reservePostRun succeeds (after entry gates, before BuildRegenerateRequest).
+			// Fail the root lookup once the post run is acquired (after entry gates, before BuildRegenerateRequest).
 			env.mmClient.onKVReserve = func(string) {
 				tt.failRoot(env, rootID)
 			}
@@ -476,6 +477,58 @@ func TestRegenerateDeletedRootHandling(t *testing.T) {
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
 			}
+			requireNothingRan(t, env, before)
+		})
+	}
+}
+
+// TestRegenerateRefusedRestoreKeepsTheResponse pins that a regenerate whose
+// archived conversation cannot be restored (another conversation became
+// active in its thread) is refused before it scrubs the old response or
+// calls the model, so the post and its saved turns still match.
+func TestRegenerateRefusedRestoreKeepsTheResponse(t *testing.T) {
+	tests := []struct {
+		name string
+		seed func(t *testing.T, env *policyEnv) *model.Post
+	}{
+		{
+			name: "conversation answer",
+			seed: func(t *testing.T, env *policyEnv) *model.Post {
+				return env.seedRun(t, env.dm, nil, humanPost("what is the weather"), earlierAnswer(), nil)
+			},
+		},
+		{
+			name: "thread analysis",
+			seed: func(t *testing.T, env *policyEnv) *model.Post {
+				env.mmClient.posts[policyThreadPostID] = &model.Post{Id: policyThreadPostID, ChannelId: autoReplyChannelID, UserId: autoReplyOtherUserID, Message: "plans"}
+				return env.seedAnalysis(t, analyzedThread, true)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := setupInvariantEnv(t, policyBotConfig(), dmMakeTextStream("answer"))
+			botPost := tt.seed(t, env)
+			convs := allConversations(env.convStore)
+			require.Len(t, convs, 1)
+			archived := convs[0]
+			env.convStore.archive(archived.ID)
+			// A newer conversation now owns the thread, so the archived one
+			// cannot be restored.
+			require.NoError(t, env.convStore.CreateConversation(&store.Conversation{
+				ID:         model.NewId(),
+				UserID:     archived.UserID,
+				BotID:      archived.BotID,
+				ChannelID:  archived.ChannelID,
+				RootPostID: archived.RootPostID,
+				Operation:  archived.Operation,
+			}))
+			before := env.state()
+
+			err := env.conversations.HandleRegenerate(context.Background(), autoReplyUserID, botPost, env.dm)
+
+			require.ErrorIs(t, err, conversation.ErrConversationArchived)
 			requireNothingRan(t, env, before)
 		})
 	}

@@ -5,11 +5,14 @@ package channels_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/channels"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
@@ -18,7 +21,10 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner"
+	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,9 +76,9 @@ func TestChannelSummarizationEval(t *testing.T) {
 			// Create channel service
 			channelService := channels.New(
 				t.LLM,
+				toolrunner.Limits{MaxRounds: llm.DefaultMaxToolTurns},
 				promptsObj,
 				mmClient,
-				nil, // dbClient not needed for this test
 				convSvc,
 			)
 
@@ -87,7 +93,7 @@ func TestChannelSummarizationEval(t *testing.T) {
 			if threadData.RequestingUser() != nil {
 				userID = threadData.RequestingUser().Id
 			}
-			result, err := channelService.Interval(context.Background(), ctx, threadData.Channel.Id, userID, "eval-bot", fixedStart, 0, prompts.PromptSummarizeChannelRangeSystem)
+			result, err := channelService.Interval(context.Background(), ctx, threadData.Channel.Id, userID, "eval-bot", fixedStart, prompts.PromptSummarizeChannelRangeSystem)
 			require.NoError(t, err, "Failed to summarize channel")
 			require.NotNil(t, result, "Expected a non-nil result")
 			textStream := result.Stream
@@ -297,8 +303,16 @@ func (b *evalBotLookup) GetBotConfigByID(string) (bool, int64, bool) {
 }
 
 func setupChannelMocksFromThreadData(mmClient *mocks.MockClient, threadData *evals.ThreadExport) {
-	// Mock posts retrieval - return the thread data as channel posts
-	mmClient.On("GetPostsSince", threadData.Channel.Id, fixedStart).Return(threadData.PostList, nil)
+	// Serve the thread data as the channel's posts. An interval summary reads
+	// only posts created in its last IntervalMaxAge, so the exported posts are
+	// moved, keeping their spacing, to end an hour ago.
+	newest := slices.MaxFunc(threadData.PostList.ToSlice(), func(a, b *model.Post) int { return cmp.Compare(a.CreateAt, b.CreateAt) })
+	shift := time.Now().Add(-time.Hour).UnixMilli() - newest.CreateAt
+	for _, post := range threadData.PostList.Posts {
+		post.CreateAt += shift
+		post.UpdateAt += shift
+	}
+	mmClient.On("GetPostsForChannel", threadData.Channel.Id, 0, mock.AnythingOfType("int")).Return(threadData.PostList, nil)
 
 	// Mock users
 	for userID, user := range threadData.Users {

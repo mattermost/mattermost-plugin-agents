@@ -9,8 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
@@ -23,6 +26,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -124,11 +128,15 @@ func setupChannelAnalysisAPI(t *testing.T, dynamicLoading bool) (*TestEnvironmen
 
 	mmClient := mmapimocks.NewMockClient(t)
 	e.api.mmClient = mmClient
-	streamingService := &noToolsStreamingService{}
+	streamingService := newNoToolsStreamingService()
 	e.api.streamingService = streamingService
 	convStore := newMockConvServiceStore()
-	e.api.SetConversationService(conversation.NewService(convStore, promptsObj, mmClient, e.bots))
+	convService := conversation.NewService(convStore, promptsObj, mmClient, e.bots)
+	e.api.SetConversationService(convService)
 	expectConversationTitleEvents(mmClient)
+	expectAnswerPosts(mmClient)
+	(&postRunLeases{}).expect(mmClient)
+	e.useConversationsWith(mmClient, streamingService, convService)
 
 	fakeLLM := &channelAnalysisSequenceLLM{
 		calls: [][]llm.TextStreamEvent{
@@ -190,7 +198,7 @@ func TestHandleChannelAnalysisPreloadsRequiredMCPTools(t *testing.T) {
 			resp := recorder.Result()
 
 			require.Equal(t, http.StatusOK, resp.StatusCode)
-			require.Equal(t, 1, streamingService.newDMCalls)
+			require.Len(t, streamingService.waitForStreams(t, 1), 1)
 			require.NotEmpty(t, fakeLLM.requests)
 			require.ElementsMatch(t, []string{"read_channel", "get_channel_info"}, channelAnalysisVisibleToolNames(fakeLLM.requests[0].Context.Tools))
 		})
@@ -236,4 +244,91 @@ func channelAnalysisVisibleToolNames(store *llm.ToolStore) []string {
 		names = append(names, tool.Name)
 	}
 	return names
+}
+
+// toolLoopLLM asks for read_channel on every call that allows tools and
+// answers once tools are disabled, recording whether each call allowed tools.
+type toolLoopLLM struct {
+	channelAnalysisSequenceLLM
+	mu           sync.Mutex
+	toolsAllowed []bool
+}
+
+func (f *toolLoopLLM) ChatCompletion(_ context.Context, _ llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+	var cfg llm.LanguageModelConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	f.mu.Lock()
+	f.toolsAllowed = append(f.toolsAllowed, !cfg.ToolsDisabled)
+	calls := len(f.toolsAllowed)
+	f.mu.Unlock()
+	events := channelAnalysisTextEvents("Channel summary.")
+	if !cfg.ToolsDisabled {
+		events = channelAnalysisToolCallEvents(fmt.Sprintf("tc%d", calls), "read_channel")
+	}
+	ch := make(chan llm.TextStreamEvent, len(events))
+	for _, event := range events {
+		ch <- event
+	}
+	close(ch)
+	return &llm.TextStreamResult{Stream: ch}, nil
+}
+
+func (f *toolLoopLLM) calls() []bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.toolsAllowed)
+}
+
+// TestChannelAnalysisHonorsTheAgentToolRoundCap pins that a channel analysis
+// runs no more tool rounds than its agent allows, so a cost cap set on the
+// agent holds for channel summaries too.
+func TestChannelAnalysisHonorsTheAgentToolRoundCap(t *testing.T) {
+	prevMode := gin.Mode()
+	prevWriter := gin.DefaultWriter
+	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter = io.Discard
+	t.Cleanup(func() {
+		gin.SetMode(prevMode)
+		gin.DefaultWriter = prevWriter
+	})
+
+	tests := []struct {
+		name         string
+		maxToolTurns int
+	}{
+		{name: "a cap of one round", maxToolTurns: 1},
+		{name: "a cap of two rounds", maxToolTurns: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, _, _ := setupChannelAnalysisAPI(t, false)
+			defer e.Cleanup(t)
+			e.api.streamingService = &invariantStreamingService{}
+			lm := &toolLoopLLM{}
+			e.setBots(bots.NewBot(
+				llm.BotConfig{ID: testBotUserID, Name: "matty", DisplayName: "Matty", AutoEnableNewMCPTools: true, MaxToolTurns: tt.maxToolTurns},
+				llm.ServiceConfig{DefaultModel: "test-model", Type: llm.ServiceTypeOpenAI},
+				&model.Bot{UserId: testBotUserID, Username: "matty", DisplayName: "Matty"},
+				lm,
+			))
+
+			request := httptest.NewRequest(http.MethodPost, "/channel/"+testChannelID+"/analyze?botUsername=matty", strings.NewReader(`{"analysis_type":"summarize_channel","days":1}`))
+			request.Header.Add("Mattermost-User-ID", testUserID)
+			recorder := httptest.NewRecorder()
+			e.api.ServeHTTP(&plugin.Context{}, recorder, request)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+			want := make([]bool, tt.maxToolTurns+1)
+			for i := range tt.maxToolTurns {
+				want[i] = true
+			}
+			require.Eventually(t, func() bool {
+				calls := lm.calls()
+				return len(calls) > 0 && !calls[len(calls)-1]
+			}, 5*time.Second, 10*time.Millisecond, "the analysis must end with an answer")
+			assert.Equal(t, want, lm.calls(), "tools are offered for the agent's rounds, then the analysis must answer")
+		})
+	}
 }

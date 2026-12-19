@@ -39,13 +39,28 @@ type summaryLLM struct {
 	mu         sync.Mutex
 	inputLimit int
 	streamed   []llm.CompletionRequest
-	chunkCalls int
+	// streamedConfigs are the options each streamed request was made with.
+	streamedConfigs []llm.LanguageModelConfig
+	chunkCalls      int
+	// onChunk runs on each chunk summary call; chunkErr and streamErr fail
+	// chunk and streamed calls.
+	onChunk   func()
+	chunkErr  error
+	streamErr error
 }
 
-func (l *summaryLLM) ChatCompletion(_ context.Context, request llm.CompletionRequest, _ ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+func (l *summaryLLM) ChatCompletion(_ context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var cfg llm.LanguageModelConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	l.streamed = append(l.streamed, request)
+	l.streamedConfigs = append(l.streamedConfigs, cfg)
+	if l.streamErr != nil {
+		return nil, l.streamErr
+	}
 	return llm.NewStreamFromString("summary"), nil
 }
 
@@ -53,7 +68,19 @@ func (l *summaryLLM) ChatCompletionNoStream(context.Context, llm.CompletionReque
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.chunkCalls++
+	if l.onChunk != nil {
+		l.onChunk()
+	}
+	if l.chunkErr != nil {
+		return "", l.chunkErr
+	}
 	return fmt.Sprintf("chunk summary %d", l.chunkCalls), nil
+}
+
+func (l *summaryLLM) chunks() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.chunkCalls
 }
 
 func (l *summaryLLM) CountTokens(context.Context, llm.CompletionRequest, ...llm.LanguageModelOption) (int, error) {
@@ -232,7 +259,7 @@ func TestSummarizeTranscriptionCreatesConversation(t *testing.T) {
 			lm := &summaryLLM{inputLimit: tt.inputLimit}
 			s := newSummaryService(t, convStore, mm)
 
-			result, err := s.SummarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
+			result, err := s.summarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
 				UserID:           summaryUserID,
 				RootPostID:       rootPostID,
 				TranscriptFileID: file.id,
@@ -304,7 +331,7 @@ func startSummary(t *testing.T, s *Service, convStore *store.Store, lm *summaryL
 	transcription, err := parse(strings.NewReader(file.content))
 	require.NoError(t, err)
 
-	result, err := s.SummarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
+	result, err := s.summarizeTranscription(t.Context(), summaryBot(lm), transcription, summaryContext(), SummaryParams{
 		UserID:           summaryUserID,
 		RootPostID:       model.NewId(),
 		TranscriptFileID: file.id,
@@ -326,6 +353,19 @@ func startSummary(t *testing.T, s *Service, convStore *store.Store, lm *summaryL
 	conv, err := convStore.GetConversation(result.ConversationID)
 	require.NoError(t, err)
 	return conv, postID
+}
+
+// regenerateSummary runs a meeting summary regenerate as HandleRegenerate
+// does: build the request, scrub the prior response, then stream the request.
+func regenerateSummary(ctx context.Context, s *Service, bot *bots.Bot, llmContext *llm.Context, conv *store.Conversation, post *model.Post) (*llm.TextStreamResult, error) {
+	request, err := s.BuildRegenerateRequest(ctx, bot, llmContext, conv, post)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.convService.DeleteResponseTurns(conv.ID, post.Id); err != nil {
+		return nil, err
+	}
+	return bot.LLM().ChatCompletion(ctx, *request, llm.WithToolsDisabled())
 }
 
 func TestRegenerateSummary(t *testing.T) {
@@ -358,7 +398,7 @@ func TestRegenerateSummary(t *testing.T) {
 			conv, postID := startSummary(t, s, convStore, lm, file)
 			readsBefore := file.reads
 
-			stream, err := s.RegenerateSummary(auth.WithSessionID(t.Context(), regenSession), summaryBot(lm), summaryContext(), conv, &model.Post{Id: postID})
+			stream, err := regenerateSummary(auth.WithSessionID(t.Context(), regenSession), s, summaryBot(lm), summaryContext(), conv, &model.Post{Id: postID})
 
 			turns, turnsErr := convStore.GetTurnsForConversation(conv.ID)
 			require.NoError(t, turnsErr)
@@ -427,7 +467,7 @@ func TestRegenerateSummaryChecksRecordingSource(t *testing.T) {
 			post := &model.Post{Id: postID}
 			post.AddProp(ReferencedRecordingFileID, recording.id)
 
-			stream, err := s.RegenerateSummary(auth.WithSessionID(t.Context(), regenSession), summaryBot(lm), summaryContext(), conv, post)
+			stream, err := regenerateSummary(auth.WithSessionID(t.Context(), regenSession), s, summaryBot(lm), summaryContext(), conv, post)
 
 			turns, turnsErr := convStore.GetTurnsForConversation(conv.ID)
 			require.NoError(t, turnsErr)
@@ -520,4 +560,14 @@ func TestMeetingSummaryFollowUpReferencesTranscriptFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// summarizeTranscription prepares and starts the summary of transcription,
+// as a summarize request does once its answer post exists.
+func (s *Service) summarizeTranscription(ctx context.Context, bot *bots.Bot, transcription *subtitles.Subtitles, llmContext *llm.Context, params SummaryParams) (*SummaryResult, error) {
+	request, err := s.prepareSummary(ctx, bot, transcription, llmContext, params)
+	if err != nil {
+		return nil, err
+	}
+	return s.startSummary(ctx, bot, request, params)
 }

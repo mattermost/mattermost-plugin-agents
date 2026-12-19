@@ -16,7 +16,7 @@ import (
 )
 
 // TestDetachContext_NoCancelPropagation guards the merge bug where API handlers
-// passed c.Request.Context() into StreamToNewDM. GetStreamingContext does
+// passed c.Request.Context() into the stream of a new answer post. GetStreamingContext does
 // context.WithCancel(inCtx), so request-context cancellation propagates into
 // the streaming goroutine and the user sees truncated DMs as soon as the HTTP
 // handler returns.

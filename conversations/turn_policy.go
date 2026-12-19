@@ -15,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/toolrunner"
@@ -77,6 +78,7 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 	}
 	isDM := mmapi.IsDMWith(req.bot.GetMMBot().UserId, req.channel)
 
+	var scoped bool
 	if isDM {
 		if err := c.bots.CheckUsageRestrictionsForUser(ctx, req.bot, req.user.Id); err != nil {
 			return nil, err
@@ -85,12 +87,11 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 		if err := c.bots.CheckUsageRestrictions(ctx, req.user.Id, req.bot, req.channel); err != nil {
 			return nil, err
 		}
-		if llmcontext.ScopedChannelModeConfigured(req.bot) && llmcontext.ScopedChannelModeAppliesTo(req.channel) &&
-			(c.contextBuilder == nil ||
-				(c.contextBuilder.ScopedChannelModeActive(req.bot, req.channel) && !c.contextBuilder.RequesterCanUseScopedChannelMode(req.user.Id, req.channel))) {
-			return nil, llmcontext.ErrScopedRequesterCannotReadTeamChannels
+		var err error
+		if _, scoped, err = ScopedChannelMode(c.contextBuilder, req.bot, req.user.Id, req.channel); err != nil {
+			return nil, err
 		}
-		if err := c.licenseChecker.Check(enterprise.CapMultiplayerChannels); err != nil {
+		if err = c.licenseChecker.Check(enterprise.CapMultiplayerChannels); err != nil {
 			return nil, err
 		}
 	}
@@ -123,7 +124,7 @@ func (c *Conversations) resolveTurnPolicy(ctx context.Context, req turnRequest) 
 		p.interactive = initiator != nil && initiatingUser != nil && !isAutomatedInvoker(initiator, initiatingUser)
 	} else {
 		p.setChannelRunTools(initiator, initiatingUser)
-		p.scoped = p.tools.Enabled && c.contextBuilder != nil && c.contextBuilder.ScopedChannelModeActive(req.bot, req.channel)
+		p.scoped = p.tools.Enabled && scoped
 	}
 	return p, nil
 }
@@ -397,10 +398,10 @@ func (p *turnPolicy) scopedTurn() llm.ScopedTurn {
 		if p.conv.RootPostID != nil {
 			turn.ThreadRootID = *p.conv.RootPostID
 		}
-	} else {
-		turn.ConversationID = p.c.existingThreadConversationID(p.bot, p.user, turn.ThreadRootID)
 	}
-	turn.ConversationPending = turn.ConversationID == ""
+	// A new turn finds or creates its conversation after its context is
+	// built; the session's grant record waits for it.
+	turn.ConversationPending = p.conv == nil
 	return turn
 }
 
@@ -443,14 +444,20 @@ func (p *turnPolicy) sharedForTurns(turns []toolrunner.ToolTurn, llmCtx *llm.Con
 
 // runToolLoop runs the ToolRunner over req with the agent's round cap and the
 // turn's auto-execute decision, persisting each intermediate tool round to
-// convID as it completes. writeFailMsg (plus writeFailArgs) is logged when
-// persisting a round fails.
-func (p *turnPolicy) runToolLoop(ctx context.Context, llmCtx *llm.Context, convID string, req llm.CompletionRequest, writeFailMsg string, writeFailArgs ...any) (*toolrunner.ToolRunResult, error) {
+// convID as it completes, unless the run lost its post. writeFailMsg is
+// logged, with the conversation and post, when persisting a round fails.
+func (p *turnPolicy) runToolLoop(ctx context.Context, llmCtx *llm.Context, convID string, req llm.CompletionRequest, writeFailMsg string) (*toolrunner.ToolRunResult, error) {
 	opts := p.c.withProviderWebSearchLicense(p.c.toolsDisabledLLMOptions(p.bot, !p.tools.Enabled))
-	runner := toolrunner.New(p.bot.LLM(), toolrunner.WithMaxRounds(p.bot.GetConfig().EffectiveMaxToolTurns()), toolrunner.WithToolErrorResult(llmcontext.MCPToolErrorResult))
+	runner := toolrunner.New(p.bot.LLM(), AgentToolLimits(p.bot))
 	return runner.Run(ctx, req, p.autoExecute(llmCtx), func(turns []toolrunner.ToolTurn) {
+		// The loop saves its rounds when it ends, which a tool that ignores
+		// cancellation can delay past the run's loss of its post.
+		if postrun.LostPost(ctx) {
+			p.c.mmClient.LogWarn("Run lost its post; its tool rounds were not saved", "conversation_id", convID, "post_id", llmCtx.ResponsePostID)
+			return
+		}
 		if writeErr := p.c.convService.WriteToolTurns(convID, turns, p.sharedForTurns(turns, llmCtx), llmCtx.ResponsePostID); writeErr != nil {
-			p.c.mmClient.LogError(writeFailMsg, append([]any{"error", writeErr}, writeFailArgs...)...)
+			p.c.mmClient.LogError(writeFailMsg, "error", writeErr, "conversation_id", convID, "post_id", llmCtx.ResponsePostID)
 		}
 	}, opts...)
 }

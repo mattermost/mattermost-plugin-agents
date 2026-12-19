@@ -20,6 +20,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
@@ -42,7 +43,10 @@ type fakeMMClient struct {
 	users       map[string]*model.User
 	postThreads map[string]*model.PostList
 	// kvMu guards kv: run reservations are released from stream goroutines.
-	kvMu            sync.Mutex
+	kvMu sync.Mutex
+	// kvRenewErr, when set, fails every compare-and-set that renews an
+	// existing value with an expiry, as when the KV store is unreachable.
+	kvRenewErr      error
 	kv              map[string]any
 	createdPosts    []*model.Post
 	allowCreatePost bool
@@ -77,6 +81,9 @@ type fakeMMClient struct {
 	postThreadErrors map[string]error
 	// onKVReserve runs when KVCompareAndSetWithExpiry claims a new key (oldValue == nil).
 	onKVReserve func(key string)
+	// onKVReserveRefused runs when KVCompareAndSetWithExpiry fails to claim a
+	// key another holder has.
+	onKVReserveRefused func(key string)
 	// unreadableChannels are channels HasPermissionToChannel denies.
 	unreadableChannels map[string]bool
 	// contentUnreadableChannels grant read_channel but deny
@@ -199,11 +206,28 @@ func (c *fakeMMClient) KVCompareAndSet(key string, oldValue, newValue any) (bool
 }
 
 func (c *fakeMMClient) KVCompareAndSetWithExpiry(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
+	c.kvMu.Lock()
+	renewErr := c.kvRenewErr
+	c.kvMu.Unlock()
+	if oldValue != nil && renewErr != nil {
+		return false, renewErr
+	}
 	ok, err := c.KVCompareAndSet(key, oldValue, newValue)
 	if ok && err == nil && oldValue == nil && c.onKVReserve != nil {
 		c.onKVReserve(key)
 	}
+	if !ok && err == nil && oldValue == nil && c.onKVReserveRefused != nil {
+		c.onKVReserveRefused(key)
+	}
 	return ok, err
+}
+
+// holdsRunReservation reports whether a run holds postID's reservation.
+func (c *fakeMMClient) holdsRunReservation(postID string) bool {
+	c.kvMu.Lock()
+	defer c.kvMu.Unlock()
+	_, held := c.kv[postrun.KeyPrefix+postID]
+	return held
 }
 
 func (c *fakeMMClient) KVDelete(key string) error {
@@ -236,11 +260,7 @@ func (c *fakeMMClient) GetPost(postID string) (*model.Post, error) {
 	return nil, pluginapi.ErrNotFound
 }
 
-func (c *fakeMMClient) GetPostsSince(string, int64) (*model.PostList, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (c *fakeMMClient) GetPostsBefore(string, string, int, int) (*model.PostList, error) {
+func (c *fakeMMClient) GetPostsForChannel(string, int, int) (*model.PostList, error) {
 	return nil, errors.New("not implemented")
 }
 
@@ -405,7 +425,6 @@ func (c *fakeMMClient) SendEphemeralPost(userID string, post *model.Post) {
 }
 
 type fakeStreamingService struct {
-	streamedPosts []*model.Post
 	// contextErr, when set, fails GetStreamingContext.
 	contextErr error
 	// finished, when set, receives the ID of each post whose stream ends.
@@ -413,55 +432,81 @@ type fakeStreamingService struct {
 	// stopAtExecuting ends a stream once a tool batch starts executing, as a
 	// Stop or a lost turn lease does, without reading the rest.
 	stopAtExecuting bool
+	// stopAfter, when set with stopAtExecuting, delays ending the stream
+	// until it closes.
+	stopAfter <-chan struct{}
 
 	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
+	cancels map[string]context.CancelCauseFunc
+	// events holds the events of each post's streams.
+	events map[string][]llm.TextStreamEvent
 }
 
-func (s *fakeStreamingService) StreamToNewPost(_ context.Context, _ string, _ string, _ *llm.TextStreamResult, post *model.Post, _ string) error {
-	s.streamedPosts = append(s.streamedPosts, post.Clone())
-	return nil
+// streamedEvents returns the events streamed onto postID so far.
+func (s *fakeStreamingService) streamedEvents(postID string) []llm.TextStreamEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]llm.TextStreamEvent(nil), s.events[postID]...)
 }
 
-func (s *fakeStreamingService) StreamToNewDM(context.Context, string, *llm.TextStreamResult, string, *model.Post, string) error {
-	return nil
-}
+// errFakeStopped is the cancellation cause of a stream the requester stopped.
+var errFakeStopped = errors.New("generation stopped by user")
 
-func (s *fakeStreamingService) consume(stream *llm.TextStreamResult) {
+func (s *fakeStreamingService) consume(stream *llm.TextStreamResult, postID string) {
 	if stream == nil {
 		return
 	}
-	if !s.stopAtExecuting {
-		_, _ = stream.ReadAll()
-		return
-	}
 	for event := range stream.Stream {
+		s.mu.Lock()
+		if s.events == nil {
+			s.events = map[string][]llm.TextStreamEvent{}
+		}
+		s.events[postID] = append(s.events[postID], event)
+		s.mu.Unlock()
+		// Like the real service, stop reading at the stream's end.
+		if event.Type == llm.EventTypeEnd || event.Type == llm.EventTypeError {
+			return
+		}
+		if !s.stopAtExecuting {
+			continue
+		}
 		if batch, ok := event.Value.(llm.ToolCallBatch); ok && batch.Phase == llm.ToolCallPhaseExecuting {
+			if s.stopAfter != nil {
+				<-s.stopAfter
+			}
 			return
 		}
 	}
 }
 
-func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
-	s.consume(stream)
+func (s *fakeStreamingService) StreamToPost(_ context.Context, stream *llm.TextStreamResult, post *model.Post, _ string, _ string) {
+	s.consume(stream, post.Id)
 }
 
-func (s *fakeStreamingService) StreamContinuationToPost(_ context.Context, stream *llm.TextStreamResult, _ *model.Post, _ string, _ string) {
-	s.consume(stream)
+func (s *fakeStreamingService) StreamContinuationToPost(_ context.Context, stream *llm.TextStreamResult, post *model.Post, _ string, _ string) {
+	s.consume(stream, post.Id)
 }
 
-func (s *fakeStreamingService) StopStreaming(string) {}
+// StopStreaming, GetStreamingContext and FinishStreaming mirror the real
+// service: Stop cancels the post's registered stream context, and is dropped
+// when the post has none; finishing a post's stream cancels its context.
+func (s *fakeStreamingService) StopStreaming(postID string) {
+	s.mu.Lock()
+	cancel, ok := s.cancels[postID]
+	s.mu.Unlock()
+	if ok {
+		cancel(errFakeStopped)
+	}
+}
 
-// GetStreamingContext and FinishStreaming mirror the real service: finishing
-// a post's stream cancels its context.
 func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, postID string) (context.Context, error) {
 	if s.contextErr != nil {
 		return nil, s.contextErr
 	}
-	ctx, cancel := context.WithCancel(inCtx)
+	ctx, cancel := context.WithCancelCause(inCtx)
 	s.mu.Lock()
 	if s.cancels == nil {
-		s.cancels = map[string]context.CancelFunc{}
+		s.cancels = map[string]context.CancelCauseFunc{}
 	}
 	s.cancels[postID] = cancel
 	s.mu.Unlock()
@@ -471,7 +516,7 @@ func (s *fakeStreamingService) GetStreamingContext(inCtx context.Context, postID
 func (s *fakeStreamingService) FinishStreaming(postID string) {
 	s.mu.Lock()
 	if cancel, ok := s.cancels[postID]; ok {
-		cancel()
+		cancel(context.Canceled)
 		delete(s.cancels, postID)
 	}
 	s.mu.Unlock()

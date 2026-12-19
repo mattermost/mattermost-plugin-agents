@@ -442,15 +442,7 @@ func (s *webSearchService) resolve(ctx context.Context, llmContext *llm.Context,
 		builder.WriteString("IMPORTANT: When citing these sources, use the exact format !!CITE1!!, !!CITE2!!, etc. Do NOT write URLs in your response.\n\n")
 	}
 
-	builder.WriteString("Sources:\n")
-	for _, result := range results {
-		fmt.Fprintf(&builder, "[%d] %s\n", result.Index, result.Title)
-		fmt.Fprintf(&builder, "URL: %s\n", result.URL)
-		if result.Snippet != "" {
-			fmt.Fprintf(&builder, "Snippet: %s\n", result.Snippet)
-		}
-		builder.WriteString("\n")
-	}
+	writeWebSearchSources(&builder, results)
 
 	if remainingSearches == 0 {
 		builder.WriteString("\nWARNING: This was your final search. You must now answer the user's question with the information gathered. If you don't have sufficient information, acknowledge this to the user.\n")
@@ -818,72 +810,103 @@ func FlattenWebSearchResults(values []WebSearchContextValue) []WebSearchResult {
 	return flat
 }
 
-// DecorateStreamWithAnnotations attaches annotation events based on search results to the provided stream.
-func DecorateStreamWithAnnotations(result *llm.TextStreamResult, searchData []WebSearchContextValue, logger WebSearchLog) *llm.TextStreamResult {
-	if result == nil || len(searchData) == 0 {
-		return result
+// webSearchSourcesHeading starts the sources list of a WebSearch tool result.
+const webSearchSourcesHeading = "Sources:\n"
+
+// writeWebSearchSources lists results the way the WebSearch tool result
+// shows them, which ParseWebSearchSources reads back. Each field is kept on
+// one line so a provider's title or snippet cannot add entries to the list.
+func writeWebSearchSources(builder *strings.Builder, results []WebSearchResult) {
+	builder.WriteString(webSearchSourcesHeading)
+	for _, result := range results {
+		fmt.Fprintf(builder, "[%d] %s\n", result.Index, oneLine(result.Title))
+		fmt.Fprintf(builder, "URL: %s\n", oneLine(result.URL))
+		if result.Snippet != "" {
+			fmt.Fprintf(builder, "Snippet: %s\n", oneLine(result.Snippet))
+		}
+		builder.WriteString("\n")
 	}
+}
 
-	flat := FlattenWebSearchResults(searchData)
-	if len(flat) == 0 {
-		return result
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// ParseWebSearchSources recovers the sources a saved WebSearch tool result
+// listed, with the indices the model cites them by. Entries that do not
+// parse, or whose URL is not http(s), are skipped.
+func ParseWebSearchSources(content string) []WebSearchResult {
+	// The provider's summary comes before the list; only the list is read.
+	_, list, ok := strings.CutLast(content, "\n"+webSearchSourcesHeading)
+	if !ok {
+		return nil
 	}
-
-	if logger != nil {
-		logger.Debug("DecorateStreamWithAnnotations called", "num_results", len(flat))
-	}
-
-	output := make(chan llm.TextStreamEvent)
-	go func() {
-		defer close(output)
-		var builder strings.Builder
-
-		for event := range result.Stream {
-			switch event.Type {
-			case llm.EventTypeText:
-				if text, ok := event.Value.(string); ok {
-					builder.WriteString(text)
-				}
-				// Pass through text events as normal during streaming
-				output <- event
-			case llm.EventTypeToolCallBatch:
-				// A resolved batch closes the preceding round. The streaming
-				// accumulator resets at the same boundary, so citation cleanup
-				// at final End must target only the current round's text.
-				if batch, ok := event.Value.(llm.ToolCallBatch); ok && batch.Phase == llm.ToolCallPhaseResolved {
-					builder.Reset()
-				}
-				output <- event
-			case llm.EventTypeEnd:
-				fullMessage := builder.String()
-				if logger != nil {
-					logger.Debug("Building annotations from message", "message_length", len(fullMessage), "num_results", len(flat))
-				}
-				annotations, cleanedMessage, removedTextRanges := buildWebSearchAnnotationsAndCleanTextRanges(fullMessage, flat)
-				if logger != nil {
-					logger.Debug("Built annotations", "num_annotations", len(annotations), "cleaned_length", len(cleanedMessage), "original_length", len(fullMessage))
-				}
-
-				// Send annotations with cleaned message metadata
-				if len(annotations) > 0 {
-					output <- llm.TextStreamEvent{
-						Type: llm.EventTypeAnnotations,
-						Value: map[string]any{
-							"annotations":       annotations,
-							"cleanedMessage":    cleanedMessage,
-							"originalMessage":   fullMessage,
-							"removedTextRanges": removedTextRanges,
-						},
-					}
-				}
-				output <- event
-			default:
-				output <- event
+	lines := strings.Split(list, "\n")
+	var results []WebSearchResult
+	for i := 0; i+1 < len(lines); i++ {
+		index, title, ok := parseSourceHeading(lines[i])
+		if !ok {
+			continue
+		}
+		rawURL, ok := strings.CutPrefix(lines[i+1], "URL: ")
+		if !ok {
+			continue
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			continue
+		}
+		result := WebSearchResult{Index: index, Title: title, URL: rawURL}
+		if i+2 < len(lines) {
+			if snippet, ok := strings.CutPrefix(lines[i+2], "Snippet: "); ok {
+				result.Snippet = snippet
 			}
 		}
-	}()
+		results = append(results, result)
+		i++
+	}
+	return results
+}
 
-	return &llm.TextStreamResult{Stream: output}
+// parseSourceHeading parses a "[N] title" line of a sources list.
+func parseSourceHeading(line string) (int, string, bool) {
+	rest, ok := strings.CutPrefix(line, "[")
+	if !ok {
+		return 0, "", false
+	}
+	number, title, ok := strings.Cut(rest, "] ")
+	if !ok {
+		return 0, "", false
+	}
+	index, err := strconv.Atoi(number)
+	if err != nil || index < 1 {
+		return 0, "", false
+	}
+	return index, title, true
+}
+
+// CitesWebSearch reports whether text may cite a web search result.
+func CitesWebSearch(text string) bool {
+	return strings.Contains(text, "!!CITE")
+}
+
+// WebSearchAnnotations returns the annotations event for message, one
+// round's answer, when it cites any of results. A later result with the same
+// index replaces an earlier one.
+func WebSearchAnnotations(message string, results []WebSearchResult) (llm.TextStreamEvent, bool) {
+	annotations, cleanedMessage, removedTextRanges := buildWebSearchAnnotationsAndCleanTextRanges(message, results)
+	if len(annotations) == 0 {
+		return llm.TextStreamEvent{}, false
+	}
+	return llm.TextStreamEvent{
+		Type: llm.EventTypeAnnotations,
+		Value: map[string]any{
+			"annotations":       annotations,
+			"cleanedMessage":    cleanedMessage,
+			"originalMessage":   message,
+			"removedTextRanges": removedTextRanges,
+		},
+	}, true
 }
 
 // buildWebSearchAnnotationsAndCleanText finds citation markers, builds annotations, and returns

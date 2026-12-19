@@ -15,8 +15,8 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
-	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
@@ -24,12 +24,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-const postRunReservationKeyPrefix = "post_run_reservation_"
-
-// MeetingSummaryRegenerator re-runs a meeting summary from the transcript
-// file its conversation references.
+// MeetingSummaryRegenerator regenerates meeting summaries.
 type MeetingSummaryRegenerator interface {
-	RegenerateSummary(ctx stdcontext.Context, bot *bots.Bot, llmContext *llm.Context, conv *store.Conversation, post *model.Post) (*llm.TextStreamResult, error)
+	// IsSummaryPost reports whether post is a meeting summary rather than a
+	// follow-up answer in its conversation. Only post props it reads, so the
+	// caller must only ask about a post the conversation's bot authored.
+	IsSummaryPost(post *model.Post) bool
+	// BuildRegenerateRequest builds the request that re-runs the summary
+	// answered by post from the transcript its conversation references.
+	BuildRegenerateRequest(ctx stdcontext.Context, bot *bots.Bot, llmContext *llm.Context, conv *store.Conversation, post *model.Post) (*llm.CompletionRequest, error)
 }
 
 // SetMeetingSummaryRegenerator sets the service that regenerates meeting
@@ -54,7 +57,7 @@ var ErrNotRegenerable = errors.New("this post cannot be regenerated")
 // selectRegeneratePath picks how post is regenerated from server-stored state
 // and props of the bot-authored post only. Follow-up replies in an
 // operation's conversation regenerate as ordinary conversation turns.
-func selectRegeneratePath(conv *store.Conversation, post *model.Post) (regeneratePath, error) {
+func (c *Conversations) selectRegeneratePath(conv *store.Conversation, post *model.Post) (regeneratePath, error) {
 	isOperationRoot := conv.RootPostID != nil && *conv.RootPostID == post.Id
 	switch conv.Operation {
 	case "", llm.OperationConversation, llm.OperationSearch:
@@ -76,11 +79,12 @@ func selectRegeneratePath(conv *store.Conversation, post *model.Post) (regenerat
 		return regenerateConversation, nil
 	case llm.OperationMeetingSummary:
 		// Summary posts reply under the request post, so the conversation
-		// root never matches them. The prop only selects the path; the
+		// root never matches them. Their props only select the path; the
 		// transcript comes from the conversation.
-		recording, _ := post.GetProp(meetings.ReferencedRecordingFileID).(string)
-		transcript, _ := post.GetProp(meetings.ReferencedTranscriptPostID).(string)
-		if recording != "" || transcript != "" {
+		if c.meetingSummaries == nil {
+			return 0, errors.New("meeting summary regeneration not available")
+		}
+		if c.meetingSummaries.IsSummaryPost(post) {
 			return regenerateMeetingSummary, nil
 		}
 		return regenerateConversation, nil
@@ -88,8 +92,9 @@ func selectRegeneratePath(conv *store.Conversation, post *model.Post) (regenerat
 	return 0, fmt.Errorf("regenerate is not supported for %q conversations", conv.Operation)
 }
 
-// HandleRegenerate handles post regeneration requests
-func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, post *model.Post, channel *model.Channel) error {
+// HandleRegenerate re-runs the turn answered by post and streams the new
+// answer onto it in the background; the stream ends the run.
+func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, post *model.Post, channel *model.Channel) (err error) {
 	// Resume into the originating run's trace so the regenerated work shows
 	// up alongside the original invocation.
 	ctx = c.rehydrateRunTrace(ctx, post)
@@ -97,7 +102,14 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		trace.WithNewRoot(),
 		trace.WithAttributes(telemetry.PostID.String(post.Id)),
 	)
-	defer span.End()
+	// Once the post's run is acquired, the run ends the span when its
+	// background stream does.
+	spanHandedOff := false
+	defer func() {
+		if !spanHandedOff {
+			span.End()
+		}
+	}()
 
 	bot := c.bots.GetBotByID(post.UserId)
 	if bot == nil {
@@ -140,11 +152,17 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		return err
 	}
 
-	path, err := selectRegeneratePath(conv, post)
+	path, err := c.selectRegeneratePath(conv, post)
 	if err != nil {
 		return err
 	}
 	if path == regenerateConversation {
+		// Replies are regenerated only in the requester's DM with the agent,
+		// the only place the webapp offers it; a channel reply is answered
+		// again by mentioning the agent.
+		if !mmapi.IsDMWith(bot.GetMMBot().UserId, channel) {
+			return ErrNotRegenerable
+		}
 		if err = c.convService.CheckInitiatingPostLive(conv, post.Id); err != nil {
 			return err
 		}
@@ -160,29 +178,21 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		return err
 	}
 
-	ctx, release, err := c.reservePostRun(ctx, post.Id)
+	// A run that was just stopped still holds the post while it releases;
+	// wait for it. A stream that is still running on some node refuses here,
+	// before this run could claim that live run's turn.
+	run, err := c.acquireWhenReleased(ctx, post.Id, func() (bool, error) {
+		return c.convService.HasLiveStreamingTurn(post.Id, streaming.StaleStreamThreshold)
+	})
 	if err != nil {
-		return err
+		return fmt.Errorf("unable to regenerate post: %w", err)
 	}
-	defer release()
-
-	// Taken before settling: the node still running this post's stream
-	// refuses here, before it could claim that live run's turn.
-	ctx, err = c.streamingService.GetStreamingContext(ctx, post.Id)
-	if err != nil {
-		return fmt.Errorf("unable to get post streaming context: %w", err)
-	}
-	// Finishing cancels the run; its tool runner must exit before the
-	// deferred release hands the post to another run.
-	var runDone <-chan struct{}
-	var releaseRun func()
-	defer func() {
-		c.streamingService.FinishStreaming(post.Id)
-		c.awaitToolRunner(runDone, post.Id)
-		if releaseRun != nil {
-			releaseRun()
-		}
-	}()
+	run.Defer(func() { span.End() })
+	spanHandedOff = true
+	// Closing cancels the run; its tool runner must exit before the post goes
+	// to another run. The stream closes the run once it started.
+	defer closeOnError(run, &err)
+	ctx = run.Ctx
 
 	// The local stream map only covers this node. A fresh heartbeat on the
 	// post's turn means a stream (and possibly its tool loop) is still running
@@ -201,53 +211,79 @@ func (c *Conversations) HandleRegenerate(ctx stdcontext.Context, userID string, 
 		}
 	}
 
-	var result *llm.TextStreamResult
+	var prepared *preparedRegenerate
 	switch path {
 	case regenerateThreadAnalysis:
-		result, err = c.regenerateSingleShot(ctx, bot, user, channel, conv, post)
+		prepared, err = c.prepareThreadAnalysisRegenerate(ctx, bot, user, channel, conv, post)
 
 	case regenerateMeetingSummary:
-		if c.meetingSummaries == nil {
-			return errors.New("meeting summary regeneration not available")
-		}
-		llmContext := c.contextBuilder.BuildLLMContextUserRequest(bot, user, channel, c.contextBuilder.WithLLMContextNoTools())
-		result, err = c.meetingSummaries.RegenerateSummary(ctx, bot, llmContext, conv, post)
+		prepared, err = c.prepareMeetingSummaryRegenerate(ctx, bot, user, channel, conv, post)
 
 	case regenerateChannelSummary:
-		result, runDone, err = c.regenerateChannelAnalysis(ctx, bot, user, conv, post)
+		prepared, err = c.prepareChannelAnalysisRegenerate(ctx, bot, user, conv, post)
 
 	default:
 		if _, ok := post.GetProp(streaming.RespondingToProp).(string); !ok {
 			return errors.New("post missing responding to prop")
 		}
-		result, runDone, releaseRun, err = c.regenerateViaConversation(ctx, policy, post)
+		prepared, err = c.prepareConversationRegenerate(ctx, policy, post)
 	}
 	if err != nil {
 		return fmt.Errorf("could not regenerate %s post: %w", conv.Operation, err)
 	}
 
+	// The request builders above take no context, so a run that was stopped
+	// or lost the post while they ran is only caught here. Its scrub could
+	// delete turns of the run that holds the post now, so it changes nothing.
+	// A live context leaves at least half the lease's TTL before another run
+	// can take the post (see postrun), ample for the two writes below.
+	if err = stdcontext.Cause(ctx); err != nil {
+		return fmt.Errorf("regenerate ended before it replaced the response: %w", err)
+	}
+
+	// The request is built, so nothing below refuses the regenerate. Restore
+	// an archived conversation before scrubbing the old response, so a
+	// refused restore leaves that response in place, then start the run.
 	if err = c.activateTurnConversation(policy); err != nil {
 		return err
 	}
+	if err = c.convService.DeleteResponseTurns(conv.ID, post.Id); err != nil {
+		return fmt.Errorf("failed to scrub prior response turns on regen: %w", err)
+	}
+	result, runDone, err := prepared.run(ctx)
+	if err != nil {
+		return fmt.Errorf("could not regenerate %s post: %w", conv.Operation, err)
+	}
+	run.Defer(func() { c.awaitToolRunner(runDone, post.Id) })
 
 	post.Message = ""
-
-	if mmapi.IsDMWith(bot.GetMMBot().UserId, channel) {
-		if channel.Name == bot.GetMMBot().UserId+"__"+user.Id || channel.Name == user.Id+"__"+bot.GetMMBot().UserId {
-			c.streamingService.StreamToPost(ctx, result, post, user.Locale, user.Id)
-			return nil
-		}
-	}
-
-	config := c.mmClient.GetConfig()
-	c.streamingService.StreamToPost(ctx, result, post, *config.LocalizationSettings.DefaultServerLocale, user.Id)
-
+	c.streamOnRun(run, result, post, user.Id, c.responseLocale(user, channel), false)
 	return nil
 }
 
+// postRunReservationTTL is how long a run's post reservation outlives its
+// last renewal, so the post is freed if this node dies.
+var postRunReservationTTL = postrun.DefaultTTL
+
 // postRunReservationRenewInterval is how often a run extends its reservation;
 // a run (model calls and tool rounds included) can outlast the TTL.
-var postRunReservationRenewInterval = streaming.StaleStreamThreshold / 3
+var postRunReservationRenewInterval = postRunReservationTTL / 3
+
+// runReleaseWait bounds how long a regenerate or tool decision waits for an
+// ended run that still holds the post to release it.
+var runReleaseWait = 10 * time.Second
+
+// postRuns returns the leases that give one run at a time a post.
+func (c *Conversations) postRuns() *postrun.Leases {
+	return postrun.New(c.mmClient, c.streamingService).WithTiming(postRunReservationTTL, postRunReservationRenewInterval)
+}
+
+// acquireWhenReleased acquires postID for a run, waiting up to runReleaseWait
+// for an ended run that still holds it. live reports a holder that is still
+// running, which is refused at once.
+func (c *Conversations) acquireWhenReleased(ctx stdcontext.Context, postID string, live func() (bool, error)) (*postrun.Run, error) {
+	return c.postRuns().AcquireWhenReleased(ctx, postID, runReleaseWait, live)
+}
 
 // markAbandonedPostInterrupted repairs the post of a turn claimed from a dead
 // run, as the recovery sweep would, so it shows the interrupted notice if this
@@ -285,64 +321,6 @@ func (c *Conversations) awaitToolRunner(done <-chan struct{}, postID string) {
 	}
 }
 
-// reservePostRun atomically claims postID, across all nodes, for the one run
-// that writes to it: a new reply (see claimResponsePost), a regenerate, or a
-// tool decision. It is held from before the run's first model call until its
-// stream ends, so no second run can start on the post meanwhile. The claim is renewed until released, and
-// its TTL frees it if this node dies. The returned context is canceled if the
-// claim is lost, so the run stops before another node's can overlap it.
-func (c *Conversations) reservePostRun(ctx stdcontext.Context, postID string) (stdcontext.Context, func(), error) {
-	key := postRunReservationKeyPrefix + postID
-	token := model.NewId()
-	claimed, err := c.mmClient.KVCompareAndSetWithExpiry(key, nil, token, streaming.StaleStreamThreshold)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to reserve post for a run: %w", err)
-	}
-	if !claimed {
-		return nil, nil, fmt.Errorf("post already has a run in progress: %w", streaming.ErrAlreadyStreamingToPost)
-	}
-
-	ctx, cancelCause := stdcontext.WithCancelCause(ctx)
-	cancel := func() { cancelCause(nil) }
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(postRunReservationRenewInterval)
-		defer ticker.Stop()
-		lastRenewed := time.Now()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				renewed, renewErr := c.mmClient.KVCompareAndSetWithExpiry(key, token, token, streaming.StaleStreamThreshold)
-				if renewErr != nil {
-					c.mmClient.LogWarn("Failed to renew post run reservation", "error", renewErr, "post_id", postID)
-					if time.Since(lastRenewed) < streaming.StaleStreamThreshold {
-						continue
-					}
-				} else if renewed {
-					lastRenewed = time.Now()
-					continue
-				}
-				c.mmClient.LogWarn("Post run reservation was lost; stopping the run", "post_id", postID)
-				cancelCause(streaming.ErrRunOwnershipLost)
-				return
-			}
-		}
-	}()
-
-	return ctx, func() {
-		close(stop)
-		<-done
-		cancel()
-		if _, err := c.mmClient.KVCompareAndSet(key, token, nil); err != nil {
-			c.mmClient.LogWarn("Failed to release post run reservation", "error", err, "post_id", postID)
-		}
-	}, nil
-}
-
 // checkRegenerateLicense gates regenerating any post of a conversation by the
 // capability of the operation that started it. Thread and channel summaries
 // are available at Professional and above, meeting summaries at Enterprise
@@ -359,16 +337,30 @@ func (c *Conversations) checkRegenerateLicense(operation string) error {
 	return nil
 }
 
-// regenerateSingleShot re-runs a tool-less thread analysis from its stored
-// system prompt and user turn, scrubbing the prior response anchored to post.
-func (c *Conversations) regenerateSingleShot(
+// preparedRegenerate is a regenerate whose request is built but whose run has
+// not started: run starts it once the old response was scrubbed.
+type preparedRegenerate struct {
+	run func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error)
+}
+
+// toolLessRegenerate runs request on bot's licensed model without tools.
+func (c *Conversations) toolLessRegenerate(bot *bots.Bot, request *llm.CompletionRequest) *preparedRegenerate {
+	return &preparedRegenerate{run: func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
+		stream, err := LicensedModel(bot.LLM(), c.licenseChecker).ChatCompletion(ctx, *request, llm.WithToolsDisabled())
+		return stream, nil, err
+	}}
+}
+
+// prepareThreadAnalysisRegenerate builds the re-run of a tool-less thread
+// analysis from its stored system prompt and user turn.
+func (c *Conversations) prepareThreadAnalysisRegenerate(
 	ctx stdcontext.Context,
 	bot *bots.Bot,
 	user *model.User,
 	channel *model.Channel,
 	conv *store.Conversation,
 	post *model.Post,
-) (*llm.TextStreamResult, error) {
+) (*preparedRegenerate, error) {
 	llmContext := c.contextBuilder.BuildLLMContextUserRequest(
 		bot,
 		user,
@@ -383,31 +375,53 @@ func (c *Conversations) regenerateSingleShot(
 		return nil, err
 	}
 
-	return bot.LLM().ChatCompletion(ctx, *completionReq, llm.WithToolsDisabled())
+	return c.toolLessRegenerate(bot, completionReq), nil
 }
 
-// regenerateChannelAnalysis re-runs a channel summary in its conversation,
-// re-binding the analysis tools to the channel recorded on the post.
-func (c *Conversations) regenerateChannelAnalysis(
+// prepareMeetingSummaryRegenerate builds the re-run of a meeting summary from
+// the transcript its conversation references.
+func (c *Conversations) prepareMeetingSummaryRegenerate(
+	ctx stdcontext.Context,
+	bot *bots.Bot,
+	user *model.User,
+	channel *model.Channel,
+	conv *store.Conversation,
+	post *model.Post,
+) (*preparedRegenerate, error) {
+	if c.meetingSummaries == nil {
+		return nil, errors.New("meeting summary regeneration not available")
+	}
+	llmContext := c.contextBuilder.BuildLLMContextUserRequest(bot, user, channel, c.contextBuilder.WithLLMContextNoTools())
+	completionReq, err := c.meetingSummaries.BuildRegenerateRequest(ctx, bot, llmContext, conv, post)
+	if err != nil {
+		return nil, err
+	}
+	return c.toolLessRegenerate(bot, completionReq), nil
+}
+
+// prepareChannelAnalysisRegenerate builds the re-run of a channel summary in
+// its conversation, re-binding the analysis tools to the channel recorded on
+// the post.
+func (c *Conversations) prepareChannelAnalysisRegenerate(
 	ctx stdcontext.Context,
 	bot *bots.Bot,
 	user *model.User,
 	conv *store.Conversation,
 	post *model.Post,
-) (*llm.TextStreamResult, <-chan struct{}, error) {
+) (*preparedRegenerate, error) {
 	analyzedChannelID, _ := post.GetProp(AnalyzedChannelIDProp).(string)
 	if analyzedChannelID == "" {
-		return nil, nil, errors.New("post missing analyzed channel")
+		return nil, errors.New("post missing analyzed channel")
 	}
 	analyzedChannel, err := c.mmClient.GetChannel(analyzedChannelID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not get analyzed channel: %w", err)
+		return nil, fmt.Errorf("could not get analyzed channel: %w", err)
 	}
 	if !mmapi.CanReadChannelContent(c.mmClient, user.Id, analyzedChannel) {
-		return nil, nil, errors.New("user doesn't have permission to read the analyzed channel")
+		return nil, errors.New("user doesn't have permission to read the analyzed channel")
 	}
 	if err = c.bots.CheckUsageRestrictionsForChannel(bot, analyzedChannel); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	toolBot := channels.ToolBot(bot)
@@ -419,59 +433,59 @@ func (c *Conversations) regenerateChannelAnalysis(
 		c.contextBuilder.WithLLMContextTools(ctx, toolBot),
 	)
 
-	analyzer := channels.New(bot.LLM(), c.prompts, c.mmClient, c.db, c.convService)
-	return analyzer.RegenerateAnalysis(ctx, llmContext, conv, analyzedChannelID, post.Id, auth.SessionIDFromContext(ctx))
+	analyzer := channels.New(LicensedModel(bot.LLM(), c.licenseChecker), AgentToolLimits(bot), c.prompts, c.mmClient, c.convService)
+	completionReq, err := analyzer.BuildRegenerateRequest(llmContext, conv, analyzedChannelID, post.Id, auth.SessionIDFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return &preparedRegenerate{run: func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
+		return analyzer.RunAnalysis(ctx, *completionReq, conv.ID, post.Id)
+	}}, nil
 }
 
-// regenerateViaConversation rebuilds the completion request from the conversation entity
-// and runs the ToolRunner to produce a new response stream. On success the
-// caller must call release once the stream has been consumed and the tool
-// runner behind it, signaled by done, has exited.
-func (c *Conversations) regenerateViaConversation(ctx stdcontext.Context, policy *turnPolicy, post *model.Post) (_ *llm.TextStreamResult, done <-chan struct{}, release func(), err error) {
+// prepareConversationRegenerate builds the regenerated request of a reply in
+// the requester's DM from the conversation entity; its run goes through the
+// turn's tool loop. A DM turn mints no scoped session, so there is nothing to
+// release.
+func (c *Conversations) prepareConversationRegenerate(ctx stdcontext.Context, policy *turnPolicy, post *model.Post) (*preparedRegenerate, error) {
 	conv := policy.conv
-	if conv == nil {
-		return nil, nil, nil, errors.New("post missing conversation_id for regeneration")
-	}
-
-	// Regen truncates the request at the originating user message, so a
-	// steering note would never reach the model: cancel without one.
-	c.cancelThreadWake(responsePostMarkerKey(post), post.ChannelId)
-
 	llmContext, err := policy.buildContext(ctx, "Failed to load user tool preferences on regen, proceeding without filtering")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	llmContext.ResponsePostID = post.Id
-	scopedHandedOff := false
-	defer func() {
-		if !scopedHandedOff {
-			llmContext.ReleaseScopedSession()
-		}
-	}()
 
-	// AllowUnsharedToolContent on DMs is a no-op (DM tool_results are shared)
-	// but documents intent.
+	// A DM's tool results are the requester's own.
 	completionReq, err := c.convService.BuildRegenerateRequest(conv, llmContext, post.Id, conversation.BuildOptions{
-		AllowUnsharedToolContent: policy.isDM,
+		AllowUnsharedToolContent: true,
 		SessionID:                auth.SessionIDFromContext(ctx),
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 
-	// Clear prior attachments so the regenerated response starts clean.
-	// Safe: conversation-flow bot posts only ever carry CreateFile
-	// attachments (meeting summaries regenerate through their own path).
-	// An explicit empty list — not nil — tells the server's UpdatePost
-	// file-change processing to detach the previous generation's attachments
-	// even if the new run creates none; nil could be treated as "no change".
-	post.FileIds = []string{}
+	run := func(ctx stdcontext.Context) (*llm.TextStreamResult, <-chan struct{}, error) {
+		// Regen truncates the request at the originating user message, so a
+		// steering note would never reach the model: cancel without one.
+		c.cancelThreadWake(responsePostMarkerKey(post), post.ChannelId)
 
-	runResult, runErr := policy.runToolLoop(ctx, llmContext, conv.ID, *completionReq, "Failed to write tool turns on regen")
-	if runErr != nil {
-		return nil, nil, nil, fmt.Errorf("tool runner failed on regen: %w", runErr)
+		// Clear prior attachments so the regenerated response starts clean.
+		// Safe: conversation-flow bot posts only ever carry CreateFile
+		// attachments (meeting summaries regenerate through their own path).
+		// An explicit empty list — not nil — tells the server's UpdatePost
+		// file-change processing to detach the previous generation's
+		// attachments even if the new run creates none; nil could be treated
+		// as "no change".
+		post.FileIds = []string{}
+
+		return c.runTurn(ctx, turnStream{
+			policy:       policy,
+			llmContext:   llmContext,
+			convID:       conv.ID,
+			request:      completionReq,
+			post:         post,
+			writeFailMsg: "Failed to write tool turns on regen",
+		})
 	}
-
-	scopedHandedOff = true
-	return c.decorateStreamWithCreatedFiles(ctx, policy.bot, runResult.Stream, post, nil, llmContext, llmContext), runResult.Done, llmContext.ReleaseScopedSession, nil
+	return &preparedRegenerate{run: run}, nil
 }

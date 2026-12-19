@@ -23,6 +23,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/autoreply"
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/config"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/dictation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/embeddings"
@@ -33,11 +34,13 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llmcontext"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/metrics"
+	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	mmapimocks "github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
 	prompttemplates "github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/public/bridgeclient"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
+	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -65,6 +68,28 @@ type TestEnvironment struct {
 	agentStore        *mockAgentStore
 	mcp               *mockMCPClientManager
 	autoReplyStore    *fakeChannelAutoReplyStore
+	// leases records the post run reservations taken, when a test tracks
+	// them.
+	leases *postRunLeases
+}
+
+// useConversationsWith replaces the API's conversations service with one
+// that creates and streams posts through mmClient and streamingService.
+func (e *TestEnvironment) useConversationsWith(mmClient mmapi.Client, streamingService streaming.Service, convService *conversation.Service) {
+	conversationsService := conversations.New(
+		e.api.prompts,
+		mmClient,
+		streamingService,
+		e.api.contextBuilder,
+		e.bots,
+		nil,
+		e.api.licenseChecker,
+		nil,
+		e.config,
+		askForEveryTool,
+	)
+	conversationsService.SetConversationService(convService)
+	e.api.conversationsService = conversationsService
 }
 
 // testConfigImpl is a minimal implementation of Config for testing
@@ -1273,7 +1298,6 @@ func TestBotRequiredRoutesAcceptBotID(t *testing.T) {
 	routes := map[string]string{
 		"react":                   "/post/postid/react",
 		"analyze post":            "/post/postid/analyze",
-		"transcribe":              "/post/postid/transcribe/file/fileid",
 		"summarize_transcription": "/post/postid/summarize_transcription",
 		"postback_summary":        "/post/postid/postback_summary",
 		"loop_in_agent":           "/post/postid/loop_in_agent",
@@ -1449,7 +1473,6 @@ func TestPostRouter(t *testing.T) {
 	for urlName, url := range map[string]string{
 		"react":                   "/post/postid/react",
 		"summarize":               "/post/postid/analyze",
-		"transcribe":              "/post/postid/transcribe/file/fileid",
 		"summarize_transcription": "/post/postid/summarize_transcription",
 		"stop":                    "/post/postid/stop",
 		"regenerate":              "/post/postid/regenerate",
@@ -1646,7 +1669,6 @@ func TestEmptyBodyCheckerInApi(t *testing.T) {
 
 	for urlName, url := range map[string]string{
 		"react":                   "/post/postid/react?botUsername=thebot",
-		"transcribe file":         "/post/postid/transcribe/file/fileid?botUsername=thebot",
 		"summarize transcription": "/post/postid/summarize_transcription?botUsername=thebot",
 		"regen":                   "/post/postid/regenerate",
 		"postback summary":        "/post/postid/postback_summary",

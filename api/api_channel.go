@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,6 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
-	"github.com/mattermost/mattermost-plugin-agents/v2/telemetry"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
@@ -143,7 +143,7 @@ func (a *API) handleChannelAnalysis(c *gin.Context) {
 	}
 
 	// Create channels analyzer with conversation service
-	analyzer := channels.New(bot.LLM(), a.prompts, a.mmClient, a.dbClient, a.convService)
+	analyzer := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), conversations.AgentToolLimits(bot), a.prompts, a.mmClient, a.convService)
 
 	// Prepare analysis data for the prompt
 	analysisData := map[string]any{
@@ -154,26 +154,23 @@ func (a *API) handleChannelAnalysis(c *gin.Context) {
 		"Prompt":       data.Prompt,
 	}
 
-	result, err := analyzer.AnalyzeChannel(c.Request.Context(), llmContext, channel.Id, userID, bot.GetMMBot().UserId, analysisData)
+	analysisPost, err := a.conversationsService.StartOperation(c.Request.Context(), conversations.Operation{
+		Bot:          bot,
+		User:         user,
+		Post:         makeChannelAnalysisPost(channel.Id, data.AnalysisType),
+		RootedAtPost: true,
+		Title:        TitleSummarizeChannel,
+		Start: func(ctx context.Context) (*conversations.StartedOperation, error) {
+			result, analyzeErr := analyzer.AnalyzeChannel(ctx, llmContext, channel.Id, userID, bot.GetMMBot().UserId, analysisData)
+			if analyzeErr != nil {
+				return nil, fmt.Errorf("failed to analyze channel: %w", analyzeErr)
+			}
+			return &conversations.StartedOperation{ConversationID: result.ConversationID, Stream: result.Stream, Done: result.Done}, nil
+		},
+	})
 	if err != nil {
-		c.AbortWithError(http.StatusInternalServerError, fmt.Errorf("failed to analyze channel: %w", err))
-		return
-	}
-
-	// Create analysis post with conversation ID for streaming turn persistence
-	analysisPost := makeChannelAnalysisPost(channel.Id, data.AnalysisType, result.ConversationID)
-
-	if err := a.streamingService.StreamToNewDM(telemetry.DetachContext(c.Request.Context()), bot.GetMMBot().UserId, result.Stream, user.Id, analysisPost, ""); err != nil {
 		c.AbortWithError(http.StatusInternalServerError, err)
 		return
-	}
-
-	// Update conversation with root post ID and title
-	if a.convService != nil {
-		if updateErr := a.convService.UpdateConversationRootPostID(result.ConversationID, analysisPost.Id); updateErr != nil {
-			a.pluginAPI.Log.Error("Failed to update conversation root post ID", "error", updateErr)
-		}
-		_ = a.convService.UpdateConversationTitle(result.ConversationID, TitleSummarizeChannel)
 	}
 
 	c.JSON(http.StatusOK, map[string]string{
@@ -209,8 +206,9 @@ func (a *API) handleInterval(c *gin.Context) {
 
 	// Parse request data
 	data := struct {
-		StartTime    int64  `json:"start_time"`
-		EndTime      int64  `json:"end_time"` // 0 means "until present"
+		StartTime int64 `json:"start_time"`
+		// EndTime must be 0: a summary runs up to the present.
+		EndTime      int64  `json:"end_time"`
 		PresetPrompt string `json:"preset_prompt"`
 		Prompt       string `json:"prompt"`
 	}{}
@@ -221,16 +219,8 @@ func (a *API) handleInterval(c *gin.Context) {
 	}
 	defer c.Request.Body.Close()
 
-	// Validate time range
-	if data.EndTime != 0 && data.StartTime >= data.EndTime {
-		c.AbortWithError(http.StatusBadRequest, errors.New("start_time must be before end_time"))
-		return
-	}
-
-	// Cap the date range at 14 days
-	maxDuration := int64(14 * 24 * 60 * 60) // 14 days in seconds
-	if data.EndTime != 0 && (data.EndTime-data.StartTime) > maxDuration {
-		c.AbortWithError(http.StatusBadRequest, errors.New("date range cannot exceed 14 days"))
+	if data.EndTime != 0 {
+		c.AbortWithError(http.StatusBadRequest, errors.New("end_time is not supported: an interval summary runs up to the present"))
 		return
 	}
 
@@ -242,7 +232,7 @@ func (a *API) handleInterval(c *gin.Context) {
 	}
 
 	// Interval summaries disable tools, so skip MCP/tool initialization entirely.
-	context := a.contextBuilder.BuildLLMContextUserRequest(
+	llmContext := a.contextBuilder.BuildLLMContextUserRequest(
 		bot,
 		user,
 		channel,
@@ -270,35 +260,31 @@ func (a *API) handleInterval(c *gin.Context) {
 		return
 	}
 
-	// Call channels interval processing with conversation entity
-	result, err := channels.New(bot.LLM(), a.prompts, a.mmClient, a.dbClient, a.convService).Interval(
-		c.Request.Context(), context, channel.Id, userID, bot.GetMMBot().UserId, data.StartTime, data.EndTime, promptPreset,
-	)
+	// An interval summary is not regenerated: the unread window it read has
+	// moved on.
+	post := &model.Post{}
+	post.AddProp(streaming.NoRegen, "true")
+	post.AddProp(conversations.AnalyzedChannelIDProp, channel.Id)
+	analyzer := channels.New(conversations.LicensedModel(bot.LLM(), a.licenseChecker), conversations.AgentToolLimits(bot), a.prompts, a.mmClient, a.convService)
+	// The conversation is rooted at the summary post so the RHS history list
+	// can navigate to it.
+	post, err = a.conversationsService.StartOperation(c.Request.Context(), conversations.Operation{
+		Bot:          bot,
+		User:         user,
+		Post:         post,
+		RootedAtPost: true,
+		Title:        promptTitle,
+		Start: func(ctx context.Context) (*conversations.StartedOperation, error) {
+			result, intervalErr := analyzer.Interval(ctx, llmContext, channel.Id, userID, bot.GetMMBot().UserId, data.StartTime, promptPreset)
+			if intervalErr != nil {
+				return nil, intervalErr
+			}
+			return &conversations.StartedOperation{ConversationID: result.ConversationID, Stream: result.Stream}, nil
+		},
+	})
 	if err != nil {
 		c.AbortWithError(http.StatusInternalServerError, err)
 		return
-	}
-
-	// Create post for the response with conversation ID for streaming turn persistence
-	post := &model.Post{}
-	post.AddProp(streaming.NoRegen, "true")
-	post.AddProp(streaming.ConversationIDProp, result.ConversationID)
-	post.AddProp(conversations.AnalyzedChannelIDProp, channel.Id)
-
-	// Stream result to new DM
-	if err := a.streamingService.StreamToNewDM(telemetry.DetachContext(c.Request.Context()), bot.GetMMBot().UserId, result.Stream, user.Id, post, ""); err != nil {
-		c.AbortWithError(http.StatusInternalServerError, err)
-		return
-	}
-
-	// Persist the response post ID as the conversation's root so the RHS
-	// history list can navigate to it; without RootPostID the entry is
-	// filtered out of the threads list.
-	if a.convService != nil {
-		if updateErr := a.convService.UpdateConversationRootPostID(result.ConversationID, post.Id); updateErr != nil {
-			a.pluginAPI.Log.Error("Failed to update interval summary root post ID", "error", updateErr)
-		}
-		_ = a.convService.UpdateConversationTitle(result.ConversationID, promptTitle)
 	}
 
 	// Return result

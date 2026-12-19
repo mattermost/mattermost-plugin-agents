@@ -14,6 +14,9 @@ import (
 )
 
 const (
+	// ReferencedRecordingFileID marks a summary made from a call recording.
+	// The plugin no longer transcribes recordings, but regenerating such a
+	// summary still re-checks the requester's access to the recording.
 	ReferencedRecordingFileID  = "referenced_recording_file_id"
 	ReferencedTranscriptPostID = "referenced_transcript_post_id"
 
@@ -28,38 +31,6 @@ var (
 	// the prop referencing its transcription post.
 	ErrNoTranscriptionPostReference = errors.New("post missing reference to transcription post ID")
 )
-
-// HandleTranscribeFile handles file transcription requests
-func (s *Service) HandleTranscribeFile(userID string, bot *bots.Bot, post *model.Post, channel *model.Channel, fileID, sessionID string) (map[string]string, error) {
-	if err := s.checkMeetingsLicense(); err != nil {
-		return nil, err
-	}
-
-	user, err := s.pluginAPI.User.Get(userID)
-	if err != nil {
-		return nil, err
-	}
-
-	mm := mmapi.WithFilePolicy(s.mmClient, sessionID)
-	recordingFileInfo, err := mm.GetFileInfo(fileID)
-	if err != nil {
-		return nil, err
-	}
-
-	if recordingFileInfo.ChannelId != channel.Id || !slices.Contains(post.FileIds, fileID) {
-		return nil, errors.New("file not attached to specified post")
-	}
-
-	createdPost, err := s.newCallRecordingThread(bot, user, post, channel, fileID, mm, sessionID)
-	if err != nil {
-		return nil, err
-	}
-
-	return map[string]string{
-		"postid":    createdPost.Id,
-		"channelid": createdPost.ChannelId,
-	}, nil
-}
 
 // HandleSummarizeTranscription handles transcription summarization requests
 func (s *Service) HandleSummarizeTranscription(userID string, bot *bots.Bot, post *model.Post, channel *model.Channel, sessionID string) (map[string]string, error) {

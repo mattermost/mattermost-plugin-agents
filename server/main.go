@@ -603,7 +603,6 @@ func (p *Plugin) OnActivate() error {
 	meetingsService := meetings.NewService(
 		pluginAPI,
 		mmClient,
-		streamingService,
 		prompts,
 		bots,
 		i18nBundle,
@@ -611,6 +610,7 @@ func (p *Plugin) OnActivate() error {
 		contextBuilder,
 		convService,
 		licenseChecker,
+		conversationsService,
 	)
 	conversationsService.SetMeetingSummaryRegenerator(meetingsService)
 

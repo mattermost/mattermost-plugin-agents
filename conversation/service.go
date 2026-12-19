@@ -349,6 +349,11 @@ func (s *Service) GetTurns(conversationID string) ([]store.Turn, error) {
 	return s.store.GetTurnsForConversation(conversationID)
 }
 
+// GetTurnByPostID returns the assistant turn anchored to postID, or nil.
+func (s *Service) GetTurnByPostID(postID string) (*store.Turn, error) {
+	return s.store.GetTurnByPostID(postID)
+}
+
 // SettleAbandonedStreamingTurn prepares postID for a new run. It reports live
 // when the post's turn is still streaming with a heartbeat newer than
 // staleAfter (DB clock). A stale streaming turn belongs to a run whose node
@@ -372,6 +377,12 @@ func (s *Service) SettleAbandonedStreamingTurn(postID string, staleAfter time.Du
 	}
 	live, err = s.store.HasLiveStreamingTurn(postID, staleAfter.Milliseconds())
 	return live, claimed, err
+}
+
+// HasLiveStreamingTurn reports whether postID has a streaming turn whose
+// heartbeat is fresher than staleAfter: a stream still running on some node.
+func (s *Service) HasLiveStreamingTurn(postID string, staleAfter time.Duration) (bool, error) {
+	return s.store.HasLiveStreamingTurn(postID, staleAfter.Milliseconds())
 }
 
 // ReleaseStreamingTurnClaim undoes SettleAbandonedStreamingTurn's claim.
@@ -514,29 +525,25 @@ func (s *Service) CheckInitiatingPostLive(conv *store.Conversation, postID strin
 }
 
 // BuildRegenerateRequest builds the request that regenerates postID's
-// response from the turns before it, then scrubs that prior response so the
-// new stream runs like a first one. If the user post that initiated the
-// response was deleted, it returns ErrInitiatingPostDeleted without scrubbing.
+// response from the turns before it, leaving the conversation unchanged. If
+// the user post that initiated the response was deleted, it returns
+// ErrInitiatingPostDeleted. Once nothing can refuse the regenerate any more,
+// the caller scrubs the prior response with DeleteResponseTurns, so the new
+// stream runs like a first one.
 func (s *Service) BuildRegenerateRequest(conv *store.Conversation, context *llm.Context, postID string, opts BuildOptions) (*llm.CompletionRequest, error) {
-	// Check root and initiating-post liveness before DeleteResponseTurns so a
-	// deleted post or failed lookup leaves the saved response turns intact.
 	if err := CheckRootPost(s.mmClient, conv); err != nil {
 		return nil, err
 	}
 	if err := s.CheckInitiatingPostLive(conv, postID); err != nil {
 		return nil, err
 	}
-	// Build before scrubbing: ExcludeAfterPostID needs the anchor.
+	// The request ends before postID's anchor, which the scrub removes.
 	opts.ExcludeAfterPostID = postID
 	req, err := s.BuildCompletionRequest(conv, context, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build completion request for regen: %w", err)
 	}
 	req.OperationSubType = llm.SubTypeRegenerate
-
-	if err := s.DeleteResponseTurns(conv.ID, postID); err != nil {
-		return nil, fmt.Errorf("failed to scrub prior response turns on regen: %w", err)
-	}
 	return req, nil
 }
 

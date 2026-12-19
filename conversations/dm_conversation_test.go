@@ -6,6 +6,7 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -42,6 +43,9 @@ type fakeConvStore struct {
 	lookupErr     error
 	// titleSet, when set, receives the result of each SetConversationTitleIfUnset.
 	titleSet chan bool
+	// failAutoSequence, when set, fails CreateTurnAutoSequence for the turns
+	// it matches.
+	failAutoSequence func(*store.Turn) bool
 }
 
 func newFakeConvStore() *fakeConvStore {
@@ -211,6 +215,9 @@ func (s *fakeConvStore) CreateTurn(turn *store.Turn) error {
 }
 
 func (s *fakeConvStore) CreateTurnAutoSequence(turn *store.Turn) error {
+	if s.failAutoSequence != nil && s.failAutoSequence(turn) {
+		return errors.New("database unavailable")
+	}
 	maxSeq, _ := s.GetMaxSequenceForConversation(turn.ConversationID)
 	turn.Sequence = maxSeq + 1
 	return s.CreateTurn(turn)
@@ -448,6 +455,11 @@ type dmTestLLM struct {
 	callIdx   int
 	requests  []llm.CompletionRequest
 	onChat    func()
+	// blockCalls, when set, receives the context of every streaming call,
+	// which then blocks, as a provider waiting for its first response does,
+	// until that context ends or releaseBlocked closes.
+	blockCalls     chan context.Context
+	releaseBlocked chan struct{}
 	// callTraces records the trace each call ran under, in call order.
 	callTraces []trace.TraceID
 	// titleDone, when set, is signaled after each title ChatCompletionNoStream.
@@ -462,6 +474,8 @@ type dmTestLLM struct {
 	lastNoStreamReq llm.CompletionRequest
 	lastNoStreamCfg llm.LanguageModelConfig
 	classifierCalls int
+	// titleCfg is the config of the latest title call.
+	titleCfg llm.LanguageModelConfig
 }
 
 func newDMTestLLM(responses ...*llm.TextStreamResult) *dmTestLLM {
@@ -469,6 +483,17 @@ func newDMTestLLM(responses ...*llm.TextStreamResult) *dmTestLLM {
 }
 
 func (f *dmTestLLM) ChatCompletion(ctx context.Context, request llm.CompletionRequest, opts ...llm.LanguageModelOption) (*llm.TextStreamResult, error) {
+	f.mu.Lock()
+	block, release := f.blockCalls, f.releaseBlocked
+	f.mu.Unlock()
+	if block != nil {
+		block <- ctx
+		select {
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		case <-release:
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, request)
@@ -501,6 +526,9 @@ func (f *dmTestLLM) ChatCompletionNoStream(ctx context.Context, request llm.Comp
 		f.lastNoStreamReq = request
 		f.lastNoStreamCfg = cfg
 		f.classifierCalls++
+	}
+	if request.Operation == llm.OperationTitleGeneration {
+		f.titleCfg = cfg
 	}
 	opErr := f.noStreamErrByOp[request.Operation]
 	resp, hasResp := f.noStreamResponseByOp[request.Operation]

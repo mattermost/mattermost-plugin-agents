@@ -47,6 +47,7 @@ type channelWakeApprovalEnv struct {
 	conv          *store.Conversation
 	lm            *llmtest.ScriptedToolCallLLM
 	kv            *kvFake
+	streams       *streaming.MMPostStreamService
 	c             *Conversations
 	channel       *model.Channel
 	createPRCalls atomic.Int32
@@ -132,6 +133,7 @@ func newChannelWakeApprovalEnv(t *testing.T) *channelWakeApprovalEnv {
 
 	streamingService := streaming.NewMMPostStreamService(mmClient, i18n.Init())
 	streamingService.SetTurnStore(env.convStore)
+	env.streams = streamingService
 
 	env.c = &Conversations{
 		mmClient:         mmClient,
@@ -220,8 +222,16 @@ func (e *channelWakeApprovalEnv) fireWake(t *testing.T, waitPostID string) *mode
 	wakePostID := fmt.Sprintf("wake-post-%d", e.wakeSeq)
 	e.mu.Unlock()
 	require.NoError(t, e.c.ResumeConversation(context.Background(), job))
+	e.waitForRuns(t)
 	e.waitForAnchor(t, wakePostID, "")
 	return e.post(wakePostID)
+}
+
+// waitForRuns waits until no run is streaming, so the test reads what the
+// runs persisted and posts they no longer write to.
+func (e *channelWakeApprovalEnv) waitForRuns(t *testing.T) {
+	t.Helper()
+	require.True(t, e.streams.WaitForActiveStreams(10*time.Second), "the runs must end")
 }
 
 // waitForAnchor waits until postID's assistant turn exists and is not
@@ -282,6 +292,7 @@ func (e *channelWakeApprovalEnv) shareAndFollowUp(t *testing.T, wakePost *model.
 	require.NoError(t, err)
 	before := len(e.lm.Recorded())
 	require.NoError(t, e.c.HandleToolResult(context.Background(), wakeUserID, wakePost, e.channel, []string{toolUseID}))
+	e.waitForRuns(t)
 	e.waitForAnchor(t, wakePost.Id, anchor.ID)
 	requests := e.lm.Recorded()
 	require.Len(t, requests, before+1, "sharing must stream exactly one follow-up")
@@ -317,6 +328,7 @@ func TestApproveToolCallOnWakePost(t *testing.T) {
 			require.Equal(t, conversation.StatusPending, env.toolUseBlock(t, wakePost.Id, "pr-1").Status, "the wake must stop on the call awaiting approval")
 
 			require.NoError(t, env.c.HandleToolCall(context.Background(), wakeUserID, wakePost, env.channel, []string{"pr-1"}, nil))
+			env.waitForRuns(t)
 			require.Equal(t, "created pull request #42", env.toolResultContent(t, "pr-1"))
 			require.Equal(t, int32(1), env.createPRCalls.Load(), "the approved call must execute")
 			require.Equal(t, conversation.StatusSuccess, env.toolUseBlock(t, wakePost.Id, "pr-1").Status)

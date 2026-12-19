@@ -95,7 +95,6 @@ func TestDMTurnTraceIsCorrelated(t *testing.T) {
 	spans := exporter.GetSpans()
 	hook := spanNamed(t, spans, "message has been posted")
 	run := spanNamed(t, spans, "agent run")
-	process := spanNamed(t, spans, "process dm request")
 
 	hookAttrs := attrMap(hook.Attributes)
 	runAttrs := attrMap(run.Attributes)
@@ -134,12 +133,6 @@ func TestDMTurnTraceIsCorrelated(t *testing.T) {
 	for _, tid := range callTraces {
 		require.Equal(t, runTraceID, tid)
 	}
-
-	// Durations cover the streamed work.
-	require.Equal(t, runTraceID, process.SpanContext.TraceID())
-	// process dm request ends when the stream closes and the run once
-	// streaming finishes, so both outlast the LLM call.
-	require.False(t, run.EndTime.Before(process.EndTime), "agent run must not end before process dm request")
 }
 
 // The bot's own response placeholder triggers the post hook too; it must not

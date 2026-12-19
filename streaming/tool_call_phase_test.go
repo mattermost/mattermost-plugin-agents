@@ -134,7 +134,7 @@ func TestToolRunnerBatchesReachWebappInPhaseOrder(t *testing.T) {
 				{Name: "manual_tool", Resolver: resolver},
 			})
 
-			run, err := toolrunner.New(&scriptedLLM{rounds: tt.rounds}).Run(context.Background(), llm.CompletionRequest{
+			run, err := toolrunner.New(&scriptedLLM{rounds: tt.rounds}, toolrunner.Limits{}).Run(context.Background(), llm.CompletionRequest{
 				Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "go"}},
 				Context: &llm.Context{Tools: tools},
 			}, func(tc llm.ToolCall) bool { return tc.Name == "auto_tool" }, nil)

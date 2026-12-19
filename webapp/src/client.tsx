@@ -237,23 +237,6 @@ export async function doChannelAnalysis(channelId: string, analysisType: string,
     });
 }
 
-export async function doTranscribe(postid: string, fileID: string) {
-    const url = `${postRoute(postid)}/transcribe/file/${fileID}`;
-    const response = await fetch(url, Client4.getOptions({
-        method: 'POST',
-    }));
-
-    if (response.ok) {
-        return response.json();
-    }
-
-    throw new ClientError(Client4.url, {
-        message: await readClientErrorMessage(response),
-        status_code: response.status,
-        url,
-    });
-}
-
 export async function doSummarizeTranscription(postid: string) {
     const url = `${postRoute(postid)}/summarize_transcription`;
     const response = await fetch(url, Client4.getOptions({

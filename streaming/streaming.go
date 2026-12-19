@@ -73,8 +73,6 @@ const PostStreamingControlContinue = "continue"
 const WebSearchContextProp = "web_search_context"
 
 type Service interface {
-	StreamToNewPost(ctx context.Context, botID string, requesterUserID string, stream *llm.TextStreamResult, post *model.Post, respondingToPostID string) error
-	StreamToNewDM(ctx context.Context, botID string, stream *llm.TextStreamResult, userID string, post *model.Post, respondingToPostID string) error
 	StreamToPost(ctx context.Context, stream *llm.TextStreamResult, post *model.Post, userLocale string, requesterUserID string)
 
 	// StreamContinuationToPost streams a follow-up round onto a post that
@@ -98,6 +96,12 @@ type postStreamContext struct {
 // errStoppedByUser is the cancellation cause of a stream the requester
 // stopped, distinguishing it from shutdown or a superseded run.
 var errStoppedByUser = errors.New("generation stopped by user")
+
+// StoppedByUser reports whether ctx was canceled because the requester
+// stopped the run on its post (StopStreaming).
+func StoppedByUser(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), errStoppedByUser)
+}
 
 // errTurnLeaseLost cancels a stream whose turn can no longer be kept fresh in
 // the DB: other nodes would soon treat the run as dead and recover or
@@ -289,67 +293,6 @@ const stopWaitTimeout = 3 * time.Second
 // When nil (the default), turn persistence is silently skipped.
 func (p *MMPostStreamService) SetTurnStore(ts TurnStore) {
 	p.turnStore = ts
-}
-
-func (p *MMPostStreamService) StreamToNewPost(ctx context.Context, botID string, requesterUserID string, stream *llm.TextStreamResult, post *model.Post, respondingToPostID string) error {
-	return p.streamToCreatedPost(ctx, botID, requesterUserID, stream, post, respondingToPostID, func() error {
-		if err := p.mmClient.CreatePost(post); err != nil {
-			return fmt.Errorf("unable to create post: %w", err)
-		}
-		return nil
-	})
-}
-
-func (p *MMPostStreamService) StreamToNewDM(ctx context.Context, botID string, stream *llm.TextStreamResult, userID string, post *model.Post, respondingToPostID string) error {
-	return p.streamToCreatedPost(ctx, botID, userID, stream, post, respondingToPostID, func() error {
-		if err := p.mmClient.DM(botID, userID, post); err != nil {
-			return fmt.Errorf("failed to post DM: %w", err)
-		}
-		return nil
-	})
-}
-
-// streamToCreatedPost creates the post via createPost and streams into it,
-// using the user's locale only for a 1-1 DM between the user and the bot;
-// everything else gets the server default locale.
-func (p *MMPostStreamService) streamToCreatedPost(ctx context.Context, botID string, userID string, stream *llm.TextStreamResult, post *model.Post, respondingToPostID string, createPost func() error) error {
-	// We use ModifyPostForBot directly here to add the responding to post ID
-	ModifyPostForBot(botID, post, respondingToPostID)
-
-	if err := createPost(); err != nil {
-		return err
-	}
-
-	ctx, err := p.GetStreamingContext(ctx, post.Id)
-	if err != nil {
-		return err
-	}
-
-	go func() {
-		defer p.FinishStreaming(post.Id)
-		user, err := p.mmClient.GetUser(userID)
-		locale := *p.mmClient.GetConfig().LocalizationSettings.DefaultServerLocale
-		if err != nil {
-			p.StreamToPost(ctx, stream, post, locale, userID)
-			return
-		}
-
-		channel, err := p.mmClient.GetChannel(post.ChannelId)
-		if err != nil {
-			p.StreamToPost(ctx, stream, post, locale, userID)
-			return
-		}
-
-		if channel.Type == model.ChannelTypeDirect {
-			if channel.Name == botID+"__"+user.Id || channel.Name == user.Id+"__"+botID {
-				p.StreamToPost(ctx, stream, post, user.Locale, userID)
-				return
-			}
-		}
-		p.StreamToPost(ctx, stream, post, locale, userID)
-	}()
-
-	return nil
 }
 
 // sendPostStreamingEvent publishes a "postupdate" WebSocket event carrying the
@@ -824,7 +767,7 @@ func (p *MMPostStreamService) streamToPostImpl(ctx context.Context, stream *llm.
 		case errors.Is(context.Cause(ctx), errTurnLeaseLost):
 			finalStatus = store.TurnStatusInterrupted
 			MarkInterrupted(post, InterruptedReasonLost, model.GetMillis())
-		case errors.Is(context.Cause(ctx), errStoppedByUser):
+		case StoppedByUser(ctx):
 			post.AddProp(GenerationStoppedProp, true)
 		}
 		if !settle() {

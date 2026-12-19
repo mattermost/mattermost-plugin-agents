@@ -66,7 +66,7 @@ func TestToolRunnerTracing(t *testing.T) {
 		},
 	}})
 
-	run, err := New(lm).Run(context.Background(), llm.CompletionRequest{
+	run, err := New(lm, Limits{}).Run(context.Background(), llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}},
 		Context: &llm.Context{Tools: store},
 	}, alwaysExecute, nil)
@@ -112,7 +112,7 @@ func TestToolRunnerStopsWhenCanceledWhileUnread(t *testing.T) {
 	lm := &testLLM{responses: []testResponse{{events: events}}}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	run, err := New(lm).Run(ctx, llm.CompletionRequest{
+	run, err := New(lm, Limits{}).Run(ctx, llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}},
 		Context: &llm.Context{Tools: llm.NewToolStore()},
 	}, alwaysExecute, nil)
@@ -151,7 +151,7 @@ func TestToolRunnerDropsRoundCanceledDuringTool(t *testing.T) {
 	}})
 
 	var persisted []ToolTurn
-	run, err := New(lm).Run(ctx, llm.CompletionRequest{
+	run, err := New(lm, Limits{}).Run(ctx, llm.CompletionRequest{
 		Posts:   []llm.Post{{Role: llm.PostRoleUser, Message: "hi"}},
 		Context: &llm.Context{Tools: store},
 	}, alwaysExecute, func(turns []ToolTurn) { persisted = append(persisted, turns...) })

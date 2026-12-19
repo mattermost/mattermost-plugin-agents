@@ -21,13 +21,6 @@ func TestMeetingsServiceLicenseGate(t *testing.T) {
 		call func(s *Service) error
 	}{
 		{
-			name: "HandleTranscribeFile",
-			call: func(s *Service) error {
-				_, err := s.HandleTranscribeFile("user", nil, nil, nil, "file", "")
-				return err
-			},
-		},
-		{
 			name: "HandleSummarizeTranscription",
 			call: func(s *Service) error {
 				_, err := s.HandleSummarizeTranscription("user", nil, nil, nil, "")
@@ -42,22 +35,16 @@ func TestMeetingsServiceLicenseGate(t *testing.T) {
 			},
 		},
 		{
-			name: "summarizeCallRecording",
+			name: "prepareSummary",
 			call: func(s *Service) error {
-				return s.summarizeCallRecording(nil, "root", &model.User{}, "file", nil, nil, "")
-			},
-		},
-		{
-			name: "SummarizeTranscription",
-			call: func(s *Service) error {
-				_, err := s.SummarizeTranscription(t.Context(), nil, &subtitles.Subtitles{}, nil, SummaryParams{UserID: "user", RootPostID: "root"})
+				_, err := s.prepareSummary(t.Context(), nil, &subtitles.Subtitles{}, nil, SummaryParams{UserID: "user", RootPostID: "root"})
 				return err
 			},
 		},
 		{
-			name: "RegenerateSummary",
+			name: "BuildRegenerateRequest",
 			call: func(s *Service) error {
-				_, err := s.RegenerateSummary(t.Context(), nil, nil, &store.Conversation{}, &model.Post{Id: "post"})
+				_, err := s.BuildRegenerateRequest(t.Context(), nil, nil, &store.Conversation{}, &model.Post{Id: "post"})
 				return err
 			},
 		},

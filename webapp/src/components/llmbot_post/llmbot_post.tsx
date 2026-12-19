@@ -738,11 +738,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
     // The server authorizes postback by DM membership, not conversation ownership.
     const showPostbackButton = meetingsLicensed && !isGenerationInProgress && isDM && isTranscriptionResult;
 
-    // Approved tool runs are not a stream the Stop endpoint can cancel.
-    const approvalRunActive = Boolean(knownConversation?.turns.some((turn) => turn.post_id === props.post.id && turn.status === 'streaming' && turn.content.some((block) => block.type === 'tool_use' && block.status === 'accepted')));
-
-    // Where the host composer owns Stop (or a stop is already in flight), the post omits its own.
-    const showStopGeneratingButton = !isStopping && !composerStop && (isGenerationInProgress || (liveStreamFromTurn && !approvalRunActive)) && requesterIsCurrentUser;
+    // Stop ends the whole run, approved tool runs included. Where the host
+    // composer owns Stop (or a stop is already in flight), the post omits its own.
+    const showStopGeneratingButton = !isStopping && !composerStop && (isGenerationInProgress || liveStreamFromTurn) && requesterIsCurrentUser;
     const hasContent = renderedRounds.length > 0;
 
     // Only the anchor round gets a real approval stage: the latest persisted
@@ -1003,7 +1001,9 @@ export const LLMBotPost = (props: LLMBotPostProps) => {
         return () => clearTimeout(timer);
     }, [believesGenerating, awaitingUserDecision, streamEventCount, turnStillStreaming, isGenerationInProgress, conversationId, conversation]);
 
-    const canRegenerateFromNotice = requesterIsCurrentUser && !isNoShowRegen;
+    // Like the Regenerate button, the notice offers it only in DMs: the server
+    // refuses to regenerate a channel reply.
+    const canRegenerateFromNotice = isDM && requesterIsCurrentUser && !isNoShowRegen;
     let interruptedNotice: React.ReactNode = null;
     if (interrupted) {
         interruptedNotice = (

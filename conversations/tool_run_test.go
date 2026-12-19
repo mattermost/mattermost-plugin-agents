@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/lifecycle"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -49,7 +52,11 @@ type toolRunFixture struct {
 
 	mu         sync.Mutex
 	heartbeats int
-	updates    []*model.Post
+	// controls are the post's streaming controls clients were sent, in order.
+	controls []string
+	updates  []*model.Post
+	// toolCtx is the context the latest execution ran with.
+	toolCtx context.Context
 }
 
 // newToolRunFixture seeds toolIDs as pending calls. Each execution signals
@@ -86,6 +93,9 @@ func newToolRunFixture(t *testing.T, dm bool, honorCancel bool, toolIDs ...strin
 	f.c = newClaimTestConversations(t, f.convStore, f.lm, &f.streaming.loadedStateStreamingService,
 		func(ctx context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
 			f.executions.Add(1)
+			f.mu.Lock()
+			f.toolCtx = ctx
+			f.mu.Unlock()
 			f.running <- struct{}{}
 			if honorCancel {
 				select {
@@ -113,12 +123,22 @@ func newToolRunFixture(t *testing.T, dm bool, honorCancel bool, toolIDs ...strin
 		}
 	}
 	f.mmClient.On("GetChannel", mock.Anything).Maybe().Return(f.channel, nil)
+	// Replace the catch-all allowPostRunReservation registers, so the run's
+	// controls are recorded.
+	f.mmClient.ExpectedCalls = slices.DeleteFunc(f.mmClient.ExpectedCalls, func(call *mock.Call) bool {
+		return call.Method == "PublishWebSocketEvent"
+	})
 	f.mmClient.On("PublishWebSocketEvent", "postupdate", mock.Anything, mock.Anything).Maybe().Run(func(args mock.Arguments) {
 		payload := args.Get(1).(map[string]any)
-		if payload["control"] == streaming.PostStreamingControlHeartbeat && payload["post_id"] == toolRunPostID {
-			f.mu.Lock()
+		if payload["post_id"] != toolRunPostID {
+			return
+		}
+		control, _ := payload["control"].(string)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.controls = append(f.controls, control)
+		if control == streaming.PostStreamingControlHeartbeat {
 			f.heartbeats++
-			f.mu.Unlock()
 		}
 	}).Return()
 	f.mmClient.EXPECT().GetPost(toolRunPostID).RunAndReturn(func(string) (*model.Post, error) {
@@ -197,6 +217,31 @@ func (f *toolRunFixture) heartbeatCount() int {
 	return f.heartbeats
 }
 
+// postControls returns the post's streaming controls clients were sent,
+// heartbeats left out.
+func (f *toolRunFixture) postControls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var controls []string
+	for _, control := range f.controls {
+		if control != streaming.PostStreamingControlHeartbeat {
+			controls = append(controls, control)
+		}
+	}
+	return controls
+}
+
+// lastControl returns the last streaming control, heartbeats included, that
+// clients were sent for the post.
+func (f *toolRunFixture) lastControl() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.controls) == 0 {
+		return ""
+	}
+	return f.controls[len(f.controls)-1]
+}
+
 func (f *toolRunFixture) postUpdates() []*model.Post {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -265,6 +310,34 @@ func TestHandleToolCallKeepsClaimedTurnStreamingWhileToolsRun(t *testing.T) {
 	f.streaming.mu.Unlock()
 	assert.Equal(t, int64(0), f.c.ActiveToolRuns())
 	assert.Empty(t, f.postUpdates(), "a finished run does not mark the post")
+}
+
+// TestHandleToolCallStopsWhenItsTurnCannotBeKeptFresh pins that an approved
+// tool run whose turn heartbeats keep failing stops itself well before a
+// recovery sweep could treat the turn as abandoned and hand the post to
+// another run.
+func TestHandleToolCallStopsWhenItsTurnCannotBeKeptFresh(t *testing.T) {
+	prevMaxAge := toolRunHeartbeatMaxAge
+	toolRunHeartbeatMaxAge = 50 * time.Millisecond
+	t.Cleanup(func() { toolRunHeartbeatMaxAge = prevMaxAge })
+
+	f := newToolRunFixture(t, true, true, "tool-use-1")
+	f.c.SetToolRunHeartbeatInterval(5 * time.Millisecond)
+	f.convStore.mu.Lock()
+	f.convStore.touchErr = errors.New("database unavailable")
+	f.convStore.mu.Unlock()
+
+	errCh := f.click("tool-use-1")
+	f.waitRunning(t)
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, ErrToolRunInterrupted)
+	case <-time.After(2 * time.Second):
+		close(f.release)
+		require.Fail(t, "a run that cannot heartbeat its turn must stop")
+	}
+	assert.Zero(t, f.c.ActiveToolRuns())
 }
 
 func TestHandleToolCallInterruptedByShutdown(t *testing.T) {
@@ -375,6 +448,308 @@ func TestHandleToolCallKeepsSweepVerdict(t *testing.T) {
 			assert.False(t, f.streaming.streamStarted)
 			assert.Empty(t, f.postUpdates(), "the sweep already marked the post")
 			assert.Equal(t, int64(0), f.c.ActiveToolRuns())
+		})
+	}
+}
+
+// An approved tool run's heartbeats tell clients its post is being worked on
+// (the composer and the sidebar show it as generating), so every way the run
+// ends without handing the post to a follow-up stream must tell them it ended.
+func TestHandleToolCallTellsClientsWhenTheRunEnds(t *testing.T) {
+	tests := []struct {
+		name string
+		dm   bool
+		// end ends the run once its tool is running.
+		end     func(t *testing.T, f *toolRunFixture)
+		wantErr error
+		// wantFollowUp is set when a follow-up stream takes over the post,
+		// which then tells clients itself.
+		wantFollowUp bool
+	}{
+		{
+			name: "channel results wait for a share decision",
+			end:  func(_ *testing.T, f *toolRunFixture) { close(f.release) },
+		},
+		{
+			name:         "a DM follow-up takes over the post",
+			dm:           true,
+			end:          func(_ *testing.T, f *toolRunFixture) { close(f.release) },
+			wantFollowUp: true,
+		},
+		{
+			name: "recovery marked the run interrupted",
+			dm:   true,
+			end: func(t *testing.T, f *toolRunFixture) {
+				claimed, err := f.convStore.TransitionTurnStatus(f.anchor(t).ID, store.TurnStatusStreaming, store.TurnStatusInterrupted)
+				require.NoError(t, err)
+				require.True(t, claimed)
+				close(f.release)
+			},
+			wantErr: ErrToolRunInterrupted,
+		},
+		{
+			name: "the run's turn could not be kept fresh",
+			dm:   true,
+			end: func(_ *testing.T, f *toolRunFixture) {
+				f.convStore.mu.Lock()
+				f.convStore.touchErr = errors.New("database unavailable")
+				f.convStore.mu.Unlock()
+			},
+			wantErr: ErrToolRunInterrupted,
+		},
+		{
+			name:    "plugin shutdown",
+			dm:      true,
+			end:     func(_ *testing.T, f *toolRunFixture) { f.cancelRoot(lifecycle.ErrShutdown) },
+			wantErr: ErrToolRunInterrupted,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prevMaxAge := toolRunHeartbeatMaxAge
+			toolRunHeartbeatMaxAge = 50 * time.Millisecond
+			t.Cleanup(func() { toolRunHeartbeatMaxAge = prevMaxAge })
+
+			f := newToolRunFixture(t, tt.dm, true, "tool-use-1")
+			f.c.SetToolRunHeartbeatInterval(5 * time.Millisecond)
+
+			errCh := f.click("tool-use-1")
+			f.waitRunning(t)
+			require.Eventually(t, func() bool { return f.heartbeatCount() > 0 }, 5*time.Second, 5*time.Millisecond,
+				"clients learn of the run from its heartbeats")
+			tt.end(t, f)
+
+			err := f.waitResult(t, errCh)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			f.streaming.waitForStreaming()
+
+			f.streaming.mu.Lock()
+			followUp := f.streaming.streamStarted
+			f.streaming.mu.Unlock()
+			require.Equal(t, tt.wantFollowUp, followUp)
+			if tt.wantFollowUp {
+				assert.Empty(t, f.postControls(), "the follow-up stream tells clients when it ends")
+				return
+			}
+			assert.Equal(t, []string{streaming.PostStreamingControlEnd}, f.postControls())
+			assert.Equal(t, streaming.PostStreamingControlEnd, f.lastControl(), "no heartbeat may follow the end")
+		})
+	}
+}
+
+// stoppableStreamingService holds runs' cancel handles in a real post stream
+// service, so StopStreaming stops a run as the Stop route does.
+type stoppableStreamingService struct {
+	*followUpStatusStreamingService
+	posts *streaming.MMPostStreamService
+}
+
+func (s *stoppableStreamingService) GetStreamingContext(ctx context.Context, postID string) (context.Context, error) {
+	return s.posts.GetStreamingContext(ctx, postID)
+}
+
+func (s *stoppableStreamingService) StopStreaming(postID string) {
+	s.posts.StopStreaming(postID)
+}
+
+func (s *stoppableStreamingService) FinishStreaming(postID string) {
+	s.posts.FinishStreaming(postID)
+}
+
+// A Stop while the first of two approved tools runs ends the run: the second
+// never starts and is recorded as not run, nothing is left awaiting a share
+// decision, no follow-up streams, and the post is marked stopped and ended for
+// clients as a stopped stream is.
+func TestHandleToolCallStopEndsTheRun(t *testing.T) {
+	tests := []struct {
+		name string
+		dm   bool
+		// honorCancel makes the running tool return when stopped; otherwise
+		// it finishes regardless.
+		honorCancel bool
+		// wantStatuses are the anchor's tool_use statuses after the run.
+		wantStatuses []string
+		// wantResults are the recorded results by tool_use ID, and whether
+		// each is shared.
+		wantResults map[string]string
+		wantShared  map[string]bool
+	}{
+		{
+			name:         "DM, the running tool stops",
+			dm:           true,
+			honorCancel:  true,
+			wantStatuses: []string{conversation.StatusInterrupted, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-2": true},
+		},
+		{
+			name:         "DM, the running tool finishes",
+			dm:           true,
+			wantStatuses: []string{conversation.StatusSuccess, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-1": "result", "tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-1": true, "tool-use-2": true},
+		},
+		{
+			name:         "channel, the running tool stops",
+			honorCancel:  true,
+			wantStatuses: []string{conversation.StatusInterrupted, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-2": true},
+		},
+		{
+			name:         "channel, the running tool finishes and its result is kept private",
+			wantStatuses: []string{conversation.StatusSuccess, conversation.StatusRejected},
+			wantResults:  map[string]string{"tool-use-1": "result", "tool-use-2": conversation.NotExecutedToolResult},
+			wantShared:   map[string]bool{"tool-use-1": false, "tool-use-2": true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newToolRunFixture(t, tt.dm, tt.honorCancel, "tool-use-1", "tool-use-2")
+			posts := streaming.NewMMPostStreamService(f.mmClient, nil)
+			f.c.streamingService = &stoppableStreamingService{followUpStatusStreamingService: f.streaming, posts: posts}
+
+			errCh := f.click("tool-use-1", "tool-use-2")
+			f.waitRunning(t)
+			f.mu.Lock()
+			toolCtx := f.toolCtx
+			f.mu.Unlock()
+
+			// Stop waits for the run to end, as the Stop route does.
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				posts.StopStreaming(toolRunPostID)
+			}()
+			<-toolCtx.Done()
+			if !tt.honorCancel {
+				close(f.release)
+			}
+
+			require.NoError(t, f.waitResult(t, errCh))
+			<-stopped
+			assert.EqualValues(t, 1, f.executions.Load(), "no tool starts after Stop")
+			assert.Equal(t, tt.wantStatuses, f.anchorStatuses(t))
+			assert.Equal(t, store.TurnStatusComplete, f.anchor(t).Status)
+
+			turns, err := f.convStore.GetTurnsForConversation(f.conv.ID)
+			require.NoError(t, err)
+			results := map[string]string{}
+			shared := map[string]bool{}
+			for _, turn := range turns {
+				if turn.Role != "tool_result" {
+					continue
+				}
+				blocks, unmarshalErr := conversation.UnmarshalBlocks(turn.Content)
+				require.NoError(t, unmarshalErr)
+				for _, b := range blocks {
+					if !strings.HasPrefix(b.ToolUseID, "tool-use-") {
+						continue // the seeded earlier round
+					}
+					results[b.ToolUseID] = b.Content
+					shared[b.ToolUseID] = b.Shared != nil && *b.Shared
+					assert.NotNil(t, b.DecidedAt, "result for %s awaits a share decision after Stop", b.ToolUseID)
+				}
+			}
+			assert.Equal(t, tt.wantResults, results)
+			assert.Equal(t, tt.wantShared, shared)
+
+			f.streaming.mu.Lock()
+			followUp := f.streaming.streamStarted
+			f.streaming.mu.Unlock()
+			assert.False(t, followUp, "a stopped run streams no follow-up")
+			markedStopped := slices.ContainsFunc(f.postUpdates(), func(p *model.Post) bool {
+				return p.GetProp(streaming.GenerationStoppedProp) == true
+			})
+			assert.True(t, markedStopped, "the post is marked stopped")
+			assert.Equal(t, []string{streaming.PostStreamingControlCancel, streaming.PostStreamingControlEnd}, f.postControls())
+		})
+	}
+}
+
+// An approval run that loses its post while a tool that ignores cancellation
+// runs writes nothing once the tool returns, whether a Stop or a shutdown also
+// ended it: another run may own the post by then. Its turn stays streaming
+// for the recovery sweep.
+func TestToolRunThatLostItsPostWritesNothing(t *testing.T) {
+	tests := []struct {
+		name string
+		// stop stops the run before it loses its post; shutdown shuts the
+		// plugin down after.
+		stop, shutdown bool
+	}{
+		{name: "stopped first", stop: true},
+		{name: "shut down after", shutdown: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			postRunReservationRenewInterval = time.Millisecond
+			t.Cleanup(func() { postRunReservationRenewInterval = streaming.StaleStreamThreshold / 3 })
+			f := newToolRunFixture(t, true, false, "tool-use-1")
+			posts := streaming.NewMMPostStreamService(f.mmClient, nil)
+			f.c.streamingService = &stoppableStreamingService{followUpStatusStreamingService: f.streaming, posts: posts}
+			// Once taken, the reservation is another run's: renewals find it
+			// gone.
+			var taken atomic.Bool
+			isTaken := mock.MatchedBy(func(key string) bool { return taken.Load() && strings.HasPrefix(key, postrun.KeyPrefix) })
+			lost := make(chan struct{})
+			var lostOnce sync.Once
+			f.mmClient.On("KVCompareAndSetWithExpiry", isTaken, mock.Anything, mock.Anything, mock.Anything).Return(false, nil).Maybe()
+			f.mmClient.On("LogWarn", "Post run reservation was lost; stopping the run", mock.Anything, mock.Anything).
+				Run(func(mock.Arguments) { lostOnce.Do(func() { close(lost) }) }).Maybe()
+			// The first matching expectation wins, so these go ahead of the
+			// fixture's catch-alls.
+			calls := f.mmClient.ExpectedCalls
+			f.mmClient.ExpectedCalls = slices.Concat(calls[len(calls)-2:], calls[:len(calls)-2])
+
+			errCh := f.click("tool-use-1")
+			f.waitRunning(t)
+			stopped := make(chan struct{})
+			if tt.stop {
+				go func() {
+					defer close(stopped)
+					posts.StopStreaming(toolRunPostID)
+				}()
+				f.mu.Lock()
+				toolCtx := f.toolCtx
+				f.mu.Unlock()
+				<-toolCtx.Done()
+			} else {
+				close(stopped)
+			}
+			taken.Store(true)
+			select {
+			case <-lost:
+			case <-time.After(5 * time.Second):
+				close(f.release)
+				require.FailNow(t, "the run never found its reservation taken")
+			}
+			if tt.shutdown {
+				f.cancelRoot(lifecycle.ErrShutdown)
+			}
+			close(f.release)
+
+			require.ErrorIs(t, f.waitResult(t, errCh), ErrToolRunInterrupted)
+			<-stopped
+			assert.Empty(t, f.postControls(), "a run that lost its post must not tell clients how it ended")
+			for _, update := range f.postUpdates() {
+				assert.Nil(t, update.GetProp(streaming.GenerationStoppedProp), "a run that lost its post must not mark it stopped")
+				assert.Nil(t, update.GetProp(streaming.InterruptedProp), "a run that lost its post must not mark it interrupted")
+			}
+			assert.Equal(t, store.TurnStatusStreaming, f.anchor(t).Status, "the turn is left to the recovery sweep")
+			turns, err := f.convStore.GetTurnsForConversation(f.conv.ID)
+			require.NoError(t, err)
+			for _, turn := range turns {
+				blocks, unmarshalErr := conversation.UnmarshalBlocks(turn.Content)
+				require.NoError(t, unmarshalErr)
+				for _, b := range blocks {
+					assert.NotEqual(t, "tool-use-1", b.ToolUseID, "a run that lost its post must not save its results")
+				}
+			}
 		})
 	}
 }

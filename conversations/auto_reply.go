@@ -44,10 +44,9 @@ func (c *Conversations) autoReplySettingForChannel(channel *model.Channel) *auto
 }
 
 // handleAutoReply fires the configured agent for a post that did not @-mention
-// any agent, by synthesizing the mention on a cloned post and delegating to
-// handleMentions (the HandleLoopInAgent technique). The posting user's
-// permissions and usage restrictions apply, and conversation creation, tool
-// running, streaming, and CheckUsageRestrictions are all reused.
+// any agent, by synthesizing the mention on a cloned post and answering it as
+// a mention. The posting user's permissions and the turn policy apply, and
+// conversation creation, tool running, and streaming are all reused.
 //
 // Expected conditions that prevent a reply return an error wrapping
 // ErrNoResponse so MessageHasBeenPosted logs them at debug, not error, level.
@@ -84,20 +83,24 @@ func (c *Conversations) handleAutoReply(ctx context.Context, setting *autoreply.
 		return fmt.Errorf("auto-reply bot no longer exists: %w", ErrNoResponse)
 	}
 
-	if setting.Mode.IsAmbient() {
-		// Run the turn's own gates before the classifier so a turn that could
-		// not run never triggers LLM spend.
-		if _, policyErr := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: postingUser, channel: channel, trigger: post}); policyErr != nil {
-			_, unlicensed := errors.AsType[*enterprise.LicenseError](policyErr)
-			if unlicensed || errors.Is(policyErr, bots.ErrUsageRestriction) || errors.Is(policyErr, llmcontext.ErrScopedRequesterCannotReadTeamChannels) {
-				return fmt.Errorf("auto-reply bot unavailable for user/channel: %v: %w", policyErr, ErrNoResponse)
-			}
-			return fmt.Errorf("ambient auto-reply turn policy failed: %w", policyErr)
+	// The requester did not ask this agent, so a turn its gates refuse is
+	// declined quietly. Ambient modes resolve the policy before the
+	// classifier, so a turn that could not run never triggers LLM spend.
+	mentionPost := cloneWithAgentMention(post, bot.GetMMBot().Username)
+	policy, policyErr := c.resolveTurnPolicy(ctx, turnRequest{bot: bot, user: postingUser, channel: channel, trigger: mentionPost})
+	if policyErr != nil {
+		_, unlicensed := errors.AsType[*enterprise.LicenseError](policyErr)
+		if unlicensed || errors.Is(policyErr, bots.ErrUsageRestriction) || errors.Is(policyErr, llmcontext.ErrScopedRequesterCannotReadTeamChannels) {
+			return fmt.Errorf("auto-reply bot unavailable for user/channel: %w: %w", policyErr, ErrNoResponse)
 		}
+		return fmt.Errorf("auto-reply turn policy failed: %w", policyErr)
+	}
+
+	if setting.Mode.IsAmbient() {
 		thread, threadErr := c.ambientThreadPosts(post)
 		if threadErr != nil {
 			c.mmClient.LogWarn("Ambient auto-reply failed to load thread", "post_id", post.Id, "channel_id", channel.Id, "error", threadErr.Error())
-			return fmt.Errorf("ambient auto-reply failed to load thread: %v: %w", threadErr, ErrNoResponse)
+			return fmt.Errorf("ambient auto-reply failed to load thread: %w: %w", threadErr, ErrNoResponse)
 		}
 		if setting.Mode == autoreply.ModeAmbientThreads && !threadHasReplyFrom(thread, bot.GetMMBot().UserId) {
 			return fmt.Errorf("auto-reply mode ambient_threads ignores threads the agent has not replied in: %w", ErrNoResponse)
@@ -113,9 +116,5 @@ func (c *Conversations) handleAutoReply(ctx context.Context, setting *autoreply.
 		}
 	}
 
-	err := c.handleMentions(ctx, bot, cloneWithAgentMention(post, bot.GetMMBot().Username), postingUser, channel)
-	if errors.Is(err, bots.ErrUsageRestriction) {
-		return fmt.Errorf("auto-reply bot unavailable for user/channel: %v: %w", err, ErrNoResponse)
-	}
-	return err
+	return c.respondToMention(ctx, policy, mentionPost)
 }

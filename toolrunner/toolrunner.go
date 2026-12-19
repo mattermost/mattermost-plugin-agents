@@ -23,37 +23,35 @@ type ToolRunner struct {
 	errorResult func(*llm.Context, error) string
 }
 
-// Option configures a ToolRunner at construction time.
-type Option func(*ToolRunner)
-
-// WithMaxRounds overrides the default maximum number of tool rounds (LLM
-// calls whose tool calls are executed or rejected). One more LLM call, with
-// tools disabled, follows the last tool round so the run always ends with an
-// answer. Non-positive values fall back to llm.DefaultMaxToolTurns.
-func WithMaxRounds(n int) Option {
-	return func(r *ToolRunner) {
-		if n > 0 {
-			r.maxRounds = n
-		}
-	}
+// Limits bounds a tool loop. Every caller passes them, so the limits a loop
+// runs on are visible where it starts; zero fields fall back to the
+// defaults documented on each.
+type Limits struct {
+	// MaxRounds is the maximum number of tool rounds (LLM calls whose tool
+	// calls are executed or rejected). One more LLM call, with tools
+	// disabled, follows the last tool round so the run always ends with an
+	// answer. Non-positive values fall back to llm.DefaultMaxToolTurns.
+	MaxRounds int
+	// ErrorResult turns a failed tool call's error into its result text. It
+	// runs on the loop's goroutine between tool calls, so it may change the
+	// request context's tool store for the rest of the run. Nil means
+	// ErrorText.
+	ErrorResult func(*llm.Context, error) string
 }
 
-// WithToolErrorResult sets how a failed tool call's error becomes its result
-// text. It runs on the loop's goroutine between tool calls, so it may change
-// the request context's tool store for the rest of the run. The default is
-// the error's text.
-func WithToolErrorResult(f func(*llm.Context, error) string) Option {
-	return func(r *ToolRunner) {
-		r.errorResult = f
-	}
+// ErrorText is the ErrorResult that hands the model the error's text.
+func ErrorText(_ *llm.Context, err error) string {
+	return err.Error()
 }
 
-// New creates a ToolRunner bound to the given language model. Pass
-// WithMaxRounds to override the default per-agent tool-call ceiling.
-func New(lm llm.LanguageModel, opts ...Option) *ToolRunner {
-	r := &ToolRunner{llm: lm, maxRounds: llm.DefaultMaxToolTurns}
-	for _, opt := range opts {
-		opt(r)
+// New creates a ToolRunner bound to the given language model and limits.
+func New(lm llm.LanguageModel, limits Limits) *ToolRunner {
+	r := &ToolRunner{llm: lm, maxRounds: limits.MaxRounds, errorResult: limits.ErrorResult}
+	if r.maxRounds <= 0 {
+		r.maxRounds = llm.DefaultMaxToolTurns
+	}
+	if r.errorResult == nil {
+		r.errorResult = ErrorText
 	}
 	return r
 }
@@ -504,10 +502,7 @@ func (r *ToolRunner) executeTools(ctx context.Context, toolCalls []llm.ToolCall,
 		}
 
 		if resolveErr != nil {
-			result = resolveErr.Error()
-			if r.errorResult != nil {
-				result = r.errorResult(request.Context, resolveErr)
-			}
+			result = r.errorResult(request.Context, resolveErr)
 		}
 		toolResults[i] = ToolResult{
 			ToolCallID: tc.ID,

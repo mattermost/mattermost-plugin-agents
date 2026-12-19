@@ -19,9 +19,9 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcp"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mcpserver/auth"
-	"github.com/mattermost/mattermost-plugin-agents/v2/meetings"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi/mocks"
+	"github.com/mattermost/mattermost-plugin-agents/v2/postrun"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 	"github.com/mattermost/mattermost-plugin-agents/v2/streaming"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -42,23 +42,27 @@ type regenRecordingStreaming struct {
 
 func (s *regenRecordingStreaming) StreamToPost(_ context.Context, result *llm.TextStreamResult, post *model.Post, _ string, _ string) {
 	_, _ = result.ReadAll()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.streamed = append(s.streamed, post)
 }
 
-func (s *regenRecordingStreaming) GetStreamingContext(ctx context.Context, _ string) (context.Context, error) {
+func (s *regenRecordingStreaming) GetStreamingContext(ctx context.Context, postID string) (context.Context, error) {
 	if s.busy {
 		return nil, streaming.ErrAlreadyStreamingToPost
 	}
-	return ctx, nil
+	return s.loadedStateStreamingService.GetStreamingContext(ctx, postID)
 }
 
 // allowPostRunReservation backs the post run reservation with an in-memory
 // compare-and-set, for tests that drive regenerate or tool decisions through
-// a MockClient.
+// a MockClient. It also allows the postupdate events a run publishes to its
+// post's clients (heartbeats, and the end of an approval run).
 func allowPostRunReservation(mm *mocks.MockClient) {
+	mm.On("PublishWebSocketEvent", "postupdate", mock.Anything, mock.Anything).Maybe().Return()
 	var mu sync.Mutex
 	held := map[string]any{}
-	isReservation := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, postRunReservationKeyPrefix) })
+	isReservation := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, postrun.KeyPrefix) })
 	mm.On("KVCompareAndSetWithExpiry", isReservation, mock.Anything, mock.Anything, mock.Anything).
 		Return(func(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
 			mu.Lock()
@@ -88,7 +92,16 @@ type fakeMeetingRegenerator struct {
 	err     error
 }
 
-func (f *fakeMeetingRegenerator) RegenerateSummary(ctx context.Context, _ *bots.Bot, _ *llm.Context, _ *store.Conversation, post *model.Post) (*llm.TextStreamResult, error) {
+// fakeMeetingSummaryProp marks a meeting summary post for
+// fakeMeetingRegenerator, as the meetings service's transcript and recording
+// props do.
+const fakeMeetingSummaryProp = "fake_meeting_summary"
+
+func (f *fakeMeetingRegenerator) IsSummaryPost(post *model.Post) bool {
+	return post.GetProp(fakeMeetingSummaryProp) != nil
+}
+
+func (f *fakeMeetingRegenerator) BuildRegenerateRequest(ctx context.Context, _ *bots.Bot, llmContext *llm.Context, _ *store.Conversation, post *model.Post) (*llm.CompletionRequest, error) {
 	f.postIDs = append(f.postIDs, post.Id)
 	if f.during != nil {
 		f.during(ctx)
@@ -96,7 +109,29 @@ func (f *fakeMeetingRegenerator) RegenerateSummary(ctx context.Context, _ *bots.
 	if f.err != nil {
 		return nil, f.err
 	}
-	return llm.NewStreamFromString("regenerated summary"), nil
+	return &llm.CompletionRequest{
+		Posts: []llm.Post{
+			{Role: llm.PostRoleSystem, Message: "summarize the meeting"},
+			{Role: llm.PostRoleUser, Message: "the transcript"},
+		},
+		Context:          llmContext,
+		Operation:        llm.OperationMeetingSummary,
+		OperationSubType: llm.SubTypeRegenerate,
+	}, nil
+}
+
+// regenerateConversation prepares, scrubs and runs a conversation regenerate
+// of post as HandleRegenerate does, returning its stream.
+func (c *Conversations) regenerateConversation(ctx context.Context, policy *turnPolicy, post *model.Post) (*llm.TextStreamResult, error) {
+	prepared, err := c.prepareConversationRegenerate(ctx, policy, post)
+	if err != nil {
+		return nil, err
+	}
+	if err = c.convService.DeleteResponseTurns(policy.conv.ID, post.Id); err != nil {
+		return nil, err
+	}
+	stream, _, err := prepared.run(ctx)
+	return stream, err
 }
 
 // regenChannelTool is an embedded channel tool that records the channel_id it
@@ -257,19 +292,19 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:      "meeting summary from captions regenerates through meetings",
 			operation: llm.OperationMeetingSummary,
-			postProps: map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps: map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			wantPath:  pathMeeting,
 		},
 		{
 			name:      "meeting summary from a recording regenerates through meetings",
 			operation: llm.OperationMeetingSummary,
-			postProps: map[string]any{meetings.ReferencedRecordingFileID: "recording-file"},
+			postProps: map[string]any{fakeMeetingSummaryProp: "recording-file"},
 			wantPath:  pathMeeting,
 		},
 		{
 			name:       "meeting summary denied by the transcript file policy",
 			operation:  llm.OperationMeetingSummary,
-			postProps:  map[string]any{meetings.ReferencedRecordingFileID: "recording-file"},
+			postProps:  map[string]any{fakeMeetingSummaryProp: "recording-file"},
 			meetingErr: mmapi.ErrFileActionForbidden,
 			wantErrIs:  mmapi.ErrFileActionForbidden,
 		},
@@ -335,16 +370,17 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:           "a regenerate outlasting the reservation TTL renews it",
 			operation:      llm.OperationMeetingSummary,
-			postProps:      map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps:      map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			waitForRenewal: true,
 			wantPath:       pathMeeting,
 		},
 		{
-			name:         "losing the reservation mid-run stops the run",
+			// Another node may own the post and its turns by then.
+			name:         "losing the reservation before the scrub leaves the response to the new owner",
 			operation:    llm.OperationMeetingSummary,
-			postProps:    map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps:    map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			stolenMidRun: true,
-			wantPath:     pathMeeting,
+			wantErrIs:    streaming.ErrRunOwnershipLost,
 		},
 		{
 			name:               "an abandoned run's saved tool rounds are scrubbed too",
@@ -357,7 +393,7 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:                "a regenerate that fails after settling a dead run leaves the post interrupted",
 			operation:           llm.OperationMeetingSummary,
-			postProps:           map[string]any{meetings.ReferencedRecordingFileID: "recording-file"},
+			postProps:           map[string]any{fakeMeetingSummaryProp: "recording-file"},
 			anchorStreamingAge:  2 * streaming.StaleStreamThreshold.Milliseconds(),
 			meetingErr:          mmapi.ErrFileActionForbidden,
 			wantErrIs:           mmapi.ErrFileActionForbidden,
@@ -406,7 +442,7 @@ func TestHandleRegenerate(t *testing.T) {
 		{
 			name:         "meeting summary below Enterprise",
 			operation:    llm.OperationMeetingSummary,
-			postProps:    map[string]any{meetings.ReferencedTranscriptPostID: "transcript-post"},
+			postProps:    map[string]any{fakeMeetingSummaryProp: "transcript-post"},
 			licenseLevel: enterprise.LevelProfessional,
 			wantLicense:  enterprise.CapMeetings,
 		},
@@ -477,7 +513,7 @@ func TestHandleRegenerate(t *testing.T) {
 			var kvMu sync.Mutex
 			kv := map[string]any{}
 			renewals := make(chan struct{}, 1)
-			reservationKey := postRunReservationKeyPrefix + regenPostID
+			reservationKey := postrun.KeyPrefix + regenPostID
 			if tt.reservedElsewhere {
 				kv[reservationKey] = "other-node-token"
 			}
@@ -634,17 +670,30 @@ func TestHandleRegenerate(t *testing.T) {
 				require.Empty(t, lm.requests, "no LLM request may be sent")
 				require.Empty(t, streamSvc.streamed)
 				require.Len(t, turns, 2, "a rejected regenerate must leave the conversation untouched")
+				if tt.stolenMidRun {
+					kvMu.Lock()
+					holder := kv[reservationKey]
+					kvMu.Unlock()
+					require.Equal(t, "other-node-token", holder, "a run must not release a reservation it lost")
+				}
 				if tt.streamingHere {
 					require.Equal(t, store.TurnStatusStreaming, turns[1].Status, "a live run's turn must not be claimed")
 				}
 				return
 			}
 			require.NoError(t, err)
-			if tt.stolenMidRun {
-				require.Equal(t, "other-node-token", kv[reservationKey], "a run must not release a reservation it lost")
-			} else {
-				require.NotContains(t, kv, reservationKey, "a finished regenerate must release its reservation")
+			// The new answer streams in the background; its run ends with it.
+			streamSvc.waitForStreaming()
+			reservation := func() (any, bool) {
+				kvMu.Lock()
+				defer kvMu.Unlock()
+				holder, held := kv[reservationKey]
+				return holder, held
 			}
+			require.Eventually(t, func() bool {
+				_, held := reservation()
+				return !held
+			}, 5*time.Second, time.Millisecond, "a finished regenerate must release its reservation")
 
 			require.Len(t, streamSvc.streamed, 1)
 			require.Same(t, post, streamSvc.streamed[0])
@@ -653,7 +702,9 @@ func TestHandleRegenerate(t *testing.T) {
 
 			if tt.wantPath == pathMeeting {
 				require.Equal(t, []string{regenPostID}, meetingRegen.postIDs)
-				require.Empty(t, lm.requests)
+				require.Len(t, lm.requests, 1)
+				require.Equal(t, llm.OperationMeetingSummary, lm.requests[0].Operation)
+				require.Len(t, turns, 1, "the old response anchor must be scrubbed")
 				require.Equal(t, model.StringArray{keptFileID}, post.FileIds, "meeting regenerate must keep the transcript attached")
 				return
 			}
@@ -792,7 +843,7 @@ func TestRegenerateChannelSummaryWaitsForRunningTool(t *testing.T) {
 	}
 	var kvMu sync.Mutex
 	held := map[string]any{}
-	reservationKey := postRunReservationKeyPrefix + regenPostID
+	reservationKey := postrun.KeyPrefix + regenPostID
 	mm.On("KVCompareAndSetWithExpiry", reservationKey, mock.Anything, mock.Anything, mock.Anything).
 		Return(func(key string, oldValue, newValue any, _ time.Duration) (bool, error) {
 			kvMu.Lock()
@@ -840,30 +891,24 @@ func TestRegenerateChannelSummaryWaitsForRunningTool(t *testing.T) {
 	post.AddProp(AnalyzedChannelIDProp, analyzedChannel)
 	channel := &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: botID + "__" + userID}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- c.HandleRegenerate(auth.WithSessionID(t.Context(), "session-id"), userID, post, channel)
-	}()
-
+	// The regenerated answer streams in the background, and its run, tool
+	// loop included, holds the post.
+	require.NoError(t, c.HandleRegenerate(auth.WithSessionID(t.Context(), "session-id"), userID, post, channel))
 	select {
 	case <-toolStarted:
-	case err := <-done:
-		require.FailNow(t, "regenerate returned before the tool started", "%v", err)
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "the tool never started")
 	}
-	require.Never(t, func() bool { return len(done) > 0 }, 200*time.Millisecond, 10*time.Millisecond, "regenerate must wait for the running tool before releasing the post")
-	kvMu.Lock()
-	_, reserved := held[reservationKey]
-	kvMu.Unlock()
-	require.True(t, reserved, "the post stays reserved while a tool runs")
+	reserved := func() bool {
+		kvMu.Lock()
+		defer kvMu.Unlock()
+		_, ok := held[reservationKey]
+		return ok
+	}
+	require.Never(t, func() bool { return !reserved() }, 200*time.Millisecond, 10*time.Millisecond, "the post stays reserved while a tool runs")
 
 	close(releaseTool)
-	require.NoError(t, <-done)
-	kvMu.Lock()
-	_, reserved = held[reservationKey]
-	kvMu.Unlock()
-	require.False(t, reserved)
+	require.Eventually(t, func() bool { return !reserved() }, 5*time.Second, time.Millisecond, "the post is released once the tool returned")
 }
 
 type internalLivePostClient struct {

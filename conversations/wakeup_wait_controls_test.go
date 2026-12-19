@@ -185,7 +185,7 @@ func TestHandleWaitCheckNowAuthorization(t *testing.T) {
 				sched.scheduled[WakeJobKeyPrefix+env.conv.ID] = newWakeJob(post.Id, env.conv.ID, wakeUserID, wakeScheduledAt)
 			}
 
-			err := env.c.HandleWaitCheckNow(tt.caller, post)
+			err := env.c.HandleWaitCheckNow(t.Context(), tt.caller, post)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.False(t, resumed, "a rejected check-now must not resume")
 			if tt.seeded {
@@ -210,7 +210,7 @@ func TestHandleWaitCheckNowResumesForRequester(t *testing.T) {
 	env.seedMarker(t, post, marker)
 	sched.scheduled[WakeJobKeyPrefix+env.conv.ID] = newWakeJob(post.Id, env.conv.ID, wakeUserID, wakeScheduledAt)
 
-	require.NoError(t, env.c.HandleWaitCheckNow(wakeUserID, post))
+	require.NoError(t, env.c.HandleWaitCheckNow(t.Context(), wakeUserID, post))
 
 	// The resume, not the request, consumes the marker and cancels the trigger.
 	require.NotEmpty(t, env.kv.data)
@@ -221,7 +221,7 @@ func TestHandleWaitCheckNowResumesForRequester(t *testing.T) {
 	require.Equal(t, post.Id, captured.PostID)
 	require.Equal(t, wakeUserID, captured.UserID)
 	require.Equal(t, marker, captured.wakeMarker)
-	require.True(t, captured.cancelOnResume, "the resume must cancel the scheduled trigger")
+	require.True(t, captured.checkNow, "the resume must cancel the scheduled trigger and run for the requester")
 }
 
 // replacementWait is a wait another requester scheduled for the same post after
@@ -240,7 +240,7 @@ func TestWaitControlsRejectOtherResponsePost(t *testing.T) {
 		call func(env *wakeEnv, post *model.Post) error
 	}{
 		{name: "check now", call: func(env *wakeEnv, post *model.Post) error {
-			return env.c.HandleWaitCheckNow(wakeUserID, post)
+			return env.c.HandleWaitCheckNow(t.Context(), wakeUserID, post)
 		}},
 		{name: "cancel", call: func(env *wakeEnv, post *model.Post) error {
 			return env.c.HandleWaitCancel(wakeUserID, post)
@@ -317,7 +317,7 @@ func TestStaleCheckNowResumeLeavesReplacementWaitPending(t *testing.T) {
 			post.ChannelId = "dm-channel"
 			env.seedMarker(t, post, fullWaitMarker(env.conv.ID, post.Id, wakeUserID))
 			jobKey := WakeJobKeyPrefix + env.conv.ID
-			require.NoError(t, env.c.HandleWaitCheckNow(wakeUserID, post))
+			require.NoError(t, env.c.HandleWaitCheckNow(t.Context(), wakeUserID, post))
 
 			tt.after(env, post)
 			sched.scheduled[jobKey] = WakeJob{PostID: post.Id, UserID: wakeUserID, wakeMarker: replacementWait(env.conv.ID, post.Id)}
@@ -350,7 +350,7 @@ func TestEarlyResumeCancelsScheduledTrigger(t *testing.T) {
 
 	var queued WakeJob
 	env.c.resumeWake = func(j WakeJob) { queued = j }
-	require.NoError(t, env.c.HandleWaitCheckNow(wakeUserID, post))
+	require.NoError(t, env.c.HandleWaitCheckNow(t.Context(), wakeUserID, post))
 	require.NoError(t, env.c.ResumeConversation(context.Background(), queued))
 	env.streaming.waitForStreaming()
 

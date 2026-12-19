@@ -34,8 +34,8 @@ type Client interface {
 	GetPost(postID string) (*model.Post, error)
 	AddReaction(*model.Reaction) error
 	GetPostThread(postID string) (*model.PostList, error)
-	GetPostsSince(channelID string, since int64) (*model.PostList, error)
-	GetPostsBefore(channelID, postID string, page, perPage int) (*model.PostList, error)
+	// GetPostsForChannel pages the channel's undeleted posts, newest first.
+	GetPostsForChannel(channelID string, page, perPage int) (*model.PostList, error)
 	CreatePost(post *model.Post) error
 	UpdatePost(post *model.Post) error
 	DM(senderID, receiverID string, post *model.Post) error

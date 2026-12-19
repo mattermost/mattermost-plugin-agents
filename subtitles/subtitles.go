@@ -106,14 +106,6 @@ func (s *Subtitles) FormatTextOnly() string {
 	return strings.TrimSpace(result.String())
 }
 
-func (s *Subtitles) FormatVTT() string {
-	var result strings.Builder
-	if err := s.storage.WriteToWebVTT(&result); err != nil {
-		return fmt.Sprintf("Error formatting VTT: %v", err)
-	}
-	return result.String()
-}
-
 func (s *Subtitles) IsEmpty() bool {
 	return s.storage.IsEmpty()
 }

@@ -41,6 +41,8 @@ type loadedStateFlowStore struct {
 	// second request between a read and the write that depends on it.
 	afterTurnsRead func(reads int)
 	turnsReads     int
+	// touchErr, when set, fails every heartbeat of a streaming turn.
+	touchErr error
 }
 
 func newLoadedStateFlowStore() *loadedStateFlowStore {
@@ -254,6 +256,12 @@ func (s *loadedStateFlowStore) CompareAndSwapTurnContentAndStatus(id string, exp
 }
 
 func (s *loadedStateFlowStore) TouchStreamingTurn(id string) (bool, error) {
+	s.mu.Lock()
+	touchErr := s.touchErr
+	s.mu.Unlock()
+	if touchErr != nil {
+		return false, touchErr
+	}
 	return s.TransitionTurnStatus(id, store.TurnStatusStreaming, store.TurnStatusStreaming)
 }
 
@@ -519,14 +527,6 @@ type loadedStateStreamingService struct {
 	active int
 }
 
-func (s *loadedStateStreamingService) StreamToNewPost(context.Context, string, string, *llm.TextStreamResult, *model.Post, string) error {
-	return nil
-}
-
-func (s *loadedStateStreamingService) StreamToNewDM(context.Context, string, *llm.TextStreamResult, string, *model.Post, string) error {
-	return nil
-}
-
 func (s *loadedStateStreamingService) StreamToPost(context.Context, *llm.TextStreamResult, *model.Post, string, string) {
 }
 
@@ -679,21 +679,6 @@ func seedLoadToolPair(t *testing.T, convStore *loadedStateFlowStore, convID, too
 	}))
 
 	*nextSeq += 2
-}
-
-func TestProcessDMRequestIssuesSingleRequest(t *testing.T) {
-	convStore, _ := loadedStateConversationStore()
-	convService := conversation.NewService(convStore, nil, nil, nil)
-	lm := &loadedStateLLM{}
-	c := &Conversations{convService: convService}
-	llmContext := &llm.Context{Tools: llm.NewToolStore()}
-
-	streamResult, err := c.processDMRequest(context.Background(), "conv-id", testDMTurnPolicy(c, loadedStateBot(lm)), llmContext, nil)
-	require.NoError(t, err)
-	_, readErr := streamResult.Stream.ReadAll()
-	require.NoError(t, readErr)
-
-	require.Len(t, lm.requests, 1)
 }
 
 func TestHandleToolCallExecutesApprovedToolRestoredFromLoadTurns(t *testing.T) {
@@ -993,7 +978,7 @@ func TestStreamToolFollowUpRestoresToolFromPriorLoadTurns(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = c.streamToolFollowUp(context.Background(), policy, post, conv, followUpOptions{})
+	err = c.streamToolFollowUp(acquireTestRun(t, c, post.Id), policy, post, conv, followUpOptions{})
 	require.NoError(t, err)
 	streamingService.waitForStreaming()
 	require.Len(t, lm.requests, 1)
@@ -1096,9 +1081,8 @@ func TestRegenerateRestoresLoadsBeforeAnchorButDropsLoadsInScrubbedGeneration(t 
 	})
 	require.NoError(t, err)
 
-	streamResult, _, release, err := c.regenerateViaConversation(context.Background(), policy, post)
+	streamResult, err := c.regenerateConversation(context.Background(), policy, post)
 	require.NoError(t, err)
-	defer release()
 	_, readErr := streamResult.ReadAll()
 	require.NoError(t, readErr)
 
@@ -1154,7 +1138,7 @@ func TestHandleToolResultScopesSharedToClickedPost(t *testing.T) {
 	mmClient := mocks.NewMockClient(t)
 	allowPostRunReservation(mmClient)
 	mmClient.On("LogDebug", mock.Anything, mock.Anything).Maybe().Return()
-	mmClient.On("GetUser", testRequesterID).Return(&model.User{Id: testRequesterID, Username: "user"}, nil).Once()
+	mmClient.On("GetUser", testRequesterID).Return(&model.User{Id: testRequesterID, Username: "user"}, nil).Times(2)
 
 	c := &Conversations{
 		streamingService: &noopStreamingService{},
@@ -1167,13 +1151,16 @@ func TestHandleToolResultScopesSharedToClickedPost(t *testing.T) {
 	clickedPost.AddProp(streaming.ConversationIDProp, conv.ID)
 	channel := &model.Channel{Id: "dm-channel", Type: model.ChannelTypeDirect, Name: "bot-id__" + testRequesterID}
 
-	require.NoError(t, c.HandleToolResult(
-		context.Background(),
-		testRequesterID,
-		clickedPost,
-		channel,
-		[]string{"tool-use-a", "tool-use-b"},
-	))
+	before, err := convStore.GetTurnsForConversation(conv.ID)
+	require.NoError(t, err)
+	// A click naming another post's call is refused whole.
+	require.ErrorIs(t, c.HandleToolResult(t.Context(), testRequesterID, clickedPost, channel,
+		[]string{"tool-use-a", "tool-use-b"}), ErrStaleToolClick)
+	unchanged, err := convStore.GetTurnsForConversation(conv.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, unchanged)
+
+	require.NoError(t, c.HandleToolResult(t.Context(), testRequesterID, clickedPost, channel, []string{"tool-use-a"}))
 
 	turns, err := convStore.GetTurnsForConversation(conv.ID)
 	require.NoError(t, err)
@@ -1196,14 +1183,6 @@ func TestHandleToolResultScopesSharedToClickedPost(t *testing.T) {
 // noopStreamingService serves tests that resume a run without waiting on its
 // stream.
 type noopStreamingService struct{}
-
-func (noopStreamingService) StreamToNewPost(context.Context, string, string, *llm.TextStreamResult, *model.Post, string) error {
-	return nil
-}
-
-func (noopStreamingService) StreamToNewDM(context.Context, string, *llm.TextStreamResult, string, *model.Post, string) error {
-	return nil
-}
 
 func (noopStreamingService) StreamToPost(context.Context, *llm.TextStreamResult, *model.Post, string, string) {
 }

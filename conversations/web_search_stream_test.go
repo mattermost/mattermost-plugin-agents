@@ -7,10 +7,9 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
-	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
-	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost/server/public/model"
@@ -45,44 +44,68 @@ func testWebSearchApprovalContext() *llm.Context {
 	}
 }
 
-func TestDecorateStreamWithWebSearchAnnotations(t *testing.T) {
-	t.Run("returns original stream when ctx is nil", func(t *testing.T) {
-		stream := llm.NewStreamFromString("plain answer")
-		assert.Same(t, stream, decorateStreamWithWebSearchAnnotations(stream, nil))
-	})
-
-	t.Run("returns original stream when ctx has no web search data", func(t *testing.T) {
-		stream := llm.NewStreamFromString("plain answer")
-		ctx := &llm.Context{Parameters: map[string]any{}}
-		assert.Same(t, stream, decorateStreamWithWebSearchAnnotations(stream, ctx))
-	})
-
-	t.Run("emits annotation events for citation markers", func(t *testing.T) {
-		stream := llm.NewStreamFromString("Answer from !!CITE1!! source.")
-		decorated := decorateStreamWithWebSearchAnnotations(stream, testWebSearchApprovalContext())
-		require.NotSame(t, stream, decorated)
-
-		events := drainTextStreamEvents(t, decorated)
-		require.NotEmpty(t, events)
-		require.Equal(t, llm.EventTypeEnd, events[len(events)-1].Type)
-
-		var annotationEvent *llm.TextStreamEvent
-		for i := range events {
-			if events[i].Type == llm.EventTypeAnnotations {
-				annotationEvent = &events[i]
-				break
-			}
+func annotationEvents(events []llm.TextStreamEvent) []llm.Annotation {
+	var annotations []llm.Annotation
+	for _, event := range events {
+		if event.Type != llm.EventTypeAnnotations {
+			continue
 		}
-		require.NotNil(t, annotationEvent, "expected annotation event before stream end")
+		if payload, ok := event.Value.(map[string]any); ok {
+			found, _ := payload["annotations"].([]llm.Annotation)
+			annotations = append(annotations, found...)
+		}
+	}
+	return annotations
+}
 
-		payload, ok := annotationEvent.Value.(map[string]any)
-		require.True(t, ok)
-		annotations, ok := payload["annotations"].([]llm.Annotation)
-		require.True(t, ok)
-		require.Len(t, annotations, 1)
-		assert.Equal(t, llm.AnnotationTypeURLCitation, annotations[0].Type)
-		assert.Equal(t, "https://www.typescriptlang.org/docs/", annotations[0].URL)
-	})
+func TestDecorateRunStreamCitesWebSearchResults(t *testing.T) {
+	tests := []struct {
+		name       string
+		answer     string
+		llmContext *llm.Context
+		wantURL    string
+	}{
+		{name: "no web search results", answer: "plain !!CITE1!! answer", llmContext: &llm.Context{Parameters: map[string]any{}}},
+		{name: "no context", answer: "plain !!CITE1!! answer"},
+		{name: "answer cites nothing", answer: "plain answer", llmContext: testWebSearchApprovalContext()},
+		{name: "answer cites a live result", answer: "Answer from !!CITE1!! source.", llmContext: testWebSearchApprovalContext(), wantURL: "https://www.typescriptlang.org/docs/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Conversations{}
+			events := drainTextStreamEvents(t, c.decorateRunStream(context.Background(), llm.NewStreamFromString(tt.answer), runDecoration{post: &model.Post{Id: "post-id"}, llmContext: tt.llmContext}))
+			require.Equal(t, llm.EventTypeEnd, events[len(events)-1].Type)
+			annotations := annotationEvents(events)
+			if tt.wantURL == "" {
+				assert.Empty(t, annotations)
+				return
+			}
+			require.Len(t, annotations, 1)
+			assert.Equal(t, llm.AnnotationTypeURLCitation, annotations[0].Type)
+			assert.Equal(t, tt.wantURL, annotations[0].URL)
+		})
+	}
+}
+
+func TestDecorateRunStreamStopsWhenItsRunEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	upstream := make(chan llm.TextStreamEvent)
+	c := &Conversations{}
+	decorated := c.decorateRunStream(ctx, &llm.TextStreamResult{Stream: upstream}, runDecoration{post: &model.Post{Id: "post-id"}})
+
+	upstream <- llm.TextStreamEvent{Type: llm.EventTypeText, Value: "partial"}
+	cancel()
+	// No one reads the decorated stream any more, as when a stopped run's
+	// consumer returns: the stage must close its output instead of blocking.
+	select {
+	case _, ok := <-decorated.Stream:
+		if ok {
+			_, ok = <-decorated.Stream
+		}
+		assert.False(t, ok, "the decorated stream must close once its run ends")
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the decoration stage kept running after its run ended")
+	}
 }
 
 type citationFollowUpLLM struct {
@@ -151,7 +174,13 @@ func TestStreamToolFollowUpDecoratesWebSearchAnnotations(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = c.streamToolFollowUp(context.Background(), policy, post, conv, followUpOptions{ApprovalContext: testWebSearchApprovalContext()})
+	// The decision's web search ran on the context the follow-up reuses.
+	run := acquireTestRun(t, c, post.Id)
+	decision, err := policy.buildContext(context.Background(), "")
+	require.NoError(t, err)
+	run.Defer(decision.ReleaseScopedSession)
+	decision.Parameters = testWebSearchApprovalContext().Parameters
+	err = c.streamToolFollowUp(run, policy, post, conv, followUpOptions{Context: decision})
 	require.NoError(t, err)
 	streamingService.waitForStreaming()
 
@@ -163,40 +192,4 @@ func TestStreamToolFollowUpDecoratesWebSearchAnnotations(t *testing.T) {
 		}
 	}
 	assert.True(t, sawAnnotations, "approval follow-up stream should include citation annotations")
-}
-
-func TestStreamToolFollowUpSkipsAnnotationDecorationWithoutApprovalContext(t *testing.T) {
-	convStore, conv := loadedStateConversationStore()
-	nextSeq := 1
-	seedLoadToolPair(t, convStore, conv.ID, "load-1", "jira__get_issue", &nextSeq)
-
-	lm := &citationFollowUpLLM{response: "Summary with !!CITE1!! citation."}
-	bot := loadedStateBot(lm)
-	streamingService := &streamCaptureStreamingService{}
-	c := &Conversations{
-		contextBuilder:   loadedStateBuilder(t),
-		bots:             passthroughBotsService(bot),
-		licenseChecker:   enterprisetest.CheckerAt(enterprise.LevelProfessional),
-		convService:      conversation.NewService(convStore, nil, nil, nil),
-		streamingService: streamingService,
-	}
-
-	post := &model.Post{Id: "root-post-id"}
-	policy, err := c.resolveTurnPolicy(context.Background(), turnRequest{
-		bot:     bot,
-		user:    &model.User{Id: testRequesterID, Username: "user"},
-		channel: &model.Channel{Id: "channel-id", Type: model.ChannelTypeOpen, TeamId: "team-id"},
-		conv:    conv,
-		post:    post,
-	})
-	require.NoError(t, err)
-
-	err = c.streamToolFollowUp(context.Background(), policy, post, conv, followUpOptions{})
-	require.NoError(t, err)
-	streamingService.waitForStreaming()
-
-	for _, event := range streamingService.capturedEvents() {
-		assert.NotEqual(t, llm.EventTypeAnnotations, event.Type,
-			"HandleToolResult path passes nil approvalContext, so citations are not decorated")
-	}
 }

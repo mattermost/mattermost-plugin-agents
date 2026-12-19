@@ -171,15 +171,13 @@ describe('useThreadGeneratingPostId', () => {
         expect(a.result.current).toBe('');
     });
 
-    test('heartbeat refreshes an already-tracked post without adding untracked posts', () => {
+    test('an approved tool run that only heartbeats can be stopped until it ends', () => {
         const a = renderHook(() => useThreadGeneratingPostId('rootA'), {wrapper});
 
         act(() => update('reply1', 'heartbeat'));
-        expect(a.result.current).toBe('');
+        expect(a.result.current).toBe('reply1');
 
-        act(() => update('reply1', 'start'));
-        expect(a.result.current).toBe('reply1');
-        act(() => update('reply1', 'heartbeat'));
-        expect(a.result.current).toBe('reply1');
+        act(() => update('reply1', 'end'));
+        expect(a.result.current).toBe('');
     });
 });

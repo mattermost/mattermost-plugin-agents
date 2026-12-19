@@ -18,6 +18,7 @@ When a tool needs your approval, the agent's reply shows a card with the tool na
 - A reply can mix tools that ran automatically and tools that wait. Automatic ones show an **Auto-approved** badge. The others keep their buttons.
 - Only the person who started the conversation can approve. Other people in a channel see the tool name but not its arguments, and they can't approve.
 - An unanswered call stays pending. It never approves itself.
+- While the tools you accepted run, you can select **Stop Generating** to end them and the reply.
 
 ## Share or keep private (channels only)
 

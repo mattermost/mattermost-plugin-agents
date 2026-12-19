@@ -201,9 +201,10 @@ func TestHandleToolResultAuditRecordsDecision(t *testing.T) {
 	mmClient.On("GetUser", testRequesterID).Return(&model.User{Id: testRequesterID, Username: "user"}, nil)
 
 	c := &Conversations{
-		mmClient:    mmClient,
-		bots:        botsService,
-		convService: conversation.NewService(convStore, nil, nil, nil),
+		mmClient:         mmClient,
+		bots:             botsService,
+		convService:      conversation.NewService(convStore, nil, nil, nil),
+		streamingService: &loadedStateStreamingService{},
 	}
 
 	clickedPost := &model.Post{Id: clickedPostID, UserId: "bot-id"}

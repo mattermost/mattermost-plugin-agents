@@ -16,18 +16,6 @@
     "translation": "Lo siento, algo fue mal. Vea los logs del servidor para más detalles."
   },
   {
-    "id": "agents.summarize_call_recording_processing",
-    "translation": "Procesando transcripción de audio. Esto llevará algo de tiempo..."
-  },
-  {
-    "id": "agents.summarize_call_recording_processing_error",
-    "translation": "Lo siento, algo fue mal, Vea los logs del servidor para más detalles."
-  },
-  {
-    "id": "agents.summarize_recording",
-    "translation": "Claro, resumiré esta grabación: %s/_redirect/pl/%s\n"
-  },
-  {
     "id": "agents.summarize_thread",
     "translation": "Claro, resumiré este hilo: %s/_redirect/pl/%s\n"
   },
