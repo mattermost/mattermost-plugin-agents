@@ -231,7 +231,10 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
             setFlushing(true);
 
             // Invalidate any in-flight reload so it cannot overwrite post-flush state.
+            // Superseded reload skips setLoading(false); clear it here so a failed flush
+            // cannot leave the tab stuck on the spinner (hiding actionFailed).
             const flushLoadGen = ++loadGenRef.current;
+            setLoading(false);
             try {
                 const result = await flushWorkingItems({
                     agentId: flushAgentId,
