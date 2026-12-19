@@ -46,7 +46,8 @@ function savedItem(id: string, fields: Partial<FormFields> = {}): WorkingItem {
         updatedAt: 10,
         nextRunAt: 1000,
         deleted: false,
-        fields: {...base, title: 'Saved', prompt: 'Prompt', ...fields},
+        // Saved rows default enabled (server state); emptyForm drafts start disabled.
+        fields: {...base, title: 'Saved', prompt: 'Prompt', enabled: true, ...fields},
     };
 }
 
@@ -173,6 +174,8 @@ describe('flushWorkingItems', () => {
         })).rejects.toThrow('network');
 
         expect(api.calls.create).toHaveLength(1);
+        expect(api.calls.create[0].enabled).toBe(false);
+        expect(api.calls.setEnabled).toHaveLength(0);
         expect(progressWorking.some((row) => row.serverId === 'created1')).toBe(true);
 
         // Second save (retry) with reconciled state — create must not run again.

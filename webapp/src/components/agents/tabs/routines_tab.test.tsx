@@ -140,6 +140,33 @@ describe('RoutinesTab', () => {
         );
     });
 
+    test('enable is list Switch only; create persists disabled without form Enabled', async () => {
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning', enabled: true})]);
+        mockCreate.mockResolvedValue(makeRoutine({id: 'created1', title: 'Draft', enabled: false}));
+        const ref = renderTab();
+
+        await screen.findByText('Morning');
+        expect(screen.getAllByRole('switch')).toHaveLength(1);
+
+        fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
+        expect(screen.queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
+        expect(screen.getByRole('checkbox', {name: 'Recurring'})).not.toBeNull();
+
+        fireEvent.change(screen.getByLabelText('Title'), {target: {value: 'Draft'}});
+        fireEvent.change(screen.getByLabelText('Instructions'), {target: {value: 'Do it'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Back to Routines list'}));
+
+        await act(async () => {
+            await ref.current!.flush(AGENT);
+        });
+
+        expect(mockCreate).toHaveBeenCalledWith(
+            AGENT,
+            expect.objectContaining({title: 'Draft', enabled: false}),
+        );
+        expect(mockSetEnabled).not.toHaveBeenCalled();
+    });
+
     test('edit, Back, then flush persists the title change (sticky Save path)', async () => {
         mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning'})]);
         const ref = renderTab();

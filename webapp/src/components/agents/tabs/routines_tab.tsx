@@ -522,14 +522,6 @@ const RoutinesTab = forwardRef<RoutinesTabHandle, Props>(({agentId, onDirtyChang
                 >
                     <FormattedMessage defaultMessage='Recurring'/>
                 </Checkbox>
-                <Checkbox
-                    id='routine-enabled'
-                    checked={Boolean(form.enabled)}
-                    onChange={(e) => updateForm({...form, enabled: e.target.checked})}
-                    disabled={flushing}
-                >
-                    <FormattedMessage defaultMessage='Enabled'/>
-                </Checkbox>
             </FormStack>
         );
     }

@@ -45,7 +45,7 @@ export const emptyForm = (deliveryUserId: string, timezone: string): FormFields 
     time_of_day: '09:00',
     timezone: timezone || 'UTC',
     is_recurring: true,
-    enabled: true,
+    enabled: false, // Enable from the list Switch after save — not on create/edit form.
     delivery_mode: 'dm',
     delivery_user_id: deliveryUserId,
     skill_ids: [],
