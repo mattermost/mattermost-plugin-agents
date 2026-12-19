@@ -227,6 +227,54 @@ describe('flushWorkingItems', () => {
         expect(api.calls.setEnabled).toEqual([{id: 'r1', enabled: false}]);
         expect(retry.working[0].fields.enabled).toBe(false);
     });
+
+    test('setEnabled response updates updatedAt so a later failure does not leave a stale version', async () => {
+        const first = savedItem('r1', {title: 'First', enabled: true});
+        const second = savedItem('r2', {title: 'Second', enabled: true});
+        const working: WorkingItem[] = [
+            {...first, fields: {...first.fields, enabled: false}},
+            {...second, fields: {...second.fields, title: 'Second edited'}},
+        ];
+
+        let failR2 = true;
+        const api = mockAPI({
+            update: async (_agentId, id, input) => {
+                api.calls.update.push({id, input});
+                if (id === 'r2' && failR2) {
+                    failR2 = false;
+                    throw new Error('r2 failed');
+                }
+                return makeRoutine({id, title: input.title, prompt: input.prompt, update_at: 99});
+            },
+        });
+        api.setEnabled = async (_agentId, id, enabled) => {
+            api.calls.setEnabled.push({id, enabled});
+            return makeRoutine({
+                id,
+                title: 'First',
+                enabled,
+                update_at: 77,
+                next_run_at: 0,
+            });
+        };
+
+        let progressWorking = working;
+        await expect(flushWorkingItems({
+            agentId: AGENT,
+            working,
+            baseline: parseBaseline(serializeItems([first, second])),
+            currentUserId: USER,
+            api,
+            onProgress: ({working: next}) => {
+                progressWorking = next;
+            },
+        })).rejects.toThrow('r2 failed');
+
+        expect(api.calls.setEnabled).toEqual([{id: 'r1', enabled: false}]);
+        expect(progressWorking.find((row) => row.key === 'r1')?.updatedAt).toBe(77);
+        expect(progressWorking.find((row) => row.key === 'r1')?.nextRunAt).toBe(0);
+        expect(progressWorking.find((row) => row.key === 'r1')?.fields.enabled).toBe(false);
+    });
 });
 
 describe('itemsAfterCloseForm', () => {

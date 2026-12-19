@@ -23,7 +23,7 @@ export type FlushAPI = {
     create: (agentId: string, input: RoutineInput) => Promise<Routine>;
     update: (agentId: string, id: string, input: RoutineInput) => Promise<Routine>;
     remove: (agentId: string, id: string) => Promise<void>;
-    setEnabled: (agentId: string, id: string, enabled: boolean) => Promise<unknown>;
+    setEnabled: (agentId: string, id: string, enabled: boolean) => Promise<Routine>;
 };
 
 export type FlushOptions = {
@@ -157,8 +157,21 @@ export async function flushWorkingItems(opts: FlushOptions): Promise<{
         const baselineAfter = baselineByKey.get(item.key)?.fields;
         if (!baselineAfter || baselineAfter.enabled !== afterSchedule.fields.enabled) {
             // eslint-disable-next-line no-await-in-loop -- persist one Routine at a time
-            await api.setEnabled(agentId, afterSchedule.serverId!, Boolean(afterSchedule.fields.enabled));
-            baselineByKey.set(item.key, toBaselineRaw(afterSchedule));
+            const enabledRow = await api.setEnabled(
+                agentId,
+                afterSchedule.serverId!,
+                Boolean(afterSchedule.fields.enabled),
+            );
+
+            // Keep local schedule fields; only refresh version / next-run from the response
+            // so a later failure does not leave a stale updatedAt for optimistic concurrency.
+            const nextItem: WorkingItem = {
+                ...afterSchedule,
+                updatedAt: enabledRow.update_at,
+                nextRunAt: enabledRow.next_run_at,
+            };
+            working = working.map((row) => (row.key === item.key ? nextItem : row));
+            baselineByKey.set(item.key, toBaselineRaw(nextItem));
             publish();
         }
     }
