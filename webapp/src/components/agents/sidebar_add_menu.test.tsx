@@ -14,6 +14,7 @@ import {AGENTS_ROUTE, NEW_AGENT_PATH, buildChatPath} from './use_agents_route';
 let mockBots: Array<{id: string; displayName: string; lastIconUpdate: number}> | null = [];
 jest.mock('@/bots', () => ({
     useBotlist: () => ({bots: mockBots}),
+    fetchAndStoreBots: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('@/client', () => ({
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
