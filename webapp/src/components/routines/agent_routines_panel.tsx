@@ -36,7 +36,7 @@ import ConfirmationDialog from '@/components/confirmation_dialog';
 import DotMenu, {DropdownMenuItem} from '@/components/dot_menu';
 import {ToggleSwitch} from '@/components/toggle_switch';
 import RoutineHistoryModal from '@/components/agents/tabs/routine_history_modal';
-import RoutineStatusLabel from '@/components/agents/tabs/routine_status_label';
+import RoutineRowRunMeta from '@/components/agents/tabs/routine_row_run_meta';
 import {
     Centered,
     EmptyFill,
@@ -189,6 +189,35 @@ const AgentRoutinesPanel = () => {
             mountedRef.current = false;
         };
     }, [reload]);
+
+    // Quiet refresh while any Routine is running so the spinner clears without a full-list flash.
+    const hasRunning = items.some((row) => row.lastStatus === 'running');
+    useEffect(() => {
+        if (!hasRunning || agents.length === 0) {
+            return undefined;
+        }
+        const tick = async () => {
+            try {
+                const settled = await Promise.all(agents.map(async (agent) => {
+                    try {
+                        const list = await listAgentRoutines(agent.id);
+                        return (list ?? []).map((r) => toListItem(r, agent, currentUserId));
+                    } catch {
+                        return [] as ListItem[];
+                    }
+                }));
+                if (mountedRef.current) {
+                    setItems(settled.flat().sort((a, b) => b.updatedAt - a.updatedAt));
+                }
+            } catch {
+                // Best effort — keep showing Running until the next successful tick or remount.
+            }
+        };
+        const id = window.setInterval(() => {
+            tick().catch(() => { /* ignore */ });
+        }, 3000);
+        return () => window.clearInterval(id);
+    }, [hasRunning, agents, currentUserId]);
 
     const listLocked = saving || Boolean(busyId);
     const editorDirty = Boolean(
@@ -494,27 +523,11 @@ const AgentRoutinesPanel = () => {
                                         </RowSchedule>
                                     </RowTitleLine>
                                     <RowMeta>
-                                        <FormattedMessage
-                                            defaultMessage='Last run: {last} · Next: {next}'
-                                            values={{
-                                                last: item.lastRunAt > 0 ? (
-                                                    <>
-                                                        {new Date(item.lastRunAt).toLocaleString()}
-                                                        {(item.lastStatus === 'failed' || item.lastStatus === 'skipped') && (
-                                                            <>
-                                                                {' · '}
-                                                                <RoutineStatusLabel
-                                                                    status={item.lastStatus}
-                                                                    skipReason={item.lastSkipReason}
-                                                                />
-                                                            </>
-                                                        )}
-                                                    </>
-                                                ) : intl.formatMessage({defaultMessage: 'Never'}),
-                                                next: item.nextRunAt > 0 ?
-                                                    new Date(item.nextRunAt).toLocaleString() :
-                                                    intl.formatMessage({defaultMessage: '—'}),
-                                            }}
+                                        <RoutineRowRunMeta
+                                            lastRunAt={item.lastRunAt}
+                                            lastStatus={item.lastStatus}
+                                            lastSkipReason={item.lastSkipReason}
+                                            nextRunAt={item.nextRunAt}
                                         />
                                     </RowMeta>
                                 </RowMain>

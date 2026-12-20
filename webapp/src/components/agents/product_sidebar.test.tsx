@@ -27,16 +27,15 @@ jest.mock('@/client', () => ({
     savePreferences: jest.fn(() => Promise.resolve()),
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
 }));
-jest.mock('@/bots', () => ({
-    useBotlist: () => ({bots: mockBots}),
-    fetchAndStoreBots: (dispatch: (action: unknown) => void) => mockFetchAndStoreBots(dispatch),
-}));
-
 const mockFetchAndStoreBots = jest.fn(async (dispatch: (action: unknown) => void) => {
     const res = await (getAIBots as jest.Mock)();
     dispatch({type: 'SET_ENABLE_ROUTINES', enableRoutines: Boolean(res?.enableRoutines)});
     return res?.bots ?? null;
 });
+jest.mock('@/bots', () => ({
+    useBotlist: () => ({bots: mockBots}),
+    fetchAndStoreBots: (dispatch: (action: unknown) => void) => mockFetchAndStoreBots(dispatch),
+}));
 jest.mock('@/license', () => ({
     useIsLicensedFor: jest.fn(() => true),
 }));

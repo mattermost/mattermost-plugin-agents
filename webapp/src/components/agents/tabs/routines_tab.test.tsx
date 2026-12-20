@@ -230,6 +230,23 @@ describe('RoutinesTab', () => {
         expect(screen.queryByText('Succeeded')).toBeNull();
     });
 
+    test('running status replaces Last run with a spinner and Running label', async () => {
+        mockList.mockResolvedValue([makeRoutine({
+            id: 'r1',
+            title: 'Morning',
+            enabled: true,
+            last_run_at: 1_700_000_000_000,
+            last_status: 'running',
+            next_run_at: 1_700_000_100_000,
+        })]);
+        renderTab();
+
+        await screen.findByText('Morning');
+        expect(screen.getByText('Running')).not.toBeNull();
+        expect(screen.queryByText(/Last run:/)).toBeNull();
+        expect(screen.getByText(/Next:/)).not.toBeNull();
+    });
+
     test('enable is list Switch only; modal Save creates disabled without form Enabled', async () => {
         mockList.mockImplementation(async () => {
             if (mockCreate.mock.calls.length > 0) {
@@ -399,7 +416,7 @@ describe('RoutinesTab', () => {
             id: 'r1',
             title: 'Morning',
             enabled: true,
-            last_status: 'success',
+            last_status: 'running',
             last_run_at: 200,
             next_run_at: 300,
             update_at: 40,
@@ -410,7 +427,8 @@ describe('RoutinesTab', () => {
         chooseMenuItem('Run Routine now');
 
         await waitFor(() => expect(mockRunNow).toHaveBeenCalledWith(AGENT, 'r1'));
-        await waitFor(() => expect(screen.getByText(/Last run:/)).not.toBeNull());
+        await waitFor(() => expect(screen.getByText('Running')).not.toBeNull());
+        expect(screen.queryByText(/Last run:/)).toBeNull();
     });
 
     test('Run Routine now requires the Routine to be enabled', async () => {

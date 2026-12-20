@@ -43,7 +43,7 @@ import {Routine} from '@/types';
 import {getPortalTarget} from '@/utils/dom';
 
 import RoutineHistoryModal from './routine_history_modal';
-import RoutineStatusLabel from './routine_status_label';
+import RoutineRowRunMeta from './routine_row_run_meta';
 
 import {
     Centered,
@@ -225,6 +225,28 @@ const RoutinesTab = ({agentId}: Props) => {
             mountedRef.current = false;
         };
     }, [reload]);
+
+    // Quiet refresh while any Routine is running so the spinner clears without a full-list flash.
+    const hasRunning = items.some((row) => row.lastStatus === 'running');
+    useEffect(() => {
+        if (!agentId || !hasRunning) {
+            return undefined;
+        }
+        const tick = async () => {
+            try {
+                const list = await listAgentRoutines(agentId);
+                if (mountedRef.current) {
+                    applyServerList(list);
+                }
+            } catch {
+                // Best effort — keep showing Running until the next successful tick or remount.
+            }
+        };
+        const id = window.setInterval(() => {
+            tick().catch(() => { /* ignore */ });
+        }, 3000);
+        return () => window.clearInterval(id);
+    }, [agentId, hasRunning, applyServerList]);
 
     const editorDirty = Boolean(
         editor && JSON.stringify(toInput(editor.form)) !== JSON.stringify(toInput(editor.baseline)),
@@ -773,27 +795,11 @@ const RoutinesTab = ({agentId}: Props) => {
                                         </RowSchedule>
                                     </RowTitleLine>
                                     <RowMeta>
-                                        <FormattedMessage
-                                            defaultMessage='Last run: {last} · Next: {next}'
-                                            values={{
-                                                last: item.lastRunAt > 0 ? (
-                                                    <>
-                                                        {new Date(item.lastRunAt).toLocaleString()}
-                                                        {(item.lastStatus === 'failed' || item.lastStatus === 'skipped') && (
-                                                            <>
-                                                                {' · '}
-                                                                <RoutineStatusLabel
-                                                                    status={item.lastStatus}
-                                                                    skipReason={item.lastSkipReason}
-                                                                />
-                                                            </>
-                                                        )}
-                                                    </>
-                                                ) : intl.formatMessage({defaultMessage: 'Never'}),
-                                                next: item.nextRunAt > 0 ?
-                                                    new Date(item.nextRunAt).toLocaleString() :
-                                                    intl.formatMessage({defaultMessage: '—'}),
-                                            }}
+                                        <RoutineRowRunMeta
+                                            lastRunAt={item.lastRunAt}
+                                            lastStatus={item.lastStatus}
+                                            lastSkipReason={item.lastSkipReason}
+                                            nextRunAt={item.nextRunAt}
                                         />
                                     </RowMeta>
                                 </RowMain>
