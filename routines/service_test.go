@@ -308,6 +308,32 @@ func TestServiceDeleteCancelsPending(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
+func TestServiceGetRun(t *testing.T) {
+	mem := NewMemStoreForTest()
+	svc := NewService(mem, stubConfig{enabled: true, settings: Settings{EnforceMinInterval: model.NewPointer(false)}}, stubLicense{allows: true}, &recordingScheduler{})
+	svc.now = func() time.Time { return time.Date(2026, 3, 18, 10, 0, 0, 0, time.UTC) }
+
+	agentID := model.NewId()
+	created, err := svc.Create(context.Background(), baseCreateInput(agentID))
+	require.NoError(t, err)
+
+	run, err := mem.InsertRun(RoutineRun{
+		RoutineID: created.ID, AgentID: agentID, Status: StatusSuccess,
+		ScheduledFor: 1, StartedAt: 1, FinishedAt: 2,
+	})
+	require.NoError(t, err)
+
+	got, err := svc.GetRun(context.Background(), agentID, created.ID, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, run.ID, got.ID)
+
+	_, err = svc.GetRun(context.Background(), agentID, created.ID, model.NewId())
+	require.ErrorIs(t, err, ErrNotFound)
+
+	_, err = svc.GetRun(context.Background(), model.NewId(), created.ID, run.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
 type failingScheduler struct {
 	recordingScheduler
 	err error

@@ -3,6 +3,8 @@
 
 import {BaseWebSocketMessage} from '@mattermost/client';
 
+import type {ConversationResponse} from '@/types/conversation';
+
 // The client's WebSocketMessage union only covers core server events, so plugin
 // events are described with the open-ended base shape instead.
 export type PluginWebSocketMessage<T> = BaseWebSocketMessage<string, T>;
@@ -85,4 +87,10 @@ export interface RoutineRun {
     conversation_id?: string;
     post_id?: string;
     create_at: number;
+}
+
+/** One fire attempt plus its agent conversation log (null when none was recorded). */
+export interface RoutineRunLog {
+    run: RoutineRun;
+    conversation: ConversationResponse | null;
 }

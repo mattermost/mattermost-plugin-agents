@@ -20,6 +20,7 @@ type Persistence interface {
 	ClaimManualFire(id string, out ClaimFireOutcome) (Routine, error)
 	FinalizeFire(id string, status, skipReason, conversationID, postID string) error
 	InsertRun(run RoutineRun) (RoutineRun, error)
+	GetRun(id string) (RoutineRun, error)
 	ListRuns(routineID string, limit uint64) ([]RoutineRun, error)
 	ListEnabledScheduled(limit uint64) ([]Routine, error)
 	GetDueBefore(before time.Time, limit uint64) ([]Routine, error)

@@ -310,4 +310,110 @@ func TestRoutinesAPIGates(t *testing.T) {
 		e.api.ServeHTTP(&plugin.Context{}, rec, req)
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	})
+
+	t.Run("get run returns conversation log for manager", func(t *testing.T) {
+		e, _, agentID := setupRoutinesAPI(t, true)
+		defer e.Cleanup(t)
+
+		mem := routines.NewMemStoreForTest()
+		cfg := &routinesTestConfig{testConfigImpl: &testConfigImpl{}, enableRoutines: true}
+		svc := routines.NewService(mem, cfg, nil, routinesMemScheduler{})
+		e.api.SetRoutinesService(svc)
+		e.api.config = cfg
+
+		agent, err := e.api.agentStore.GetAgent(agentID)
+		require.NoError(t, err)
+		require.NotEmpty(t, agent.BotUserID)
+
+		created, err := svc.Create(t.Context(), routines.CreateInput{
+			Title: "t", Prompt: "p", AgentID: agentID, OwnerUserID: testUserID,
+			DaysOfWeek: routines.EveryDay, TimeOfDay: "15:00", Timezone: "UTC",
+			IsRecurring: true, Enabled: false, DeliveryMode: routines.DeliveryModeDM,
+			DeliveryUserID: testOtherUserID, SkillIDs: []string{},
+		})
+		require.NoError(t, err)
+
+		convID := model.NewId()
+		e.conversationStore.conversations[convID] = &store.Conversation{
+			ID:        convID,
+			UserID:    testOtherUserID,
+			BotID:     agent.BotUserID,
+			Operation: llm.OperationRoutine,
+		}
+		e.conversationStore.turns[convID] = []store.Turn{{
+			ID:             model.NewId(),
+			ConversationID: convID,
+			Role:           "assistant",
+			Content:        json.RawMessage(`[{"type":"text","text":"routine reply"}]`),
+			Sequence:       1,
+			Status:         store.TurnStatusComplete,
+		}}
+
+		run, err := mem.InsertRun(routines.RoutineRun{
+			RoutineID:      created.ID,
+			AgentID:        agentID,
+			ScheduledFor:   1000,
+			StartedAt:      1000,
+			FinishedAt:     2000,
+			Status:         routines.StatusSuccess,
+			ConversationID: convID,
+		})
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, "/agents/"+agentID+"/routines/"+created.ID+"/runs/"+run.ID, nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp routineRunLogResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, run.ID, resp.Run.ID)
+		assert.Equal(t, routines.StatusSuccess, resp.Run.Status)
+		require.NotNil(t, resp.Conversation)
+		assert.Equal(t, convID, resp.Conversation.ID)
+		require.Len(t, resp.Conversation.Turns, 1)
+		assert.Equal(t, "assistant", resp.Conversation.Turns[0].Role)
+	})
+
+	t.Run("get run without conversation returns null conversation", func(t *testing.T) {
+		e, _, agentID := setupRoutinesAPI(t, true)
+		defer e.Cleanup(t)
+
+		mem := routines.NewMemStoreForTest()
+		cfg := &routinesTestConfig{testConfigImpl: &testConfigImpl{}, enableRoutines: true}
+		svc := routines.NewService(mem, cfg, nil, routinesMemScheduler{})
+		e.api.SetRoutinesService(svc)
+		e.api.config = cfg
+
+		created, err := svc.Create(t.Context(), routines.CreateInput{
+			Title: "t", Prompt: "p", AgentID: agentID, OwnerUserID: testUserID,
+			DaysOfWeek: routines.EveryDay, TimeOfDay: "15:00", Timezone: "UTC",
+			IsRecurring: true, Enabled: false, DeliveryMode: routines.DeliveryModeDM,
+			DeliveryUserID: testUserID, SkillIDs: []string{},
+		})
+		require.NoError(t, err)
+
+		run, err := mem.InsertRun(routines.RoutineRun{
+			RoutineID:    created.ID,
+			AgentID:      agentID,
+			ScheduledFor: 1000,
+			StartedAt:    1000,
+			FinishedAt:   2000,
+			Status:       routines.StatusSkipped,
+			SkipReason:   routines.SkipReasonAgentUnavailable,
+		})
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, "/agents/"+agentID+"/routines/"+created.ID+"/runs/"+run.ID, nil)
+		req.Header.Set("Mattermost-User-Id", testUserID)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(&plugin.Context{}, rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp routineRunLogResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, run.ID, resp.Run.ID)
+		assert.Nil(t, resp.Conversation)
+	})
 }

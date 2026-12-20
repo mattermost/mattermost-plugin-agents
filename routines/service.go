@@ -289,6 +289,28 @@ func (s *Service) ListRuns(_ context.Context, agentID, routineID string) ([]Rout
 	return list, nil
 }
 
+// GetRun returns one fire attempt for a Routine owned by agentID.
+func (s *Service) GetRun(_ context.Context, agentID, routineID, runID string) (RoutineRun, error) {
+	if err := s.requireFeature(); err != nil {
+		return RoutineRun{}, err
+	}
+	r, err := s.store.Get(routineID)
+	if err != nil {
+		return RoutineRun{}, err
+	}
+	if r.AgentID != agentID {
+		return RoutineRun{}, ErrNotFound
+	}
+	run, err := s.store.GetRun(runID)
+	if err != nil {
+		return RoutineRun{}, err
+	}
+	if run.RoutineID != routineID || run.AgentID != agentID {
+		return RoutineRun{}, ErrNotFound
+	}
+	return run, nil
+}
+
 // Update updates a Routine and reschedules when needed.
 func (s *Service) Update(_ context.Context, id string, in UpdateInput) (Routine, error) {
 	if err := s.requireFeature(); err != nil {

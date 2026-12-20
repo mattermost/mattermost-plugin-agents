@@ -61,6 +61,7 @@ jest.mock('@/client', () => ({
     setAgentRoutineEnabled: jest.fn(),
     runAgentRoutine: jest.fn(),
     listAgentRoutineRuns: jest.fn(),
+    getAgentRoutineRunLog: jest.fn(),
 }));
 
 jest.mock('@mattermost/shared/components/tooltip', () => ({

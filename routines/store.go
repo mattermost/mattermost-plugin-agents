@@ -456,6 +456,22 @@ func (s *Store) InsertRun(run RoutineRun) (RoutineRun, error) {
 	return run, nil
 }
 
+// GetRun returns one fire attempt by ID.
+func (s *Store) GetRun(id string) (RoutineRun, error) {
+	var rows []RoutineRun
+	if err := s.db.DoQuery(&rows, s.db.Builder().
+		Select(runColumns...).
+		From(runsTableName).
+		Where(sq.Eq{"ID": id}).
+		Limit(1)); err != nil {
+		return RoutineRun{}, fmt.Errorf("get routine run: %w", err)
+	}
+	if len(rows) == 0 {
+		return RoutineRun{}, ErrNotFound
+	}
+	return rows[0], nil
+}
+
 // ListRuns returns recent fires for a Routine, newest first.
 func (s *Store) ListRuns(routineID string, limit uint64) ([]RoutineRun, error) {
 	if limit == 0 {
