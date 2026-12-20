@@ -540,4 +540,3 @@ func incompleteGoalDetail(msg string) string {
 	}
 	return detail
 }
-
