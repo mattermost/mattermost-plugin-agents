@@ -21,7 +21,8 @@ const (
 	reportRoutineResultDescription = "Report whether this Routine run fully completed its goal. " +
 		"Call exactly once before ending: status success when the goal is done, or status failed " +
 		"with a short reason when it is not (including when a needed tool is missing, disabled, " +
-		"or would require human approval). Do not invent tool results."
+		"would require human approval, or a required notification could not be delivered to an unambiguous recipient). " +
+		"Do not invent tool results."
 )
 
 // ErrRoutineIncompleteGoal is returned when the model reports failure or omits

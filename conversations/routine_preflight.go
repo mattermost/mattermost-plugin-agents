@@ -71,7 +71,7 @@ At fire time the agent may call only the auto-run tools listed by the user. Ask 
 Return JSON with:
 - ready: true only when blockers is empty
 - blockers: short strings for Ask Every Time or missing tools the instructions clearly need
-- warnings: short strings for ambiguity that is not a clear tool-policy problem
+- warnings: short strings for ambiguity that is not a clear tool-policy problem (for example, unnamed or ambiguous DM/post recipients like "the admin" or "the agent admin" instead of an explicit @username)
 
 Do not invent tools. Prefer ready=true with empty arrays when the instructions can complete with auto-run tools alone (or need no tools).`
 

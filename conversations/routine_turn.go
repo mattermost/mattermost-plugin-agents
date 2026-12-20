@@ -171,6 +171,7 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	if llmContext.Tools == nil {
 		llmContext.Tools = llm.NewToolStore()
 	}
+	llmContext.Tools.WrapTools(guardRoutineDMTool(policyUser))
 	llmContext.Tools.AddTools([]llm.Tool{newReportRoutineResultTool(resultHolder)})
 
 	systemPrompt := ""
@@ -224,9 +225,10 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 
 const routineTurnInstructions = "Scheduled Routine run. No human is present to approve tools. " +
 	"Use only tools that auto-run in DMs. Do not address a user; complete the task silently. " +
+	"Never guess ambiguous recipients (for example 'the admin' or 'the agent admin') or omit the recipient username when sending a DM. " +
 	"Before ending, you MUST call report_routine_result exactly once: status success if you " +
 	"fully completed the goal, or status failed with a short reason if you could not " +
-	"(including when a needed tool is missing, disabled, or would require human approval). " +
+	"(including when a needed tool is missing, disabled, would require human approval, or a required notification/recipient could not be unambiguously resolved or delivered). " +
 	"Do not invent tool results."
 
 // NotifyRoutineOutcome DMs the delivery user when a fire is skipped or failed.
@@ -370,4 +372,32 @@ func dmAutoRunKeepTool(checker mcp.ToolPolicyChecker, tool llm.Tool) bool {
 	}
 	policy, enabled := checker.GetToolPolicy(tool.ServerOrigin, llm.BareMCPToolName(tool.Name))
 	return mcp.IsToolPolicyAutoRunInDM(policy) && enabled
+}
+
+// guardRoutineDMTool wraps the Mattermost dm tool during Routine runs so it
+// fails closed when username is omitted or targets the acting user (self-DM).
+func guardRoutineDMTool(actingUser *model.User) func(llm.Tool) llm.Tool {
+	return func(tool llm.Tool) llm.Tool {
+		if llm.BareMCPToolName(tool.Name) != "dm" || tool.Resolver == nil {
+			return tool
+		}
+		orig := tool.Resolver
+		tool.Resolver = func(ctx context.Context, llmCtx *llm.Context, argsGetter llm.ToolArgumentGetter) (string, error) {
+			var args struct {
+				Username string `json:"username"`
+			}
+			if err := argsGetter(&args); err != nil {
+				return "", fmt.Errorf("failed to parse dm arguments: %w", err)
+			}
+			recipient := strings.TrimPrefix(strings.TrimSpace(args.Username), "@")
+			if recipient == "" {
+				return "", errors.New("username is required when sending a DM during a Routine run; specify an explicit Mattermost username or user ID")
+			}
+			if actingUser != nil && (strings.EqualFold(recipient, actingUser.Username) || recipient == actingUser.Id) {
+				return "", fmt.Errorf("cannot send a routine DM to the acting user (@%s); specify a different recipient username or report the routine as failed", actingUser.Username)
+			}
+			return orig(ctx, llmCtx, argsGetter)
+		}
+		return tool
+	}
 }

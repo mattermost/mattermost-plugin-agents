@@ -4,6 +4,8 @@
 package conversations
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -225,4 +227,101 @@ func TestFormatRoutineScheduleContext(t *testing.T) {
 	got = formatRoutineScheduleContext(r, routines.TurnMeta{LastSuccessfulRunAt: last, NextRunAt: next})
 	assert.Contains(t, got, "2026-03-18T10:00:00-04:00") // EDT
 	assert.Contains(t, got, "2026-03-19T10:00:00-04:00")
+}
+
+func TestGuardRoutineDMTool(t *testing.T) {
+	actingUser := &model.User{Id: "user-acting-id-123456789012", Username: "sysadmin"}
+
+	tests := []struct {
+		name         string
+		toolName     string
+		unloaded     bool
+		rawArgs      string
+		wantErr      string
+		wantOrigCall bool
+	}{
+		{
+			name:     "rejects omitted username on loaded dm tool",
+			toolName: "mattermost__dm",
+			rawArgs:  `{"message":"hi"}`,
+			wantErr:  "username is required",
+		},
+		{
+			name:     "rejects whitespace username on unloaded dm tool",
+			toolName: "mattermost__dm",
+			unloaded: true,
+			rawArgs:  `{"username":"  ","message":"hi"}`,
+			wantErr:  "username is required",
+		},
+		{
+			name:     "rejects self-DM by username",
+			toolName: "mattermost__dm",
+			rawArgs:  `{"username":"sysadmin","message":"hi"}`,
+			wantErr:  "cannot send a routine DM to the acting user",
+		},
+		{
+			name:     "rejects self-DM by @username case-insensitively",
+			toolName: "mattermost__dm",
+			rawArgs:  `{"username":"@SysAdmin","message":"hi"}`,
+			wantErr:  "cannot send a routine DM to the acting user",
+		},
+		{
+			name:     "rejects self-DM by user ID",
+			toolName: "mattermost__dm",
+			rawArgs:  `{"username":"user-acting-id-123456789012","message":"hi"}`,
+			wantErr:  "cannot send a routine DM to the acting user",
+		},
+		{
+			name:         "allows explicit different recipient",
+			toolName:     "mattermost__dm",
+			rawArgs:      `{"username":"alice","message":"hi"}`,
+			wantOrigCall: true,
+		},
+		{
+			name:         "leaves non-dm tools untouched",
+			toolName:     "mattermost__create_post",
+			rawArgs:      `{"message":"hi"}`,
+			wantOrigCall: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			tool := llm.Tool{
+				Name: tc.toolName,
+				Resolver: func(_ context.Context, _ *llm.Context, _ llm.ToolArgumentGetter) (string, error) {
+					called = true
+					return "sent", nil
+				},
+			}
+			store := llm.NewToolStore()
+			if tc.unloaded {
+				store.SetUnloadedMCPTools([]llm.Tool{tool})
+			} else {
+				store.AddTools([]llm.Tool{tool})
+			}
+
+			store.WrapTools(guardRoutineDMTool(actingUser))
+			if tc.unloaded {
+				loaded := store.LoadMCPTools([]string{tc.toolName})
+				require.Len(t, loaded, 1)
+			}
+
+			gotTool := store.GetTool(tc.toolName)
+			require.NotNil(t, gotTool)
+
+			res, err := gotTool.Resolver(t.Context(), &llm.Context{}, func(v any) error {
+				return json.Unmarshal([]byte(tc.rawArgs), v)
+			})
+			assert.Equal(t, tc.wantOrigCall, called)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "sent", res)
+		})
+	}
 }
