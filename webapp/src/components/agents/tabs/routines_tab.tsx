@@ -31,9 +31,11 @@ import {
     createAgentRoutine,
     deleteAgentRoutine,
     listAgentRoutines,
+    preflightAgentRoutine,
     runAgentRoutine,
     setAgentRoutineEnabled,
     updateAgentRoutine,
+    type RoutinePreflightIssue,
 } from '@/client';
 import {AnimatedModalShell} from '@/components/animated_modal_shell';
 import ConfirmationDialog from '@/components/confirmation_dialog';
@@ -164,6 +166,8 @@ const RoutinesTab = ({agentId}: Props) => {
     const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
     const [historyItem, setHistoryItem] = useState<ListItem | null>(null);
     const [discardOpen, setDiscardOpen] = useState(false);
+    const [preflightIssues, setPreflightIssues] = useState<RoutinePreflightIssue[]>([]);
+    const [saveAnywayOpen, setSaveAnywayOpen] = useState(false);
     const mountedRef = useRef(true);
     const loadGenRef = useRef(0);
 
@@ -294,6 +298,8 @@ const RoutinesTab = ({agentId}: Props) => {
         setEditor(null);
         setFieldErrors({});
         setActionError(null);
+        setPreflightIssues([]);
+        setSaveAnywayOpen(false);
     };
 
     const confirmDiscard = () => {
@@ -301,6 +307,8 @@ const RoutinesTab = ({agentId}: Props) => {
         setEditor(null);
         setFieldErrors({});
         setActionError(null);
+        setPreflightIssues([]);
+        setSaveAnywayOpen(false);
     };
 
     const updateForm = (fields: FormFields) => {
@@ -374,7 +382,42 @@ const RoutinesTab = ({agentId}: Props) => {
         [editor?.form.timezone, userTimezone],
     );
 
-    const saveEditor = async () => {
+    const persistEditor = async (fields: FormFields) => {
+        if (!editor || !agentId) {
+            return;
+        }
+        setSaving(true);
+        setActionError(null);
+        try {
+            if (editor.mode === 'create') {
+                await createAgentRoutine(agentId, toInput(fields));
+            } else {
+                await updateAgentRoutine(agentId, editor.id, toInput(fields, editor.updatedAt));
+            }
+            if (!mountedRef.current) {
+                return;
+            }
+            setEditor(null);
+            setFieldErrors({});
+            setPreflightIssues([]);
+            setSaveAnywayOpen(false);
+            await reload();
+        } catch (err: unknown) {
+            const message = (typeof (err as {message?: unknown})?.message === 'string' ?
+                (err as {message: string}).message :
+                ''
+            ).trim();
+            if (mountedRef.current) {
+                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to save Routine. Please try again.'}));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setSaving(false);
+            }
+        }
+    };
+
+    const saveEditor = async (opts?: {skipPreflight?: boolean}) => {
         if (!editor || !agentId || saving) {
             return;
         }
@@ -391,33 +434,42 @@ const RoutinesTab = ({agentId}: Props) => {
             time_of_day: normalizedTime,
             timezone: editor.form.timezone.trim(),
         };
-        setSaving(true);
-        setActionError(null);
-        try {
-            if (editor.mode === 'create') {
-                await createAgentRoutine(agentId, toInput(fields));
-            } else {
-                await updateAgentRoutine(agentId, editor.id, toInput(fields, editor.updatedAt));
-            }
-            if (!mountedRef.current) {
-                return;
-            }
-            setEditor(null);
-            setFieldErrors({});
-            await reload();
-        } catch (err: unknown) {
-            const message = (typeof (err as {message?: unknown})?.message === 'string' ?
-                (err as {message: string}).message :
-                ''
-            ).trim();
-            if (mountedRef.current) {
-                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to save Routine. Please try again.'}));
-            }
-        } finally {
-            if (mountedRef.current) {
-                setSaving(false);
+
+        if (!opts?.skipPreflight) {
+            setSaving(true);
+            setActionError(null);
+            try {
+                const result = await preflightAgentRoutine(agentId, {
+                    prompt: fields.prompt,
+                    skill_ids: fields.skill_ids ?? [],
+                    delivery_user_id: fields.delivery_user_id || currentUserId,
+                    acting_user_id: fields.acting_user_id || '',
+                });
+                if (!mountedRef.current) {
+                    return;
+                }
+                const issues = result.issues ?? [];
+                setPreflightIssues(issues);
+                if (issues.some((issue) => issue.blocking)) {
+                    setSaveAnywayOpen(true);
+                    return;
+                }
+            } catch {
+                if (mountedRef.current) {
+                    setPreflightIssues([{
+                        code: 'check_failed',
+                        message: intl.formatMessage({defaultMessage: 'Could not validate instructions against auto-run tools. You can still save.'}),
+                        blocking: false,
+                    }]);
+                }
+            } finally {
+                if (mountedRef.current) {
+                    setSaving(false);
+                }
             }
         }
+
+        await persistEditor(fields);
     };
 
     const onToggleEnabled = async (item: ListItem, enabled: boolean) => {
@@ -543,12 +595,21 @@ const RoutinesTab = ({agentId}: Props) => {
 
     const formBody = editor && (
         <FormStack>
-            {actionError && editor && (
+            {(actionError || preflightIssues.length > 0) && (
                 <div role='alert'>
-                    <SectionNotice
-                        type='danger'
-                        title={actionError}
-                    />
+                    {actionError && (
+                        <SectionNotice
+                            type='danger'
+                            title={actionError}
+                        />
+                    )}
+                    {preflightIssues.length > 0 && (
+                        <SectionNotice
+                            type={preflightIssues.some((issue) => issue.blocking) ? 'danger' : 'info'}
+                            title={intl.formatMessage({defaultMessage: 'Silent run check'})}
+                            description={preflightIssues.map((issue) => issue.message).join(' ')}
+                        />
+                    )}
                 </div>
             )}
             <TextInput
@@ -922,6 +983,21 @@ const RoutinesTab = ({agentId}: Props) => {
                 isDestructive={true}
                 onConfirm={confirmDiscard}
                 onCancel={() => setDiscardOpen(false)}
+            />
+
+            <ConfirmationDialog
+                show={saveAnywayOpen}
+                title={<FormattedMessage defaultMessage='Save anyway?'/>}
+                message={<FormattedMessage defaultMessage='These instructions may need Ask Every Time or missing tools at fire time, so silent runs can fail. Save anyway?'/>}
+                confirmButtonText={<FormattedMessage defaultMessage='Save anyway'/>}
+                confirmPending={saving}
+                onConfirm={() => {
+                    setSaveAnywayOpen(false);
+                    saveEditor({skipPreflight: true}).catch(() => {
+                        // Error is shown in the modal notice.
+                    });
+                }}
+                onCancel={() => setSaveAnywayOpen(false)}
             />
 
             {agentId && historyItem && (

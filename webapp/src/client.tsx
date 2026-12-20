@@ -1729,6 +1729,43 @@ export async function createAgentRoutine(agentId: string, body: RoutineInput): P
     });
 }
 
+export type RoutinePreflightIssue = {
+    code: string;
+    message: string;
+    blocking: boolean;
+};
+
+export type RoutinePreflightResult = {
+    ready: boolean;
+    issues: RoutinePreflightIssue[];
+    auto_run_tools: string[];
+};
+
+export type RoutinePreflightInput = {
+    prompt: string;
+    skill_ids?: string[];
+    delivery_user_id?: string;
+    acting_user_id?: string;
+};
+
+// preflightAgentRoutine checks whether draft instructions can complete silently
+// under the agent's fire-time auto-run tool policy (read-only).
+export async function preflightAgentRoutine(agentId: string, body: RoutinePreflightInput): Promise<RoutinePreflightResult> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/preflight`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'POST',
+        body: JSON.stringify(body),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
 export async function updateAgentRoutine(agentId: string, routineId: string, body: RoutineInput): Promise<Routine> {
     const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}`;
     const response = await fetch(url, Client4.getOptions({

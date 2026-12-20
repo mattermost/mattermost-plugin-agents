@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversations"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
@@ -153,6 +154,71 @@ func (a *API) validateRoutineSkills(viewerUserID string, skillIDs []string) erro
 		}
 	}
 	return nil
+}
+
+type routinePreflightRequest struct {
+	Prompt         string   `json:"prompt"`
+	SkillIDs       []string `json:"skill_ids"`
+	DeliveryUserID string   `json:"delivery_user_id"`
+	ActingUserID   string   `json:"acting_user_id"`
+}
+
+// handlePreflightAgentRoutine validates draft instructions against the agent's
+// fire-time auto-run tool catalog (read-only; does not persist).
+func (a *API) handlePreflightAgentRoutine(c *gin.Context) {
+	agentID, userID, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	if a.conversationsService == nil {
+		c.AbortWithError(http.StatusServiceUnavailable, errors.New("conversations service unavailable"))
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, routineMaxRequestBodyBytes)
+	var req routinePreflightRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			c.AbortWithError(http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large: %w", err))
+			return
+		}
+		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+	if req.SkillIDs == nil {
+		req.SkillIDs = []string{}
+	}
+	if req.DeliveryUserID == "" {
+		req.DeliveryUserID = userID
+	}
+	if err := a.validateRoutineActingUser(userID, req.DeliveryUserID, req.ActingUserID); err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if err := a.validateRoutineSkills(userID, req.SkillIDs); err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+
+	result, err := a.conversationsService.PreflightRoutine(c.Request.Context(), conversations.PreflightInput{
+		Prompt:         req.Prompt,
+		SkillIDs:       req.SkillIDs,
+		AgentID:        agentID,
+		DeliveryUserID: req.DeliveryUserID,
+		ActingUserID:   req.ActingUserID,
+		OwnerUserID:    userID,
+	})
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	if result.Issues == nil {
+		result.Issues = []conversations.PreflightIssue{}
+	}
+	if result.AutoRunTools == nil {
+		result.AutoRunTools = []string{}
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 // handleListAgentRoutines lists Routines for an agent (managers only).

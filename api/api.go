@@ -531,6 +531,7 @@ func (a *API) newRouter(serverCtx context.Context, c *plugin.Context) *gin.Engin
 	// Routines — agent managers; gated by CapRoutines + system-wide enable inside handlers.
 	agentRouter.GET("/:agentid/routines", a.handleListAgentRoutines)
 	agentRouter.POST("/:agentid/routines", a.handleCreateAgentRoutine)
+	agentRouter.POST("/:agentid/routines/preflight", a.handlePreflightAgentRoutine)
 	agentRouter.GET("/:agentid/routines/:routineid", a.handleGetAgentRoutine)
 	agentRouter.GET("/:agentid/routines/:routineid/runs", a.handleListAgentRoutineRuns)
 	agentRouter.GET("/:agentid/routines/:routineid/runs/:runid", a.handleGetAgentRoutineRun)

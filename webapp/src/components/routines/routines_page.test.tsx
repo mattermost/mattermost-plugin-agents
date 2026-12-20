@@ -63,6 +63,7 @@ jest.mock('@/client', () => ({
     listAgentRoutineRuns: jest.fn(),
     getAgentRoutineRunLog: jest.fn(),
     getProfilePictureUrl: (id: string) => `/users/${id}/image`,
+    preflightAgentRoutine: jest.fn().mockResolvedValue({ready: true, issues: [], auto_run_tools: []}),
 }));
 
 jest.mock('@mattermost/shared/components/tooltip', () => ({

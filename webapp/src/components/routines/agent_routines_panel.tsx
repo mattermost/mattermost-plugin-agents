@@ -16,8 +16,7 @@ import {Button} from '@mattermost/compass-ui/components/button';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
-import {Select} from '@mattermost/compass-ui/components/select';
-import type {SelectOption} from '@mattermost/compass-ui/components/select';
+import {Select, type SelectOption} from '@mattermost/compass-ui/components/select';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {UserAvatar} from '@mattermost/compass-ui/components/user-avatar';
 import {GlobalState} from '@mattermost/types/store';
@@ -28,9 +27,11 @@ import {
     getAgents,
     getProfilePictureUrl,
     listAgentRoutines,
+    preflightAgentRoutine,
     runAgentRoutine,
     setAgentRoutineEnabled,
     updateAgentRoutine,
+    type RoutinePreflightIssue,
 } from '@/client';
 import {AnimatedModalShell} from '@/components/animated_modal_shell';
 import ConfirmationDialog from '@/components/confirmation_dialog';
@@ -68,6 +69,19 @@ import {UserAgent} from '@/types/agents';
 import {getPortalTarget} from '@/utils/dom';
 
 import RoutineScheduleForm from './routine_schedule_form';
+
+const agentAvatar = (agent: UserAgent, size: '16' | '24') => {
+    const label = agent.displayName || agent.name || agent.id;
+    const botUserID = agent.botUserID;
+    return (
+        <UserAvatar
+            {...(botUserID ? {src: getProfilePictureUrl(botUserID, 0)} : {})}
+            alt=''
+            name={label}
+            size={size}
+        />
+    );
+};
 
 type ListItem = {
     id: string;
@@ -137,6 +151,8 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
     const [pendingDelete, setPendingDelete] = useState<ListItem | null>(null);
     const [historyItem, setHistoryItem] = useState<ListItem | null>(null);
     const [discardOpen, setDiscardOpen] = useState(false);
+    const [preflightIssues, setPreflightIssues] = useState<RoutinePreflightIssue[]>([]);
+    const [saveAnywayOpen, setSaveAnywayOpen] = useState(false);
     const mountedRef = useRef(true);
     const loadGenRef = useRef(0);
 
@@ -154,42 +170,17 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
     // trigger only takes leadingIcon (icon-oriented). Mirror the selected
     // agent's avatar into leadingIcon so both surfaces show it.
     const agentOptions = useMemo((): SelectOption[] => (
-        agents.map((a) => {
-            const label = a.displayName || a.name || a.id;
-            return {
-                value: a.id,
-                label,
-                leadingVisual: (
-                    <UserAvatar
-                        src={getProfilePictureUrl(a.botUserID ?? '', 0)}
-                        alt=''
-                        name={label}
-                        size='20'
-                    />
-                ),
-            };
-        })
+        agents.map((a) => ({
+            value: a.id,
+            label: a.displayName || a.name || a.id,
+            leadingVisual: agentAvatar(a, '24'),
+        }))
     ), [agents]);
 
     const selectedAgent = useMemo(
-        () => (editor ? agents.find((a) => a.id === editor.agentId) : undefined),
+        () => (editor ? agents.find((a) => a.id === editor.agentId) : null),
         [agents, editor],
     );
-
-    const selectedAgentLeading = useMemo(() => {
-        if (!selectedAgent) {
-            return undefined;
-        }
-        const label = selectedAgent.displayName || selectedAgent.name || selectedAgent.id;
-        return (
-            <UserAvatar
-                src={getProfilePictureUrl(selectedAgent.botUserID ?? '', 0)}
-                alt=''
-                name={label}
-                size='16'
-            />
-        );
-    }, [selectedAgent]);
 
     const reload = useCallback(async () => {
         const gen = ++loadGenRef.current;
@@ -277,6 +268,8 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
         const fields = emptyForm(currentUserId, userTimezone);
         setActionError(null);
         setFieldErrors({});
+        setPreflightIssues([]);
+        setSaveAnywayOpen(false);
         setDiscardOpen(false);
         setEditor({
             mode: 'create',
@@ -312,6 +305,8 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
         const fields = {...item.fields, skill_ids: [...(item.fields.skill_ids ?? [])]};
         setActionError(null);
         setFieldErrors({});
+        setPreflightIssues([]);
+        setSaveAnywayOpen(false);
         setDiscardOpen(false);
         setEditor({
             mode: 'edit',
@@ -334,6 +329,8 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
         setEditor(null);
         setFieldErrors({});
         setActionError(null);
+        setPreflightIssues([]);
+        setSaveAnywayOpen(false);
     };
 
     const updateForm = (fields: FormFields) => {
@@ -356,7 +353,42 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
         });
     };
 
-    const saveEditor = async () => {
+    const persistEditor = async (fields: FormFields) => {
+        if (!editor) {
+            return;
+        }
+        setSaving(true);
+        setActionError(null);
+        try {
+            if (editor.mode === 'create') {
+                await createAgentRoutine(editor.agentId, toInput(fields));
+            } else {
+                await updateAgentRoutine(editor.agentId, editor.id, toInput(fields, editor.updatedAt));
+            }
+            if (!mountedRef.current) {
+                return;
+            }
+            setEditor(null);
+            setFieldErrors({});
+            setPreflightIssues([]);
+            setSaveAnywayOpen(false);
+            await reload();
+        } catch (err: unknown) {
+            const message = (typeof (err as {message?: unknown})?.message === 'string' ?
+                (err as {message: string}).message :
+                ''
+            ).trim();
+            if (mountedRef.current) {
+                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to save Routine. Please try again.'}));
+            }
+        } finally {
+            if (mountedRef.current) {
+                setSaving(false);
+            }
+        }
+    };
+
+    const saveEditor = async (opts?: {skipPreflight?: boolean}) => {
         if (!editor || saving) {
             return;
         }
@@ -373,33 +405,44 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
             time_of_day: normalizedTime,
             timezone: editor.form.timezone.trim(),
         };
-        setSaving(true);
-        setActionError(null);
-        try {
-            if (editor.mode === 'create') {
-                await createAgentRoutine(editor.agentId, toInput(fields));
-            } else {
-                await updateAgentRoutine(editor.agentId, editor.id, toInput(fields, editor.updatedAt));
-            }
-            if (!mountedRef.current) {
-                return;
-            }
-            setEditor(null);
-            setFieldErrors({});
-            await reload();
-        } catch (err: unknown) {
-            const message = (typeof (err as {message?: unknown})?.message === 'string' ?
-                (err as {message: string}).message :
-                ''
-            ).trim();
-            if (mountedRef.current) {
-                setActionError(message || intl.formatMessage({defaultMessage: 'Failed to save Routine. Please try again.'}));
-            }
-        } finally {
-            if (mountedRef.current) {
-                setSaving(false);
+
+        if (!opts?.skipPreflight) {
+            setSaving(true);
+            setActionError(null);
+            try {
+                const result = await preflightAgentRoutine(editor.agentId, {
+                    prompt: fields.prompt,
+                    skill_ids: fields.skill_ids ?? [],
+                    delivery_user_id: fields.delivery_user_id || currentUserId,
+                    acting_user_id: fields.acting_user_id || '',
+                });
+                if (!mountedRef.current) {
+                    return;
+                }
+                const issues = result.issues ?? [];
+                setPreflightIssues(issues);
+                const blockers = issues.filter((issue) => issue.blocking);
+                if (blockers.length > 0) {
+                    setSaveAnywayOpen(true);
+                    return;
+                }
+            } catch (err: unknown) {
+                // Fail open on preflight transport errors — still allow Save.
+                if (mountedRef.current) {
+                    setPreflightIssues([{
+                        code: 'check_failed',
+                        message: intl.formatMessage({defaultMessage: 'Could not validate instructions against auto-run tools. You can still save.'}),
+                        blocking: false,
+                    }]);
+                }
+            } finally {
+                if (mountedRef.current) {
+                    setSaving(false);
+                }
             }
         }
+
+        await persistEditor(fields);
     };
 
     const onToggleEnabled = async (item: ListItem, enabled: boolean) => {
@@ -671,12 +714,21 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                             useMilitaryTime={useMilitaryTime}
                             userTimezone={userTimezone}
                             onChange={updateForm}
-                            notice={actionError ? (
+                            notice={(actionError || preflightIssues.length > 0) ? (
                                 <div role='alert'>
-                                    <SectionNotice
-                                        type='danger'
-                                        title={actionError}
-                                    />
+                                    {actionError && (
+                                        <SectionNotice
+                                            type='danger'
+                                            title={actionError}
+                                        />
+                                    )}
+                                    {preflightIssues.length > 0 && (
+                                        <SectionNotice
+                                            type={preflightIssues.some((issue) => issue.blocking) ? 'danger' : 'info'}
+                                            title={intl.formatMessage({defaultMessage: 'Silent run check'})}
+                                            description={preflightIssues.map((issue) => issue.message).join(' ')}
+                                        />
+                                    )}
                                 </div>
                             ) : null}
                             {...(editor.mode === 'create' ? {
@@ -685,7 +737,7 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                                         label={intl.formatMessage({defaultMessage: 'Agent'})}
                                         value={editor.agentId}
                                         options={agentOptions}
-                                        leadingIcon={selectedAgentLeading}
+                                        {...(selectedAgent ? {leadingIcon: agentAvatar(selectedAgent, '16')} : {})}
                                         onChange={(value) => {
                                             if (typeof value === 'string' && value) {
                                                 setEditor((prev) => (prev && prev.mode === 'create' ? {...prev, agentId: value} : prev));
@@ -702,7 +754,7 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                                         label={intl.formatMessage({defaultMessage: 'Agent'})}
                                         value={editor.agentId}
                                         options={agentOptions}
-                                        leadingIcon={selectedAgentLeading}
+                                        {...(selectedAgent ? {leadingIcon: agentAvatar(selectedAgent, '16')} : {})}
                                         disabled={true}
                                         portalContainer={getPortalTarget()}
                                         listboxLabel={intl.formatMessage({defaultMessage: 'Agent'})}
@@ -740,8 +792,25 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                     setEditor(null);
                     setFieldErrors({});
                     setActionError(null);
+                    setPreflightIssues([]);
+                    setSaveAnywayOpen(false);
                 }}
                 onCancel={() => setDiscardOpen(false)}
+            />
+
+            <ConfirmationDialog
+                show={saveAnywayOpen}
+                title={<FormattedMessage defaultMessage='Save anyway?'/>}
+                message={<FormattedMessage defaultMessage='These instructions may need Ask Every Time or missing tools at fire time, so silent runs can fail. Save anyway?'/>}
+                confirmButtonText={<FormattedMessage defaultMessage='Save anyway'/>}
+                confirmPending={saving}
+                onConfirm={() => {
+                    setSaveAnywayOpen(false);
+                    saveEditor({skipPreflight: true}).catch(() => {
+                        // Error is shown in the modal notice.
+                    });
+                }}
+                onCancel={() => setSaveAnywayOpen(false)}
             />
 
             {historyItem && (
