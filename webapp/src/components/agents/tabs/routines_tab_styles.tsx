@@ -47,7 +47,7 @@ export const Subtitle = styled.p`
 export const List = styled.ul`
     display: flex;
     flex-direction: column;
-    gap: var(--spacing-s);
+    gap: 0;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -59,8 +59,12 @@ export const Row = styled.li`
     justify-content: space-between;
     gap: var(--spacing-m);
     padding: var(--spacing-m);
-    border-block: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+    border-block-end: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
     cursor: pointer;
+
+    &:last-child {
+        border-block-end: none;
+    }
 
     &:hover {
         background: rgba(var(--center-channel-color-rgb), var(--opacity-8));
