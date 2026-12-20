@@ -64,6 +64,7 @@ jest.mock('@/hooks/use_routines_feature', () => ({
         loading: false,
         visible: mockRoutinesFeatureState.visible,
         productNavVisible: false,
+        agentTabVisible: false,
     }),
 }));
 

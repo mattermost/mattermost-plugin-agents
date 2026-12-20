@@ -26,7 +26,14 @@ Create and edit open a dialog with its own **Save** (separate from the agent edi
 
 ## Product sidebar
 
-**Routines** is a top-level nav item next to Skills. System Admins and agent managers who can manage agents see **All Agent Routines** there when **Enable Routines** is on (and licensed). Create and edit stay on each agent’s **Routines** tab. User-owned Routines on this surface ship in a later release. When **Enable Routines** is off, the nav item is omitted entirely.
+**Routines** is a top-level nav item next to Skills. When **Enable Routines** is on (and licensed), everyone with access to the Agents product sees it; the LHS only opens the Routines page (CRUD is not on the nav item).
+
+The Routines page has:
+
+- **Agent routines** — only for System Admins and agent managers. Cross-agent list of agent-owned schedules with full create/edit/enable/delete/run. Creating a Routine picks the agent. The per-agent editor **Routines** tab remains for that agent’s schedules.
+- **My routines** — for everyone. Personal (user-owned) Routines will list and CRUD here; until that API ships, the tab shows an empty state (not agent-owned rows).
+
+When **Enable Routines** is off, the nav item is omitted entirely.
 
 ## How a fire runs
 

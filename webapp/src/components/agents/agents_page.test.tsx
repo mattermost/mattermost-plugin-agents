@@ -16,7 +16,7 @@ jest.mock('@/client', () => ({
 }));
 
 jest.mock('@/hooks/use_routines_feature', () => ({
-    useRoutinesFeature: () => ({loading: false, visible: false, productNavVisible: false}),
+    useRoutinesFeature: () => ({loading: false, visible: false, productNavVisible: false, agentTabVisible: false}),
 }));
 
 // The sidebar has its own tests; here it only navigates.

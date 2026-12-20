@@ -1,18 +1,44 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import styled from 'styled-components';
 import {FormattedMessage, useIntl} from 'react-intl';
 
-import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
+import {Tabs} from '@mattermost/compass-ui/components/tabs';
+
+import {useRoutinesFeature} from '@/hooks/use_routines_feature';
+
+import AgentRoutinesPanel from './agent_routines_panel';
+import MyRoutinesPanel from './my_routines_panel';
+
+type RoutinesTabKey = 'agent' | 'my';
 
 /**
- * Product sidebar “All Agent Routines” for system/agent admins (PR1).
- * Create/edit stays on each agent’s Routines tab; user-owned CRUD is PR2.
+ * Product sidebar Routines view. LHS only navigates here; CRUD lives on the
+ * active tab (Agent routines for managers, My routines for everyone).
  */
 const RoutinesPage = () => {
     const intl = useIntl();
+    const {agentTabVisible} = useRoutinesFeature();
+    const [activeTab, setActiveTab] = useState<RoutinesTabKey>(agentTabVisible ? 'agent' : 'my');
+
+    useEffect(() => {
+        if (!agentTabVisible && activeTab === 'agent') {
+            setActiveTab('my');
+        }
+    }, [agentTabVisible, activeTab]);
+
+    const tabs = [
+        ...(agentTabVisible ? [{
+            key: 'agent' as const,
+            label: <FormattedMessage defaultMessage='Agent routines'/>,
+        }] : []),
+        {
+            key: 'my' as const,
+            label: <FormattedMessage defaultMessage='My routines'/>,
+        },
+    ];
 
     return (
         <PageContainer>
@@ -20,18 +46,27 @@ const RoutinesPage = () => {
                 <PageHeader>
                     <TitleBlock>
                         <PageTitle>
-                            <FormattedMessage defaultMessage='All Agent Routines'/>
+                            <FormattedMessage defaultMessage='Routines'/>
                         </PageTitle>
                         <Subtitle>
                             <FormattedMessage defaultMessage='Run an agent on a schedule.'/>
                         </Subtitle>
                     </TitleBlock>
                 </PageHeader>
-                <PageBody>
-                    <EmptyState
-                        title={intl.formatMessage({defaultMessage: 'No Routines yet'})}
-                        description={intl.formatMessage({defaultMessage: 'Create and manage Routines on each agent’s Routines tab.'})}
+                {tabs.length > 1 && (
+                    <TabBar
+                        tabs={tabs}
+                        activeKey={activeTab}
+                        onChange={(key) => setActiveTab(key as RoutinesTabKey)}
+                        aria-label={intl.formatMessage({defaultMessage: 'Routine lists'})}
                     />
+                )}
+                <PageBody>
+                    {activeTab === 'agent' && agentTabVisible ? (
+                        <AgentRoutinesPanel/>
+                    ) : (
+                        <MyRoutinesPanel/>
+                    )}
                 </PageBody>
             </ContentColumn>
         </PageContainer>
@@ -87,6 +122,11 @@ const Subtitle = styled.p`
     margin: 0;
     color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
     font-size: var(--font-size-100);
+`;
+
+const TabBar = styled(Tabs)`
+    flex-shrink: 0;
+    margin-bottom: var(--spacing-l);
 `;
 
 const PageBody = styled.div`

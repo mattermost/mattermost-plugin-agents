@@ -1,0 +1,174 @@
+// Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import React from 'react';
+import {cleanup, fireEvent, render, screen} from '@testing-library/react';
+import {IntlProvider} from 'react-intl';
+import {Provider} from 'react-redux';
+import {createStore} from 'redux';
+
+import {
+    createAgentRoutine,
+    getAgents,
+    listAgentRoutines,
+} from '@/client';
+
+import RoutinesPage from './routines_page';
+
+jest.mock('react-intl', () => {
+    const actual = jest.requireActual('react-intl');
+    const formatMessage = (
+        {defaultMessage}: {defaultMessage: string},
+        values?: Record<string, string>,
+    ) => {
+        if (!values) {
+            return defaultMessage;
+        }
+        return defaultMessage.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? '');
+    };
+    return {
+        ...actual,
+        useIntl: () => ({formatMessage}),
+        FormattedMessage: ({defaultMessage}: {defaultMessage: string}) => defaultMessage,
+    };
+});
+
+const mockFeature = {
+    loading: false,
+    visible: true,
+    productNavVisible: true,
+    agentTabVisible: true,
+};
+
+jest.mock('@/hooks/use_routines_feature', () => ({
+    useRoutinesFeature: () => mockFeature,
+}));
+
+jest.mock('@/client', () => ({
+    getAgents: jest.fn(),
+    listAgentRoutines: jest.fn(),
+    createAgentRoutine: jest.fn(),
+    updateAgentRoutine: jest.fn(),
+    deleteAgentRoutine: jest.fn(),
+    setAgentRoutineEnabled: jest.fn(),
+    runAgentRoutine: jest.fn(),
+    listAgentRoutineRuns: jest.fn(),
+}));
+
+jest.mock('@mattermost/shared/components/tooltip', () => ({
+    WithTooltip: ({children}: {children: React.ReactNode}) => <>{children}</>,
+}));
+
+const mockGetAgents = getAgents as jest.MockedFunction<typeof getAgents>;
+const mockList = listAgentRoutines as jest.MockedFunction<typeof listAgentRoutines>;
+const mockCreate = createAgentRoutine as jest.MockedFunction<typeof createAgentRoutine>;
+
+const store = createStore(() => ({
+    entities: {
+        users: {
+            currentUserId: 'user_me',
+            profiles: {
+                user_me: {
+                    timezone: {useAutomaticTimezone: 'false', manualTimezone: 'UTC'},
+                },
+            },
+        },
+        preferences: {
+            myPreferences: {
+                'display_settings--use_military_time': {value: 'false'},
+            },
+        },
+    },
+}));
+
+function renderPage() {
+    return render(
+        <Provider store={store}>
+            <IntlProvider locale='en'>
+                <RoutinesPage/>
+            </IntlProvider>
+        </Provider>,
+    );
+}
+
+describe('RoutinesPage', () => {
+    beforeEach(() => {
+        cleanup();
+        jest.resetAllMocks();
+        mockFeature.agentTabVisible = true;
+        mockGetAgents.mockResolvedValue({
+            agents: [{
+                id: 'agent1',
+                name: 'alpha',
+                displayName: 'Alpha',
+                canManage: true,
+            } as any],
+        });
+        mockList.mockResolvedValue([]);
+        mockCreate.mockResolvedValue({
+            id: 'r1',
+            title: 'Morning',
+            agent_id: 'agent1',
+            update_at: 10,
+        } as any);
+    });
+
+    afterEach(() => {
+        cleanup();
+    });
+
+    test('shows Agent routines and My routines tabs for managers', async () => {
+        renderPage();
+        expect(screen.getByRole('tab', {name: 'Agent routines'})).not.toBeNull();
+        expect(screen.getByRole('tab', {name: 'My routines'})).not.toBeNull();
+        await screen.findByText('No agent Routines yet');
+        expect(mockGetAgents).toHaveBeenCalled();
+    });
+
+    test('My routines tab shows personal empty state', async () => {
+        renderPage();
+        fireEvent.click(screen.getByRole('tab', {name: 'My routines'}));
+        expect(screen.getByText('No personal Routines yet')).not.toBeNull();
+    });
+
+    test('hides Agent routines tab when the user cannot manage agents', async () => {
+        mockFeature.agentTabVisible = false;
+        renderPage();
+        expect(screen.queryByRole('tab', {name: 'Agent routines'})).toBeNull();
+        expect(screen.getByText('No personal Routines yet')).not.toBeNull();
+        expect(mockGetAgents).not.toHaveBeenCalled();
+    });
+
+    test('lists cross-agent routines on the Agent routines tab', async () => {
+        mockList.mockResolvedValue([{
+            id: 'r1',
+            title: 'Daily Update',
+            prompt: 'p',
+            agent_id: 'agent1',
+            owner_user_id: 'user_me',
+            days_of_week: 62,
+            time_of_day: '09:00',
+            timezone: 'UTC',
+            is_recurring: true,
+            recurrence: 'weekdays',
+            recurrence_interval: 1,
+            month_week: 0,
+            month_day: 0,
+            month: 0,
+            enabled: true,
+            delivery_mode: 'dm',
+            delivery_user_id: 'user_me',
+            skill_ids: [],
+            next_run_at: 1000,
+            last_run_at: 0,
+            run_count: 0,
+            last_status: '',
+            create_at: 1,
+            update_at: 10,
+            delete_at: 0,
+        } as any]);
+        renderPage();
+        await screen.findByText('Daily Update');
+        expect(screen.getByText(/Alpha/)).not.toBeNull();
+    });
+});
