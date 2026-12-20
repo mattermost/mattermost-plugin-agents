@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/bots"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -157,7 +158,7 @@ func TestStartRoutineTurnEarlyReturns(t *testing.T) {
 
 	t.Run("system disabled", func(t *testing.T) {
 		c := &Conversations{configProvider: routineTestConfig{enabled: false}, licenseChecker: license}
-		_, _, err := c.StartRoutineTurn(t.Context(), base)
+		_, _, err := c.StartRoutineTurn(t.Context(), base, routines.TurnMeta{})
 		require.ErrorIs(t, err, routines.ErrDisabled)
 	})
 
@@ -165,7 +166,7 @@ func TestStartRoutineTurnEarlyReturns(t *testing.T) {
 		c := &Conversations{configProvider: routineTestConfig{enabled: true}, licenseChecker: license}
 		r := base
 		r.DeliveryMode = routines.DeliveryChannel
-		_, _, err := c.StartRoutineTurn(t.Context(), r)
+		_, _, err := c.StartRoutineTurn(t.Context(), r, routines.TurnMeta{})
 		require.ErrorIs(t, err, routines.ErrChannelDeferred)
 	})
 
@@ -177,7 +178,7 @@ func TestStartRoutineTurnEarlyReturns(t *testing.T) {
 			licenseChecker: license,
 			bots:           botsService,
 		}
-		_, _, err := c.StartRoutineTurn(t.Context(), base)
+		_, _, err := c.StartRoutineTurn(t.Context(), base, routines.TurnMeta{})
 		require.ErrorIs(t, err, ErrRoutineAgentUnavailable)
 	})
 
@@ -204,9 +205,24 @@ func TestStartRoutineTurnEarlyReturns(t *testing.T) {
 		r := base
 		r.AgentID = agentID
 		// Agent resolves; fail later on missing delivery user.
-		_, _, err := c.StartRoutineTurn(t.Context(), r)
+		_, _, err := c.StartRoutineTurn(t.Context(), r, routines.TurnMeta{})
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrRoutineAgentUnavailable)
 		require.ErrorIs(t, err, routines.ErrForbidden)
 	})
+}
+
+func TestFormatRoutineScheduleContext(t *testing.T) {
+	r := routines.Routine{Timezone: "America/Toronto"}
+	got := formatRoutineScheduleContext(r, routines.TurnMeta{})
+	assert.Contains(t, got, "Last successful run: never")
+	assert.Contains(t, got, "Next scheduled run after this fire: none")
+	assert.Contains(t, got, "Routine timezone: America/Toronto")
+	assert.Contains(t, got, "authoritative")
+
+	last := time.Date(2026, 3, 18, 14, 0, 0, 0, time.UTC).UnixMilli()
+	next := time.Date(2026, 3, 19, 14, 0, 0, 0, time.UTC).UnixMilli()
+	got = formatRoutineScheduleContext(r, routines.TurnMeta{LastSuccessfulRunAt: last, NextRunAt: next})
+	assert.Contains(t, got, "2026-03-18T10:00:00-04:00") // EDT
+	assert.Contains(t, got, "2026-03-19T10:00:00-04:00")
 }

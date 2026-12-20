@@ -42,7 +42,7 @@ func (routinesMemScheduler) Cancel(string)                             {}
 
 type apiRoutineTurns struct{}
 
-func (apiRoutineTurns) StartRoutineTurn(context.Context, routines.Routine) (string, string, error) {
+func (apiRoutineTurns) StartRoutineTurn(context.Context, routines.Routine, routines.TurnMeta) (string, string, error) {
 	return "convid", "", nil
 }
 

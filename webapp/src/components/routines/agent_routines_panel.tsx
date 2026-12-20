@@ -194,7 +194,7 @@ const AgentRoutinesPanel = () => {
     const hasRunning = items.some((row) => row.lastStatus === 'running');
     useEffect(() => {
         if (!hasRunning || agents.length === 0) {
-            return;
+            return function noop() { /* no poll */ };
         }
         const tick = async () => {
             try {

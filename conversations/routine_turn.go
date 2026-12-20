@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -48,7 +49,9 @@ func (c *Conversations) SetSkillTemplateLoader(loader SkillTemplateLoader) {
 // to the delivery DM. Tools reuse MCP auto-run policy (DM: auto_run_in_dm +
 // everywhere/exempt); ask fails closed via catalog filter + non-interactive
 // policy. Callers notify the delivery user on skip/failure separately.
-func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine) (conversationID, postID string, err error) {
+// meta.LastSuccessfulRunAt / NextRunAt are injected into the system prompt so
+// the model does not invent schedule times.
+func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine, meta routines.TurnMeta) (conversationID, postID string, err error) {
 	ctx, span := telemetry.Tracer().Start(ctx, "routine.turn",
 		trace.WithAttributes(
 			telemetry.RoutineID.String(r.ID),
@@ -173,7 +176,7 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		}
 		systemPrompt = sp
 	}
-	systemPrompt = strings.TrimSpace(systemPrompt + "\n\nScheduled Routine run. No human is present to approve tools. Use only tools that auto-run in DMs. Do not address a user; complete the task silently.")
+	systemPrompt = strings.TrimSpace(systemPrompt + "\n\nScheduled Routine run. No human is present to approve tools. Use only tools that auto-run in DMs. Do not address a user; complete the task silently.\n\n" + formatRoutineScheduleContext(r, meta))
 
 	created, err := c.convService.CreateConversation(conversation.CreateConversationParams{
 		UserID:       deliveryUser.Id,
@@ -260,6 +263,39 @@ func drainTextStream(stream *llm.TextStreamResult) error {
 		}
 	}
 	return nil
+}
+
+// formatRoutineScheduleContext states last success and next run in the Routine
+// timezone. Times are authoritative; the model must not guess them.
+func formatRoutineScheduleContext(r routines.Routine, meta routines.TurnMeta) string {
+	loc := time.UTC
+	tz := strings.TrimSpace(r.Timezone)
+	if tz != "" {
+		if loaded, err := time.LoadLocation(tz); err == nil {
+			loc = loaded
+		}
+	}
+	formatMS := func(ms int64) string {
+		if ms <= 0 {
+			return "never"
+		}
+		return time.UnixMilli(ms).In(loc).Format(time.RFC3339)
+	}
+	next := "none"
+	if meta.NextRunAt > 0 {
+		next = formatMS(meta.NextRunAt)
+	}
+	var b strings.Builder
+	b.WriteString("Schedule facts for this Routine fire (authoritative — do not guess or invent times):\n")
+	b.WriteString("- Last successful run: ")
+	b.WriteString(formatMS(meta.LastSuccessfulRunAt))
+	b.WriteString("\n- Next scheduled run after this fire: ")
+	b.WriteString(next)
+	if tz != "" {
+		b.WriteString("\n- Routine timezone: ")
+		b.WriteString(tz)
+	}
+	return b.String()
 }
 
 func (c *Conversations) expandRoutinePrompt(r routines.Routine) (string, error) {

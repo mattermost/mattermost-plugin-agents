@@ -39,7 +39,7 @@ When **Enable Routines** is off, the nav item is omitted entirely (and drops imm
 
 1. JobOnce schedules the next `next_run_at` (cluster-safe). On plugin activate (and every few minutes) the plugin re-enqueues enabled Routines so a missed ScheduleOnce still fires; past-due times run immediately. Managers can also fire immediately via **Run Routine now**.
 2. At fire time the worker re-checks system enable, license, Routine enabled, and agent access (fail closed). The Routine’s `agent_id` is the agent config ID from the editor (not the Mattermost bot user ID).
-3. It starts a real conversation turn (not the LLM Bridge) **without posting** to the delivery user’s agent DM on success. Tools still use DM auto-run policy.
+3. It starts a real conversation turn (not the LLM Bridge) **without posting** to the delivery user’s agent DM on success. The system prompt includes authoritative **last successful run** and **next scheduled run** timestamps (Routine timezone) so the model does not invent schedule times. Tools still use DM auto-run policy.
 4. Tools follow MCP auto-run policy for DMs (`auto_run_in_dm` / `auto_run_everywhere` / exempt). Anything that would need `ask` is filtered out so the run never hangs on approval.
 5. Actor is the agent/bot; set `acting_user_id` only when tools need a user identity. That user is re-checked at fire time.
 6. On **failure or skip**, the delivery user gets a short DM from the agent with the Routine title and reason. Successful fires stay silent.

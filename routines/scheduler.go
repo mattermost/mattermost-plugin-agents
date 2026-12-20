@@ -27,10 +27,18 @@ type FireJob struct {
 	ScheduledFor int64  `json:"scheduled_for"`
 }
 
+// TurnMeta carries schedule facts for a Routine fire turn (captured before claim
+// overwrites LastRunAt). LastSuccessfulRunAt is 0 when the Routine has never
+// succeeded.
+type TurnMeta struct {
+	LastSuccessfulRunAt int64
+	NextRunAt           int64
+}
+
 // TurnStarter starts a real conversation turn for a Routine fire and notifies
 // the delivery user on skip/failure (not on success).
 type TurnStarter interface {
-	StartRoutineTurn(ctx context.Context, r Routine) (conversationID, postID string, err error)
+	StartRoutineTurn(ctx context.Context, r Routine, meta TurnMeta) (conversationID, postID string, err error)
 	NotifyRoutineOutcome(ctx context.Context, r Routine, status, skipReason string)
 }
 
@@ -144,6 +152,7 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 	}
 
 	now := w.now()
+	lastSuccessAt := w.previousSuccessfulRunAt(r)
 	nextRun, enabled := w.nextAfterFire(r, now)
 	claimed, err := w.store.ClaimFire(r.ID, job.ScheduledFor, ClaimFireOutcome{
 		NextRunAt:  nextRun,
@@ -166,7 +175,7 @@ func (w *Worker) Fire(ctx context.Context, job FireJob) error {
 		}
 	}
 
-	return w.runClaimed(ctx, claimed, job.ScheduledFor)
+	return w.runClaimed(ctx, claimed, job.ScheduledFor, lastSuccessAt)
 }
 
 // FireNow claims and runs a Routine immediately (⋯ "Run Routine now").
@@ -212,6 +221,7 @@ func (w *Worker) FireNow(ctx context.Context, routineID string) (Routine, error)
 
 	now := w.now()
 	scheduledFor := now.UnixMilli()
+	lastSuccessAt := w.previousSuccessfulRunAt(r)
 	nextRun, enabled := w.nextAfterFire(r, now)
 
 	w.service.cancelPending(r)
@@ -243,14 +253,14 @@ func (w *Worker) FireNow(ctx context.Context, routineID string) (Routine, error)
 	// request so cancellation of the HTTP context does not abort the turn.
 	bg := context.WithoutCancel(ctx)
 	go func() {
-		if runErr := w.runClaimed(bg, claimed, scheduledFor); runErr != nil && w.log != nil {
+		if runErr := w.runClaimed(bg, claimed, scheduledFor, lastSuccessAt); runErr != nil && w.log != nil {
 			w.log.LogError("routines: run-now fire failed", "error", runErr, "routine_id", claimed.ID)
 		}
 	}()
 	return claimed, nil
 }
 
-func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor int64) error {
+func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor, lastSuccessAt int64) error {
 	if w.turns == nil {
 		status := StatusFailed
 		skipReason := ""
@@ -261,7 +271,10 @@ func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor i
 		return errors.New("routine turn starter unavailable")
 	}
 
-	convID, postID, turnErr := w.turns.StartRoutineTurn(ctx, claimed)
+	convID, postID, turnErr := w.turns.StartRoutineTurn(ctx, claimed, TurnMeta{
+		LastSuccessfulRunAt: lastSuccessAt,
+		NextRunAt:           claimed.NextRunAt,
+	})
 	status := StatusSuccess
 	skipReason := ""
 	if turnErr != nil {
@@ -438,6 +451,28 @@ func (w *Worker) recordRun(r Routine, scheduledFor int64, status, skipReason, co
 	if err != nil && w.log != nil {
 		w.log.LogWarn("routines: failed to record run history", "error", err, "routine_id", r.ID)
 	}
+}
+
+// previousSuccessfulRunAt returns the most recent successful fire time before
+// this claim. Prefer the row when LastStatus is already success; otherwise scan
+// run history (newest first). Returns 0 when none exists or lookup fails.
+func (w *Worker) previousSuccessfulRunAt(r Routine) int64 {
+	if r.LastStatus == StatusSuccess && r.LastRunAt > 0 {
+		return r.LastRunAt
+	}
+	if w.store == nil {
+		return 0
+	}
+	runs, err := w.store.ListRuns(r.ID, DefaultListRunsLimit)
+	if err != nil {
+		return 0
+	}
+	for _, run := range runs {
+		if run.Status == StatusSuccess && run.StartedAt > 0 {
+			return run.StartedAt
+		}
+	}
+	return 0
 }
 
 func (w *Worker) nextAfterFire(r Routine, now time.Time) (nextRunAt int64, enabled bool) {

@@ -21,10 +21,12 @@ type stubTurns struct {
 	notifyCalled   int
 	lastStatus     string
 	lastSkipReason string
+	lastMeta       TurnMeta
 }
 
-func (s *stubTurns) StartRoutineTurn(_ context.Context, _ Routine) (string, string, error) {
+func (s *stubTurns) StartRoutineTurn(_ context.Context, _ Routine, meta TurnMeta) (string, string, error) {
 	s.called++
+	s.lastMeta = meta
 	if s.err != nil {
 		return "", "", s.err
 	}
@@ -367,6 +369,65 @@ func TestWorkerFireSuccessDoesNotNotify(t *testing.T) {
 	require.NoError(t, w.Fire(context.Background(), FireJob{RoutineID: r.ID, ScheduledFor: r.NextRunAt}))
 	assert.Equal(t, 1, turns.called)
 	assert.Zero(t, turns.notifyCalled)
+	assert.Zero(t, turns.lastMeta.LastSuccessfulRunAt)
+	assert.Greater(t, turns.lastMeta.NextRunAt, int64(0))
+}
+
+func TestPreviousSuccessfulRunAt(t *testing.T) {
+	store := NewMemStoreForTest()
+	w := NewWorker(store, nil, stubConfig{}, stubLicense{}, &stubTurns{}, nil)
+
+	tests := []struct {
+		name string
+		seed func(t *testing.T) Routine
+		want int64
+	}{
+		{
+			name: "row last status success",
+			seed: func(t *testing.T) Routine {
+				return seedDueRoutine(t, store, func(r *Routine) {
+					r.LastStatus = StatusSuccess
+					r.LastRunAt = 111
+				})
+			},
+			want: 111,
+		},
+		{
+			name: "history after skipped last",
+			seed: func(t *testing.T) Routine {
+				r := seedDueRoutine(t, store, func(r *Routine) {
+					r.LastStatus = StatusSkipped
+					r.LastRunAt = 999
+				})
+				_, err := store.InsertRun(RoutineRun{
+					RoutineID: r.ID, AgentID: r.AgentID, Status: StatusSuccess, StartedAt: 222, FinishedAt: 223,
+				})
+				require.NoError(t, err)
+				_, err = store.InsertRun(RoutineRun{
+					RoutineID: r.ID, AgentID: r.AgentID, Status: StatusSkipped, StartedAt: 999, FinishedAt: 1000,
+				})
+				require.NoError(t, err)
+				return r
+			},
+			want: 222,
+		},
+		{
+			name: "never succeeded",
+			seed: func(t *testing.T) Routine {
+				return seedDueRoutine(t, store, func(r *Routine) {
+					r.LastStatus = ""
+					r.LastRunAt = 0
+				})
+			},
+			want: 0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := tc.seed(t)
+			assert.Equal(t, tc.want, w.previousSuccessfulRunAt(r))
+		})
+	}
 }
 
 func TestSkipReasonFrom(t *testing.T) {
