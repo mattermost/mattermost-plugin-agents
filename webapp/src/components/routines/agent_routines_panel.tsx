@@ -22,6 +22,7 @@ import {UserAvatar} from '@mattermost/compass-ui/components/user-avatar';
 import {GlobalState} from '@mattermost/types/store';
 
 import {
+    cancelAgentRoutineRun,
     createAgentRoutine,
     deleteAgentRoutine,
     getAgents,
@@ -37,6 +38,7 @@ import {AnimatedModalShell} from '@/components/animated_modal_shell';
 import ConfirmationDialog from '@/components/confirmation_dialog';
 import DotMenu, {DropdownMenuItem} from '@/components/dot_menu';
 import {ToggleSwitch} from '@/components/toggle_switch';
+import {RoutineCancelRunButton, useRoutineCancelRun} from '@/components/agents/tabs/routine_cancel_run';
 import RoutineHistoryModal from '@/components/agents/tabs/routine_history_modal';
 import RoutineRowRunMeta from '@/components/agents/tabs/routine_row_run_meta';
 import {
@@ -255,6 +257,22 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
         }, 3000);
         return () => window.clearInterval(id);
     }, [hasRunning, agents, currentUserId]);
+
+    const cancelRunFlow = useRoutineCancelRun({
+        cancelRun: (target: {id: string; agentId: string; title: string}) => cancelAgentRoutineRun(target.agentId, target.id),
+        onCanceled: (target, updated) => {
+            const agent = agents.find((a) => a.id === target.agentId);
+            if (agent) {
+                setItems((prev) => prev.map((row) => (
+                    row.id === target.id ? toListItem(updated, agent, currentUserId) : row
+                )));
+            }
+        },
+        onError: setActionError,
+        setBusyId,
+        busy: Boolean(busyId),
+        isMounted: () => mountedRef.current,
+    });
 
     const listLocked = saving || Boolean(busyId);
     const editorDirty = Boolean(
@@ -618,6 +636,15 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                                 </RowMeta>
                             </RowMain>
                             <RowActions onClick={(e) => e.stopPropagation()}>
+                                {item.lastStatus === 'running' && (
+                                    <RoutineCancelRunButton
+                                        disabled={listLocked}
+                                        onClick={() => {
+                                            setActionError(null);
+                                            cancelRunFlow.requestCancel({id: item.id, agentId: item.agentId, title: item.fields.title});
+                                        }}
+                                    />
+                                )}
                                 <ToggleSwitch
                                     checked={item.fields.enabled}
                                     onChange={(to) => onToggleEnabled(item, to)}
@@ -812,6 +839,8 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                 }}
                 onCancel={() => setSaveAnywayOpen(false)}
             />
+
+            {cancelRunFlow.dialog}
 
             {historyItem && (
                 <RoutineHistoryModal

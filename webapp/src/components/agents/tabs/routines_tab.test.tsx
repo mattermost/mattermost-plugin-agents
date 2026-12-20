@@ -6,6 +6,7 @@ import {act, cleanup, fireEvent, render, screen, waitFor, within} from '@testing
 import {IntlProvider} from 'react-intl';
 
 import {
+    cancelAgentRoutineRun,
     createAgentRoutine,
     deleteAgentRoutine,
     listAgentRoutines,
@@ -78,6 +79,7 @@ jest.mock('react-redux', () => ({
 }));
 
 jest.mock('@/client', () => ({
+    cancelAgentRoutineRun: jest.fn(),
     createAgentRoutine: jest.fn(),
     deleteAgentRoutine: jest.fn(),
     getAgentRoutineRunLog: jest.fn(),
@@ -103,6 +105,7 @@ const mockCreate = createAgentRoutine as jest.MockedFunction<typeof createAgentR
 const mockRemove = deleteAgentRoutine as jest.MockedFunction<typeof deleteAgentRoutine>;
 const mockSetEnabled = setAgentRoutineEnabled as jest.MockedFunction<typeof setAgentRoutineEnabled>;
 const mockRunNow = runAgentRoutine as jest.MockedFunction<typeof runAgentRoutine>;
+const mockCancelRun = cancelAgentRoutineRun as jest.MockedFunction<typeof cancelAgentRoutineRun>;
 
 const AGENT = 'agent1';
 const USER = 'user_me';
@@ -439,5 +442,75 @@ describe('RoutinesTab', () => {
 
         await waitFor(() => expect(screen.getByText('Enable the Routine before running it.')).not.toBeNull());
         expect(mockRunNow).not.toHaveBeenCalled();
+    });
+
+    test('idle rows have no Cancel run action', async () => {
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning', last_status: 'success', last_run_at: 100})]);
+        renderTab();
+        await screen.findByText('Morning');
+        expect(screen.queryByRole('button', {name: 'Cancel run'})).toBeNull();
+    });
+
+    test.each([
+        {
+            name: 'confirming cancels the run and shows Canceled on the row',
+            confirm: true,
+            result: 'canceled' as const,
+            expectText: /Canceled/,
+        },
+        {
+            name: 'a run that already finished shows a stable error',
+            confirm: true,
+            result: 'conflict' as const,
+            expectText: /This run already finished\./,
+        },
+        {
+            name: 'Keep running dismisses without canceling',
+            confirm: false,
+            result: 'canceled' as const,
+            expectText: /Running/,
+        },
+    ])('$name', async ({confirm, result, expectText}) => {
+        mockList.mockResolvedValue([makeRoutine({
+            id: 'r1',
+            title: 'Morning',
+            last_status: 'running',
+            last_run_at: 1_700_000_000_000,
+        })]);
+        if (result === 'canceled') {
+            mockCancelRun.mockResolvedValue(makeRoutine({
+                id: 'r1',
+                title: 'Morning',
+                last_status: 'failed',
+                last_skip_reason: 'canceled',
+                last_run_at: 1_700_000_000_000,
+                update_at: 50,
+            }));
+        } else {
+            mockCancelRun.mockRejectedValue(Object.assign(new Error('routine is not running'), {status_code: 409}));
+        }
+
+        renderTab();
+        await screen.findByText('Morning');
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel run'}));
+
+        const dialog = await screen.findByRole('dialog', {name: 'Cancel this run?'});
+        if (confirm) {
+            fireEvent.click(within(dialog).getByRole('button', {name: 'Cancel run'}));
+            await waitFor(() => expect(mockCancelRun).toHaveBeenCalledWith(AGENT, 'r1'));
+        } else {
+            fireEvent.click(within(dialog).getByRole('button', {name: 'Keep running'}));
+        }
+
+        await waitFor(() => expect(screen.getByText(expectText)).not.toBeNull());
+        if (!confirm) {
+            expect(mockCancelRun).not.toHaveBeenCalled();
+            return;
+        }
+        if (result === 'canceled') {
+            expect(screen.getByText(/Last run:/)).not.toBeNull();
+            await waitFor(() => expect(screen.queryByRole('button', {name: 'Cancel run'})).toBeNull());
+            expect(screen.queryByText('Failed')).toBeNull();
+        }
     });
 });

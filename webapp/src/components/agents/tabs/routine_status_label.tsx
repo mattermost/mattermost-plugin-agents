@@ -11,6 +11,7 @@ import {WithTooltip} from '@mattermost/shared/components/tooltip';
 import {
     formatSkipReason,
     formatStatusLabel,
+    isCanceledRun,
 } from './routines_tab_model';
 
 type Props = {
@@ -49,6 +50,9 @@ const ReasonTrigger = styled.button<{$tone: 'error' | 'warning'}>`
  */
 const RoutineStatusLabel = ({status, skipReason}: Props) => {
     const intl = useIntl();
+    if (isCanceledRun(status, skipReason)) {
+        return <StatusInline>{intl.formatMessage({defaultMessage: 'Canceled'})}</StatusInline>;
+    }
     const label = formatStatusLabel(status, intl.formatMessage);
     const reason = skipReason ? formatSkipReason(skipReason, intl.formatMessage) : '';
     const showReasonIcon = Boolean(reason) && (status === 'failed' || status === 'skipped');

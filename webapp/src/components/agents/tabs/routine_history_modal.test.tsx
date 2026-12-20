@@ -80,4 +80,24 @@ describe('RoutineHistoryModal', () => {
         expect(await screen.findByTestId('routine-run-log')).not.toBeNull();
         expect(screen.getByTestId('routine-run-log').textContent).toBe('log:run_1');
     });
+
+    test.each([
+        {reason: 'canceled', label: 'Canceled'},
+        {reason: 'interrupted', label: 'Interrupted by a server restart'},
+    ])('shows a failed run with reason $reason in the reason column', async ({reason, label}) => {
+        mockList.mockResolvedValue([makeRun({status: 'failed', skip_reason: reason})]);
+
+        render(
+            <RoutineHistoryModal
+                show={true}
+                agentId='agent_1'
+                routineId='routine_1'
+                routineTitle='Morning brief'
+                onClose={jest.fn()}
+            />,
+        );
+
+        expect(await screen.findByText('Failed')).not.toBeNull();
+        expect(screen.getByText(label)).not.toBeNull();
+    });
 });

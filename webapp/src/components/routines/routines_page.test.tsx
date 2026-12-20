@@ -2,12 +2,13 @@
 // See LICENSE.txt for license information.
 
 import React from 'react';
-import {cleanup, fireEvent, render, screen} from '@testing-library/react';
+import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {IntlProvider} from 'react-intl';
 import {Provider} from 'react-redux';
 import {createStore} from 'redux';
 
 import {
+    cancelAgentRoutineRun,
     createAgentRoutine,
     getAgents,
     listAgentRoutines,
@@ -60,6 +61,7 @@ jest.mock('@/client', () => ({
     deleteAgentRoutine: jest.fn(),
     setAgentRoutineEnabled: jest.fn(),
     runAgentRoutine: jest.fn(),
+    cancelAgentRoutineRun: jest.fn(),
     listAgentRoutineRuns: jest.fn(),
     getAgentRoutineRunLog: jest.fn(),
     getProfilePictureUrl: (id: string) => `/users/${id}/image`,
@@ -73,6 +75,7 @@ jest.mock('@mattermost/shared/components/tooltip', () => ({
 const mockGetAgents = getAgents as jest.MockedFunction<typeof getAgents>;
 const mockList = listAgentRoutines as jest.MockedFunction<typeof listAgentRoutines>;
 const mockCreate = createAgentRoutine as jest.MockedFunction<typeof createAgentRoutine>;
+const mockCancelRun = cancelAgentRoutineRun as jest.MockedFunction<typeof cancelAgentRoutineRun>;
 
 const store = createStore(() => ({
     entities: {
@@ -238,5 +241,48 @@ describe('RoutinesPage', () => {
         renderPage();
         await screen.findByText('Daily Update');
         expect(screen.getByText(/Alpha/)).not.toBeNull();
+    });
+
+    test('Cancel run on a running agent routine cancels it for that agent', async () => {
+        const running = {
+            id: 'r1',
+            title: 'Daily Update',
+            prompt: 'p',
+            agent_id: 'agent1',
+            owner_user_id: 'user_me',
+            days_of_week: 62,
+            time_of_day: '09:00',
+            timezone: 'UTC',
+            is_recurring: true,
+            recurrence: 'weekdays',
+            recurrence_interval: 1,
+            month_week: 0,
+            month_day: 0,
+            month: 0,
+            enabled: true,
+            delivery_mode: 'dm',
+            delivery_user_id: 'user_me',
+            skill_ids: [],
+            next_run_at: 1000,
+            last_run_at: 500,
+            run_count: 1,
+            last_status: 'running',
+            create_at: 1,
+            update_at: 10,
+            delete_at: 0,
+        } as any;
+        mockList.mockResolvedValue([running]);
+        mockCancelRun.mockResolvedValue({...running, last_status: 'failed', last_skip_reason: 'canceled', update_at: 20});
+
+        renderPage();
+        await screen.findByText('Daily Update');
+        expect(screen.getByText(/Running/)).not.toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Cancel run'}));
+        const dialog = await screen.findByRole('dialog', {name: 'Cancel this run?'});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Cancel run'}));
+
+        await waitFor(() => expect(mockCancelRun).toHaveBeenCalledWith('agent1', 'r1'));
+        await waitFor(() => expect(screen.queryByRole('button', {name: 'Cancel run'})).toBeNull());
+        expect(screen.queryByText(/Running/)).toBeNull();
     });
 });

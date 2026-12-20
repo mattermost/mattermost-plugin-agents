@@ -1823,6 +1823,19 @@ export async function runAgentRoutine(agentId: string, routineId: string): Promi
     });
 }
 
+export async function cancelAgentRoutineRun(agentId: string, routineId: string): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/cancel`;
+    const response = await fetch(url, Client4.getOptions({method: 'POST'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
 export async function listAgentRoutineRuns(agentId: string, routineId: string): Promise<RoutineRun[]> {
     const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/runs`;
     const response = await fetch(url, Client4.getOptions({method: 'GET'}));

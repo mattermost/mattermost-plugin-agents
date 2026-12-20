@@ -28,6 +28,7 @@ import {TextInput} from '@mattermost/compass-ui/components/text-input';
 import {GlobalState} from '@mattermost/types/store';
 
 import {
+    cancelAgentRoutineRun,
     createAgentRoutine,
     deleteAgentRoutine,
     listAgentRoutines,
@@ -44,6 +45,7 @@ import {ToggleSwitch} from '@/components/toggle_switch';
 import {Routine} from '@/types';
 import {getPortalTarget} from '@/utils/dom';
 
+import {RoutineCancelRunButton, useRoutineCancelRun} from './routine_cancel_run';
 import RoutineHistoryModal from './routine_history_modal';
 import RoutineRowRunMeta from './routine_row_run_meta';
 
@@ -251,6 +253,17 @@ const RoutinesTab = ({agentId}: Props) => {
         }, 3000);
         return () => window.clearInterval(id);
     }, [agentId, hasRunning, applyServerList]);
+
+    const cancelRunFlow = useRoutineCancelRun({
+        cancelRun: (target) => cancelAgentRoutineRun(agentId ?? '', target.id),
+        onCanceled: (target, updated) => setItems((prev) => prev.map((row) => (
+            row.id === target.id ? toListItem(updated, currentUserId) : row
+        ))),
+        onError: setActionError,
+        setBusyId,
+        busy: Boolean(busyId),
+        isMounted: () => mountedRef.current,
+    });
 
     const editorDirty = Boolean(
         editor && JSON.stringify(toInput(editor.form)) !== JSON.stringify(toInput(editor.baseline)),
@@ -867,6 +880,15 @@ const RoutinesTab = ({agentId}: Props) => {
                                 <RowActions
                                     onClick={(e) => e.stopPropagation()}
                                 >
+                                    {item.lastStatus === 'running' && (
+                                        <RoutineCancelRunButton
+                                            disabled={listLocked}
+                                            onClick={() => {
+                                                setActionError(null);
+                                                cancelRunFlow.requestCancel({id: item.id, title: item.fields.title});
+                                            }}
+                                        />
+                                    )}
                                     <ToggleSwitch
                                         checked={item.fields.enabled}
                                         onChange={(to) => onToggleEnabled(item, to)}
@@ -999,6 +1021,8 @@ const RoutinesTab = ({agentId}: Props) => {
                 }}
                 onCancel={() => setSaveAnywayOpen(false)}
             />
+
+            {cancelRunFlow.dialog}
 
             {agentId && historyItem && (
                 <RoutineHistoryModal

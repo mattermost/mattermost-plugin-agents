@@ -596,6 +596,12 @@ export const formatStatusLabel = (status: string, formatMessage: FormatMessage):
     }
 };
 
+export const SKIP_REASON_CANCELED = 'canceled';
+
+/** A manager canceled the run: stored as failed with reason `canceled`. */
+export const isCanceledRun = (status: string, reason?: string): boolean =>
+    status === 'failed' && reason === SKIP_REASON_CANCELED;
+
 export const formatSkipReason = (reason: string, formatMessage: FormatMessage): string => {
     switch (reason) {
     case 'daily_limit_reached':
@@ -624,6 +630,10 @@ export const formatSkipReason = (reason: string, formatMessage: FormatMessage): 
         return formatMessage({defaultMessage: 'Goal not completed'});
     case 'result_not_reported':
         return formatMessage({defaultMessage: 'Result not reported'});
+    case SKIP_REASON_CANCELED:
+        return formatMessage({defaultMessage: 'Canceled'});
+    case 'interrupted':
+        return formatMessage({defaultMessage: 'Interrupted by a server restart'});
     default:
         return reason;
     }
