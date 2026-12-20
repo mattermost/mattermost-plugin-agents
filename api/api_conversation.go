@@ -54,24 +54,7 @@ type TurnResponse struct {
 	RunPostID     *string         `json:"run_post_id,omitempty"`
 }
 
-// handleGetConversation returns a conversation and its turns with privacy filtering applied.
-func (a *API) handleGetConversation(c *gin.Context) {
-	userID := c.GetHeader("Mattermost-User-Id")
-	conversationID := c.Param("conversationid")
-
-	view, err := a.history().GetForUser(c.Request.Context(), userID, conversationID)
-	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrConversationNotFound):
-			c.AbortWithError(http.StatusNotFound, errors.New("conversation not found"))
-		case errors.Is(err, conversation.ErrForbidden):
-			c.AbortWithError(http.StatusForbidden, err)
-		default:
-			c.AbortWithError(http.StatusInternalServerError, err)
-		}
-		return
-	}
-
+func conversationResponseFromView(view *conversation.View) ConversationResponse {
 	turnResponses := make([]TurnResponse, len(view.Turns))
 	for i, turn := range view.Turns {
 		var approvalState string
@@ -93,7 +76,7 @@ func (a *API) handleGetConversation(c *gin.Context) {
 	}
 
 	conv := view.Conversation
-	resp := ConversationResponse{
+	return ConversationResponse{
 		ID:         conv.ID,
 		UserID:     conv.UserID,
 		BotID:      conv.BotID,
@@ -103,10 +86,32 @@ func (a *API) handleGetConversation(c *gin.Context) {
 		Operation:  conv.Operation,
 		Turns:      turnResponses,
 	}
+}
+
+// handleGetConversation returns a conversation and its turns with privacy filtering applied.
+func (a *API) handleGetConversation(c *gin.Context) {
+	userID := c.GetHeader("Mattermost-User-Id")
+	conversationID := c.Param("conversationid")
+
+	view, err := a.history().GetForUser(c.Request.Context(), userID, conversationID)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrConversationNotFound):
+			c.AbortWithError(http.StatusNotFound, errors.New("conversation not found"))
+		case errors.Is(err, conversation.ErrForbidden):
+			c.AbortWithError(http.StatusForbidden, err)
+		default:
+			c.AbortWithError(http.StatusInternalServerError, err)
+		}
+		return
+	}
+
+	resp := conversationResponseFromView(view)
 
 	// A pending wait_for_async_work pause is surfaced so the webapp can show a
 	// live countdown. It is best-effort: the conversation still renders if the
 	// lookup fails.
+	conv := view.Conversation
 	if a.conversationsService != nil && conv.RootPostID != nil {
 		wait, waitErr := a.conversationsService.ActiveWaitForConversation(conv.ID, *conv.RootPostID, conv.BotID)
 		if waitErr != nil {

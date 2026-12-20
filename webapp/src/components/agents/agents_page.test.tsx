@@ -12,6 +12,11 @@ import AgentsPage, {AGENTS_ROUTE} from './agents_page';
 
 jest.mock('@/client', () => ({
     getAIBots: jest.fn(() => new Promise(() => null)),
+    getPluginConfig: jest.fn(() => Promise.resolve({enableRoutines: false})),
+}));
+
+jest.mock('@/hooks/use_routines_feature', () => ({
+    useRoutinesFeature: () => ({loading: false, visible: false, productNavVisible: false, agentTabVisible: false}),
 }));
 
 // The sidebar has its own tests; here it only navigates.

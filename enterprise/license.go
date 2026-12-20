@@ -79,6 +79,7 @@ const (
 	CapChannelAutoReply      Capability = "channel_auto_reply"
 	CapAttributeBasedAccess  Capability = "attribute_based_access"
 	CapDictation             Capability = "dictation"
+	CapRoutines              Capability = "routines"
 	capabilityUnknownDisplay            = "This feature"
 )
 
@@ -107,6 +108,7 @@ var capabilities = map[Capability]capabilitySpec{
 	CapMCPServiceAccount:    {LevelEnterprise, "MCP service-account authentication"},
 	CapSharedSkills:         {LevelEnterprise, "Shared skills"},
 	CapDictation:            {LevelEnterprise, "Live dictation"},
+	CapRoutines:             {LevelEnterprise, "Scheduled Routines"},
 
 	CapChannelAutoReply:     {LevelEnterpriseAdvanced, "Channel agent auto-reply"},
 	CapAttributeBasedAccess: {LevelEnterpriseAdvanced, "Attribute-based access control"},
@@ -210,6 +212,16 @@ func LevelFor(config *model.Config, license *model.License) Level {
 		}
 	}
 	return LevelUnlicensed
+}
+
+// IsDevelopment reports whether the Mattermost server is in developer mode
+// (EnableDeveloper and EnableTesting both on). Same flag Level uses to unlock
+// every capability locally.
+func (e *LicenseChecker) IsDevelopment() bool {
+	if e == nil || e.pluginAPIClient == nil {
+		return false
+	}
+	return pluginapi.IsConfiguredForDevelopment(e.pluginAPIClient.Configuration.GetConfig())
 }
 
 // Allows reports whether capability is available at the current level.

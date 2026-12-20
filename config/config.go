@@ -40,6 +40,8 @@ type Config struct {
 	EnableHTMLArtifacts             bool                             `json:"enableHTMLArtifacts"`
 	EnableChannelMentionToolCalling bool                             `json:"enableChannelMentionToolCalling"`
 	EnableAmbientAutoReply          bool                             `json:"enableAmbientAutoReply"`
+	EnableRoutines                  bool                             `json:"enableRoutines"`
+	RoutineSettings                 RoutineSettings                  `json:"routineSettings"`
 	AllowNativeWebSearchInChannels  bool                             `json:"allowNativeWebSearchInChannels"`
 	EmbeddingSearchConfig           embeddings.EmbeddingSearchConfig `json:"embeddingSearchConfig"`
 	MCP                             MCPConfig                        `json:"mcp"`
@@ -231,6 +233,17 @@ func (c *Container) EnableChannelMentionToolCalling() bool {
 // auto-reply modes may be configured and may fire.
 func (c *Container) EnableAmbientAutoReply() bool {
 	return c.Config().EnableAmbientAutoReply
+}
+
+// EnableRoutines reports whether scheduled Routines may be created and fired.
+// Defaults off for new installs.
+func (c *Container) EnableRoutines() bool {
+	return c.Config().EnableRoutines
+}
+
+// RoutineSettings returns the admin-tunable Routines limits block.
+func (c *Container) RoutineSettings() RoutineSettings {
+	return c.Config().RoutineSettings
 }
 
 func (c *Container) AllowNativeWebSearchInChannels() bool {

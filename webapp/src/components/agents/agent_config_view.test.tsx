@@ -55,6 +55,17 @@ jest.mock('@/client', () => ({
     deleteAgentVersions: jest.fn(),
     getProfilesByIds: jest.fn(),
     getMySettingsAccess: jest.fn(),
+    getPluginConfig: jest.fn(() => Promise.resolve({enableRoutines: false})),
+}));
+
+const mockRoutinesFeatureState = {visible: false};
+jest.mock('@/hooks/use_routines_feature', () => ({
+    useRoutinesFeature: () => ({
+        loading: false,
+        visible: mockRoutinesFeatureState.visible,
+        productNavVisible: false,
+        agentTabVisible: false,
+    }),
 }));
 
 jest.mock('@/utils/agent_export', () => ({
@@ -261,6 +272,16 @@ jest.mock('./tabs/mcps_tab', () => ({
     ),
 }));
 
+jest.mock('./tabs/routines_tab', () => ({
+    __esModule: true,
+    default: (props: {agentId?: string}) => (
+        <div
+            data-testid='routines-tab'
+            data-agent-id={props.agentId ?? ''}
+        />
+    ),
+}));
+
 jest.mock('./tabs/skills_tab', () => ({
     __esModule: true,
     default: ({
@@ -417,9 +438,13 @@ describe('AgentConfigView', () => {
         expect(within(screen.getByTestId('frame-body')).getByLabelText('Display Name')).not.toBeNull();
         expect(screen.queryByRole('button', {name: 'Back to agents'})).toBeNull();
 
-        fireEvent.click(within(screen.getByTestId('frame-footer')).getByRole('button', {name: 'Cancel'}));
-        expect(onBack).toHaveBeenCalledTimes(1);
+        // Footer (Cancel/Save) matches Agents Settings: only once the draft is dirty.
+        expect(within(screen.getByTestId('frame-footer')).queryByRole('button', {name: 'Save'})).toBeNull();
+        fireEvent.change(within(screen.getByTestId('frame-body')).getByLabelText('Display Name'), {target: {value: 'Dirty'}});
         expect(within(screen.getByTestId('frame-footer')).getByRole('button', {name: 'Save'})).not.toBeNull();
+        fireEvent.click(within(screen.getByTestId('frame-footer')).getByRole('button', {name: 'Cancel'}));
+        expect(screen.getByRole('dialog', {name: 'Discard changes?'})).not.toBeNull();
+        expect(onBack).not.toHaveBeenCalled();
     });
 
     describe('in a modal', () => {
@@ -529,7 +554,9 @@ describe('AgentConfigView', () => {
         fireEvent.click(screen.getByRole('tab', {name: 'MCPs'}));
         fireEvent.click(screen.getByRole('button', {name: /Reconcile/}));
 
-        fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
+        // Clean draft: Cancel/Save footer is hidden; leave via Back.
+        expect(screen.queryByRole('button', {name: 'Cancel'})).toBeNull();
+        fireEvent.click(screen.getByRole('button', {name: 'Back to agents'}));
 
         expect(screen.queryByRole('dialog', {name: 'Discard changes?'})).toBeNull();
         expect(onBack).toHaveBeenCalledTimes(1);
@@ -759,6 +786,35 @@ describe('AgentConfigView', () => {
         expect(mockCreateAgent).toHaveBeenCalledWith(expect.objectContaining({
             mcpDynamicToolLoading: true,
         }));
+    });
+
+    test('create passes retained agent id into Routines tab after first Save', async () => {
+        mockRoutinesFeatureState.visible = true;
+        mockCreateAgent.mockResolvedValue(savedAgent);
+        const onSaved = jest.fn();
+
+        render(
+            <IntlProvider locale='en'>
+                <AgentConfigView
+                    mode='create'
+                    services={services}
+                    onBack={jest.fn()}
+                    onSaved={onSaved}
+                />
+            </IntlProvider>,
+        );
+
+        expect(screen.getByTestId('routines-tab').getAttribute('data-agent-id')).toBe('');
+
+        fireEvent.change(screen.getByLabelText('Display Name'), {target: {value: 'My Agent'}});
+        fireEvent.change(screen.getByLabelText('Username'), {target: {value: 'myagent'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+
+        await waitFor(() => expect(mockCreateAgent).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+        expect(screen.getByTestId('routines-tab').getAttribute('data-agent-id')).toBe('agent_1');
+
+        mockRoutinesFeatureState.visible = false;
     });
 
     test.each([
@@ -1253,8 +1309,7 @@ describe('AgentConfigView', () => {
             </IntlProvider>,
         );
 
-        const saveButton = screen.getByRole('button', {name: 'Save'});
-        expect((saveButton as HTMLButtonElement).disabled).toBe(false);
+        expect(screen.queryByRole('button', {name: 'Save'})).toBeNull();
         expect(screen.getByText(serviceAccountFieldsBanner)).not.toBeNull();
 
         fireEvent.change(screen.getByLabelText('Display Name'), {target: {value: 'SA Agent Updated'}});

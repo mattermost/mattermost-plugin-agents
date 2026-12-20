@@ -37,6 +37,7 @@ import (
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmapi"
 	"github.com/mattermost/mattermost-plugin-agents/v2/mmtools"
 	"github.com/mattermost/mattermost-plugin-agents/v2/prompts"
+	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
 	"github.com/mattermost/mattermost-plugin-agents/v2/search"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
 	"github.com/mattermost/mattermost-plugin-agents/v2/store"
@@ -77,6 +78,8 @@ type Plugin struct {
 	store                *store.Store
 	autoreplyService     channelAutoReplyRefresher
 	configMigrated       bool
+	routinesService      *routines.Service
+	routinesEnsureStop   chan struct{}
 
 	accessChecker    *accesscontrol.Checker
 	dictationService *dictation.Service
@@ -616,22 +619,53 @@ func (p *Plugin) OnActivate() error {
 
 	streamingService.SetTurnStore(p.store)
 
-	// wait_for_async_work wakes ride on the cluster JobOnce scheduler: jobs
-	// persist in KV, survive restarts, and fire exactly once cluster-wide.
+	// wait_for_async_work wakes and Routine fires share the cluster JobOnce
+	// scheduler: jobs persist in KV, survive restarts, and fire exactly once
+	// cluster-wide. Callbacks are multiplexed by key prefix.
+	routinesStore := routines.NewStore(dbClient)
+	routinesJobScheduler := &routines.JobOnceScheduler{}
+	routinesService := routines.NewService(routinesStore, &p.configuration, licenseChecker, routinesJobScheduler)
+	routinesLogger := routines.PluginLogger{
+		Errorf: pluginAPI.Log.Error,
+		Warnf:  pluginAPI.Log.Warn,
+	}
+	routinesService.SetLogger(routinesLogger)
+	routinesWorker := routines.NewWorker(routinesStore, routinesService, &p.configuration, licenseChecker, conversationsService, routinesLogger)
+	routinesWorker.SetLeases(routines.KVFireLeases{KV: mmClient})
+	routinesService.SetImmediateRunner(routinesWorker)
+	routinesService.SetRunCanceler(routinesWorker)
+	conversationsService.SetSkillTemplateLoader(&skills.RoutineTemplateLoader{Store: skillsStore})
+
 	wakeJobs := cluster.GetJobOnceScheduler(p.API)
-	if wakeErr := wakeJobs.SetCallback(conversationsService.HandleWakeJob); wakeErr != nil {
-		pluginAPI.Log.Error("Failed to set wait_for_async_work wake callback", "error", wakeErr)
+	// Assign Inner before Start so Create/SetEnabled can enqueue once the
+	// scheduler is running; enqueue is best-effort if Start has not finished.
+	routinesJobScheduler.Inner = wakeJobs
+	if wakeErr := wakeJobs.SetCallback(func(key string, props any) {
+		if routinesWorker.HandleJobOnce(key, props) {
+			return
+		}
+		conversationsService.HandleWakeJob(key, props)
+	}); wakeErr != nil {
+		pluginAPI.Log.Error("Failed to set JobOnce callback", "error", wakeErr)
 	} else {
 		// The scheduler is a process-wide singleton: on OnActivate re-runs
 		// Start errors with "already been started" while the refreshed
 		// callback above keeps working, so a Start error must not disable
-		// scheduling. ScheduleOnce self-guards if Start genuinely failed.
+		// scheduling. Routine CRUD treats ScheduleOnce failures as warnings
+		// after persist so agent Save does not fail when Start lagged.
 		if wakeErr := wakeJobs.Start(); wakeErr != nil {
-			pluginAPI.Log.Warn("wait_for_async_work wake scheduler did not (re)start", "error", wakeErr)
+			pluginAPI.Log.Warn("JobOnce scheduler did not (re)start", "error", wakeErr)
 		}
 		conversationsService.SetWakeScheduler(wakeJobs, p.API)
 		toolProvider.SetScheduleWake(conversationsService.ScheduleWake)
+		// Re-enqueue after Start so soft-failed ScheduleOnce calls (scheduler
+		// not ready yet) and lost JobOnce KV keys still fire. Past-due
+		// next_run_at values fire immediately via JobOnce.
+		routinesService.EnsureScheduled(context.Background())
+		p.startRoutinesEnsureLoop(routinesService, routinesWorker)
 	}
+	// Fires do not survive a plugin restart; finalize rows they left running.
+	routinesWorker.ReconcileStaleRuns(context.Background())
 
 	// Initialize embedded MCP server handlers for plugin endpoints
 	var mcpHandlers *mcpserver.PluginMCPHandlers
@@ -701,6 +735,8 @@ func (p *Plugin) OnActivate() error {
 	)
 
 	apiService.SetConversationService(convService)
+	p.routinesService = routinesService
+	apiService.SetRoutinesService(routinesService)
 
 	p.dictationService = p.newDictationService(pluginAPI, licenseChecker, accessChecker, mmClient)
 	apiService.SetDictationService(p.dictationService)
@@ -734,7 +770,33 @@ func (p *Plugin) OnActivate() error {
 	return nil
 }
 
+func (p *Plugin) startRoutinesEnsureLoop(svc *routines.Service, worker *routines.Worker) {
+	if p.routinesEnsureStop != nil {
+		close(p.routinesEnsureStop)
+	}
+	stop := make(chan struct{})
+	p.routinesEnsureStop = stop
+	go func() {
+		// Match JobOnce's poll cadence as a safety net, not the primary path.
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				svc.EnsureScheduled(context.Background())
+				worker.ReconcileStaleRuns(context.Background())
+			}
+		}
+	}()
+}
+
 func (p *Plugin) OnDeactivate() error {
+	if p.routinesEnsureStop != nil {
+		close(p.routinesEnsureStop)
+		p.routinesEnsureStop = nil
+	}
 	// Must run before bifrost/MCP shutdown so in-flight streams can finalize.
 	p.stopStreamsForShutdown()
 

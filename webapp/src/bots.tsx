@@ -117,6 +117,11 @@ export async function fetchAndStoreBots(dispatch: Dispatch): Promise<LLMBot[] | 
         scopedSessionsSupported: Boolean(response.scopedSessionsSupported),
     });
 
+    dispatch({
+        type: 'SET_ENABLE_ROUTINES',
+        enableRoutines: Boolean(response.enableRoutines),
+    });
+
     return response.bots;
 }
 

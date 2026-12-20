@@ -33,6 +33,7 @@ import {ChannelAccessLevel, UserAccessLevel} from '@/components/system_console/b
 import {defaultReasoningEffort} from '@/components/system_console/reasoning_config';
 import ConfirmationDialog from '@/components/confirmation_dialog';
 import {UnderlineTab, UnderlineTabs} from '@/components/underline_tabs';
+import {useRoutinesFeature} from '@/hooks/use_routines_feature';
 import {useIsLicensedFor} from '@/license';
 import {useABACSupport} from '@/utils/access_control';
 import {useCurrentUserHasSystemPermission} from '@/utils/permissions';
@@ -44,11 +45,12 @@ import ConfigTab from './tabs/config_tab';
 import AccessTab from './tabs/access_tab';
 import McpsTab from './tabs/mcps_tab';
 import SkillsTab from './tabs/skills_tab';
+import RoutinesTab from './tabs/routines_tab';
 import AgentVersionHistoryModal from './agent_version_history_modal';
 import {formatRelativeTime} from './agent_version_labels';
 import {hasVersions, useAgentVersionHistory} from './use_agent_version_history';
 
-type Tab = 'config' | 'access' | 'mcps' | 'skills';
+type Tab = 'config' | 'access' | 'mcps' | 'skills' | 'routines';
 
 type Mode = 'create' | 'edit';
 
@@ -242,7 +244,7 @@ export type AgentConfigFrameParts = {
     /** The active tab's panel; scrolls on its own. */
     body: React.ReactNode;
 
-    /** Cancel and Save. */
+    /** Cancel and Save when the draft is dirty (null when clean — same as Agents Settings). */
     footer: React.ReactNode;
 }
 
@@ -343,12 +345,21 @@ const AgentConfigView = (props: Props) => {
     // Skills are loaded through tools, so they need tools enabled too.
     const skillsTabDisabled = draft.disableTools;
 
-    // Leave the MCPs or Skills tab if tools are disabled
+    const routinesFeature = useRoutinesFeature();
+    const routinesTabVisible = routinesFeature.visible;
+
+    // After createAgent succeeds on a create-mode Save, keep the server identity so a
+    // later Save updates that agent instead of creating another. Routines create/edit
+    // uses its own modal Save and needs a real agent id (gate Add until one exists).
+    const [createdAgent, setCreatedAgent] = useState<UserAgent | null>(null);
+    const routinesAgentId = agent?.id ?? createdAgent?.id;
+
+    // Leave the MCPs, Skills, or Routines tab when that surface is unavailable
     useEffect(() => {
-        if ((mcpsTabDisabled && activeTab === 'mcps') || (skillsTabDisabled && activeTab === 'skills')) {
+        if ((mcpsTabDisabled && activeTab === 'mcps') || (skillsTabDisabled && activeTab === 'skills') || (!routinesTabVisible && activeTab === 'routines')) {
             setActiveTab('config');
         }
-    }, [mcpsTabDisabled, skillsTabDisabled, activeTab]);
+    }, [mcpsTabDisabled, skillsTabDisabled, routinesTabVisible, activeTab]);
 
     const isDirty = useMemo(
         () => avatarFile !== null || !draftsEqual(draft, baselineDraft),
@@ -568,10 +579,15 @@ const AgentConfigView = (props: Props) => {
 
         try {
             let savedAgent: UserAgent;
-            if (mode === 'create') {
+            if (mode === 'create' && !createdAgent) {
                 savedAgent = await createAgent(draftToCreateAgentPayload(draft));
+                setCreatedAgent(savedAgent);
             } else {
-                savedAgent = await updateAgent(agent!.id, draftToUpdateAgentPayload(draft, expectedUpdateAt));
+                const id = mode === 'create' ? createdAgent!.id : agent!.id;
+                savedAgent = await updateAgent(id, draftToUpdateAgentPayload(draft, expectedUpdateAt));
+                if (mode === 'create') {
+                    setCreatedAgent(savedAgent);
+                }
             }
 
             // Upload avatar if one was selected (two-step: create/update first, then avatar)
@@ -616,7 +632,7 @@ const AgentConfigView = (props: Props) => {
         } finally {
             setSaving(false);
         }
-    }, [mode, agent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory]);
+    }, [mode, agent, createdAgent, draft, expectedUpdateAt, avatarFile, intl, onSaved, refreshHistory]);
 
     const handleSave = useCallback(() => {
         const validationErrors = validate();
@@ -781,6 +797,20 @@ const AgentConfigView = (props: Props) => {
             >
                 <FormattedMessage defaultMessage='Skills'/>
             </UnderlineTab>
+            {routinesTabVisible && (
+                <UnderlineTab
+                    type='button'
+                    role='tab'
+                    id='agent-routines-tab'
+                    aria-controls='agent-routines-panel'
+                    aria-selected={activeTab === 'routines'}
+                    tabIndex={activeTab === 'routines' ? 0 : -1}
+                    $active={activeTab === 'routines'}
+                    onClick={() => setActiveTab('routines')}
+                >
+                    <FormattedMessage defaultMessage='Routines'/>
+                </UnderlineTab>
+            )}
         </ConfigTabs>
     );
 
@@ -884,10 +914,23 @@ const AgentConfigView = (props: Props) => {
                     />
                 </div>
             )}
+            {routinesTabVisible && (
+                <RoutinesPanel
+                    role='tabpanel'
+                    id='agent-routines-panel'
+                    aria-labelledby='agent-routines-tab'
+                    hidden={activeTab !== 'routines'}
+                >
+                    <RoutinesTab agentId={routinesAgentId}/>
+                </RoutinesPanel>
+            )}
         </ViewBody>
     );
 
-    const footerButtons = (
+    // Match Agents Settings: Cancel/Save only while there are unsaved changes (or a
+    // save is in flight / failed so the user can retry or leave).
+    const showFooter = isDirty || saving || Boolean(errors.general);
+    const footerButtons = showFooter ? (
         <>
             <Button
                 emphasis='tertiary'
@@ -905,7 +948,7 @@ const AgentConfigView = (props: Props) => {
                 }
             </Button>
         </>
-    );
+    ) : null;
 
     const frame = renderFrame ? renderFrame({title, subtitle: versionLine, headerAction: headerActions, tabs, body: viewBody, footer: footerButtons}) : (
         <ViewContainer>
@@ -930,9 +973,11 @@ const AgentConfigView = (props: Props) => {
 
             {viewBody}
 
-            <ViewFooter>
-                {footerButtons}
-            </ViewFooter>
+            {showFooter && (
+                <ViewFooter>
+                    {footerButtons}
+                </ViewFooter>
+            )}
         </ViewContainer>
     );
 
@@ -1101,10 +1146,22 @@ const BackButton = styled(IconButton)`
 `;
 
 const ViewBody = styled.div<{$modal: boolean}>`
+    display: flex;
+    flex-direction: column;
     padding: ${({$modal}) => ($modal ? 'var(--spacing-xxl) var(--spacing-xxxl)' : 'var(--spacing-xxxl) var(--spacing-l)')};
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+`;
+
+const RoutinesPanel = styled.div`
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+
+    &[hidden] {
+        display: none;
+    }
 `;
 
 const Notice = styled(SectionNotice)`

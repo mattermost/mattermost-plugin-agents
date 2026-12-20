@@ -15,6 +15,7 @@ interface PluginState {
     linkPolicy: LinkPolicy;
     htmlArtifactsEnabled?: boolean;
     scopedSessionsSupported?: boolean | null;
+    enableRoutines?: boolean | null;
 }
 
 type AppState = GlobalState & {
@@ -50,3 +51,7 @@ export const getHTMLArtifactsEnabled = (state: AppState): boolean =>
 // Null until /ai_bots has answered.
 export const getScopedSessionsSupported = (state: AppState): boolean | null =>
     state[`plugins-${manifest.id}`]?.scopedSessionsSupported ?? null;
+
+// Null until /ai_bots has answered. Refreshed on config_changed.
+export const getEnableRoutines = (state: AppState): boolean | null =>
+    state[`plugins-${manifest.id}`]?.enableRoutines ?? null;

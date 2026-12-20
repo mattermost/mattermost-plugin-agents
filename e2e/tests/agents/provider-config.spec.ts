@@ -164,6 +164,9 @@ test.describe('Agent provider configuration', () => {
         await agentPage.getCreateButton().click();
         await agentPage.waitForModal();
 
+        // Cancel/Save only mount while dirty — nudge the draft so Save appears,
+        // without satisfying required name fields.
+        await agentPage.getCustomInstructionsInput().fill('validation probe');
         await agentPage.getModalSaveButton().click();
 
         await expect(page.getByText('Display name is required')).toBeVisible({timeout: 10000});

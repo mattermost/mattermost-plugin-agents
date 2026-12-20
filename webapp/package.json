@@ -74,7 +74,8 @@
     "react-redux": "9.3.0",
     "redux": "5.0.1",
     "simplebar-react": "3.3.2",
-    "styled-components": "6.7.0"
+    "styled-components": "6.7.0",
+    "timezones.json": "1.7.1"
   },
   "overrides": {
     "typescript": "$typescript"

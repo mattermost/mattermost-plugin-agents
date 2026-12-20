@@ -709,6 +709,19 @@ func (s *ToolStore) KeepToolsIf(keep func(Tool) bool) {
 	}
 }
 
+// WrapTools applies wrap to every loaded and unloaded tool in the store.
+func (s *ToolStore) WrapTools(wrap func(Tool) Tool) {
+	if s == nil || wrap == nil {
+		return
+	}
+	for name, tool := range s.tools {
+		s.tools[name] = wrap(tool)
+	}
+	for name, tool := range s.unloadedMCPTools {
+		s.unloadedMCPTools[name] = wrap(tool)
+	}
+}
+
 // NormalizeMCPServerOrigin trims formatting variants used around MCP server origins.
 func NormalizeMCPServerOrigin(origin string) string {
 	return strings.TrimRight(strings.TrimSpace(origin), "/")

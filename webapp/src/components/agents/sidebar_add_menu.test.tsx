@@ -14,11 +14,16 @@ import {AGENTS_ROUTE, NEW_AGENT_PATH, buildChatPath} from './use_agents_route';
 let mockBots: Array<{id: string; displayName: string; lastIconUpdate: number}> | null = [];
 jest.mock('@/bots', () => ({
     useBotlist: () => ({bots: mockBots}),
+    fetchAndStoreBots: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('@/client', () => ({
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
     getAIThreads: jest.fn().mockResolvedValue([]),
     getMySettingsAccess: jest.fn().mockResolvedValue({level: 'none', manageOthersAgents: false}),
+    getAIBots: jest.fn().mockResolvedValue({bots: [], enableRoutines: false}),
+}));
+jest.mock('@/license', () => ({
+    useIsLicensedFor: jest.fn(() => false),
 }));
 jest.mock('@mattermost/shared/components/tooltip', () => ({
     WithTooltip: ({children}: {children: React.ReactNode}) => <>{children}</>,
@@ -204,6 +209,7 @@ describe('ProductSidebar plus menu', () => {
                 activeView='all'
                 onSelectAll={jest.fn()}
                 onSelectPrompts={jest.fn()}
+                onSelectRoutines={jest.fn()}
                 onSelectSettings={jest.fn()}
             />
         );

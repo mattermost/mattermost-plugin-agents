@@ -47,6 +47,14 @@ const (
 	AuditEventUpdateSkill = audit.EventUpdateSkill
 	AuditEventDeleteSkill = audit.EventDeleteSkill
 
+	// Routines.
+	AuditEventCreateRoutine     = audit.EventCreateRoutine
+	AuditEventUpdateRoutine     = audit.EventUpdateRoutine
+	AuditEventDeleteRoutine     = audit.EventDeleteRoutine
+	AuditEventSetRoutineEnabled = audit.EventSetRoutineEnabled
+	AuditEventRunRoutine        = audit.EventRunRoutine
+	AuditEventCancelRoutineRun  = audit.EventCancelRoutineRun
+
 	// Channel configuration.
 	AuditEventUpdateChannelAutoReply = audit.EventUpdateChannelAutoReply
 
@@ -136,6 +144,14 @@ func buildAuditEventRegistry(a *API) map[string]string {
 		handlerFuncName(a.handleCreateSkill): AuditEventCreateSkill,
 		handlerFuncName(a.handleUpdateSkill): AuditEventUpdateSkill,
 		handlerFuncName(a.handleDeleteSkill): AuditEventDeleteSkill,
+
+		// Routines.
+		handlerFuncName(a.handleCreateAgentRoutine):     AuditEventCreateRoutine,
+		handlerFuncName(a.handleUpdateAgentRoutine):     AuditEventUpdateRoutine,
+		handlerFuncName(a.handleDeleteAgentRoutine):     AuditEventDeleteRoutine,
+		handlerFuncName(a.handleSetAgentRoutineEnabled): AuditEventSetRoutineEnabled,
+		handlerFuncName(a.handleRunAgentRoutine):        AuditEventRunRoutine,
+		handlerFuncName(a.handleCancelAgentRoutineRun):  AuditEventCancelRoutineRun,
 
 		// Channel configuration.
 		handlerFuncName(a.handlePutChannelAutoReply): AuditEventUpdateChannelAutoReply,

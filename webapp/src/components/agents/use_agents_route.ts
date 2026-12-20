@@ -10,7 +10,7 @@ import {isSettingsSection, type SettingsSection} from './settings/sections';
 export const AGENTS_ROUTE = `/plug/${manifest.id}/agents`;
 
 // 'landing' is the product root, which hands over to a new chat with the user's agent (or All agents).
-export type AgentsView = 'landing' | 'all' | 'prompts' | 'chat' | 'settings';
+export type AgentsView = 'landing' | 'all' | 'prompts' | 'routines' | 'chat' | 'settings';
 
 export interface AgentsRoute {
     view: AgentsView;
@@ -41,6 +41,7 @@ export interface AgentsNavigation {
     // entry so Back does not reopen it.
     closeNewAgent: () => void;
     toPrompts: () => void;
+    toRoutines: () => void;
     toChat: (botId: string, rootId?: string) => void;
     toSettings: (section?: SettingsSection) => void;
 }
@@ -96,6 +97,9 @@ export const parseAgentsRoute = (pathname: string | undefined): AgentsRoute => {
     if (segments[0] === 'prompts' && segments.length === 1) {
         return {view: 'prompts'};
     }
+    if (segments[0] === 'routines' && segments.length === 1) {
+        return {view: 'routines'};
+    }
 
     // An unknown section shows the first one: it is a read of the settings,
     // nothing happens as a side effect.
@@ -115,6 +119,7 @@ export const parseAgentsRoute = (pathname: string | undefined): AgentsRoute => {
 export const ALL_AGENTS_PATH = `${AGENTS_ROUTE}/all`;
 export const NEW_AGENT_PATH = `${AGENTS_ROUTE}/all/new`;
 export const PROMPTS_PATH = `${AGENTS_ROUTE}/prompts`;
+export const ROUTINES_PATH = `${AGENTS_ROUTE}/routines`;
 export const SETTINGS_PATH = `${AGENTS_ROUTE}/settings`;
 
 export const buildSettingsPath = (section?: SettingsSection): string => (
@@ -190,6 +195,7 @@ export const useAgentsRoute = (): AgentsRoute & AgentsNavigation => {
         toNewAgent: () => push(NEW_AGENT_PATH),
         closeNewAgent: () => replace(ALL_AGENTS_PATH),
         toPrompts: () => push(PROMPTS_PATH),
+        toRoutines: () => push(ROUTINES_PATH),
         toChat: (botId, rootId) => push(buildChatPath(botId, rootId)),
         toSettings: (section) => push(buildSettingsPath(section)),
     }), [push, replace]);

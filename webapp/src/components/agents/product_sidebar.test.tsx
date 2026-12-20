@@ -7,8 +7,9 @@ import {IntlProvider} from 'react-intl';
 import {Provider} from 'react-redux';
 import {combineReducers, createStore} from 'redux';
 
-import {archiveConversation, getAIThreads, getMySettingsAccess, renameConversation, savePreferences} from '@/client';
+import {archiveConversation, getAIBots, getAIThreads, getMySettingsAccess, renameConversation, savePreferences} from '@/client';
 import {PREFERENCE_CATEGORY_AGENT_SIDEBAR_EXPANDED} from '@/hooks/use_agent_sidebar_expanded';
+import {useIsLicensedFor} from '@/license';
 import manifest from '@/manifest';
 import {aiThreads} from '@/redux';
 import type {AIThread} from '@/types/ai_thread';
@@ -21,12 +22,22 @@ jest.mock('@/client', () => ({
     getAIThreads: jest.fn(),
     renameConversation: jest.fn(),
     getMySettingsAccess: jest.fn(),
+    getAIBots: jest.fn(),
     archiveConversation: jest.fn(),
     savePreferences: jest.fn(() => Promise.resolve()),
     getProfilePictureUrl: (id: string) => `/api/v4/users/${id}/image`,
 }));
+const mockFetchAndStoreBots = jest.fn(async (dispatch: (action: unknown) => void) => {
+    const res = await (getAIBots as jest.Mock)();
+    dispatch({type: 'SET_ENABLE_ROUTINES', enableRoutines: Boolean(res?.enableRoutines)});
+    return res?.bots ?? null;
+});
 jest.mock('@/bots', () => ({
     useBotlist: () => ({bots: mockBots}),
+    fetchAndStoreBots: (dispatch: (action: unknown) => void) => mockFetchAndStoreBots(dispatch),
+}));
+jest.mock('@/license', () => ({
+    useIsLicensedFor: jest.fn(() => true),
 }));
 jest.mock('@mattermost/shared/components/tooltip', () => ({
     WithTooltip: ({children}: {children: React.ReactNode}) => <>{children}</>,
@@ -61,18 +72,29 @@ jest.mock('react-intl', () => {
 });
 
 // The plugin's real thread-list reducer, and the host's thread read and preference state.
-const makeStore = (host: {collapsedThreads?: string; threads?: Record<string, {unread_replies: number}>; expandedBots?: string[]} = {}) => {
+const makeStore = (host: {
+    collapsedThreads?: string;
+    threads?: Record<string, {unread_replies: number}>;
+    expandedBots?: string[];
+    permissions?: string[];
+} = {}) => {
     const initialPreferences = Object.fromEntries(
         (host.expandedBots ?? []).map((botId) => [
             `${PREFERENCE_CATEGORY_AGENT_SIDEBAR_EXPANDED}--${botId}`,
             {user_id: 'me', category: PREFERENCE_CATEGORY_AGENT_SIDEBAR_EXPANDED, name: botId, value: 'true'},
         ]),
     );
+    const enableRoutines = (state: boolean | null = null, action: {type: string; enableRoutines?: boolean}) => {
+        if (action.type === 'SET_ENABLE_ROUTINES') {
+            return action.enableRoutines ?? null;
+        }
+        return state;
+    };
     return createStore(combineReducers({
-        [`plugins-${manifest.id}`]: combineReducers({aiThreads}),
+        [`plugins-${manifest.id}`]: combineReducers({aiThreads, enableRoutines}),
         entities: (state = {
             users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
-            roles: {roles: {}},
+            roles: {roles: {system_user: {permissions: host.permissions ?? []}}},
             posts: {posts: {}},
             general: {config: {CollapsedThreads: host.collapsedThreads ?? 'always_on'}},
             preferences: {myPreferences: initialPreferences},
@@ -90,43 +112,98 @@ const makeStore = (host: {collapsedThreads?: string; threads?: Record<string, {u
     } as any));
 };
 
-const renderSidebar = (props: Partial<React.ComponentProps<typeof ProductSidebar>> = {}) => {
+const renderSidebar = (
+    props: Partial<React.ComponentProps<typeof ProductSidebar>> = {},
+    storeOpts: Parameters<typeof makeStore>[0] = {},
+) => {
     const onSelectAll = jest.fn();
     const onSelectPrompts = jest.fn();
+    const onSelectRoutines = jest.fn();
     const onSelectSettings = jest.fn();
     mockGetAIThreads.mockResolvedValue([]);
     render(
-        <Provider store={makeStore()}>
+        <Provider store={makeStore(storeOpts)}>
             <ProductSidebar
                 activeView='all'
                 onSelectAll={onSelectAll}
                 onSelectPrompts={onSelectPrompts}
+                onSelectRoutines={onSelectRoutines}
                 onSelectSettings={onSelectSettings}
                 {...props}
             />
         </Provider>,
     );
-    return {onSelectAll, onSelectPrompts, onSelectSettings};
+    return {onSelectAll, onSelectPrompts, onSelectRoutines, onSelectSettings};
 };
 
 beforeEach(() => {
     (getMySettingsAccess as jest.Mock).mockResolvedValue({level: 'none', manageOthersAgents: false});
+    (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
+    (useIsLicensedFor as jest.Mock).mockReturnValue(true);
 });
 
 describe('ProductSidebar', () => {
-    test('exposes a labelled landmark with the two nav rows as buttons', () => {
+    test('exposes a labelled landmark with All agents and Skills nav rows', async () => {
         renderSidebar();
         expect(screen.getAllByRole('navigation', {name: 'Agents'})).toHaveLength(1);
         expect(screen.getByRole('button', {name: /All agents/})).toBeTruthy();
         expect(screen.getByRole('button', {name: /Skills/})).toBeTruthy();
+        expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 
-    test('rows invoke their handlers', () => {
-        const {onSelectAll, onSelectPrompts} = renderSidebar({activeView: 'prompts'});
+    test('rows invoke their handlers', async () => {
+        const {onSelectAll, onSelectPrompts, onSelectRoutines} = renderSidebar(
+            {activeView: 'prompts'},
+            {permissions: ['manage_own_agent']},
+        );
         fireEvent.click(screen.getByRole('button', {name: /Skills/}));
         fireEvent.click(screen.getByRole('button', {name: /All agents/}));
+        fireEvent.click(await screen.findByRole('button', {name: /Routines/}));
         expect(onSelectPrompts).toHaveBeenCalledTimes(1);
         expect(onSelectAll).toHaveBeenCalledTimes(1);
+        expect(onSelectRoutines).toHaveBeenCalledTimes(1);
+    });
+
+    test('shows Routines to agent managers when Enable Routines is on', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
+        renderSidebar({}, {permissions: ['manage_own_agent']});
+        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
+    });
+
+    test('hides Routines when the system setting is off', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: false});
+        renderSidebar({}, {permissions: ['manage_own_agent']});
+        await waitFor(() => expect(getAIBots).toHaveBeenCalled());
+        await act(async () => {/* let the flag settle */});
+        expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
+    });
+
+    test('shows Routines to users who cannot manage agents when Enable Routines is on', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
+        renderSidebar({}, {permissions: []});
+        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
+    });
+
+    test('hides Routines immediately when Enable Routines flips off in the store', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
+        const store = makeStore({permissions: ['manage_own_agent']});
+        render(
+            <Provider store={store}>
+                <ProductSidebar
+                    activeView='all'
+                    onSelectAll={jest.fn()}
+                    onSelectPrompts={jest.fn()}
+                    onSelectRoutines={jest.fn()}
+                    onSelectSettings={jest.fn()}
+                />
+            </Provider>,
+        );
+        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
+
+        await act(async () => {
+            store.dispatch({type: 'SET_ENABLE_ROUTINES', enableRoutines: false});
+        });
+        expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 
     test('shows Settings to a user with write access', async () => {
@@ -175,6 +252,7 @@ describe('ProductSidebar "Your agents" section', () => {
                         activeView='all'
                         onSelectAll={jest.fn()}
                         onSelectPrompts={jest.fn()}
+                        onSelectRoutines={jest.fn()}
                         onSelectSettings={jest.fn()}
                     />
                 </Provider>

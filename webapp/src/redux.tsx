@@ -34,6 +34,7 @@ export async function setupRedux(registry: any, store: WebappStore) {
         linkPolicy,
         htmlArtifactsEnabled,
         scopedSessionsSupported,
+        enableRoutines,
         skills,
         pinnedSkillIds,
         showSkillsModal,
@@ -110,6 +111,16 @@ function scopedSessionsSupported(state: boolean | null = null, action: any) {
     switch (action.type) {
     case 'SET_SCOPED_SESSIONS_SUPPORTED':
         return action.scopedSessionsSupported;
+    default:
+        return state;
+    }
+}
+
+// Null until GET /ai_bots has answered (config_changed / bots_invalidate refresh it).
+function enableRoutines(state: boolean | null = null, action: any) {
+    switch (action.type) {
+    case 'SET_ENABLE_ROUTINES':
+        return action.enableRoutines;
     default:
         return state;
     }

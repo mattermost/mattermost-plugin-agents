@@ -24,7 +24,7 @@ import {isValidId} from '@/utils/ids';
 
 import manifest from './manifest';
 
-import {Skill} from './types';
+import {Routine, RoutineInput, RoutineRun, RoutineRunLog, Skill} from './types';
 
 export const Client4 = new Client4Class();
 
@@ -1695,6 +1695,176 @@ export async function renderSkill(id: string, channelId?: string, botId?: string
 
     throw new ClientError(Client4.url, {
         message: await readClientErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function listAgentRoutines(agentId: string): Promise<Routine[]> {
+    const url = `${baseRoute()}/agents/${agentId}/routines`;
+    const response = await fetch(url, Client4.getOptions({method: 'GET'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function createAgentRoutine(agentId: string, body: RoutineInput): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'POST',
+        body: JSON.stringify(body),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export type RoutinePreflightIssue = {
+    code: string;
+    message: string;
+    blocking: boolean;
+};
+
+export type RoutinePreflightResult = {
+    ready: boolean;
+    issues: RoutinePreflightIssue[];
+    auto_run_tools: string[];
+};
+
+export type RoutinePreflightInput = {
+    prompt: string;
+    skill_ids?: string[];
+    delivery_user_id?: string;
+    acting_user_id?: string;
+};
+
+// preflightAgentRoutine checks whether draft instructions can complete silently
+// under the agent's fire-time auto-run tool policy (read-only).
+export async function preflightAgentRoutine(agentId: string, body: RoutinePreflightInput): Promise<RoutinePreflightResult> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/preflight`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'POST',
+        body: JSON.stringify(body),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function updateAgentRoutine(agentId: string, routineId: string, body: RoutineInput): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'PUT',
+        body: JSON.stringify(body),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function deleteAgentRoutine(agentId: string, routineId: string): Promise<void> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}`;
+    const response = await fetch(url, Client4.getOptions({method: 'DELETE'}));
+    if (!response.ok) {
+        throw new ClientError(Client4.url, {
+            message: await readAgentErrorMessage(response),
+            status_code: response.status,
+            url,
+        });
+    }
+}
+
+export async function setAgentRoutineEnabled(agentId: string, routineId: string, enabled: boolean): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/enabled`;
+    const response = await fetch(url, Client4.getOptions({
+        method: 'PUT',
+        body: JSON.stringify({enabled}),
+    }));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function runAgentRoutine(agentId: string, routineId: string): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/run`;
+    const response = await fetch(url, Client4.getOptions({method: 'POST'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function cancelAgentRoutineRun(agentId: string, routineId: string): Promise<Routine> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/cancel`;
+    const response = await fetch(url, Client4.getOptions({method: 'POST'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function listAgentRoutineRuns(agentId: string, routineId: string): Promise<RoutineRun[]> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/runs`;
+    const response = await fetch(url, Client4.getOptions({method: 'GET'}));
+    if (response.ok) {
+        return response.json();
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
+        status_code: response.status,
+        url,
+    });
+}
+
+export async function getAgentRoutineRunLog(
+    agentId: string,
+    routineId: string,
+    runId: string,
+): Promise<RoutineRunLog> {
+    const url = `${baseRoute()}/agents/${agentId}/routines/${routineId}/runs/${runId}`;
+    const response = await fetch(url, Client4.getOptions({method: 'GET'}));
+    if (response.ok) {
+        const raw = await response.json() as RoutineRunLog;
+        return {
+            run: raw.run,
+            conversation: raw.conversation ? normalizeConversationResponse(raw.conversation) : null,
+        };
+    }
+    throw new ClientError(Client4.url, {
+        message: await readAgentErrorMessage(response),
         status_code: response.status,
         url,
     });

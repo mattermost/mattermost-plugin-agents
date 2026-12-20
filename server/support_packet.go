@@ -41,6 +41,7 @@ type SupportPacket struct {
 	EnableTokenUsageLogging         bool `yaml:"enable_token_usage_logging"`
 	EnableChannelMentionToolCalling bool `yaml:"enable_channel_mention_tool_calling"`
 	EnableAmbientAutoReply          bool `yaml:"enable_ambient_auto_reply"`
+	EnableRoutines                  bool `yaml:"enable_routines"`
 	AllowNativeWebSearchInChannels  bool `yaml:"allow_native_web_search_in_channels"`
 	WebSearchEnabled                bool `yaml:"web_search_enabled"`
 	EmbeddingSearchEnabled          bool `yaml:"embedding_search_enabled"`
@@ -82,6 +83,7 @@ func (s *SupportPacket) encodeYAML() []byte {
 	fmt.Fprintf(&b, "enable_token_usage_logging: %t\n", s.EnableTokenUsageLogging)
 	fmt.Fprintf(&b, "enable_channel_mention_tool_calling: %t\n", s.EnableChannelMentionToolCalling)
 	fmt.Fprintf(&b, "enable_ambient_auto_reply: %t\n", s.EnableAmbientAutoReply)
+	fmt.Fprintf(&b, "enable_routines: %t\n", s.EnableRoutines)
 	fmt.Fprintf(&b, "allow_native_web_search_in_channels: %t\n", s.AllowNativeWebSearchInChannels)
 	fmt.Fprintf(&b, "web_search_enabled: %t\n", s.WebSearchEnabled)
 	fmt.Fprintf(&b, "embedding_search_enabled: %t\n", s.EmbeddingSearchEnabled)
@@ -161,6 +163,7 @@ func buildSupportPacket(store agentCounter, cfg *config.Config, version string) 
 		EnableTokenUsageLogging:         cfg.EnableTokenUsageLogging,
 		EnableChannelMentionToolCalling: cfg.EnableChannelMentionToolCalling,
 		EnableAmbientAutoReply:          cfg.EnableAmbientAutoReply,
+		EnableRoutines:                  cfg.EnableRoutines,
 		AllowNativeWebSearchInChannels:  cfg.AllowNativeWebSearchInChannels,
 		WebSearchEnabled:                cfg.WebSearch.Enabled,
 		EmbeddingSearchEnabled:          cfg.EmbeddingSearchConfig.Type != "",

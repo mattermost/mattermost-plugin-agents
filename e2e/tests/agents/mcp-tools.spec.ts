@@ -93,9 +93,11 @@ test.describe('Agent MCP Tools', () => {
 
     // MM-69185 regression: visiting the MCPs tab on an agent whose persisted
     // enabledMCPTools list contains entries that are no longer present in the
-    // live MCP catalog (orphans) used to silently mark the form dirty. Clicking
-    // Cancel then incorrectly raised the "Discard changes?" confirmation modal.
-    test('Cancel on MCPs tab with orphaned saved tools does not prompt to discard (MM-69185)', async ({ page }) => {
+    // live MCP catalog (orphans) used to silently mark the form dirty. Leaving
+    // via Back then incorrectly raised the "Discard changes?" confirmation modal.
+    // Cancel/Save only mount while dirty (Agents Settings pattern), so a clean
+    // draft leaves via Back.
+    test('Back on MCPs tab with orphaned saved tools does not prompt to discard (MM-69185)', async ({ page }) => {
         test.setTimeout(60000);
         const agentApi = new AgentAPIHelper(mattermost.url());
         const adminClient = await mattermost.getClient(agentAdminUsername, agentAdminPassword);
@@ -130,10 +132,10 @@ test.describe('Agent MCP Tools', () => {
         // reconciliation has run.
         await expect(page.getByText('Mattermost', { exact: true })).toBeVisible({ timeout: 15000 });
 
-        await agentPage.getModalCancelButton().click();
+        // Clean draft: Cancel/Save are hidden; leave via Back without discard.
+        await expect(agentPage.getModalCancelButton()).toHaveCount(0);
+        await agentPage.getBackButton().click();
 
-        // The Cancel must exit immediately without the Discard confirmation modal,
-        // because the user did not make any edits.
         await expect(agentPage.getDiscardChangesDialog()).not.toBeVisible();
         await agentPage.waitForModalClosed();
     });
