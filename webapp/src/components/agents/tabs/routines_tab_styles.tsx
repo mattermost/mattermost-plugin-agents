@@ -67,7 +67,7 @@ export const Row = styled.li`
     }
 
     &:hover {
-        background: rgba(var(--center-channel-color-rgb), var(--opacity-8));
+        background: rgba(var(--center-channel-color-rgb), var(--opacity-4));
     }
 `;
 
