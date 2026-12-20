@@ -5,6 +5,7 @@ import React, {useEffect, useState} from 'react';
 import styled from 'styled-components';
 import {FormattedMessage, useIntl} from 'react-intl';
 
+import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {Tabs} from '@mattermost/compass-ui/components/tabs';
 
 import {useRoutinesFeature} from '@/hooks/use_routines_feature';
@@ -12,7 +13,45 @@ import {useRoutinesFeature} from '@/hooks/use_routines_feature';
 import AgentRoutinesPanel from './agent_routines_panel';
 import MyRoutinesPanel from './my_routines_panel';
 
-type RoutinesTabKey = 'agent' | 'my';
+export type RoutinesTabKey = 'agent' | 'my';
+
+/** Session-scoped last Routines page tab (survives LHS leave/return). */
+export const ROUTINES_TAB_STORAGE_KEY = 'mattermost-ai-routines-active-tab';
+
+export const readStoredRoutinesTab = (): RoutinesTabKey | null => {
+    try {
+        const value = sessionStorage.getItem(ROUTINES_TAB_STORAGE_KEY);
+        if (value === 'agent' || value === 'my') {
+            return value;
+        }
+    } catch {
+        // Private mode / blocked storage — treat as first visit.
+    }
+    return null;
+};
+
+export const writeStoredRoutinesTab = (tab: RoutinesTabKey) => {
+    try {
+        sessionStorage.setItem(ROUTINES_TAB_STORAGE_KEY, tab);
+    } catch {
+        // Ignore persistence failures.
+    }
+};
+
+export const resolveRoutinesTab = (
+    agentTabVisible: boolean,
+    preferred: RoutinesTabKey | null,
+): RoutinesTabKey => {
+    if (preferred === 'agent' && agentTabVisible) {
+        return 'agent';
+    }
+    if (preferred === 'my') {
+        return 'my';
+    }
+
+    // First visit: first available tab.
+    return agentTabVisible ? 'agent' : 'my';
+};
 
 /**
  * Product sidebar Routines view. LHS only navigates here; CRUD lives on the
@@ -20,14 +59,29 @@ type RoutinesTabKey = 'agent' | 'my';
  */
 const RoutinesPage = () => {
     const intl = useIntl();
-    const {agentTabVisible} = useRoutinesFeature();
-    const [activeTab, setActiveTab] = useState<RoutinesTabKey>(agentTabVisible ? 'agent' : 'my');
+    const {loading, agentTabVisible} = useRoutinesFeature();
+    const [activeTab, setActiveTab] = useState<RoutinesTabKey | null>(null);
 
     useEffect(() => {
-        if (!agentTabVisible && activeTab === 'agent') {
-            setActiveTab('my');
+        if (loading) {
+            return;
         }
-    }, [agentTabVisible, activeTab]);
+        setActiveTab((prev) => {
+            if (prev === 'agent' && !agentTabVisible) {
+                writeStoredRoutinesTab('my');
+                return 'my';
+            }
+            if (prev !== null) {
+                return prev;
+            }
+            return resolveRoutinesTab(agentTabVisible, readStoredRoutinesTab());
+        });
+    }, [loading, agentTabVisible]);
+
+    const selectTab = (key: RoutinesTabKey) => {
+        setActiveTab(key);
+        writeStoredRoutinesTab(key);
+    };
 
     const tabs = [
         ...(agentTabVisible ? [{
@@ -39,6 +93,15 @@ const RoutinesPage = () => {
             label: <FormattedMessage defaultMessage='My routines'/>,
         },
     ];
+
+    let body = (
+        <Centered>
+            <Spinner size='20'/>
+        </Centered>
+    );
+    if (!loading && activeTab !== null) {
+        body = activeTab === 'agent' && agentTabVisible ? <AgentRoutinesPanel/> : <MyRoutinesPanel/>;
+    }
 
     return (
         <PageContainer>
@@ -53,20 +116,16 @@ const RoutinesPage = () => {
                         </Subtitle>
                     </TitleBlock>
                 </PageHeader>
-                {tabs.length > 1 && (
+                {tabs.length > 1 && activeTab && (
                     <TabBar
                         tabs={tabs}
                         activeKey={activeTab}
-                        onChange={(key) => setActiveTab(key as RoutinesTabKey)}
+                        onChange={(key) => selectTab(key as RoutinesTabKey)}
                         aria-label={intl.formatMessage({defaultMessage: 'Routine lists'})}
                     />
                 )}
                 <PageBody>
-                    {activeTab === 'agent' && agentTabVisible ? (
-                        <AgentRoutinesPanel/>
-                    ) : (
-                        <MyRoutinesPanel/>
-                    )}
+                    {body}
                 </PageBody>
             </ContentColumn>
         </PageContainer>
@@ -135,6 +194,12 @@ const PageBody = styled.div`
     flex-direction: column;
     min-height: 0;
     padding-bottom: var(--spacing-xxl);
+`;
+
+const Centered = styled.div`
+    display: flex;
+    justify-content: center;
+    padding: var(--spacing-xxl);
 `;
 
 export default RoutinesPage;

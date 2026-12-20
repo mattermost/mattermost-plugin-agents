@@ -13,7 +13,10 @@ import {
     listAgentRoutines,
 } from '@/client';
 
-import RoutinesPage from './routines_page';
+import RoutinesPage, {
+    ROUTINES_TAB_STORAGE_KEY,
+    resolveRoutinesTab,
+} from './routines_page';
 
 jest.mock('react-intl', () => {
     const actual = jest.requireActual('react-intl');
@@ -33,7 +36,12 @@ jest.mock('react-intl', () => {
     };
 });
 
-const mockFeature = {
+const mockFeature: {
+    loading: boolean;
+    visible: boolean;
+    productNavVisible: boolean;
+    agentTabVisible: boolean;
+} = {
     loading: false,
     visible: true,
     productNavVisible: true,
@@ -91,10 +99,25 @@ function renderPage() {
     );
 }
 
+describe('resolveRoutinesTab', () => {
+    test('defaults to the first available tab on first visit', () => {
+        expect(resolveRoutinesTab(true, null)).toBe('agent');
+        expect(resolveRoutinesTab(false, null)).toBe('my');
+    });
+
+    test('restores a stored tab when still available', () => {
+        expect(resolveRoutinesTab(true, 'my')).toBe('my');
+        expect(resolveRoutinesTab(true, 'agent')).toBe('agent');
+        expect(resolveRoutinesTab(false, 'agent')).toBe('my');
+    });
+});
+
 describe('RoutinesPage', () => {
     beforeEach(() => {
         cleanup();
         jest.resetAllMocks();
+        sessionStorage.clear();
+        mockFeature.loading = false;
         mockFeature.agentTabVisible = true;
         mockGetAgents.mockResolvedValue({
             agents: [{
@@ -115,6 +138,7 @@ describe('RoutinesPage', () => {
 
     afterEach(() => {
         cleanup();
+        sessionStorage.clear();
     });
 
     test('shows Agent routines and My routines tabs for managers', async () => {
@@ -125,8 +149,28 @@ describe('RoutinesPage', () => {
         expect(mockGetAgents).toHaveBeenCalled();
     });
 
+    test('first visit lands on Agent routines when visible', async () => {
+        renderPage();
+        await screen.findByText('No agent Routines yet');
+        expect(screen.getByRole('tab', {name: 'Agent routines'}).getAttribute('aria-selected')).toBe('true');
+    });
+
+    test('remembers the last selected tab for later visits in the session', async () => {
+        const {unmount} = renderPage();
+        await screen.findByText('No agent Routines yet');
+        fireEvent.click(screen.getByRole('tab', {name: 'My routines'}));
+        expect(screen.getByText('No personal Routines yet')).not.toBeNull();
+        expect(sessionStorage.getItem(ROUTINES_TAB_STORAGE_KEY)).toBe('my');
+        unmount();
+
+        renderPage();
+        await screen.findByText('No personal Routines yet');
+        expect(screen.getByRole('tab', {name: 'My routines'}).getAttribute('aria-selected')).toBe('true');
+    });
+
     test('My routines tab shows personal empty state', async () => {
         renderPage();
+        await screen.findByRole('tab', {name: 'My routines'});
         fireEvent.click(screen.getByRole('tab', {name: 'My routines'}));
         expect(screen.getByText('No personal Routines yet')).not.toBeNull();
     });
