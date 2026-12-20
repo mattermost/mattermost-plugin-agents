@@ -16,10 +16,13 @@ type Props = {
     nextRunAt: number;
 };
 
-const RunningInline = styled.span`
+/** Single flex child for RowMeta (column) so spinner · Running · Next stay one line. */
+const MetaLine = styled.span`
     display: inline-flex;
+    flex-wrap: nowrap;
     align-items: center;
     gap: var(--spacing-xxs);
+    min-width: 0;
 `;
 
 /**
@@ -34,20 +37,20 @@ const RoutineRowRunMeta = ({lastRunAt, lastStatus, lastSkipReason, nextRunAt}: P
 
     if (lastStatus === 'running') {
         return (
-            <>
-                <RunningInline>
-                    <Spinner
-                        size='16'
-                        aria-hidden={true}
-                    />
-                    <FormattedMessage defaultMessage='Running'/>
-                </RunningInline>
-                {' · '}
-                <FormattedMessage
-                    defaultMessage='Next: {next}'
-                    values={{next}}
+            <MetaLine>
+                <Spinner
+                    size='16'
+                    aria-hidden={true}
                 />
-            </>
+                <span>
+                    <FormattedMessage defaultMessage='Running'/>
+                    {' · '}
+                    <FormattedMessage
+                        defaultMessage='Next: {next}'
+                        values={{next}}
+                    />
+                </span>
+            </MetaLine>
         );
     }
 

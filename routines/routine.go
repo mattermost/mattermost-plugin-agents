@@ -65,6 +65,9 @@ const (
 	SkipReasonChannelDeferred  = "channel_delivery_deferred"
 	SkipReasonToolsNeedAsk     = "tools_need_approval"
 	SkipReasonSkillsMissing    = "skills_missing"
+	// Turn-path failure reasons (StatusFailed). Skipped stays precheck/limits-only.
+	SkipReasonIncompleteGoal    = "incomplete_goal"
+	SkipReasonResultNotReported = "result_not_reported"
 )
 
 var timeOfDayRegex = regexp.MustCompile(`^([0-1][0-9]|2[0-3]):([0-5][0-9])$`)

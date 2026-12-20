@@ -167,6 +167,12 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		return "", "", err
 	}
 
+	resultHolder := &routineResultHolder{}
+	if llmContext.Tools == nil {
+		llmContext.Tools = llm.NewToolStore()
+	}
+	llmContext.Tools.AddTools([]llm.Tool{newReportRoutineResultTool(resultHolder)})
+
 	systemPrompt := ""
 	if c.prompts != nil {
 		sp, fmtErr := c.prompts.Format(prompts.PromptDirectMessageQuestionSystem, llmContext)
@@ -176,7 +182,7 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 		}
 		systemPrompt = sp
 	}
-	systemPrompt = strings.TrimSpace(systemPrompt + "\n\nScheduled Routine run. No human is present to approve tools. Use only tools that auto-run in DMs. Do not address a user; complete the task silently.\n\n" + formatRoutineScheduleContext(r, meta))
+	systemPrompt = strings.TrimSpace(systemPrompt + "\n\n" + routineTurnInstructions + "\n\n" + formatRoutineScheduleContext(r, meta))
 
 	created, err := c.convService.CreateConversation(conversation.CreateConversationParams{
 		UserID:       deliveryUser.Id,
@@ -199,7 +205,7 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	}
 	defer dmStream.release()
 
-	if drainErr := drainTextStream(dmStream.Stream); drainErr != nil {
+	if drainErr := drainRoutineStream(dmStream.Stream); drainErr != nil {
 		span.RecordError(drainErr)
 		span.SetStatus(codes.Error, "stream")
 		c.awaitToolRunner(dmStream.runnerDone, "")
@@ -207,8 +213,21 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	}
 	c.awaitToolRunner(dmStream.runnerDone, "")
 
+	if outcomeErr := resultHolder.outcome(); outcomeErr != nil {
+		span.RecordError(outcomeErr)
+		span.SetStatus(codes.Error, "result")
+		return created.ConversationID, "", outcomeErr
+	}
+
 	return created.ConversationID, "", nil
 }
+
+const routineTurnInstructions = "Scheduled Routine run. No human is present to approve tools. " +
+	"Use only tools that auto-run in DMs. Do not address a user; complete the task silently. " +
+	"Before ending, you MUST call report_routine_result exactly once: status success if you " +
+	"fully completed the goal, or status failed with a short reason if you could not " +
+	"(including when a needed tool is missing, disabled, or would require human approval). " +
+	"Do not invent tool results."
 
 // NotifyRoutineOutcome DMs the delivery user when a fire is skipped or failed.
 // Successful fires stay silent. No-ops when the agent bot cannot be resolved.
@@ -248,6 +267,12 @@ func (c *Conversations) NotifyRoutineOutcome(_ context.Context, r routines.Routi
 }
 
 func drainTextStream(stream *llm.TextStreamResult) error {
+	return drainRoutineStream(stream)
+}
+
+// drainRoutineStream consumes the turn stream. AwaitingDecision (Ask Every
+// Time / unapproved tools) fails closed — routines cannot hang on approval.
+func drainRoutineStream(stream *llm.TextStreamResult) error {
 	if stream == nil {
 		return nil
 	}
@@ -258,6 +283,11 @@ func drainTextStream(stream *llm.TextStreamResult) error {
 				return err
 			}
 			return fmt.Errorf("routine stream error: %v", event.Value)
+		case llm.EventTypeToolCallBatch:
+			batch, ok := event.Value.(llm.ToolCallBatch)
+			if ok && batch.Phase == llm.ToolCallPhaseAwaitingDecision {
+				return ErrRoutineToolsNeedApproval
+			}
 		case llm.EventTypeEnd:
 			return nil
 		}

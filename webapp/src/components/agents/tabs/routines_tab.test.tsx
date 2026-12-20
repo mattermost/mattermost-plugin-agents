@@ -242,7 +242,7 @@ describe('RoutinesTab', () => {
         renderTab();
 
         await screen.findByText('Morning');
-        expect(screen.getByText('Running')).not.toBeNull();
+        expect(screen.getByText(/Running/)).not.toBeNull();
         expect(screen.queryByText(/Last run:/)).toBeNull();
         expect(screen.getByText(/Next:/)).not.toBeNull();
     });
@@ -427,7 +427,7 @@ describe('RoutinesTab', () => {
         chooseMenuItem('Run Routine now');
 
         await waitFor(() => expect(mockRunNow).toHaveBeenCalledWith(AGENT, 'r1'));
-        await waitFor(() => expect(screen.getByText('Running')).not.toBeNull());
+        await waitFor(() => expect(screen.getByText(/Running/)).not.toBeNull());
         expect(screen.queryByText(/Last run:/)).toBeNull();
     });
 

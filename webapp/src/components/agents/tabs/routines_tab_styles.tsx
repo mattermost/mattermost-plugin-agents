@@ -40,8 +40,11 @@ export const Header = styled.div`
 
 export const Subtitle = styled.p`
     margin: 0;
-    color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
-    font-size: var(--font-size-100);
+    font-family: var(--font-family-body, 'Open Sans', sans-serif);
+    font-size: var(--font-size-75);
+    font-weight: var(--font-weight-regular);
+    line-height: var(--line-height-75);
+    color: rgba(var(--center-channel-color-rgb), 0.75);
 `;
 
 export const List = styled.ul`

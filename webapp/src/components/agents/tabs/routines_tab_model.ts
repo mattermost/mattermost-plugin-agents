@@ -620,6 +620,10 @@ export const formatSkipReason = (reason: string, formatMessage: FormatMessage): 
         return formatMessage({defaultMessage: 'Tools required approval'});
     case 'skills_missing':
         return formatMessage({defaultMessage: 'Pinned skills missing'});
+    case 'incomplete_goal':
+        return formatMessage({defaultMessage: 'Goal not completed'});
+    case 'result_not_reported':
+        return formatMessage({defaultMessage: 'Result not reported'});
     default:
         return reason;
     }

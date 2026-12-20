@@ -278,14 +278,10 @@ func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor, 
 	status := StatusSuccess
 	skipReason := ""
 	if turnErr != nil {
+		// Turn-path errors are always Failed with a reason. Skipped is
+		// reserved for precheck / load-limit paths (claimAndSkip, manualSkip).
 		status = StatusFailed
-		if errors.Is(turnErr, ErrChannelDeferred) {
-			status = StatusSkipped
-			skipReason = SkipReasonChannelDeferred
-		} else if reason := skipReasonFrom(turnErr); reason != "" {
-			status = StatusSkipped
-			skipReason = reason
-		}
+		skipReason = failReasonFrom(turnErr)
 		if span := trace.SpanFromContext(ctx); span.IsRecording() {
 			span.RecordError(turnErr)
 			span.SetStatus(codes.Error, "turn")
@@ -486,17 +482,34 @@ func (w *Worker) nextAfterFire(r Routine, now time.Time) (nextRunAt int64, enabl
 	return next, true
 }
 
-func skipReasonFrom(err error) string {
+// failReasonFrom maps a turn error to the reason stored on Failed runs.
+// Known codes stay stable for the UI; incomplete_goal may carry a free-text
+// detail after the code prefix for display.
+func failReasonFrom(err error) string {
+	if err == nil {
+		return ""
+	}
 	switch {
 	case errors.Is(err, ErrDisabled):
 		return SkipReasonSystemDisabled
 	case errors.Is(err, ErrForbidden):
 		return SkipReasonAccessDenied
+	case errors.Is(err, ErrChannelDeferred):
+		return SkipReasonChannelDeferred
 	default:
 		if _, ok := errors.AsType[*enterprise.LicenseError](err); ok {
 			return SkipReasonLicense
 		}
 		msg := err.Error()
+		if detail := incompleteGoalDetail(msg); detail != "" {
+			return detail
+		}
+		if strings.Contains(msg, SkipReasonResultNotReported) {
+			return SkipReasonResultNotReported
+		}
+		if strings.Contains(msg, SkipReasonIncompleteGoal) {
+			return SkipReasonIncompleteGoal
+		}
 		if strings.Contains(msg, SkipReasonToolsNeedAsk) {
 			return SkipReasonToolsNeedAsk
 		}
@@ -508,4 +521,28 @@ func skipReasonFrom(err error) string {
 		}
 		return ""
 	}
+}
+
+// incompleteGoalDetail returns a free-text failure reason when the error is
+// "incomplete_goal: <detail>". Empty when there is no detail.
+func incompleteGoalDetail(msg string) string {
+	const prefix = SkipReasonIncompleteGoal + ": "
+	if !strings.HasPrefix(msg, prefix) && !strings.Contains(msg, prefix) {
+		return ""
+	}
+	_, detail, ok := strings.Cut(msg, prefix)
+	if !ok {
+		return ""
+	}
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return ""
+	}
+	return detail
+}
+
+// skipReasonFrom is kept for tests that assert reason extraction; turn path
+// uses failReasonFrom (same mapping, Failed status).
+func skipReasonFrom(err error) string {
+	return failReasonFrom(err)
 }

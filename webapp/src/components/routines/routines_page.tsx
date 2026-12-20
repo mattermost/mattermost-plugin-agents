@@ -153,34 +153,45 @@ const ContentColumn = styled.div`
     padding: 0 var(--spacing-xxxl);
 `;
 
+// Match Skills / All agents page chrome (title size, header padding, subtitle).
 const PageHeader = styled.div`
     display: flex;
     flex: 0 0 auto;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--spacing-l);
-    padding: var(--spacing-xxl) 0 var(--spacing-l);
+    min-width: 0;
+    padding: var(--spacing-xxxxxl) 0 var(--spacing-xxl);
 `;
 
 const TitleBlock = styled.div`
     display: flex;
     flex-direction: column;
-    gap: var(--spacing-xs);
+    align-items: flex-start;
+    gap: var(--spacing-xxxs);
     min-width: 0;
 `;
 
 const PageTitle = styled.h1`
     margin: 0;
-    font-family: var(--font-family-heading);
-    font-size: var(--font-size-600);
+    max-width: 100%;
+    overflow: hidden;
+    font-family: var(--font-family-heading, 'Metropolis', sans-serif);
+    font-size: var(--font-size-500);
     font-weight: var(--font-weight-semibold);
-    line-height: var(--line-height-600);
+    line-height: var(--line-height-500);
+    color: var(--center-channel-color);
+    text-overflow: ellipsis;
+    white-space: nowrap;
 `;
 
 const Subtitle = styled.p`
     margin: 0;
-    color: var(--center-channel-color-muted, rgba(var(--center-channel-color-rgb), 0.75));
-    font-size: var(--font-size-100);
+    font-family: var(--font-family-body, 'Open Sans', sans-serif);
+    font-size: var(--font-size-75);
+    font-weight: var(--font-weight-regular);
+    line-height: var(--line-height-75);
+    color: rgba(var(--center-channel-color-rgb), 0.75);
 `;
 
 const TabBar = styled(Tabs)`
@@ -193,7 +204,6 @@ const PageBody = styled.div`
     flex: 1 1 0;
     flex-direction: column;
     min-height: 0;
-    padding-bottom: var(--spacing-xxl);
 `;
 
 const Centered = styled.div`

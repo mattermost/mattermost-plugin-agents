@@ -430,13 +430,17 @@ func TestPreviousSuccessfulRunAt(t *testing.T) {
 	}
 }
 
-func TestSkipReasonFrom(t *testing.T) {
-	assert.Equal(t, SkipReasonSystemDisabled, skipReasonFrom(ErrDisabled))
-	assert.Equal(t, SkipReasonAccessDenied, skipReasonFrom(ErrForbidden))
-	assert.Equal(t, SkipReasonToolsNeedAsk, skipReasonFrom(errors.New(SkipReasonToolsNeedAsk)))
-	assert.Empty(t, skipReasonFrom(errors.New("other")))
+func TestFailReasonFrom(t *testing.T) {
+	assert.Equal(t, SkipReasonSystemDisabled, failReasonFrom(ErrDisabled))
+	assert.Equal(t, SkipReasonAccessDenied, failReasonFrom(ErrForbidden))
+	assert.Equal(t, SkipReasonChannelDeferred, failReasonFrom(ErrChannelDeferred))
+	assert.Equal(t, SkipReasonToolsNeedAsk, failReasonFrom(errors.New(SkipReasonToolsNeedAsk)))
+	assert.Equal(t, SkipReasonIncompleteGoal, failReasonFrom(errors.New(SkipReasonIncompleteGoal)))
+	assert.Equal(t, "calendar tool unavailable", failReasonFrom(errors.New(SkipReasonIncompleteGoal+": calendar tool unavailable")))
+	assert.Equal(t, SkipReasonResultNotReported, failReasonFrom(errors.New(SkipReasonResultNotReported)))
+	assert.Empty(t, failReasonFrom(errors.New("other")))
 	licErr := &enterprise.LicenseError{}
-	assert.Equal(t, SkipReasonLicense, skipReasonFrom(licErr))
+	assert.Equal(t, SkipReasonLicense, failReasonFrom(licErr))
 }
 
 func TestHandleJobOncePrefix(t *testing.T) {
@@ -453,11 +457,23 @@ func TestWorkerFireNowRecordsHistoryOnFailure(t *testing.T) {
 		wantReason string
 	}{
 		{
-			name:       "one-shot turn skip is recorded",
+			name:       "one-shot turn failure is recorded",
 			oneShot:    true,
 			turnErr:    errors.New(SkipReasonAgentUnavailable),
-			wantStatus: StatusSkipped,
+			wantStatus: StatusFailed,
 			wantReason: SkipReasonAgentUnavailable,
+		},
+		{
+			name:       "tools needing approval fail with reason",
+			turnErr:    errors.New(SkipReasonToolsNeedAsk),
+			wantStatus: StatusFailed,
+			wantReason: SkipReasonToolsNeedAsk,
+		},
+		{
+			name:       "incomplete goal stores model reason",
+			turnErr:    errors.New(SkipReasonIncompleteGoal + ": needed calendar tool"),
+			wantStatus: StatusFailed,
+			wantReason: "needed calendar tool",
 		},
 		{
 			name:       "recurring turn failure is recorded",
