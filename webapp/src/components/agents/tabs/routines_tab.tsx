@@ -230,7 +230,7 @@ const RoutinesTab = ({agentId}: Props) => {
     const hasRunning = items.some((row) => row.lastStatus === 'running');
     useEffect(() => {
         if (!agentId || !hasRunning) {
-            return undefined;
+            return;
         }
         const tick = async () => {
             try {
