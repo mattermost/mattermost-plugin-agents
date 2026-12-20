@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise/enterprisetest"
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -96,6 +97,7 @@ func TestAbortRoutineErrorMapping(t *testing.T) {
 		{name: "not found", err: routines.ErrNotFound, code: http.StatusNotFound},
 		{name: "stale", err: routines.ErrStaleUpdate, code: http.StatusConflict},
 		{name: "already running", err: routines.ErrAlreadyRunning, code: http.StatusConflict},
+		{name: "not running", err: routines.ErrNotRunning, code: http.StatusConflict},
 		{name: "limit", err: routines.ErrLimitExceeded, code: http.StatusTooManyRequests},
 		{name: "other", err: assert.AnError, code: http.StatusInternalServerError},
 	}
@@ -416,4 +418,115 @@ func TestRoutinesAPIGates(t *testing.T) {
 		assert.Equal(t, run.ID, resp.Run.ID)
 		assert.Nil(t, resp.Conversation)
 	})
+}
+
+// apiBlockingTurns holds the fire open until it is canceled.
+type apiBlockingTurns struct {
+	started chan struct{}
+}
+
+func (b *apiBlockingTurns) StartRoutineTurn(ctx context.Context, _ routines.Routine, _ routines.TurnMeta) (string, string, error) {
+	b.started <- struct{}{}
+	<-ctx.Done()
+	return "", "", ctx.Err()
+}
+
+func (*apiBlockingTurns) NotifyRoutineOutcome(context.Context, routines.Routine, string, string) {}
+
+func TestRoutinesAPICancelRun(t *testing.T) {
+	tests := []struct {
+		name       string
+		startFire  bool
+		otherAgent bool
+		missing    bool
+		wantStatus int
+	}{
+		{name: "cancels the running fire", startFire: true, wantStatus: http.StatusOK},
+		{name: "idle routine is a conflict", wantStatus: http.StatusConflict},
+		{name: "foreign agent is not found", startFire: true, otherAgent: true, wantStatus: http.StatusNotFound},
+		{name: "missing routine is not found", missing: true, wantStatus: http.StatusNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, agentID := setupRoutinesAPI(t, true)
+			defer e.Cleanup(t)
+
+			mem := routines.NewMemStoreForTest()
+			cfg := &routinesTestConfig{testConfigImpl: &testConfigImpl{}, enableRoutines: true}
+			svc := routines.NewService(mem, cfg, nil, routinesMemScheduler{})
+			turns := &apiBlockingTurns{started: make(chan struct{}, 1)}
+			w := routines.NewWorker(mem, svc, cfg, nil, turns, nil)
+			svc.SetImmediateRunner(w)
+			svc.SetRunCanceler(w)
+			e.api.SetRoutinesService(svc)
+			e.api.config = cfg
+
+			created, err := svc.Create(t.Context(), routines.CreateInput{
+				Title: "t", Prompt: "p", AgentID: agentID, OwnerUserID: testUserID,
+				DaysOfWeek: routines.EveryDay, TimeOfDay: "15:00", Timezone: "UTC",
+				IsRecurring: true, Enabled: true, DeliveryMode: routines.DeliveryModeDM,
+				DeliveryUserID: testUserID, SkillIDs: []string{},
+			})
+			require.NoError(t, err)
+
+			if tc.startFire {
+				req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+"/routines/"+created.ID+"/run", nil)
+				req.Header.Set("Mattermost-User-Id", testUserID)
+				rec := httptest.NewRecorder()
+				e.api.ServeHTTP(&plugin.Context{}, rec, req)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				<-turns.started
+			}
+
+			pathAgent, pathRoutine := agentID, created.ID
+			if tc.otherAgent {
+				pathAgent = createTestAgent(t, e)
+			}
+			if tc.missing {
+				pathRoutine = model.NewId()
+			}
+			records := e.CaptureAuditRecords()
+			req := httptest.NewRequest(http.MethodPost, "/agents/"+pathAgent+"/routines/"+pathRoutine+"/cancel", nil)
+			req.Header.Set("Mattermost-User-Id", testUserID)
+			rec := httptest.NewRecorder()
+			e.api.ServeHTTP(&plugin.Context{}, rec, req)
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+
+			require.Len(t, *records, 1)
+			assert.Equal(t, AuditEventCancelRoutineRun, (*records)[0].EventName)
+			assert.Equal(t, audit.TruncateID(pathRoutine), (*records)[0].EventData.Parameters[audit.KeyRoutineID])
+
+			if tc.wantStatus != http.StatusOK {
+				got, getErr := mem.Get(created.ID)
+				require.NoError(t, getErr)
+				if tc.startFire {
+					assert.Equal(t, routines.StatusRunning, got.LastStatus, "rejected cancel leaves the fire running")
+					_, cancelErr := svc.CancelRun(t.Context(), agentID, created.ID)
+					require.NoError(t, cancelErr)
+				}
+				return
+			}
+
+			var canceled routines.Routine
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &canceled))
+			assert.Equal(t, routines.StatusFailed, canceled.LastStatus)
+			assert.Equal(t, routines.SkipReasonCanceled, canceled.LastSkipReason)
+
+			req = httptest.NewRequest(http.MethodGet, "/agents/"+agentID+"/routines/"+created.ID+"/runs", nil)
+			req.Header.Set("Mattermost-User-Id", testUserID)
+			rec = httptest.NewRecorder()
+			e.api.ServeHTTP(&plugin.Context{}, rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var runs []routines.RoutineRun
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &runs))
+			require.Len(t, runs, 1)
+			assert.Equal(t, routines.StatusFailed, runs[0].Status)
+			assert.Equal(t, routines.SkipReasonCanceled, runs[0].SkipReason)
+
+			assert.Never(t, func() bool {
+				got, listErr := mem.ListRuns(created.ID, 10)
+				return listErr != nil || len(got) != 1
+			}, 100*time.Millisecond, 10*time.Millisecond, "the canceled fire must not record a second run")
+		})
+	}
 }

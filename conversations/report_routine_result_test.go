@@ -4,7 +4,9 @@
 package conversations
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
@@ -66,27 +68,63 @@ func TestReportRoutineResultTool(t *testing.T) {
 	})
 }
 
-func TestDrainRoutineStreamAwaitingDecision(t *testing.T) {
-	ch := make(chan llm.TextStreamEvent, 2)
-	ch <- llm.TextStreamEvent{
-		Type: llm.EventTypeToolCallBatch,
-		Value: llm.ToolCallBatch{
-			Phase: llm.ToolCallPhaseAwaitingDecision,
-			Calls: []llm.ToolCall{{ID: "1", Name: "ask_tool"}},
+func TestDrainRoutineStream(t *testing.T) {
+	errCanceled := errors.New("canceled")
+	tests := []struct {
+		name    string
+		events  []llm.TextStreamEvent
+		open    bool
+		cancel  bool
+		wantErr error
+	}{
+		{
+			name: "awaiting decision fails closed",
+			events: []llm.TextStreamEvent{
+				{
+					Type: llm.EventTypeToolCallBatch,
+					Value: llm.ToolCallBatch{
+						Phase: llm.ToolCallPhaseAwaitingDecision,
+						Calls: []llm.ToolCall{{ID: "1", Name: "ask_tool"}},
+					},
+				},
+				{Type: llm.EventTypeEnd},
+			},
+			wantErr: ErrRoutineToolsNeedApproval,
+		},
+		{
+			name: "end succeeds",
+			events: []llm.TextStreamEvent{
+				{Type: llm.EventTypeText, Value: "ok"},
+				{Type: llm.EventTypeEnd},
+			},
+		},
+		{
+			name:    "canceled context stops a stream that never ends",
+			open:    true,
+			cancel:  true,
+			wantErr: errCanceled,
 		},
 	}
-	ch <- llm.TextStreamEvent{Type: llm.EventTypeEnd}
-	close(ch)
-
-	err := drainRoutineStream(&llm.TextStreamResult{Stream: ch})
-	require.ErrorIs(t, err, ErrRoutineToolsNeedApproval)
-}
-
-func TestDrainRoutineStreamSuccess(t *testing.T) {
-	ch := make(chan llm.TextStreamEvent, 2)
-	ch <- llm.TextStreamEvent{Type: llm.EventTypeText, Value: "ok"}
-	ch <- llm.TextStreamEvent{Type: llm.EventTypeEnd}
-	close(ch)
-
-	require.NoError(t, drainRoutineStream(&llm.TextStreamResult{Stream: ch}))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := make(chan llm.TextStreamEvent, len(tc.events))
+			for _, ev := range tc.events {
+				ch <- ev
+			}
+			if !tc.open {
+				close(ch)
+			}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			if tc.cancel {
+				cancel(errCanceled)
+			}
+			err := drainRoutineStream(ctx, &llm.TextStreamResult{Stream: ch})
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
 }

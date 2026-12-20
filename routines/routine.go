@@ -68,6 +68,11 @@ const (
 	// Turn-path failure reasons (StatusFailed). Skipped stays precheck/limits-only.
 	SkipReasonIncompleteGoal    = "incomplete_goal"
 	SkipReasonResultNotReported = "result_not_reported"
+	// SkipReasonCanceled marks a running fire a manager canceled.
+	SkipReasonCanceled = "canceled"
+	// SkipReasonInterrupted marks a running fire whose node stopped (restart,
+	// crash) before it finished.
+	SkipReasonInterrupted = "interrupted"
 )
 
 var timeOfDayRegex = regexp.MustCompile(`^([0-1][0-9]|2[0-3]):([0-5][0-9])$`)

@@ -18,8 +18,10 @@ type Persistence interface {
 	SetEnabled(id string, enabled bool, nextRunAt int64, expectEnabled bool) (Routine, error)
 	ClaimFire(id string, expectedNextRunAt int64, out ClaimFireOutcome) (Routine, error)
 	ClaimManualFire(id string, out ClaimFireOutcome) (Routine, error)
-	FinalizeFire(id string, status, skipReason, conversationID, postID string) error
+	FinalizeFire(id string, claimedAt int64, status, skipReason, conversationID, postID string) error
+	ListRunning(limit uint64) ([]Routine, error)
 	InsertRun(run RoutineRun) (RoutineRun, error)
+	AttachRunConversation(routineID string, startedAt int64, conversationID string) error
 	GetRun(id string) (RoutineRun, error)
 	ListRuns(routineID string, limit uint64) ([]RoutineRun, error)
 	ListEnabledScheduled(limit uint64) ([]Routine, error)

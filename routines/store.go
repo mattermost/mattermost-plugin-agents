@@ -369,8 +369,10 @@ func (s *Store) ClaimManualFire(id string, out ClaimFireOutcome) (Routine, error
 	return r, nil
 }
 
-// FinalizeFire updates status after a claimed run finishes.
-func (s *Store) FinalizeFire(id string, status, skipReason, conversationID, postID string) error {
+// FinalizeFire ends the running claim made at claimedAt (its LastRunAt).
+// Conditional on that claim still running, so a cancel, a stale-run sweep, and
+// the fire itself finalize it exactly once. Returns ErrNotClaimed otherwise.
+func (s *Store) FinalizeFire(id string, claimedAt int64, status, skipReason, conversationID, postID string) error {
 	now := model.GetMillis()
 	result, err := s.db.ExecBuilder(s.db.Builder().
 		Update(tableName).
@@ -380,13 +382,54 @@ func (s *Store) FinalizeFire(id string, status, skipReason, conversationID, post
 		Set("LastPostID", postID).
 		Set("UpdateAt", sq.Expr("GREATEST(?, UpdateAt + 1)", now)).
 		Where(sq.Eq{"ID": id}).
-		Where(sq.Eq{"DeleteAt": 0}))
+		Where(sq.Eq{"DeleteAt": 0}).
+		Where(sq.Eq{"LastStatus": StatusRunning}).
+		Where(sq.Eq{"LastRunAt": claimedAt}))
 	if err != nil {
 		return fmt.Errorf("finalize routine fire: %w", err)
 	}
-	n, _ := result.RowsAffected()
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("finalize routine fire: %w", err)
+	}
 	if n == 0 {
-		return ErrNotFound
+		return ErrNotClaimed
+	}
+	return nil
+}
+
+// ListRunning returns non-deleted Routines whose last fire is still marked running.
+func (s *Store) ListRunning(limit uint64) ([]Routine, error) {
+	if limit == 0 {
+		limit = 500
+	}
+	return s.scanMany(s.db.Builder().
+		Select(routineColumns...).
+		From(tableName).
+		Where(sq.Eq{"LastStatus": StatusRunning}).
+		Where(sq.Eq{"DeleteAt": 0}).
+		OrderBy("LastRunAt ASC").
+		Limit(limit))
+}
+
+// AttachRunConversation links a conversation to the run that started at
+// startedAt when another path (cancel) recorded it before the turn ended.
+func (s *Store) AttachRunConversation(routineID string, startedAt int64, conversationID string) error {
+	if _, err := s.db.ExecBuilder(s.db.Builder().
+		Update(runsTableName).
+		Set("ConversationID", conversationID).
+		Where(sq.Eq{"RoutineID": routineID}).
+		Where(sq.Eq{"StartedAt": startedAt}).
+		Where(sq.Eq{"ConversationID": ""})); err != nil {
+		return fmt.Errorf("attach routine run conversation: %w", err)
+	}
+	if _, err := s.db.ExecBuilder(s.db.Builder().
+		Update(tableName).
+		Set("LastConversationID", conversationID).
+		Where(sq.Eq{"ID": routineID}).
+		Where(sq.Eq{"LastRunAt": startedAt}).
+		Where(sq.Eq{"LastConversationID": ""})); err != nil {
+		return fmt.Errorf("attach routine conversation: %w", err)
 	}
 	return nil
 }

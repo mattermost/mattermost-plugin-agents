@@ -127,3 +127,74 @@ func TestStoreCreatePersistsSkillIDsJSONB(t *testing.T) {
 	require.Len(t, list, 1)
 	require.Equal(t, routines.StatusFailed, list[0].Status)
 }
+
+func TestStoreFinalizeFireIsConditionalOnRunningClaim(t *testing.T) {
+	dbClient := testDB(t)
+	s := routines.NewStore(dbClient)
+
+	ownerID := model.NewId()
+	created, err := s.Create(routines.Routine{
+		Title: "Morning", Prompt: "Summarize", AgentID: model.NewId(), OwnerUserID: ownerID,
+		DaysOfWeek: routines.Weekdays, TimeOfDay: "09:00", Timezone: "UTC", IsRecurring: true,
+		Enabled: true, DeliveryMode: routines.DeliveryModeDM, DeliveryUserID: ownerID,
+		SkillIDs: []string{},
+	})
+	require.NoError(t, err)
+
+	claimed, err := s.ClaimManualFire(created.ID, routines.ClaimFireOutcome{
+		Enabled: true, LastStatus: routines.StatusRunning,
+	})
+	require.NoError(t, err)
+
+	running, err := s.ListRunning(10)
+	require.NoError(t, err)
+	require.Len(t, running, 1)
+	require.Equal(t, created.ID, running[0].ID)
+
+	tests := []struct {
+		name      string
+		claimedAt int64
+		reason    string
+		wantErr   error
+	}{
+		{name: "other claim is rejected", claimedAt: claimed.LastRunAt - 1, reason: routines.SkipReasonCanceled, wantErr: routines.ErrNotClaimed},
+		{name: "own running claim is finalized", claimedAt: claimed.LastRunAt, reason: routines.SkipReasonCanceled},
+		{name: "already finalized claim is rejected", claimedAt: claimed.LastRunAt, reason: "", wantErr: routines.ErrNotClaimed},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			finErr := s.FinalizeFire(created.ID, tc.claimedAt, routines.StatusFailed, tc.reason, "", "")
+			if tc.wantErr != nil {
+				require.ErrorIs(t, finErr, tc.wantErr)
+				return
+			}
+			require.NoError(t, finErr)
+		})
+	}
+
+	got, err := s.Get(created.ID)
+	require.NoError(t, err)
+	require.Equal(t, routines.StatusFailed, got.LastStatus)
+	require.Equal(t, routines.SkipReasonCanceled, got.LastSkipReason)
+
+	running, err = s.ListRunning(10)
+	require.NoError(t, err)
+	require.Empty(t, running)
+
+	_, err = s.InsertRun(routines.RoutineRun{
+		RoutineID: created.ID, AgentID: created.AgentID, ScheduledFor: claimed.LastRunAt,
+		StartedAt: claimed.LastRunAt, Status: routines.StatusFailed, SkipReason: routines.SkipReasonCanceled,
+	})
+	require.NoError(t, err)
+	convID := model.NewId()
+	require.NoError(t, s.AttachRunConversation(created.ID, claimed.LastRunAt, convID))
+	require.NoError(t, s.AttachRunConversation(created.ID, claimed.LastRunAt, model.NewId()), "later attaches keep the first conversation")
+
+	runs, err := s.ListRuns(created.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, convID, runs[0].ConversationID)
+	got, err = s.Get(created.ID)
+	require.NoError(t, err)
+	require.Equal(t, convID, got.LastConversationID)
+}

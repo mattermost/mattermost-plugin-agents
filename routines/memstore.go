@@ -204,12 +204,12 @@ func (m *MemStore) ClaimManualFire(id string, out ClaimFireOutcome) (Routine, er
 	return r, nil
 }
 
-func (m *MemStore) FinalizeFire(id string, status, skipReason, conversationID, postID string) error {
+func (m *MemStore) FinalizeFire(id string, claimedAt int64, status, skipReason, conversationID, postID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.byID[id]
-	if !ok || r.DeleteAt != 0 {
-		return ErrNotFound
+	if !ok || r.DeleteAt != 0 || r.LastStatus != StatusRunning || r.LastRunAt != claimedAt {
+		return ErrNotClaimed
 	}
 	r.LastStatus = status
 	r.LastSkipReason = skipReason
@@ -217,6 +217,39 @@ func (m *MemStore) FinalizeFire(id string, status, skipReason, conversationID, p
 	r.LastPostID = postID
 	r.UpdateAt = model.GetMillis()
 	m.byID[id] = r
+	return nil
+}
+
+func (m *MemStore) ListRunning(limit uint64) ([]Routine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if limit == 0 {
+		limit = 500
+	}
+	var out []Routine
+	for _, r := range m.byID {
+		if r.LastStatus == StatusRunning && r.DeleteAt == 0 {
+			out = append(out, r)
+			if uint64(len(out)) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) AttachRunConversation(routineID string, startedAt int64, conversationID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, run := range m.runs {
+		if run.RoutineID == routineID && run.StartedAt == startedAt && run.ConversationID == "" {
+			m.runs[i].ConversationID = conversationID
+		}
+	}
+	if r, ok := m.byID[routineID]; ok && r.LastRunAt == startedAt && r.LastConversationID == "" {
+		r.LastConversationID = conversationID
+		m.byID[routineID] = r
+	}
 	return nil
 }
 

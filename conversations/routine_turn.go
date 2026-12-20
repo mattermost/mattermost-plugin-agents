@@ -205,7 +205,7 @@ func (c *Conversations) StartRoutineTurn(ctx context.Context, r routines.Routine
 	}
 	defer dmStream.release()
 
-	if drainErr := drainRoutineStream(dmStream.Stream); drainErr != nil {
+	if drainErr := drainRoutineStream(ctx, dmStream.Stream); drainErr != nil {
 		span.RecordError(drainErr)
 		span.SetStatus(codes.Error, "stream")
 		c.awaitToolRunner(dmStream.runnerDone, "")
@@ -266,13 +266,24 @@ func (c *Conversations) NotifyRoutineOutcome(_ context.Context, r routines.Routi
 	}
 }
 
-// drainRoutineStream consumes the turn stream. AwaitingDecision (Ask Every
-// Time / unapproved tools) fails closed — routines cannot hang on approval.
-func drainRoutineStream(stream *llm.TextStreamResult) error {
+// drainRoutineStream consumes the turn stream until it ends or ctx is canceled
+// (Routine cancel). AwaitingDecision (Ask Every Time / unapproved tools) fails
+// closed — routines cannot hang on approval.
+func drainRoutineStream(ctx context.Context, stream *llm.TextStreamResult) error {
 	if stream == nil {
 		return nil
 	}
-	for event := range stream.Stream {
+	for {
+		var event llm.TextStreamEvent
+		var open bool
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case event, open = <-stream.Stream:
+		}
+		if !open {
+			return nil
+		}
 		switch event.Type {
 		case llm.EventTypeError:
 			if err, ok := event.Value.(error); ok {
@@ -288,7 +299,6 @@ func drainRoutineStream(stream *llm.TextStreamResult) error {
 			return nil
 		}
 	}
-	return nil
 }
 
 // formatRoutineScheduleContext states last success and next run in the Routine

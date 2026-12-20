@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
@@ -57,6 +58,10 @@ type Worker struct {
 	turns   TurnStarter
 	log     Logger
 	now     func() time.Time
+	leases  FireLeases
+
+	firesMu sync.Mutex
+	fires   map[fireKey]fireHandle
 }
 
 // NewWorker creates a fire worker.
@@ -264,12 +269,14 @@ func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor, 
 	if w.turns == nil {
 		status := StatusFailed
 		skipReason := ""
-		if finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, "", ""); finErr != nil && w.log != nil {
-			w.log.LogWarn("routines: finalize after missing turn starter", "error", finErr, "routine_id", claimed.ID)
+		if w.finalizeOwnClaim(claimed, scheduledFor, status, skipReason, "", "") {
+			w.recordRun(claimed, scheduledFor, status, skipReason, "", "")
 		}
-		w.recordRun(claimed, scheduledFor, status, skipReason, "", "")
 		return errors.New("routine turn starter unavailable")
 	}
+
+	ctx, stopFire := w.startFire(ctx, claimed, scheduledFor)
+	defer stopFire()
 
 	convID, postID, turnErr := w.turns.StartRoutineTurn(ctx, claimed, TurnMeta{
 		LastSuccessfulRunAt: lastSuccessAt,
@@ -290,16 +297,42 @@ func (w *Worker) runClaimed(ctx context.Context, claimed Routine, scheduledFor, 
 			w.log.LogWarn("routines: turn ended with error", "error", turnErr, "routine_id", claimed.ID, "status", status)
 		}
 	}
-	finErr := w.store.FinalizeFire(claimed.ID, status, skipReason, convID, postID)
-	// Always write history for this attempt — including fail/skip and one-shot
-	// fires — even when finalize fails, so Run now / JobOnce attempts appear
-	// in the run history modal.
-	w.recordRun(claimed, scheduledFor, status, skipReason, convID, postID)
-	if finErr != nil {
-		return finErr
+	if !w.finalizeOwnClaim(claimed, scheduledFor, status, skipReason, convID, postID) {
+		// A cancel or stale-run sweep already finalized and recorded this
+		// claim; keep its outcome and only link the partial conversation.
+		if convID != "" {
+			if attachErr := w.store.AttachRunConversation(claimed.ID, claimed.LastRunAt, convID); attachErr != nil && w.log != nil {
+				w.log.LogWarn("routines: attach conversation to finalized run", "error", attachErr, "routine_id", claimed.ID)
+			}
+		}
+		return nil
 	}
-	w.notifyOutcome(ctx, claimed, status, skipReason)
+	// Always write history for this attempt — including fail/skip and one-shot
+	// fires — so Run now / JobOnce attempts appear in the run history modal.
+	w.recordRun(claimed, scheduledFor, status, skipReason, convID, postID)
+	// Detached: a canceled fire context must not drop the failure DM.
+	w.notifyOutcome(context.WithoutCancel(ctx), claimed, status, skipReason)
 	return nil
+}
+
+// finalizeOwnClaim finalizes the claim this fire made. Returns false when
+// another path (cancel, stale-run sweep) already finalized that claim, in
+// which case that path owns history and notification. A newer claim on the
+// same row (overlapping fire) or a store error still records this attempt.
+func (w *Worker) finalizeOwnClaim(claimed Routine, scheduledFor int64, status, skipReason, convID, postID string) bool {
+	err := w.store.FinalizeFire(claimed.ID, claimed.LastRunAt, status, skipReason, convID, postID)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, ErrNotClaimed) {
+		if current, getErr := w.store.Get(claimed.ID); getErr == nil && current.LastRunAt == claimed.LastRunAt {
+			return false
+		}
+	}
+	if w.log != nil {
+		w.log.LogWarn("routines: finalize fire", "error", err, "routine_id", claimed.ID, "scheduled_for", scheduledFor)
+	}
+	return true
 }
 
 func (w *Worker) notifyOutcome(ctx context.Context, r Routine, status, skipReason string) {

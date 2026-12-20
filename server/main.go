@@ -631,7 +631,9 @@ func (p *Plugin) OnActivate() error {
 	}
 	routinesService.SetLogger(routinesLogger)
 	routinesWorker := routines.NewWorker(routinesStore, routinesService, &p.configuration, licenseChecker, conversationsService, routinesLogger)
+	routinesWorker.SetLeases(routines.KVFireLeases{KV: mmClient})
 	routinesService.SetImmediateRunner(routinesWorker)
+	routinesService.SetRunCanceler(routinesWorker)
 	conversationsService.SetSkillTemplateLoader(&skills.RoutineTemplateLoader{Store: skillsStore})
 
 	wakeJobs := cluster.GetJobOnceScheduler(p.API)
@@ -660,8 +662,10 @@ func (p *Plugin) OnActivate() error {
 		// not ready yet) and lost JobOnce KV keys still fire. Past-due
 		// next_run_at values fire immediately via JobOnce.
 		routinesService.EnsureScheduled(context.Background())
-		p.startRoutinesEnsureLoop(routinesService)
+		p.startRoutinesEnsureLoop(routinesService, routinesWorker)
 	}
+	// Fires do not survive a plugin restart; finalize rows they left running.
+	routinesWorker.ReconcileStaleRuns(context.Background())
 
 	// Initialize embedded MCP server handlers for plugin endpoints
 	var mcpHandlers *mcpserver.PluginMCPHandlers
@@ -766,7 +770,7 @@ func (p *Plugin) OnActivate() error {
 	return nil
 }
 
-func (p *Plugin) startRoutinesEnsureLoop(svc *routines.Service) {
+func (p *Plugin) startRoutinesEnsureLoop(svc *routines.Service, worker *routines.Worker) {
 	if p.routinesEnsureStop != nil {
 		close(p.routinesEnsureStop)
 	}
@@ -782,6 +786,7 @@ func (p *Plugin) startRoutinesEnsureLoop(svc *routines.Service) {
 				return
 			case <-ticker.C:
 				svc.EnsureScheduled(context.Background())
+				worker.ReconcileStaleRuns(context.Background())
 			}
 		}
 	}()

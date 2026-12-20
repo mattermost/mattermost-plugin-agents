@@ -84,6 +84,11 @@ type ImmediateRunner interface {
 	FireNow(ctx context.Context, routineID string) (Routine, error)
 }
 
+// RunCanceler cancels a Routine's running fire (usually *Worker).
+type RunCanceler interface {
+	CancelRun(ctx context.Context, r Routine) (Routine, error)
+}
+
 // Service owns CRUD + schedule enqueue for Routines.
 type Service struct {
 	store    Persistence
@@ -91,6 +96,7 @@ type Service struct {
 	license  LicenseChecker
 	schedule Scheduler
 	runner   ImmediateRunner
+	canceler RunCanceler
 	log      Logger
 	now      func() time.Time
 }
@@ -135,6 +141,34 @@ func (s *Service) RunNow(ctx context.Context, id string) (Routine, error) {
 		return Routine{}, err
 	}
 	return s.runner.FireNow(ctx, id)
+}
+
+// SetRunCanceler installs the cancel path for running fires (usually *Worker).
+func (s *Service) SetRunCanceler(canceler RunCanceler) {
+	if s == nil {
+		return
+	}
+	s.canceler = canceler
+}
+
+// CancelRun cancels the running fire of a Routine owned by agentID. Missing or
+// foreign Routines are ErrNotFound; a Routine with no running fire is
+// ErrNotRunning.
+func (s *Service) CancelRun(ctx context.Context, agentID, routineID string) (Routine, error) {
+	if err := s.requireFeature(); err != nil {
+		return Routine{}, err
+	}
+	if s.canceler == nil {
+		return Routine{}, fmt.Errorf("%w: cancel unavailable", ErrDisabled)
+	}
+	r, err := s.store.Get(routineID)
+	if err != nil {
+		return Routine{}, err
+	}
+	if r.AgentID != agentID {
+		return Routine{}, ErrNotFound
+	}
+	return s.canceler.CancelRun(ctx, r)
 }
 
 func (s *Service) requireFeature() error {

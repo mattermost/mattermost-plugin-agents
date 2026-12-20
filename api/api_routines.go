@@ -47,7 +47,8 @@ func abortRoutineError(c *gin.Context, err error) {
 		status = http.StatusForbidden
 	case errors.Is(err, routines.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, routines.ErrStaleUpdate), errors.Is(err, routines.ErrAlreadyRunning), errors.Is(err, routines.ErrNotClaimed):
+	case errors.Is(err, routines.ErrStaleUpdate), errors.Is(err, routines.ErrAlreadyRunning),
+		errors.Is(err, routines.ErrNotClaimed), errors.Is(err, routines.ErrNotRunning):
 		status = http.StatusConflict
 	case errors.Is(err, routines.ErrLimitExceeded):
 		status = http.StatusTooManyRequests
@@ -537,6 +538,25 @@ func (a *API) handleRunAgentRoutine(c *gin.Context) {
 	}
 
 	updated, err := a.routines().RunNow(c.Request.Context(), routineID)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}
+
+// handleCancelAgentRoutineRun cancels a Routine's running fire. The run is
+// recorded as failed with reason canceled.
+func (a *API) handleCancelAgentRoutineRun(c *gin.Context) {
+	agentID, _, _, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	routineID := c.Param("routineid")
+	audit.AddParam(auditRec(c), audit.KeyAgentID, audit.TruncateID(agentID))
+	audit.AddParam(auditRec(c), audit.KeyRoutineID, audit.TruncateID(routineID))
+
+	updated, err := a.routines().CancelRun(c.Request.Context(), agentID, routineID)
 	if err != nil {
 		abortRoutineError(c, err)
 		return

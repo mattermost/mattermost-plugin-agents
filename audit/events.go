@@ -28,6 +28,7 @@ const (
 	EventDeleteRoutine          = "deleteRoutine"
 	EventSetRoutineEnabled      = "setRoutineEnabled"
 	EventRunRoutine             = "runRoutine"
+	EventCancelRoutineRun       = "cancelRoutineRun"
 	EventUpdateChannelAutoReply = "updateChannelAutoReply"
 	EventRenameConversation     = "renameConversation"
 	EventArchiveConversation    = "archiveConversation"
