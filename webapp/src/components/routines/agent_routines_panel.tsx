@@ -445,7 +445,7 @@ const AgentRoutinesPanel = () => {
                         description={intl.formatMessage({defaultMessage: 'Create a Routine for an agent you manage. It will run that agent on a schedule.'})}
                         titleLevel={3}
                         action={{
-                            children: <FormattedMessage defaultMessage='Add agent Routine'/>,
+                            children: <FormattedMessage defaultMessage='Add agent routine'/>,
                             emphasis: 'primary',
                             leadingIcon: <Icon glyph={<CalendarOutlineIcon/>}/>,
                             onClick: openCreate,
@@ -466,7 +466,7 @@ const AgentRoutinesPanel = () => {
                             onClick={openCreate}
                             disabled={agents.length === 0 || listLocked}
                         >
-                            <FormattedMessage defaultMessage='Add agent Routine'/>
+                            <FormattedMessage defaultMessage='Add agent routine'/>
                         </Button>
                     </Header>
                     <List>
@@ -575,9 +575,13 @@ const AgentRoutinesPanel = () => {
                     open={Boolean(editor)}
                     size='medium'
                     title={editor?.mode === 'edit' ?
-                        intl.formatMessage({defaultMessage: 'Edit agent Routine'}) :
-                        intl.formatMessage({defaultMessage: 'New agent Routine'})
+                        intl.formatMessage({defaultMessage: 'Edit agent routine'}) :
+                        intl.formatMessage({defaultMessage: 'New agent routine'})
                     }
+                    {...(editor?.mode === 'edit' ? {
+                        subtitle: editor.form.title.trim() || intl.formatMessage({defaultMessage: 'Untitled Routine'}),
+                        subtitlePlacement: 'beside' as const,
+                    } : {})}
                     onClose={requestCloseEditor}
                     closeOnEscape={false}
                     closeLabel={intl.formatMessage({defaultMessage: 'Close'})}

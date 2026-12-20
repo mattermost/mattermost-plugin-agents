@@ -145,7 +145,7 @@ function renderTab(agentId: string | undefined = AGENT) {
 }
 
 function editorDialog() {
-    return screen.getByRole('dialog', {name: /Routine/});
+    return screen.getByRole('dialog', {name: /routine/i});
 }
 
 function openRoutineMenu() {
@@ -183,7 +183,7 @@ describe('RoutinesTab', () => {
         cleanup();
     });
 
-    test('Add Routine is disabled until the agent has an id', async () => {
+    test('Add routine is disabled until the agent has an id', async () => {
         mockList.mockResolvedValue([]);
         let missingAgentId: string | undefined;
         render(
@@ -194,7 +194,7 @@ describe('RoutinesTab', () => {
 
         await screen.findByText('No Routines yet');
         expect(screen.getByText('Save the agent first, then add Routines from this tab.')).not.toBeNull();
-        expect((screen.getByRole('button', {name: 'Add Routine'}) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', {name: 'Add routine'}) as HTMLButtonElement).disabled).toBe(true);
         expect(mockList).not.toHaveBeenCalled();
     });
 
@@ -246,7 +246,7 @@ describe('RoutinesTab', () => {
         expect(screen.getByText('Weekdays at 9:00 AM UTC')).not.toBeNull();
         expect(screen.getAllByRole('switch')).toHaveLength(1);
 
-        fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
+        fireEvent.click(screen.getByRole('button', {name: 'Add routine'}));
         const dialog = editorDialog();
         expect(within(dialog).queryByRole('checkbox', {name: 'Enabled'})).toBeNull();
         expect(within(dialog).getByLabelText('Repeat')).not.toBeNull();
@@ -267,7 +267,7 @@ describe('RoutinesTab', () => {
             expect.objectContaining({title: 'Draft', enabled: false}),
         ));
         expect(mockSetEnabled).not.toHaveBeenCalled();
-        await waitFor(() => expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull());
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: /routine/i})).toBeNull());
         await screen.findByText('Draft');
     });
 
@@ -288,7 +288,7 @@ describe('RoutinesTab', () => {
         await screen.findByText('Morning');
         fireEvent.click(screen.getByRole('switch', {name: 'Enabled'}));
         await waitFor(() => expect(mockSetEnabled).toHaveBeenCalledWith(AGENT, 'r1', false));
-        expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull();
+        expect(screen.queryByRole('dialog', {name: /routine/i})).toBeNull();
     });
 
     test('edit modal Save persists the title change', async () => {
@@ -302,7 +302,8 @@ describe('RoutinesTab', () => {
 
         await screen.findByText('Morning');
         chooseMenuItem('Edit');
-        const dialog = editorDialog();
+        const dialog = await screen.findByRole('dialog', {name: /Edit routine/});
+        expect(within(dialog).getByText('Morning')).not.toBeNull();
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Evening'}});
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
@@ -311,7 +312,7 @@ describe('RoutinesTab', () => {
             'r1',
             expect.objectContaining({title: 'Evening', updated_at: 10}),
         ));
-        await waitFor(() => expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull());
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: /routine/i})).toBeNull());
         await screen.findByText('Evening');
     });
 
@@ -337,14 +338,14 @@ describe('RoutinesTab', () => {
             expect((screen.getByRole('button', {name: 'Routine actions'}) as HTMLButtonElement).disabled).toBe(true);
         });
         expect((screen.getByRole('switch', {name: 'Enabled'}) as HTMLButtonElement).disabled).toBe(true);
-        expect((screen.getByRole('button', {name: 'Add Routine'}) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', {name: 'Add routine'}) as HTMLButtonElement).disabled).toBe(true);
 
         mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Evening', enabled: true, update_at: 11})]);
         await act(async () => {
             resolveUpdate(makeRoutine({id: 'r1', title: 'Evening', enabled: true, update_at: 11}));
         });
 
-        await waitFor(() => expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull());
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: /routine/i})).toBeNull());
         await waitFor(() => {
             expect((screen.getByRole('button', {name: 'Routine actions'}) as HTMLButtonElement).disabled).toBe(false);
         });
@@ -381,14 +382,14 @@ describe('RoutinesTab', () => {
         renderTab();
 
         await screen.findByText('No Routines yet');
-        fireEvent.click(screen.getByRole('button', {name: 'Add Routine'}));
-        const dialog = await screen.findByRole('dialog', {name: 'New Routine'});
+        fireEvent.click(screen.getByRole('button', {name: 'Add routine'}));
+        const dialog = await screen.findByRole('dialog', {name: 'New routine'});
         fireEvent.change(within(dialog).getByLabelText('Title'), {target: {value: 'Draft'}});
         fireEvent.change(within(dialog).getByLabelText('Instructions'), {target: {value: 'Go'}});
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
 
         await waitFor(() => expect(within(dialog).getByText('network')).not.toBeNull());
-        expect(screen.getByRole('dialog', {name: 'New Routine'})).not.toBeNull();
+        expect(screen.getByRole('dialog', {name: 'New routine'})).not.toBeNull();
         expect(within(dialog).getByLabelText('Title')).toHaveProperty('value', 'Draft');
     });
 

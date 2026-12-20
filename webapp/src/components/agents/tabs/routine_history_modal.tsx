@@ -164,7 +164,7 @@ const RoutineHistoryModal = ({show, agentId, routineId, routineTitle, onClose}: 
                             <Button
                                 type='button'
                                 size='small'
-                                emphasis='tertiary'
+                                emphasis='quaternary'
                                 onClick={() => setLogRun(run)}
                             >
                                 <FormattedMessage defaultMessage='View log'/>

@@ -726,7 +726,7 @@ const RoutinesTab = ({agentId}: Props) => {
                         description={emptyDescription}
                         titleLevel={3}
                         action={{
-                            children: <FormattedMessage defaultMessage='Add Routine'/>,
+                            children: <FormattedMessage defaultMessage='Add routine'/>,
                             emphasis: 'primary',
                             leadingIcon: <Icon glyph={<CalendarOutlineIcon/>}/>,
                             onClick: openCreate,
@@ -747,7 +747,7 @@ const RoutinesTab = ({agentId}: Props) => {
                             onClick={openCreate}
                             disabled={addDisabled}
                         >
-                            <FormattedMessage defaultMessage='Add Routine'/>
+                            <FormattedMessage defaultMessage='Add routine'/>
                         </Button>
                     </Header>
                     <List>
@@ -856,9 +856,13 @@ const RoutinesTab = ({agentId}: Props) => {
                     open={Boolean(editor)}
                     size='medium'
                     title={editor?.mode === 'edit' ?
-                        intl.formatMessage({defaultMessage: 'Edit Routine'}) :
-                        intl.formatMessage({defaultMessage: 'New Routine'})
+                        intl.formatMessage({defaultMessage: 'Edit routine'}) :
+                        intl.formatMessage({defaultMessage: 'New routine'})
                     }
+                    {...(editor?.mode === 'edit' ? {
+                        subtitle: editor.form.title.trim() || intl.formatMessage({defaultMessage: 'Untitled Routine'}),
+                        subtitlePlacement: 'beside' as const,
+                    } : {})}
                     onClose={requestCloseEditor}
                     closeOnEscape={false}
                     closeLabel={intl.formatMessage({defaultMessage: 'Close'})}
