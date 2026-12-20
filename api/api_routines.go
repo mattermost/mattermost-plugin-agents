@@ -10,9 +10,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/mattermost/mattermost-plugin-agents/v2/audit"
+	"github.com/mattermost/mattermost-plugin-agents/v2/conversation"
 	"github.com/mattermost/mattermost-plugin-agents/v2/enterprise"
+	"github.com/mattermost/mattermost-plugin-agents/v2/llm"
 	"github.com/mattermost/mattermost-plugin-agents/v2/routines"
 	"github.com/mattermost/mattermost-plugin-agents/v2/skills"
+	"github.com/mattermost/mattermost-plugin-agents/v2/store"
 )
 
 const routineMaxRequestBodyBytes = 512 << 10 // 512 KiB
@@ -56,27 +59,49 @@ func abortRoutineError(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(status, routineErrorResponse{Error: publicMsg})
 }
 
-func (a *API) requireRoutinesManageableAgent(c *gin.Context) (agentID, userID string, ok bool) {
+func (a *API) requireRoutinesManageableAgent(c *gin.Context) (agentID, userID string, cfg *llm.BotConfig, ok bool) {
 	userID = c.GetHeader("Mattermost-User-Id")
 	agentID = c.Param("agentid")
 	if a.routines() == nil {
 		c.AbortWithError(http.StatusServiceUnavailable, errors.New("routines service unavailable"))
-		return "", "", false
+		return "", "", nil, false
 	}
 	if err := a.licenseChecker.Check(enterprise.CapRoutines); err != nil {
 		abortNotLicensed(c, err)
-		return "", "", false
+		return "", "", nil, false
 	}
 	if !a.config.EnableRoutines() {
 		c.AbortWithError(http.StatusForbidden, routines.ErrDisabled)
-		return "", "", false
+		return "", "", nil, false
 	}
 	mgr := a.agents()
-	if _, err := mgr.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to manage routines for this agent", nil); err != nil {
+	cfg, err := mgr.LoadManageable(c.Request.Context(), agentID, userID, "not authorized to manage routines for this agent", nil)
+	if err != nil {
 		abortAgentDomainError(c, err)
-		return "", "", false
+		return "", "", nil, false
 	}
-	return agentID, userID, true
+	return agentID, userID, cfg, true
+}
+
+// routineRunLogResponse is GET .../runs/:runid — run metadata plus the agent
+// conversation log when one was recorded (null for skips / pre-turn failures).
+type routineRunLogResponse struct {
+	Run          routines.RoutineRun   `json:"run"`
+	Conversation *ConversationResponse `json:"conversation"`
+}
+
+func (a *API) routineBotUserID(agentID string, cfg *llm.BotConfig) string {
+	if cfg != nil && cfg.BotUserID != "" {
+		return cfg.BotUserID
+	}
+	if a.bots == nil {
+		return ""
+	}
+	bot := a.bots.GetBotByAgentID(agentID)
+	if bot == nil || bot.GetMMBot() == nil {
+		return ""
+	}
+	return bot.GetMMBot().UserId
 }
 
 type routineRequest struct {
@@ -132,7 +157,7 @@ func (a *API) validateRoutineSkills(viewerUserID string, skillIDs []string) erro
 
 // handleListAgentRoutines lists Routines for an agent (managers only).
 func (a *API) handleListAgentRoutines(c *gin.Context) {
-	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	agentID, _, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -146,7 +171,7 @@ func (a *API) handleListAgentRoutines(c *gin.Context) {
 
 // handleCreateAgentRoutine creates a Routine on an agent.
 func (a *API) handleCreateAgentRoutine(c *gin.Context) {
-	agentID, userID, ok := a.requireRoutinesManageableAgent(c)
+	agentID, userID, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -212,7 +237,7 @@ func (a *API) handleCreateAgentRoutine(c *gin.Context) {
 
 // handleGetAgentRoutine returns one Routine owned by the agent.
 func (a *API) handleGetAgentRoutine(c *gin.Context) {
-	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	agentID, _, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -230,7 +255,7 @@ func (a *API) handleGetAgentRoutine(c *gin.Context) {
 
 // handleListAgentRoutineRuns returns fire history for one Routine.
 func (a *API) handleListAgentRoutineRuns(c *gin.Context) {
-	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	agentID, _, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -242,9 +267,57 @@ func (a *API) handleListAgentRoutineRuns(c *gin.Context) {
 	c.JSON(http.StatusOK, list)
 }
 
+// handleGetAgentRoutineRun returns one fire attempt and its conversation log
+// when present. Managers may read the log even when they are not the delivery
+// user (GET /conversations/:id is owner-only for threadless routine turns).
+func (a *API) handleGetAgentRoutineRun(c *gin.Context) {
+	agentID, userID, cfg, ok := a.requireRoutinesManageableAgent(c)
+	if !ok {
+		return
+	}
+	routineID := c.Param("routineid")
+	runID := c.Param("runid")
+
+	run, err := a.routines().GetRun(c.Request.Context(), agentID, routineID, runID)
+	if err != nil {
+		abortRoutineError(c, err)
+		return
+	}
+
+	resp := routineRunLogResponse{Run: run}
+	if run.ConversationID == "" {
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+
+	botUserID := a.routineBotUserID(agentID, cfg)
+	if botUserID == "" {
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+
+	view, histErr := a.history().GetForBotManager(userID, run.ConversationID, botUserID)
+	if histErr != nil {
+		switch {
+		case errors.Is(histErr, store.ErrConversationNotFound):
+			// Run row still useful when the conversation was purged.
+			c.JSON(http.StatusOK, resp)
+		case errors.Is(histErr, conversation.ErrForbidden):
+			abortRoutineError(c, routines.ErrForbidden)
+		default:
+			abortRoutineError(c, histErr)
+		}
+		return
+	}
+
+	conv := conversationResponseFromView(view)
+	resp.Conversation = &conv
+	c.JSON(http.StatusOK, resp)
+}
+
 // handleUpdateAgentRoutine updates a Routine.
 func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
-	agentID, userID, ok := a.requireRoutinesManageableAgent(c)
+	agentID, userID, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -320,7 +393,7 @@ func (a *API) handleUpdateAgentRoutine(c *gin.Context) {
 
 // handleDeleteAgentRoutine soft-deletes a Routine.
 func (a *API) handleDeleteAgentRoutine(c *gin.Context) {
-	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	agentID, _, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -346,7 +419,7 @@ func (a *API) handleDeleteAgentRoutine(c *gin.Context) {
 
 // handleSetAgentRoutineEnabled pauses or resumes a Routine.
 func (a *API) handleSetAgentRoutineEnabled(c *gin.Context) {
-	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	agentID, _, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}
@@ -379,7 +452,7 @@ func (a *API) handleSetAgentRoutineEnabled(c *gin.Context) {
 
 // handleRunAgentRoutine fires a Routine immediately (⋯ Run Routine now).
 func (a *API) handleRunAgentRoutine(c *gin.Context) {
-	agentID, _, ok := a.requireRoutinesManageableAgent(c)
+	agentID, _, _, ok := a.requireRoutinesManageableAgent(c)
 	if !ok {
 		return
 	}

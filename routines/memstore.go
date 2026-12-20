@@ -20,6 +20,8 @@ type MemStore struct {
 	forceRun *int
 }
 
+var _ Persistence = (*MemStore)(nil)
+
 func NewMemStoreForTest() *MemStore {
 	return &MemStore{byID: map[string]Routine{}}
 }
@@ -236,6 +238,17 @@ func (m *MemStore) InsertRun(run RoutineRun) (RoutineRun, error) {
 	}
 	m.runs = append(m.runs, run)
 	return run, nil
+}
+
+func (m *MemStore) GetRun(id string) (RoutineRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, run := range m.runs {
+		if run.ID == id {
+			return run, nil
+		}
+	}
+	return RoutineRun{}, ErrNotFound
 }
 
 func (m *MemStore) ListRuns(routineID string, limit uint64) ([]RoutineRun, error) {

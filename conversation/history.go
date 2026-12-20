@@ -208,7 +208,24 @@ func (h *History) GetForUser(_ stdcontext.Context, userID, conversationID string
 	if err != nil {
 		return nil, err
 	}
+	return h.viewForConversation(userID, conv)
+}
 
+// GetForBotManager loads a conversation for an agent manager. Caller must have
+// already authorized manageability of the agent; this only checks the
+// conversation belongs to botUserID (threadless routine logs included).
+func (h *History) GetForBotManager(viewerUserID, conversationID, botUserID string) (*View, error) {
+	conv, err := h.GetReadable(conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if conv.BotID != botUserID {
+		return nil, ErrForbidden
+	}
+	return h.viewForConversation(viewerUserID, conv)
+}
+
+func (h *History) viewForConversation(viewerUserID string, conv *store.Conversation) (*View, error) {
 	turns, err := h.store.GetTurnsForConversation(conv.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get turns: %w", err)
@@ -223,7 +240,7 @@ func (h *History) GetForUser(_ stdcontext.Context, userID, conversationID string
 		return nil, fmt.Errorf("failed to resolve anchored posts: %w", err)
 	}
 
-	sanitizedTurns, approvalStates, openingTextChanged, err := SanitizeTurnsForViewer(turns, userID != conv.UserID, h.agentUsername(conv.BotID), anchored)
+	sanitizedTurns, approvalStates, openingTextChanged, err := SanitizeTurnsForViewer(turns, viewerUserID != conv.UserID, h.agentUsername(conv.BotID), anchored)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sanitize turns: %w", err)
 	}

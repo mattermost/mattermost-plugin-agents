@@ -80,6 +80,7 @@ jest.mock('react-redux', () => ({
 jest.mock('@/client', () => ({
     createAgentRoutine: jest.fn(),
     deleteAgentRoutine: jest.fn(),
+    getAgentRoutineRunLog: jest.fn(),
     listAgentRoutines: jest.fn(),
     listAgentRoutineRuns: jest.fn(),
     runAgentRoutine: jest.fn(),

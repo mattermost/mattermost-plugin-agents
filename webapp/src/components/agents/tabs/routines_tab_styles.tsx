@@ -62,8 +62,8 @@ export const Row = styled.li`
     border-block-end: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
     cursor: pointer;
 
-    &:last-child {
-        border-block-end: none;
+    &:first-child {
+        border-block-start: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
     }
 
     &:hover {
