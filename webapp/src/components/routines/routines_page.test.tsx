@@ -62,6 +62,7 @@ jest.mock('@/client', () => ({
     runAgentRoutine: jest.fn(),
     listAgentRoutineRuns: jest.fn(),
     getAgentRoutineRunLog: jest.fn(),
+    getProfilePictureUrl: (id: string) => `/users/${id}/image`,
 }));
 
 jest.mock('@mattermost/shared/components/tooltip', () => ({
@@ -125,6 +126,7 @@ describe('RoutinesPage', () => {
                 id: 'agent1',
                 name: 'alpha',
                 displayName: 'Alpha',
+                botUserID: 'bot-alpha',
                 canManage: true,
             } as any],
         });
@@ -158,6 +160,16 @@ describe('RoutinesPage', () => {
         expect((add as HTMLButtonElement).disabled).toBe(false);
         fireEvent.click(add);
         expect(await screen.findByRole('dialog', {name: 'New agent routine'})).not.toBeNull();
+    });
+
+    test('shows the selected agent avatar in the create modal Agent field', async () => {
+        renderPage();
+        await screen.findByText('No agent Routines yet');
+        fireEvent.click(await screen.findByRole('button', {name: 'Add agent routine'}));
+        const dialog = await screen.findByRole('dialog', {name: 'New agent routine'});
+        const avatar = dialog.querySelector('img[src="/users/bot-alpha/image"]');
+        expect(avatar).not.toBeNull();
+        expect(screen.getByRole('combobox', {name: 'Agent'})).not.toBeNull();
     });
 
     test('first visit lands on Agent routines when visible', async () => {

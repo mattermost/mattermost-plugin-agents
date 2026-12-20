@@ -17,13 +17,16 @@ import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {Select} from '@mattermost/compass-ui/components/select';
+import type {SelectOption} from '@mattermost/compass-ui/components/select';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
+import {UserAvatar} from '@mattermost/compass-ui/components/user-avatar';
 import {GlobalState} from '@mattermost/types/store';
 
 import {
     createAgentRoutine,
     deleteAgentRoutine,
     getAgents,
+    getProfilePictureUrl,
     listAgentRoutines,
     runAgentRoutine,
     setAgentRoutineEnabled,
@@ -147,10 +150,46 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
         sun: intl.formatMessage({defaultMessage: 'Sun'}),
     }), [intl]);
 
-    const agentOptions = useMemo(
-        () => agents.map((a) => ({value: a.id, label: a.displayName || a.name || a.id})),
-        [agents],
+    // Compass Select exposes option.leadingVisual for rows, but the closed
+    // trigger only takes leadingIcon (icon-oriented). Mirror the selected
+    // agent's avatar into leadingIcon so both surfaces show it.
+    const agentOptions = useMemo((): SelectOption[] => (
+        agents.map((a) => {
+            const label = a.displayName || a.name || a.id;
+            return {
+                value: a.id,
+                label,
+                leadingVisual: (
+                    <UserAvatar
+                        src={getProfilePictureUrl(a.botUserID ?? '', 0)}
+                        alt=''
+                        name={label}
+                        size='20'
+                    />
+                ),
+            };
+        })
+    ), [agents]);
+
+    const selectedAgent = useMemo(
+        () => (editor ? agents.find((a) => a.id === editor.agentId) : undefined),
+        [agents, editor],
     );
+
+    const selectedAgentLeading = useMemo(() => {
+        if (!selectedAgent) {
+            return undefined;
+        }
+        const label = selectedAgent.displayName || selectedAgent.name || selectedAgent.id;
+        return (
+            <UserAvatar
+                src={getProfilePictureUrl(selectedAgent.botUserID ?? '', 0)}
+                alt=''
+                name={label}
+                size='16'
+            />
+        );
+    }, [selectedAgent]);
 
     const reload = useCallback(async () => {
         const gen = ++loadGenRef.current;
@@ -646,6 +685,7 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                                         label={intl.formatMessage({defaultMessage: 'Agent'})}
                                         value={editor.agentId}
                                         options={agentOptions}
+                                        leadingIcon={selectedAgentLeading}
                                         onChange={(value) => {
                                             if (typeof value === 'string' && value) {
                                                 setEditor((prev) => (prev && prev.mode === 'create' ? {...prev, agentId: value} : prev));
@@ -662,6 +702,7 @@ const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) =
                                         label={intl.formatMessage({defaultMessage: 'Agent'})}
                                         value={editor.agentId}
                                         options={agentOptions}
+                                        leadingIcon={selectedAgentLeading}
                                         disabled={true}
                                         portalContainer={getPortalTarget()}
                                         listboxLabel={intl.formatMessage({defaultMessage: 'Agent'})}
