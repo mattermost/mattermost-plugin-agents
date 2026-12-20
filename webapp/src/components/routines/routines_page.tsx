@@ -1,16 +1,19 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import styled from 'styled-components';
 import {FormattedMessage, useIntl} from 'react-intl';
+import {CalendarOutlineIcon} from '@mattermost/compass-icons/components';
 
+import {Button} from '@mattermost/compass-ui/components/button';
+import {Icon} from '@mattermost/compass-ui/components/icon';
 import {Spinner} from '@mattermost/compass-ui/components/spinner';
 import {Tabs} from '@mattermost/compass-ui/components/tabs';
 
 import {useRoutinesFeature} from '@/hooks/use_routines_feature';
 
-import AgentRoutinesPanel from './agent_routines_panel';
+import AgentRoutinesPanel, {type AgentRoutinesCreateControls} from './agent_routines_panel';
 import MyRoutinesPanel from './my_routines_panel';
 
 export type RoutinesTabKey = 'agent' | 'my';
@@ -61,6 +64,7 @@ const RoutinesPage = () => {
     const intl = useIntl();
     const {loading, agentTabVisible} = useRoutinesFeature();
     const [activeTab, setActiveTab] = useState<RoutinesTabKey | null>(null);
+    const [createControls, setCreateControls] = useState<AgentRoutinesCreateControls | null>(null);
 
     useEffect(() => {
         if (loading) {
@@ -81,7 +85,14 @@ const RoutinesPage = () => {
     const selectTab = (key: RoutinesTabKey) => {
         setActiveTab(key);
         writeStoredRoutinesTab(key);
+        if (key !== 'agent') {
+            setCreateControls(null);
+        }
     };
+
+    const onCreateControlsChange = useCallback((controls: AgentRoutinesCreateControls | null) => {
+        setCreateControls(controls);
+    }, []);
 
     const tabs = [
         ...(agentTabVisible ? [{
@@ -94,13 +105,19 @@ const RoutinesPage = () => {
         },
     ];
 
+    const showHeaderAdd = activeTab === 'agent' && agentTabVisible;
+
     let body = (
         <Centered>
             <Spinner size='20'/>
         </Centered>
     );
     if (!loading && activeTab !== null) {
-        body = activeTab === 'agent' && agentTabVisible ? <AgentRoutinesPanel/> : <MyRoutinesPanel/>;
+        body = activeTab === 'agent' && agentTabVisible ? (
+            <AgentRoutinesPanel onCreateControlsChange={onCreateControlsChange}/>
+        ) : (
+            <MyRoutinesPanel/>
+        );
     }
 
     return (
@@ -115,6 +132,18 @@ const RoutinesPage = () => {
                             <FormattedMessage defaultMessage='Run an agent on a schedule.'/>
                         </Subtitle>
                     </TitleBlock>
+                    {showHeaderAdd && (
+                        <HeaderActions>
+                            <Button
+                                emphasis='primary'
+                                leadingIcon={<Icon glyph={<CalendarOutlineIcon/>}/>}
+                                onClick={() => createControls?.openCreate()}
+                                disabled={!createControls || createControls.disabled}
+                            >
+                                <FormattedMessage defaultMessage='Add agent routine'/>
+                            </Button>
+                        </HeaderActions>
+                    )}
                 </PageHeader>
                 {tabs.length > 1 && activeTab && (
                     <TabBar
@@ -166,10 +195,18 @@ const PageHeader = styled.div`
 
 const TitleBlock = styled.div`
     display: flex;
+    flex: 1;
     flex-direction: column;
     align-items: flex-start;
     gap: var(--spacing-xxxs);
     min-width: 0;
+`;
+
+const HeaderActions = styled.div`
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--spacing-xs);
 `;
 
 const PageTitle = styled.h1`

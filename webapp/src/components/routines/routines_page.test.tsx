@@ -150,6 +150,16 @@ describe('RoutinesPage', () => {
         expect(mockGetAgents).toHaveBeenCalled();
     });
 
+    test('puts Add agent routine in the page header as primary', async () => {
+        renderPage();
+        await screen.findByText('No agent Routines yet');
+        const add = await screen.findByRole('button', {name: 'Add agent routine'});
+        expect(add).not.toBeNull();
+        expect((add as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(add);
+        expect(await screen.findByRole('dialog', {name: 'New agent routine'})).not.toBeNull();
+    });
+
     test('first visit lands on Agent routines when visible', async () => {
         renderPage();
         await screen.findByText('No agent Routines yet');

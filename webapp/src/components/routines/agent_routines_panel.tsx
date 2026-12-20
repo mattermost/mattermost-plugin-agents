@@ -5,7 +5,6 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
 import {
-    CalendarOutlineIcon,
     ClockOutlineIcon,
     DotsHorizontalIcon,
     PencilOutlineIcon,
@@ -15,7 +14,6 @@ import {
 
 import {Button} from '@mattermost/compass-ui/components/button';
 import {EmptyState} from '@mattermost/compass-ui/components/empty-state';
-import {Icon} from '@mattermost/compass-ui/components/icon';
 import {Modal} from '@mattermost/compass-ui/components/modal';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 import {Select} from '@mattermost/compass-ui/components/select';
@@ -40,7 +38,6 @@ import RoutineRowRunMeta from '@/components/agents/tabs/routine_row_run_meta';
 import {
     Centered,
     EmptyFill,
-    Header,
     List,
     Row,
     RowActions,
@@ -50,7 +47,6 @@ import {
     RowTitle,
     RowTitleLine,
     Stack,
-    Subtitle,
 } from '@/components/agents/tabs/routines_tab_styles';
 import {
     MILITARY_TIME_PREF_KEY,
@@ -98,10 +94,21 @@ const toListItem = (r: Routine, agent: UserAgent, fallbackUserId: string): ListI
     fields: routineToFields(r, fallbackUserId),
 });
 
+export type AgentRoutinesCreateControls = {
+    disabled: boolean;
+    openCreate: () => void;
+};
+
+type AgentRoutinesPanelProps = {
+
+    /** Lets the page host a primary Add in the header (Skills-style). */
+    onCreateControlsChange?: (controls: AgentRoutinesCreateControls | null) => void;
+};
+
 /**
  * Cross-agent agent-owned Routines list + CRUD for the product Routines view.
  */
-const AgentRoutinesPanel = () => {
+const AgentRoutinesPanel = ({onCreateControlsChange}: AgentRoutinesPanelProps) => {
     const intl = useIntl();
     const currentUserId = useSelector((state: GlobalState) => state.entities.users.currentUserId);
     const useMilitaryTime = useSelector((state: GlobalState) =>
@@ -224,7 +231,7 @@ const AgentRoutinesPanel = () => {
         editor && JSON.stringify(toInput(editor.form)) !== JSON.stringify(toInput(editor.baseline)),
     );
 
-    const openCreate = () => {
+    const openCreate = useCallback(() => {
         if (listLocked || agents.length === 0) {
             return;
         }
@@ -238,7 +245,26 @@ const AgentRoutinesPanel = () => {
             form: fields,
             baseline: {...fields, skill_ids: [...fields.skill_ids]},
         });
-    };
+    }, [listLocked, agents, currentUserId, userTimezone]);
+
+    const createDisabled = loading || loadFailed || agents.length === 0 || listLocked;
+
+    useEffect(() => {
+        if (!onCreateControlsChange) {
+            return;
+        }
+        if (loading || loadFailed) {
+            onCreateControlsChange(null);
+            return;
+        }
+        onCreateControlsChange({disabled: createDisabled, openCreate});
+    }, [onCreateControlsChange, loading, loadFailed, createDisabled, openCreate]);
+
+    useEffect(() => {
+        return () => {
+            onCreateControlsChange?.(null);
+        };
+    }, [onCreateControlsChange]);
 
     const openEdit = (item: ListItem) => {
         if (listLocked) {
@@ -473,110 +499,87 @@ const AgentRoutinesPanel = () => {
                         title={intl.formatMessage({defaultMessage: 'No agent Routines yet'})}
                         description={intl.formatMessage({defaultMessage: 'Create a Routine for an agent you manage. It will run that agent on a schedule.'})}
                         titleLevel={3}
-                        action={{
-                            children: <FormattedMessage defaultMessage='Add agent routine'/>,
-                            emphasis: 'primary',
-                            leadingIcon: <Icon glyph={<CalendarOutlineIcon/>}/>,
-                            onClick: openCreate,
-                            disabled: agents.length === 0 || listLocked,
-                        }}
                     />
                 </EmptyFill>
             ) : (
-                <>
-                    <Header>
-                        <Subtitle>
-                            <FormattedMessage defaultMessage='Schedules owned by agents you manage.'/>
-                        </Subtitle>
-                        <Button
-                            emphasis='tertiary'
-                            size='small'
-                            leadingIcon={<Icon glyph={<CalendarOutlineIcon/>}/>}
-                            onClick={openCreate}
-                            disabled={agents.length === 0 || listLocked}
+                <List>
+                    {items.map((item) => (
+                        <Row
+                            key={item.id}
+                            onClick={() => openEdit(item)}
                         >
-                            <FormattedMessage defaultMessage='Add agent routine'/>
-                        </Button>
-                    </Header>
-                    <List>
-                        {items.map((item) => (
-                            <Row
-                                key={item.id}
-                                onClick={() => openEdit(item)}
-                            >
-                                <RowMain>
-                                    <RowTitleLine>
-                                        <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
-                                        <RowSchedule>
-                                            {item.agentName}
-                                            {' · '}
-                                            {formatScheduleSummary(
-                                                item.fields.days_of_week,
-                                                item.fields.time_of_day,
-                                                item.fields.timezone,
-                                                useMilitaryTime,
-                                                intl.formatMessage,
-                                                dayLabels,
-                                                item.fields.recurrence,
-                                                item.fields.month_week,
-                                            )}
-                                        </RowSchedule>
-                                    </RowTitleLine>
-                                    <RowMeta>
-                                        <RoutineRowRunMeta
-                                            lastRunAt={item.lastRunAt}
-                                            lastStatus={item.lastStatus}
-                                            lastSkipReason={item.lastSkipReason}
-                                            nextRunAt={item.nextRunAt}
-                                        />
-                                    </RowMeta>
-                                </RowMain>
-                                <RowActions onClick={(e) => e.stopPropagation()}>
-                                    <ToggleSwitch
-                                        checked={item.fields.enabled}
-                                        onChange={(to) => onToggleEnabled(item, to)}
-                                        disabled={listLocked}
-                                        ariaLabel={intl.formatMessage({defaultMessage: 'Enabled'})}
-                                        size='small'
+                            <RowMain>
+                                <RowTitleLine>
+                                    <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
+                                    <RowSchedule>
+                                        {item.agentName}
+                                        {' · '}
+                                        {formatScheduleSummary(
+                                            item.fields.days_of_week,
+                                            item.fields.time_of_day,
+                                            item.fields.timezone,
+                                            useMilitaryTime,
+                                            intl.formatMessage,
+                                            dayLabels,
+                                            item.fields.recurrence,
+                                            item.fields.month_week,
+                                        )}
+                                    </RowSchedule>
+                                </RowTitleLine>
+                                <RowMeta>
+                                    <RoutineRowRunMeta
+                                        lastRunAt={item.lastRunAt}
+                                        lastStatus={item.lastStatus}
+                                        lastSkipReason={item.lastSkipReason}
+                                        nextRunAt={item.nextRunAt}
                                     />
-                                    <DotMenu
-                                        icon={<DotsHorizontalIcon/>}
-                                        title={intl.formatMessage({defaultMessage: 'Routine actions'})}
-                                        placement='bottom-end'
-                                        disabled={listLocked}
-                                        portal={false}
-                                    >
-                                        <DropdownMenuItem
-                                            icon={<PencilOutlineIcon/>}
-                                            label={<FormattedMessage defaultMessage='Edit'/>}
-                                            onClick={() => openEdit(item)}
-                                        />
-                                        <DropdownMenuItem
-                                            icon={<PlayOutlineIcon/>}
-                                            label={<FormattedMessage defaultMessage='Run Routine now'/>}
-                                            onClick={() => {
-                                                onRunNow(item).catch(() => {
-                                                    // Error is shown on the list notice.
-                                                });
-                                            }}
-                                        />
-                                        <DropdownMenuItem
-                                            icon={<ClockOutlineIcon/>}
-                                            label={<FormattedMessage defaultMessage='View run history'/>}
-                                            onClick={() => setHistoryItem(item)}
-                                        />
-                                        <DropdownMenuItem
-                                            icon={<TrashCanOutlineIcon/>}
-                                            label={<FormattedMessage defaultMessage='Delete'/>}
-                                            onClick={() => setPendingDelete(item)}
-                                            destructive={true}
-                                        />
-                                    </DotMenu>
-                                </RowActions>
-                            </Row>
-                        ))}
-                    </List>
-                </>
+                                </RowMeta>
+                            </RowMain>
+                            <RowActions onClick={(e) => e.stopPropagation()}>
+                                <ToggleSwitch
+                                    checked={item.fields.enabled}
+                                    onChange={(to) => onToggleEnabled(item, to)}
+                                    disabled={listLocked}
+                                    ariaLabel={intl.formatMessage({defaultMessage: 'Enabled'})}
+                                    size='small'
+                                />
+                                <DotMenu
+                                    icon={<DotsHorizontalIcon/>}
+                                    title={intl.formatMessage({defaultMessage: 'Routine actions'})}
+                                    placement='bottom-end'
+                                    disabled={listLocked}
+                                    portal={false}
+                                >
+                                    <DropdownMenuItem
+                                        icon={<PencilOutlineIcon/>}
+                                        label={<FormattedMessage defaultMessage='Edit'/>}
+                                        onClick={() => openEdit(item)}
+                                    />
+                                    <DropdownMenuItem
+                                        icon={<PlayOutlineIcon/>}
+                                        label={<FormattedMessage defaultMessage='Run Routine now'/>}
+                                        onClick={() => {
+                                            onRunNow(item).catch(() => {
+                                                // Error is shown on the list notice.
+                                            });
+                                        }}
+                                    />
+                                    <DropdownMenuItem
+                                        icon={<ClockOutlineIcon/>}
+                                        label={<FormattedMessage defaultMessage='View run history'/>}
+                                        onClick={() => setHistoryItem(item)}
+                                    />
+                                    <DropdownMenuItem
+                                        icon={<TrashCanOutlineIcon/>}
+                                        label={<FormattedMessage defaultMessage='Delete'/>}
+                                        onClick={() => setPendingDelete(item)}
+                                        destructive={true}
+                                    />
+                                </DotMenu>
+                            </RowActions>
+                        </Row>
+                    ))}
+                </List>
             )}
 
             <AnimatedModalShell

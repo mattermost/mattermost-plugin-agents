@@ -265,7 +265,6 @@
   "Bb3JWev5": "Lets agent managers schedule Routines that run an agent on a calendar. Off by default. Turning off stops create and fire; stored Routines are kept.",
   "Be8C0ASC": "This list is the agent's service-account catalog, not your personal MCP connections. Servers that only have service account credentials show as connected here when those credentials work.",
   "BiyDOjnj": "Use vendor/model-name format (e.g., openai/gpt-4o).",
-  "BpYYHspO": "Schedules owned by agents you manage.",
   "BuQvKf0X": "Code Execution",
   "BwMgCCP5": "Read and write access",
   "C3E08ne6": "Open the tool list to review its tools",
