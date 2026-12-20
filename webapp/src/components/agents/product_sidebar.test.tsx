@@ -29,7 +29,7 @@ jest.mock('@/client', () => ({
 }));
 jest.mock('@/bots', () => ({
     useBotlist: () => ({bots: mockBots}),
-    fetchAndStoreBots: (...args: unknown[]) => mockFetchAndStoreBots(...args),
+    fetchAndStoreBots: (dispatch: (action: unknown) => void) => mockFetchAndStoreBots(dispatch),
 }));
 
 const mockFetchAndStoreBots = jest.fn(async (dispatch: (action: unknown) => void) => {
