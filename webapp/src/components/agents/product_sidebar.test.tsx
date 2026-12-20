@@ -29,7 +29,14 @@ jest.mock('@/client', () => ({
 }));
 jest.mock('@/bots', () => ({
     useBotlist: () => ({bots: mockBots}),
+    fetchAndStoreBots: (...args: unknown[]) => mockFetchAndStoreBots(...args),
 }));
+
+const mockFetchAndStoreBots = jest.fn(async (dispatch: (action: unknown) => void) => {
+    const res = await (getAIBots as jest.Mock)();
+    dispatch({type: 'SET_ENABLE_ROUTINES', enableRoutines: Boolean(res?.enableRoutines)});
+    return res?.bots ?? null;
+});
 jest.mock('@/license', () => ({
     useIsLicensedFor: jest.fn(() => true),
 }));
@@ -78,8 +85,14 @@ const makeStore = (host: {
             {user_id: 'me', category: PREFERENCE_CATEGORY_AGENT_SIDEBAR_EXPANDED, name: botId, value: 'true'},
         ]),
     );
+    const enableRoutines = (state: boolean | null = null, action: {type: string; enableRoutines?: boolean}) => {
+        if (action.type === 'SET_ENABLE_ROUTINES') {
+            return action.enableRoutines ?? null;
+        }
+        return state;
+    };
     return createStore(combineReducers({
-        [`plugins-${manifest.id}`]: combineReducers({aiThreads}),
+        [`plugins-${manifest.id}`]: combineReducers({aiThreads, enableRoutines}),
         entities: (state = {
             users: {currentUserId: 'me', profiles: {me: {id: 'me', roles: 'system_user'}}},
             roles: {roles: {system_user: {permissions: host.permissions ?? []}}},
@@ -166,11 +179,31 @@ describe('ProductSidebar', () => {
         expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 
-    test('hides Routines from users who cannot manage agents', async () => {
+    test('shows Routines to users who cannot manage agents when Enable Routines is on', async () => {
         (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
         renderSidebar({}, {permissions: []});
-        await waitFor(() => expect(getAIBots).toHaveBeenCalled());
-        await act(async () => {/* let the flag settle */});
+        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
+    });
+
+    test('hides Routines immediately when Enable Routines flips off in the store', async () => {
+        (getAIBots as jest.Mock).mockResolvedValue({bots: [], enableRoutines: true});
+        const store = makeStore({permissions: ['manage_own_agent']});
+        render(
+            <Provider store={store}>
+                <ProductSidebar
+                    activeView='all'
+                    onSelectAll={jest.fn()}
+                    onSelectPrompts={jest.fn()}
+                    onSelectRoutines={jest.fn()}
+                    onSelectSettings={jest.fn()}
+                />
+            </Provider>,
+        );
+        expect(await screen.findByRole('button', {name: /Routines/})).toBeTruthy();
+
+        await act(async () => {
+            store.dispatch({type: 'SET_ENABLE_ROUTINES', enableRoutines: false});
+        });
         expect(screen.queryByRole('button', {name: /Routines/})).toBeNull();
     });
 

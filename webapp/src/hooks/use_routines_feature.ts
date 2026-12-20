@@ -1,11 +1,13 @@
 // Copyright (c) 2023-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {useEffect, useState} from 'react';
+import {useEffect} from 'react';
+import {useDispatch, useSelector} from 'react-redux';
 
-import {getAIBots} from '@/client';
+import {fetchAndStoreBots} from '@/bots';
 import {useAgentPermissions} from '@/components/agents/agent_access';
 import {useIsLicensedFor} from '@/license';
+import {getEnableRoutines} from '@/selectors';
 
 export type RoutinesFeatureState = {
 
@@ -43,42 +45,25 @@ export type RoutinesFeatureState = {
  * When the system setting is off, omit those surfaces entirely; APIs still reject
  * create/update and the scheduler no-ops while stored rows are kept.
  *
- * Reads Enable Routines from GET /ai_bots (any authenticated user), not
- * /admin/config (settings-write only), so agent managers without settings
- * access still see the gate correctly.
+ * Reads Enable Routines from the plugin redux slice (populated by GET /ai_bots
+ * via `fetchAndStoreBots`). That fetch re-runs on `config_changed` and
+ * `custom_mattermost-ai_bots_invalidate`, so toggling the setting hides the LHS
+ * without a full page reload.
  */
 export function useRoutinesFeature(): RoutinesFeatureState {
     const licensed = useIsLicensedFor('routines');
     const {canViewServices} = useAgentPermissions();
-    const [enabled, setEnabled] = useState(false);
-    const [loading, setLoading] = useState(true);
+    const enabled = useSelector(getEnableRoutines);
+    const dispatch = useDispatch();
 
     useEffect(() => {
-        let stale = false;
-        setLoading(true);
-        getAIBots().
-            then((res) => {
-                if (!stale) {
-                    setEnabled(Boolean(res?.enableRoutines));
-                }
-            }).
-            catch(() => {
-                if (!stale) {
-                    // Fail closed: hide surfaces when the flag cannot be read.
-                    setEnabled(false);
-                }
-            }).
-            finally(() => {
-                if (!stale) {
-                    setLoading(false);
-                }
-            });
-        return () => {
-            stale = true;
-        };
-    }, []);
+        if (enabled === null) {
+            fetchAndStoreBots(dispatch).catch(() => { /* best effort */ });
+        }
+    }, [enabled, dispatch]);
 
-    const editorVisible = !loading && licensed && enabled;
+    const loading = enabled === null;
+    const editorVisible = !loading && licensed && Boolean(enabled);
 
     return {
         loading,
