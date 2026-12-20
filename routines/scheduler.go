@@ -541,8 +541,3 @@ func incompleteGoalDetail(msg string) string {
 	return detail
 }
 
-// skipReasonFrom is kept for tests that assert reason extraction; turn path
-// uses failReasonFrom (same mapping, Failed status).
-func skipReasonFrom(err error) string {
-	return failReasonFrom(err)
-}

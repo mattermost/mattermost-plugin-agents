@@ -266,10 +266,6 @@ func (c *Conversations) NotifyRoutineOutcome(_ context.Context, r routines.Routi
 	}
 }
 
-func drainTextStream(stream *llm.TextStreamResult) error {
-	return drainRoutineStream(stream)
-}
-
 // drainRoutineStream consumes the turn stream. AwaitingDecision (Ask Every
 // Time / unapproved tools) fails closed — routines cannot hang on approval.
 func drainRoutineStream(stream *llm.TextStreamResult) error {

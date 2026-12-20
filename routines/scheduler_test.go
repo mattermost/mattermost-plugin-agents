@@ -290,7 +290,7 @@ func TestWorkerFireSkipPaths(t *testing.T) {
 	}
 }
 
-func TestWorkerFireTurnErrorMapsSkip(t *testing.T) {
+func TestWorkerFireTurnErrorMapsFail(t *testing.T) {
 	store := NewMemStoreForTest()
 	r := seedDueRoutine(t, store, nil)
 	cfg := stubConfig{enabled: true, settings: Settings{
@@ -306,10 +306,10 @@ func TestWorkerFireTurnErrorMapsSkip(t *testing.T) {
 	require.NoError(t, w.Fire(context.Background(), FireJob{RoutineID: r.ID, ScheduledFor: r.NextRunAt}))
 	got, err := store.Get(r.ID)
 	require.NoError(t, err)
-	assert.Equal(t, StatusSkipped, got.LastStatus)
+	assert.Equal(t, StatusFailed, got.LastStatus)
 	assert.Equal(t, SkipReasonChannelDeferred, got.LastSkipReason)
 	assert.Equal(t, 1, turns.notifyCalled)
-	assert.Equal(t, StatusSkipped, turns.lastStatus)
+	assert.Equal(t, StatusFailed, turns.lastStatus)
 }
 
 func TestWorkerFireNow(t *testing.T) {
