@@ -752,7 +752,10 @@ const RoutinesTab = ({agentId}: Props) => {
                     </Header>
                     <List>
                         {items.map((item) => (
-                            <Row key={item.id}>
+                            <Row
+                                key={item.id}
+                                onClick={() => openEdit(item)}
+                            >
                                 <RowMain>
                                     <RowTitleLine>
                                         <RowTitle>{item.fields.title || intl.formatMessage({defaultMessage: 'Untitled Routine'})}</RowTitle>
@@ -794,7 +797,9 @@ const RoutinesTab = ({agentId}: Props) => {
                                         />
                                     </RowMeta>
                                 </RowMain>
-                                <RowActions>
+                                <RowActions
+                                    onClick={(e) => e.stopPropagation()}
+                                >
                                     <ToggleSwitch
                                         checked={item.fields.enabled}
                                         onChange={(to) => onToggleEnabled(item, to)}

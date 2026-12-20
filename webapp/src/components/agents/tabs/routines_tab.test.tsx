@@ -270,6 +270,26 @@ describe('RoutinesTab', () => {
         await screen.findByText('Draft');
     });
 
+    test('clicking the list row opens the edit modal', async () => {
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning'})]);
+        renderTab();
+
+        await screen.findByText('Morning');
+        fireEvent.click(screen.getByText('Morning'));
+        expect(editorDialog()).not.toBeNull();
+        expect(within(editorDialog()).getByDisplayValue('Morning')).not.toBeNull();
+    });
+
+    test('enable Switch does not open the edit modal', async () => {
+        mockList.mockResolvedValue([makeRoutine({id: 'r1', title: 'Morning', enabled: true})]);
+        renderTab();
+
+        await screen.findByText('Morning');
+        fireEvent.click(screen.getByRole('switch', {name: 'Enabled'}));
+        await waitFor(() => expect(mockSetEnabled).toHaveBeenCalledWith(AGENT, 'r1', false));
+        expect(screen.queryByRole('dialog', {name: /Routine/})).toBeNull();
+    });
+
     test('edit modal Save persists the title change', async () => {
         mockList.mockImplementation(async () => {
             if (mockUpdate.mock.calls.length > 0) {

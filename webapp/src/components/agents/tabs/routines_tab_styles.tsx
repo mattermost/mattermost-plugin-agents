@@ -60,6 +60,11 @@ export const Row = styled.li`
     gap: var(--spacing-m);
     padding: var(--spacing-m);
     border-block: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(var(--center-channel-color-rgb), var(--opacity-8));
+    }
 `;
 
 export const RowMain = styled.div`
